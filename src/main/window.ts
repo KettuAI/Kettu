@@ -3,7 +3,7 @@ import { BaseWindow, BrowserWindow, nativeTheme, screen, shell, type WebContents
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
-import type { Theme } from '@shared/themes'
+import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
@@ -12,6 +12,8 @@ import { createLogger } from './log'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
+import { isSafeThemeInput } from './theme-safe-mode'
+import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
 import { windowColors, type WindowColors } from './themes'
 import {
   DEFAULT_WINDOW_SIZE,
@@ -25,6 +27,8 @@ import {
   trafficLightPosition,
   type TitleBarOverlayOptions,
 } from './window-controls'
+import { attachWindowHistoryNavigation, type HistoryDirection } from './window-navigation'
+import { setWindowChildFocusHooks, WindowFocusTracker, type FocusableWindow } from './window-focus'
 import {
   attachAppVisibilityListeners,
   WindowVisibilityTracker,
@@ -219,7 +223,7 @@ function effectiveColorMode(): WindowColorMode {
 
 function colors(mode: WindowColorMode = effectiveColorMode()): WindowColors {
   const fallback = { background: BACKGROUND_COLOR[mode], symbol: SYMBOL_COLOR[mode] }
-  return chosen ? windowColors(chosen[mode].colors, mode, fallback) : fallback
+  return chosen ? windowColors(themeVariant(chosen, mode)?.colors ?? {}, mode, fallback) : fallback
 }
 
 export function backgroundColor(): string {
@@ -244,10 +248,61 @@ function clearPendingThemeSync(window: BrowserWindow): void {
   }
 }
 
+function windowMaterial(mode: WindowColorMode = effectiveColorMode()): ResolvedWindowMaterial {
+  return resolveWindowMaterial(
+    chosen,
+    mode,
+    process.platform,
+    nativeTheme.prefersReducedTransparency === true,
+  )
+}
+
+function applyMaterialToWindow(window: BrowserWindow, mode: WindowColorMode): boolean {
+  const resolved = windowMaterial(mode)
+  if (process.platform === 'darwin') {
+    if (resolved.kind === 'vibrancy') {
+      window.setBackgroundColor('#00000000')
+      window.setVibrancy(resolved.vibrancy)
+      return true
+    }
+    window.setVibrancy(null)
+    window.setBackgroundColor(colors(mode).background)
+    return false
+  }
+  if (process.platform === 'win32') {
+    if (resolved.kind === 'material') {
+      try {
+        window.setBackgroundColor('#00000000')
+        window.setBackgroundMaterial(resolved.material)
+        return true
+      } catch {
+        // Older Windows 10 builds without Mica fall back to Acrylic, then opaque.
+        if (resolved.material === 'mica') {
+          try {
+            window.setBackgroundMaterial('acrylic')
+            return true
+          } catch {
+            // Fall through to opaque below.
+          }
+        }
+      }
+    }
+    try {
+      window.setBackgroundMaterial('none')
+    } catch {
+      // Ignore on unsupported Windows builds.
+    }
+    window.setBackgroundColor(colors(mode).background)
+    return false
+  }
+  window.setBackgroundColor(colors(mode).background)
+  return false
+}
+
 function paintWindow(window: BrowserWindow, mode: WindowColorMode): void {
   if (window.isDestroyed()) return
   windowColorModes.set(window, mode)
-  window.setBackgroundColor(colors(mode).background)
+  applyMaterialToWindow(window, mode)
   if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay(mode))
 }
 
@@ -400,6 +455,9 @@ export class WindowStateStore {
 export interface WindowOptions {
   state: WindowStateStore
   systemLocale: Locale
+  onThemeSafeShortcut?: () => void
+  onWindowThemeIncident?: (kind: 'crash' | 'hang', window: BrowserWindow) => void
+  onWindowThemeLoaded?: (window: BrowserWindow) => void
 }
 
 let options: WindowOptions | null = null
@@ -416,13 +474,21 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   const icon = isMac ? null : currentWindowIcon()
 
   const initialMode = effectiveColorMode()
+  const initialMaterial = windowMaterial(initialMode)
+  const initialBg = initialMaterial.kind === 'opaque' ? colors(initialMode).background : '#00000000'
   const window = new BrowserWindow({
     ...placement.bounds,
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
     alwaysOnTop,
-    backgroundColor: colors(initialMode).background,
+    backgroundColor: initialBg,
+    ...(initialMaterial.kind === 'vibrancy'
+      ? { vibrancy: initialMaterial.vibrancy, visualEffectState: 'active' as const }
+      : {}),
+    ...(initialMaterial.kind === 'material'
+      ? { backgroundMaterial: initialMaterial.material }
+      : {}),
     autoHideMenuBar: true,
     ...(icon ? { icon } : {}),
     titleBarStyle: 'hidden',
@@ -440,6 +506,20 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     },
   })
   windowColorModes.set(window, initialMode)
+  window.webContents.on('before-input-event', (event, input) => {
+    if (!isSafeThemeInput(input, process.platform)) return
+    event.preventDefault()
+    options?.onThemeSafeShortcut?.()
+  })
+  window.on('unresponsive', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeIncident?.('hang', window)
+  })
+  window.webContents.on('render-process-gone', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeIncident?.('crash', window)
+  })
+  window.webContents.on('did-finish-load', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeLoaded?.(window)
+  })
 
   applyWindowAppIcon(window)
   if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
@@ -463,28 +543,40 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   }
   // 统一同步主窗口的隐藏/最小化/恢复态到渲染进程，确保 ⌘+M、⌘+H 与红叉关闭隐藏行为一致。
   visibilityTracker.registerWindow(window, { awaitingFirstShow: start !== 'hidden' })
+  focusTracker.registerWindow(window)
   window.on('hide', () => visibilityTracker.onWindowHide(window))
   window.on('minimize', () => visibilityTracker.onWindowMinimize(window))
   window.on('show', () => {
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowShow(window)
+    focusTracker.onWindowShow(window)
   })
-  window.on('restore', () => visibilityTracker.onWindowRestore(window))
-  window.on('focus', () => visibilityTracker.onWindowFocus(window))
+  window.on('restore', () => {
+    visibilityTracker.onWindowRestore(window)
+    focusTracker.onWindowRestore(window)
+  })
+  window.on('focus', () => {
+    visibilityTracker.onWindowFocus(window)
+    focusTracker.onWindowFocus(window)
+  })
+  window.on('blur', () => {
+    visibilityTracker.onWindowBlur(window)
+    focusTracker.onWindowBlur(window)
+  })
   // The page holds its looping animations while another app has the focus.
-  const syncFocus = (focused: boolean): void => {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('window:focus', focused)
-    }
-  }
-  window.on('focus', () => syncFocus(true))
-  window.on('blur', () => syncFocus(false))
-  window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
+  window.webContents.on('focus', () => focusTracker.onWebContentsFocus(window))
+  window.webContents.on('did-finish-load', () => focusTracker.onWindowLoaded(window))
+  attachWindowHistoryNavigation(window, (direction) => {
+    if (window.isDestroyed() || panels.has(window)) return
+    if (windowHistoryHandler?.(window, direction)) return
+    tell(window, { kind: direction === 'back' ? 'go-back' : 'go-forward' })
+  })
   window.on('closed', () => {
     clearPendingThemeSync(window)
     windowColorModes.delete(window)
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowClosed(window)
+    focusTracker.onWindowClosed(window)
   })
   window.webContents.on('did-finish-load', () => visibilityTracker.onWindowLoaded(window))
   options.state.track(window)
@@ -580,6 +672,20 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
   onVisibilityChanged: () => visibilityChangedListener?.(),
 })
 
+const focusTracker = new WindowFocusTracker<BrowserWindow>({
+  getWindows: appWindows,
+  sendFocus: (window, focused) => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('window:focus', focused)
+    }
+  },
+})
+
+setWindowChildFocusHooks({
+  onChildFocus: (window: FocusableWindow) => focusTracker.onChildViewFocus(window as BrowserWindow),
+  onChildBlur: (window: FocusableWindow) => focusTracker.onChildViewBlur(window as BrowserWindow),
+})
+
 /** 当前应用是否处于整体隐藏态（例如 macOS ⌘+H 或「隐藏其他」）。 */
 export function isAppHidden(): boolean {
   return visibilityTracker.isAppHidden()
@@ -616,19 +722,43 @@ export function watchWindowVisibility({
     systemPreferences,
     tracker: visibilityTracker,
   })
+  const onBecomeActive = (): void => focusTracker.onAppBecomeActive()
+  const onResignActive = (): void => focusTracker.onAppResignActive()
+  if (platform === 'darwin') {
+    app.on('did-become-active', onBecomeActive)
+    app.on('did-resign-active', onResignActive)
+  }
   return () => {
     detach()
+    if (platform === 'darwin') {
+      app.off('did-become-active', onBecomeActive)
+      app.off('did-resign-active', onResignActive)
+    }
     if (appHiddenReader === reader) appHiddenReader = () => false
     if (visibilityChangedListener === (onChange ?? null)) visibilityChangedListener = null
     visibilityTracker.resetAppHidden()
+    focusTracker.dispose()
   }
 }
 
 let beforeShowWindowListener: ((window: BrowserWindow) => void) | null = null
+let windowHistoryHandler: ((window: BrowserWindow, direction: HistoryDirection) => boolean) | null =
+  null
 
 /** 注册主窗口恢复显示前的回调，用于在展示前提前冲刷隐藏态积压的流式补丁。 */
 export function setBeforeShowWindow(listener: ((window: BrowserWindow) => void) | null): void {
   beforeShowWindowListener = listener
+}
+
+/**
+ * Registers a handler invoked before forwarding window-level back/forward navigation (`swipe` /
+ * `app-command`) to the renderer. Returning `true` marks the event handled (e.g. focused built-in
+ * browser `WebContentsView`).
+ */
+export function setWindowHistoryHandler(
+  handler: ((window: BrowserWindow, direction: HistoryDirection) => boolean) | null,
+): void {
+  windowHistoryHandler = handler
 }
 
 /** Brings the main window forward, creating it if every window was closed. */
@@ -640,6 +770,31 @@ export function showMainWindow(): BrowserWindow {
   window.show()
   window.focus()
   return window
+}
+
+/**
+ * Reloads an app main window's own index page without restarting background hosts. Runs
+ * `onBeforeReload` first (for example, to hide covering native browser views).
+ */
+export function reloadMainWindow(
+  window: BrowserWindow | null,
+  onBeforeReload?: (window: BrowserWindow) => void,
+): boolean {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || panels.has(window)) {
+    return false
+  }
+  onBeforeReload?.(window)
+  const url = typeof window.webContents.getURL === 'function' ? window.webContents.getURL() : ''
+  const crashed =
+    typeof window.webContents.isCrashed === 'function' && window.webContents.isCrashed()
+  if (rendererPage(url) === 'index' && !crashed) {
+    window.webContents.reload()
+  } else {
+    void loadRenderer(window).catch((error: unknown) =>
+      log.error('Could not reload the renderer', error),
+    )
+  }
+  return true
 }
 
 export function openIfExternal(url: string): void {

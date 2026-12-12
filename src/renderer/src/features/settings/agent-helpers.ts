@@ -24,6 +24,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   codex: 'OpenAI',
   opencode: 'SST',
   pi: 'Earendil',
+  cline: 'Cline',
   omp: 'Oh My Pi',
   hermes: 'Nous Research',
   muse: 'Meta',

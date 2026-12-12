@@ -1,19 +1,144 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
+import {
+  createContext,
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+} from 'react'
+import { Cancel01Icon, Copy01Icon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { Components, ExtraProps, StreamdownProps } from 'streamdown'
 import type { SwarmPost, SwarmSnapshot } from '@shared/swarm'
 import { Switch } from '@renderer/components/ui/switch'
+import { Clamp } from '@renderer/features/session/clamp'
+import { Markdown } from '@renderer/features/session/markdown'
+import { Link } from '@renderer/features/session/markdown/markdown-impl'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   filterSwarmPosts,
   findFirstUnreadSeq,
   formatSwarmPostTime,
-  parsePostRichBlocks,
+  parseSwarmLinkHref,
+  swarmPostTokens,
 } from './swarm-model'
 import { setSwarmSelectedSeq, useSwarmUiStore } from './swarm-store'
 import type { SwarmContextValue } from './use-swarm'
 
-/** 渲染单条帖子的富文本正文：支持代码块、行内代码、点击 `@mention` 过滤与点击 `#seq` 锚点定位。 */
+const SWARM_FEED_POST_MAX_HEIGHT = 240
+
+const SwarmPostHandlersContext = createContext<{
+  onMentionClick?: (target: string) => void
+  onRefClick?: (seq: number) => void
+} | null>(null)
+
+function SwarmMarkdownLink(props: ComponentProps<'a'> & ExtraProps) {
+  const handlers = useContext(SwarmPostHandlersContext)
+  const href = typeof props.href === 'string' ? props.href : ''
+  const target = parseSwarmLinkHref(href)
+
+  if (target?.type === 'tag') {
+    return (
+      <span
+        className={`ksw-badge ksw-badge--sm ${target.kind === 'done' ? 'ksw-badge--ok' : 'ksw-badge--fox'}`}
+      >
+        {target.kind}
+      </span>
+    )
+  }
+
+  if (target?.type === 'mention') {
+    if (!handlers?.onMentionClick) {
+      return <span className="ksw-mention ksw-mention--static">{props.children}</span>
+    }
+    return (
+      <button
+        type="button"
+        className="ksw-mention"
+        onClick={(event) => {
+          event.stopPropagation()
+          handlers.onMentionClick?.(target.target)
+        }}
+      >
+        {props.children}
+      </button>
+    )
+  }
+
+  if (target?.type === 'ref') {
+    if (!handlers?.onRefClick) {
+      return <span className="ksw-seq-ref ksw-seq-ref--static">{props.children}</span>
+    }
+    return (
+      <button
+        type="button"
+        className="ksw-seq-ref"
+        onClick={(event) => {
+          event.stopPropagation()
+          handlers.onRefClick?.(target.seq)
+        }}
+      >
+        {props.children}
+      </button>
+    )
+  }
+
+  return <Link {...props} />
+}
+
+const SWARM_REMARK_PLUGINS: StreamdownProps['remarkPlugins'] = [swarmPostTokens]
+const SWARM_MARKDOWN_COMPONENTS: Components = { a: SwarmMarkdownLink }
+
+/** Compact copy button for a Swarm post body with brief copied feedback. */
+export function SwarmPostCopyButton({ text }: { text: string }) {
+  const { t } = useTranslation('session')
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    const write = navigator.clipboard?.writeText
+    if (!write) return
+    void write
+      .call(navigator.clipboard, text)
+      .then(() => {
+        setCopied(true)
+        if (timerRef.current) clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => setCopied(false), 1500)
+      })
+      .catch(() => {})
+  }
+
+  const label = t('block.copy')
+  return (
+    <button
+      type="button"
+      className="ksw-post__copy"
+      data-copied={copied ? 'true' : undefined}
+      title={label}
+      aria-label={label}
+      onClick={handleCopy}
+    >
+      <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+    </button>
+  )
+}
+
+/**
+ * Renders a Swarm post body with sanitized Markdown typography while preserving interactive
+ * `@mention`, `#seq`, and `[done]`/`[stall]` inline tokens.
+ */
 export function SwarmPostRichBody({
   text,
   onMentionClick,
@@ -23,70 +148,17 @@ export function SwarmPostRichBody({
   onMentionClick?: (target: string) => void
   onRefClick?: (seq: number) => void
 }) {
-  const blocks = useMemo(() => parsePostRichBlocks(text), [text])
+  const handlers = useMemo(() => ({ onMentionClick, onRefClick }), [onMentionClick, onRefClick])
   return (
     <div className="ksw-post__body">
-      {blocks.map((block, blockIdx) => {
-        if (block.type === 'code') {
-          return (
-            <pre key={blockIdx} className="ksw-post__code">
-              <code>{block.content}</code>
-            </pre>
-          )
-        }
-        return (
-          <p key={blockIdx} className="ksw-post__prose">
-            {block.tokens.map((token, tokIdx) => {
-              if (token.type === 'text') return <Fragment key={tokIdx}>{token.text}</Fragment>
-              if (token.type === 'code') {
-                return (
-                  <code key={tokIdx} className="ksw-inline-code">
-                    {token.text}
-                  </code>
-                )
-              }
-              if (token.type === 'tag') {
-                return (
-                  <span
-                    key={tokIdx}
-                    className={`ksw-badge ksw-badge--sm ${token.kind === 'done' ? 'ksw-badge--ok' : 'ksw-badge--fox'}`}
-                  >
-                    {token.kind}
-                  </span>
-                )
-              }
-              if (token.type === 'mention') {
-                return (
-                  <button
-                    key={tokIdx}
-                    type="button"
-                    className="ksw-mention"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onMentionClick?.(token.target)
-                    }}
-                  >
-                    {token.raw}
-                  </button>
-                )
-              }
-              return (
-                <button
-                  key={tokIdx}
-                  type="button"
-                  className="ksw-seq-ref"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onRefClick?.(token.seq)
-                  }}
-                >
-                  {token.raw}
-                </button>
-              )
-            })}
-          </p>
-        )
-      })}
+      <SwarmPostHandlersContext value={handlers}>
+        <Markdown
+          markdown={text}
+          className="markdown-compact ksw-post__md"
+          components={SWARM_MARKDOWN_COMPONENTS}
+          remarkPlugins={SWARM_REMARK_PLUGINS}
+        />
+      </SwarmPostHandlersContext>
     </div>
   )
 }
@@ -111,6 +183,7 @@ export function SwarmBoardView({
   const [search, setSearch] = useState('')
   const [follow, setFollow] = useState(true)
   const [flashSeq, setFlashSeq] = useState<number | null>(null)
+  const [jumpOpen, setJumpOpen] = useState<{ seq: number; nonce: number } | null>(null)
 
   const feedRef = useRef<HTMLDivElement>(null)
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -160,6 +233,7 @@ export function SwarmBoardView({
       }
       setFollow(false)
       setSwarmSelectedSeq(snapshot.swarmId, seq)
+      setJumpOpen((prev) => ({ seq, nonce: (prev?.nonce ?? 0) + 1 }))
       setFlashSeq(seq)
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
       flashTimerRef.current = setTimeout(() => setFlashSeq(null), 1500)
@@ -348,13 +422,22 @@ export function SwarmBoardView({
                         )}
                         {renderKindBadge(post)}
                       </div>
-                      {timeText && <span className="ksw-post__time">{timeText}</span>}
+                      <div className="ksw-post__meta">
+                        <SwarmPostCopyButton text={post.text} />
+                        {timeText && <span className="ksw-post__time">{timeText}</span>}
+                      </div>
                     </div>
-                    <SwarmPostRichBody
-                      text={post.text}
-                      onMentionClick={handleMentionClick}
-                      onRefClick={jumpToSeq}
-                    />
+                    <Clamp
+                      maxHeight={SWARM_FEED_POST_MAX_HEIGHT}
+                      forceOpenNonce={jumpOpen?.seq === post.seq ? jumpOpen.nonce : 0}
+                      buttonClassName="ksw-post__toggle"
+                    >
+                      <SwarmPostRichBody
+                        text={post.text}
+                        onMentionClick={handleMentionClick}
+                        onRefClick={jumpToSeq}
+                      />
+                    </Clamp>
                   </article>
                 </Fragment>
               )
@@ -374,9 +457,12 @@ export function SwarmBoardView({
               </span>
               {renderKindBadge(selectedPost)}
             </div>
-            {selectedPost.time && (
-              <span className="ksw-post__time">{formatSwarmPostTime(selectedPost.time)}</span>
-            )}
+            <div className="ksw-post__meta">
+              <SwarmPostCopyButton text={selectedPost.text} />
+              {selectedPost.time && (
+                <span className="ksw-post__time">{formatSwarmPostTime(selectedPost.time)}</span>
+              )}
+            </div>
           </div>
 
           <SwarmPostRichBody

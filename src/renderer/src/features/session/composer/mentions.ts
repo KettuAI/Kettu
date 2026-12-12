@@ -2,10 +2,16 @@
 // it, the files the session's tool calls used, and the text once one is chosen. Paths are relative
 // to the project, with `/`.
 
+import {
+  resolveMentionAttachName,
+  resolveMentionInsertName,
+  type MentionAttachmentLike,
+} from '@shared/composer-mentions'
 import type { ThreadState } from '@shared/thread'
 import { toolStep } from '@renderer/features/session/entries/helpers'
 import { bestPaths } from '@renderer/features/files/paths'
 import { relativePath } from '@renderer/lib/format'
+import { useFilesStore } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { startsWord } from './trigger'
 
@@ -28,6 +34,8 @@ export interface MentionRow {
   rootPath?: string
   /** Subtle folder label shown at the end of a multi-folder mention row. */
   rootLabel?: string
+  /** True when a single-folder row collides on basename and must insert its relative path. */
+  disambiguate?: boolean
 }
 
 export interface MultiRootMentionSource {
@@ -264,32 +272,55 @@ export function mentionName(row: Pick<MentionRow, 'path' | 'folder'>): string {
   return row.folder ? `${name}/` : name
 }
 
+export interface MentionInsertContext {
+  /** Known project-relative paths of the same kind (files or folders) in the current root. */
+  peerPaths?: readonly string[]
+  /** Existing draft attachments that may collide with a bare basename. */
+  attached?: readonly Pick<MentionAttachmentLike, 'name' | 'kind' | 'path'>[]
+}
+
+function peerPathsForRow(
+  row: Pick<MentionRow, 'folder' | 'rootPath'>,
+  currentCwd: string | null,
+  context?: MentionInsertContext,
+): readonly string[] | undefined {
+  if (context?.peerPaths !== undefined) return context.peerPaths
+  if (row.rootPath || !currentCwd) return undefined
+  const entry = useFilesStore.getState().byProject[currentCwd]
+  if (!entry) return undefined
+  return row.folder ? foldersOf(entry.paths, entry.folders) : entry.paths
+}
+
 /**
  * The text inserted after `@` when choosing `row`:
- * - Single-folder projects keep the basename (`mentionName`) for unchanged behavior.
+ * - Single-folder projects keep the basename (`mentionName`) when unique, and insert the
+ *   project-relative path whenever another file/folder or existing attachment shares the basename.
  * - Multi-folder projects insert the path relative to `currentCwd` for files inside `currentCwd`,
  *   and `<rootLabel>/<path>` for files inside an external folder so the agent can identify it.
  */
 export function mentionInsertName(
-  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel'>,
+  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel' | 'disambiguate'>,
   currentCwd: string | null,
+  context?: MentionInsertContext,
 ): string {
-  if (!row.rootPath) return mentionName(row)
-  const suffix = row.folder ? '/' : ''
-  if (currentCwd && sameRepoPath(row.rootPath, currentCwd)) {
-    return `${row.path}${suffix}`
-  }
-  return row.rootLabel ? `${row.rootLabel}/${row.path}${suffix}` : `${row.path}${suffix}`
+  return resolveMentionInsertName(row, currentCwd, {
+    peerPaths: peerPathsForRow(row, currentCwd, context),
+    attached: context?.attached,
+    sameRoot: sameRepoPath,
+  })
 }
 
 /** Display name attached to the draft tile so inline chip resolution matches `mentionInsertName`. */
 export function mentionAttachName(
-  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel'>,
+  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel' | 'disambiguate'>,
   currentCwd: string | null,
+  context?: MentionInsertContext,
 ): string | undefined {
-  if (!row.rootPath) return undefined
-  const inserted = mentionInsertName(row, currentCwd)
-  return row.folder && inserted.endsWith('/') ? inserted.slice(0, -1) : inserted
+  return resolveMentionAttachName(row, currentCwd, {
+    peerPaths: peerPathsForRow(row, currentCwd, context),
+    attached: context?.attached,
+    sameRoot: sameRepoPath,
+  })
 }
 
 /**

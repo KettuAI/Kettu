@@ -89,14 +89,31 @@ describe('ZCode 登录解析与错误识别', () => {
     })
   })
 
-  it('精准识别未登录、过期与安全存储不可用错误', () => {
+  it('精准识别未登录、过期、未选模型与安全存储不可用错误', () => {
     expect(isZCodeAuthError('Error: HTTP 401 unauthorized')).toBe(true)
     expect(isZCodeAuthError('No provider configured. Run `zcode login` first.')).toBe(true)
     expect(isZCodeAuthError('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE')).toBe(true)
+    expect(
+      isZCodeAuthError(
+        'Error: System credential storage is unavailable. Unlock the OS credential store and restart to retry; headless servers require Secret Service, ZCODE_CREDENTIAL_SECRET, or a readable ZCODE_CREDENTIAL_SECRET_FILE of 32–4096 bytes.',
+      ),
+    ).toBe(true)
+    expect(
+      isZCodeAuthError('Error: Select a model before sending a message (traceId: trace-abc123)'),
+    ).toBe(true)
     expect(isZCodeAuthError('SyntaxError: unexpected token')).toBe(false)
     expect(formatZCodeError('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE')).toContain(
       'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
     )
+    expect(
+      formatZCodeError(
+        'Error: System credential storage is unavailable. Unlock the OS credential store and restart to retry.',
+      ),
+    ).toContain('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE')
+    expect(
+      formatZCodeError('Error: Select a model before sending a message (traceId: trace-abc123)'),
+    ).toMatch(/default model|默认模型/i)
+    expect(formatZCodeError('Model is not configured')).toMatch(/default model|默认模型/i)
   })
 })
 

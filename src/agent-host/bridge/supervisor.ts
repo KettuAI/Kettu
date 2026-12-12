@@ -508,7 +508,7 @@ export class ProtocolBridgeSupervisor {
               token: msg.token,
               statusCode: msg.status ?? null,
               stage: msg.stage ?? null,
-              detail: msg.detail?.trim() || 'Protocol conversion failed',
+              detail: msg.detail?.trim() ?? '',
               at: this.now(),
             })
             break

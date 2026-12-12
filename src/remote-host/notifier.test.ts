@@ -6,6 +6,7 @@ import {
   LIVE_ACTIVITY_V2,
   type DevicePush,
 } from '@shared/remote/push'
+import { parseAttention } from './notifications'
 import { AWAY_CATCHUP_MAX_AGE_MS, Notifier, STALE_TURN_ALERT_MS, type PushJob } from './notifier'
 
 const TOKEN = 'a1'.repeat(32)
@@ -1003,5 +1004,215 @@ describe('Notifier foreground and background suppression', () => {
     ])
 
     notifier.stop()
+  })
+
+  it('pushes turn-ended alerts to a backgrounded device even when stale attention.inFront/devices are true (#5024)', () => {
+    vi.useFakeTimers()
+    let inForeground = true
+    const shown = new Set(['s-1'])
+    const phone = makeDevice({}, 'phone')
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: (id, sessionId) => id === phone.id && inForeground && shown.has(sessionId),
+      foreground: (id) => id === phone.id && inForeground,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    // While foregrounded on `s-1`, turn-ended is seen inline and suppressed.
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Fix auth bug',
+      body: 'Done',
+      inFront: true,
+      localInFront: false,
+      devices: [phone.id],
+    })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    // iOS backgrounds/locks and sends `pace`: `foreground`/`showing` become false, while
+    // `agent-host` keeps the port open so `front` still reports `any: true, local: false, devices: [phone]`.
+    inForeground = false
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Fix auth bug',
+      body: 'Turn completed while locked',
+      inFront: true,
+      localInFront: false,
+      devices: [phone.id],
+    })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toMatchObject([
+      {
+        deviceId: phone.id,
+        subject: 's-1',
+        type: 'alert',
+        title: 'Fix auth bug',
+        body: 'Turn completed while locked',
+        event: { kind: 'turn-ended', sessionId: 's-1' },
+      },
+    ])
+
+    // Legacy `front` without explicit `localInFront` also delivers when only backgrounded devices are listed.
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-2',
+      title: 'Legacy front payload',
+      body: 'Done',
+      inFront: true,
+      devices: [phone.id],
+    })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert' && job.subject === 's-2')).toMatchObject([
+      {
+        deviceId: phone.id,
+        subject: 's-2',
+        type: 'alert',
+        event: { kind: 'turn-ended', sessionId: 's-2' },
+      },
+    ])
+
+    // Away catch-up also works for `onlyAway` devices when a turn ends while backgrounded.
+    const awayPhone = makeDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: true } }, 'phone-away')
+    const awayJobs: PushJob[] = []
+    const awayNotifier = new Notifier({
+      devices: () => [awayPhone],
+      showing: () => false,
+      foreground: () => false,
+      send: (job) => awayJobs.push(job),
+      mergeMs: 10,
+    })
+    awayNotifier.setPresent(true)
+    awayNotifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-3',
+      title: 'Refactor',
+      body: 'Completed',
+      inFront: true,
+      localInFront: false,
+      devices: [awayPhone.id],
+    })
+    vi.advanceTimersByTime(20)
+    expect(awayJobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    awayNotifier.setPresent(false)
+    vi.advanceTimersByTime(20)
+    expect(awayJobs.filter((job) => job.type === 'alert')).toMatchObject([
+      {
+        deviceId: awayPhone.id,
+        subject: 's-3',
+        type: 'alert',
+        event: { kind: 'turn-ended', sessionId: 's-3' },
+      },
+    ])
+
+    notifier.stop()
+    awayNotifier.stop()
+  })
+
+  it('suppresses turn-ended alerts when a local window or another foreground device is viewing the session (#5024)', () => {
+    vi.useFakeTimers()
+    const phone = makeDevice({}, 'phone')
+    const tablet = makeDevice({}, 'tablet')
+    const jobs: PushJob[] = []
+    let tabletForeground = false
+    let tabletShowing = false
+    const notifier = new Notifier({
+      devices: () => [phone, tablet],
+      showing: (id, sessionId) => id === tablet.id && tabletShowing && sessionId === 's-1',
+      foreground: (id) => id === tablet.id && tabletForeground,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    // 1. Local desktop window is viewing the session (even if a backgrounded phone is also in `devices`).
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Local window active',
+      body: 'Done',
+      inFront: true,
+      localInFront: true,
+      devices: [phone.id],
+    })
+    // 2. Legacy local-only payload (`inFront: true`, no `localInFront`, empty `devices`).
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-2',
+      title: 'Legacy local window',
+      body: 'Done',
+      inFront: true,
+      devices: [],
+    })
+    // 3. Another device (`tablet`) is actively foregrounded and listed in `attention.devices`.
+    tabletForeground = true
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-3',
+      title: 'Tablet active',
+      body: 'Done',
+      inFront: true,
+      localInFront: false,
+      devices: [phone.id, tablet.id],
+    })
+    // 4. Another device (`tablet`) is live-showing `s-1` even before `attention.devices` catches up.
+    tabletShowing = true
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Tablet live showing',
+      body: 'Done',
+      inFront: false,
+      localInFront: false,
+      devices: [],
+    })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    notifier.stop()
+  })
+
+  it('parses front.local into Attention.localInFront (#5024)', () => {
+    const withLocalFalse = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Done',
+      body: 'Finished',
+      front: { any: true, local: false, devices: ['phone'] },
+    })
+    expect(withLocalFalse).toMatchObject({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      inFront: true,
+      localInFront: false,
+      devices: ['phone'],
+    })
+
+    const withLocalTrue = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Done',
+      body: 'Finished',
+      front: { any: true, local: true, devices: [] },
+    })
+    expect(withLocalTrue).toMatchObject({
+      inFront: true,
+      localInFront: true,
+      devices: [],
+    })
+
+    const legacy = parseAttention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Done',
+      body: 'Finished',
+      front: { any: true, devices: ['phone'] },
+    })
+    expect(legacy).toMatchObject({ inFront: true, devices: ['phone'] })
+    expect(legacy?.localInFront).toBeUndefined()
   })
 })

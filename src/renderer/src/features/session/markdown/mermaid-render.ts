@@ -1,4 +1,5 @@
 import { createMermaidPlugin, type MermaidConfig } from '@streamdown/mermaid'
+import { renderWithMermaidFallback } from '@shared/mermaid-fallback'
 import type { SettingsFile } from '@shared/settings'
 import type { Theme } from '@shared/themes'
 import { createCssColorResolver, normalizeCssColor } from '@renderer/lib/css-color'
@@ -439,20 +440,26 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
 
     running = true
     job.started = true
-    const renderId = `${MERMAID_RENDER_ID_PREFIX}${++nextRenderId}`
+    let activeRenderId: string | null = null
     let result: MermaidRenderResult
     try {
-      const { svg } = await deps.renderSvg(renderId, job.code, job.variables, job.themeKey)
+      const { value: rendered, renderId } = await renderWithMermaidFallback({
+        code: job.code,
+        allocateId: () => `${MERMAID_RENDER_ID_PREFIX}${++nextRenderId}`,
+        render: (id, source) => deps.renderSvg(id, source, job.variables, job.themeKey),
+        cleanupTempNodes,
+      })
+      activeRenderId = renderId
       const rawBackground = job.variables.background ?? ''
       const background = rawBackground ? (normalizeCssColor(rawBackground) ?? rawBackground) : ''
-      result = toPicture(svg, background)
+      result = toPicture(rendered.svg, background)
       if (!('error' in result)) {
         cache.set(job.key, result)
       }
     } catch (error: unknown) {
       result = { error: error instanceof Error ? error.message : String(error) }
     } finally {
-      cleanupTempNodes(renderId)
+      if (activeRenderId) cleanupTempNodes(activeRenderId)
       if (inFlight.get(job.key) === job) {
         inFlight.delete(job.key)
       }

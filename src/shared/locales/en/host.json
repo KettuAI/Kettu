@@ -247,6 +247,7 @@
     "turnFailed": "The turn failed",
     "protocolConversionFailed": "Protocol conversion failed",
     "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
+    "protocolBridgeUpstreamFailed": "Provider returned an error",
     "protocolBridgeReason": {
       "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
       "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
@@ -258,6 +259,7 @@
     },
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",
+    "protocolBridgeUpstreamFallback": "The provider rejected the request.",
     "limitAutoSwitched": {
       "title": "Switched to {{to}} automatically",
       "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
@@ -272,7 +274,7 @@
       "title": "{{agent}} did not archive this session",
       "description": "It asked to once its turn ended, but the turn left work running: {{work}}.",
       "inViewDescription": "It asked to once its turn ended, but the session is currently open in view.",
-      "disabledDescription": "It asked to once its turn ended, but automatic archiving of finished sessions is turned off in Settings."
+      "disabledDescription": "It asked to once its turn ended, but allowing agents to archive sessions is turned off in Settings."
     },
     "scheduledJobs_one": "{{count}} scheduled job",
     "scheduledJobs_other": "{{count}} scheduled jobs",
@@ -359,6 +361,10 @@
       "agentSignIn": "{{agent}} requires you to sign in before this session can continue.",
       "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
       "failed": "Automatic resume failed: {{reason}}"
+    },
+    "continueColdCachePaused": {
+      "title": "Automatic continue paused (prompt cache expired)",
+      "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
     }
   },
   "attention": {
@@ -1397,7 +1403,8 @@
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",
     "loginTimedOut": "ZCode authorization timed out. Please retry sign-in.",
-    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu."
+    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu.",
+    "modelNotSelected": "ZCode has no default model selected. Sign in to ZCode again or choose a default model in ZCode, then retry."
   },
   "opencode": {
     "option": {
@@ -1587,7 +1594,8 @@
       "missing": "Changelog not found: pi's package could not be located."
     },
     "permissions": {
-      "requiresExtension": "Pi {{version}} or later is required so Kettu can enforce tool permissions."
+      "requiresExtension": "Pi {{version}} or later is required so Kettu can enforce tool permissions.",
+      "disabled": "Kettu-managed permission modes are turned off for Pi. Turn them on in Settings › Agents › Pi to switch modes."
     },
     "noAnswer": "pi did not answer {{command}} within {{seconds}} s",
     "refused": "pi refused it"
@@ -2044,6 +2052,7 @@
     "link": "The skill holds a link, which Kettu does not copy: {{path}}",
     "tooManyFiles": "The skill holds more than {{count}} files",
     "tooLarge": "The skill is larger than {{mb}} MB",
+    "tooLargeDetail": "The skill is {{size}}, exceeding the {{mb}} MB limit (largest: {{files}})",
     "github": {
       "timeout": "GitHub did not answer within {{seconds}} s",
       "unreachable": "Could not reach GitHub: {{reason}}",

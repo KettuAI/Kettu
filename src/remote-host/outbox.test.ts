@@ -471,4 +471,49 @@ describe('Outbox 按字节流控与高优插队调度', () => {
       { kind: 'json', value: sumA3 },
     ])
   })
+
+  it('coalesces queued providers.changed and per-agent agentProviders.changed events', async () => {
+    const conn = fakeConnection(0)
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1, queued: 64 },
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    await outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+
+    const prov1 = { type: 'event', event: { type: 'providers.changed' } }
+    const bindCodex1 = {
+      type: 'event',
+      event: { type: 'agentProviders.changed', agentId: 'codex' },
+    }
+    const bindClaude = {
+      type: 'event',
+      event: { type: 'agentProviders.changed', agentId: 'claude-code' },
+    }
+    const prov2 = { type: 'event', event: { type: 'providers.changed' } }
+    const bindCodex2 = {
+      type: 'event',
+      event: { type: 'agentProviders.changed', agentId: 'codex' },
+    }
+
+    await outbox.push({ kind: 'json', value: prov1 })
+    await outbox.push({ kind: 'json', value: bindCodex1 })
+    await outbox.push({ kind: 'json', value: bindClaude })
+    await outbox.push({ kind: 'json', value: prov2 })
+    await outbox.push({ kind: 'json', value: bindCodex2 })
+    expect(dropped).toEqual([])
+
+    outbox.ack(1)
+    outbox.ack(2)
+    outbox.ack(3)
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: bindClaude },
+      { kind: 'json', value: prov2 },
+      { kind: 'json', value: bindCodex2 },
+    ])
+  })
 })

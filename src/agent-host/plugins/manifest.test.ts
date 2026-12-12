@@ -98,6 +98,25 @@ describe('the sh.kettu entry', () => {
     ])
   })
 
+  it('accepts usage.read when declared in permissions and omits it by default', () => {
+    const withPerm = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['usage.read', 'usage.read'],
+      }),
+    )
+    expect(withPerm.kettu?.permissions).toEqual(['usage.read'])
+
+    const withoutPerm = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+      }),
+    )
+    expect(withoutPerm.kettu?.permissions).toEqual([])
+  })
+
   it('reads views of every kind, with titles by language', () => {
     const parsed = read(
       kettu({
@@ -748,8 +767,8 @@ describe('Bot channels with a connection per Bot', () => {
   })
 })
 
-describe('syncBackend 与 remote.* 权限清单校验', () => {
-  it('解析合法的 syncBackend（含多语言标题与描述）及远程数据原语权限', () => {
+describe('syncBackend and remote.* permissions validation', () => {
+  it('parses valid syncBackend with localized title/description and remote data permissions', () => {
     const parsed = read(
       kettu({
         script: './sh.kettu/main.js',
@@ -783,7 +802,7 @@ describe('syncBackend 与 remote.* 权限清单校验', () => {
     expect(parsed.warnings).toEqual([])
   })
 
-  it('支持单语言字符串标题与描述，并忽略未知扩展字段且记录告警', () => {
+  it('accepts single-language title/description and warns on unknown extension fields', () => {
     const parsed = read(
       kettu({
         script: './main.js',
@@ -805,7 +824,7 @@ describe('syncBackend 与 remote.* 权限清单校验', () => {
     expect(parsed.warnings[0]).toContain('futureFlag')
   })
 
-  it('拒绝声明了 syncBackend 但缺少 script 的插件清单', () => {
+  it('rejects syncBackend when script is missing', () => {
     expect(() =>
       read(
         kettu({
@@ -819,64 +838,218 @@ describe('syncBackend 与 remote.* 权限清单校验', () => {
   })
 
   it.each([
-    ['syncBackend 非对象（数组）', { script: './main.js', api: 1, syncBackend: [] }],
-    ['syncBackend 非对象（字符串）', { script: './main.js', api: 1, syncBackend: 'webdav' }],
+    ['syncBackend array', { script: './main.js', api: 1, syncBackend: [] }],
+    ['syncBackend string', { script: './main.js', api: 1, syncBackend: 'webdav' }],
     [
-      'id 包含大写或冒号',
+      'id with uppercase or colon',
       { script: './main.js', api: 1, syncBackend: { id: 'WebDAV:1', title: 'W' } },
     ],
     [
-      'id 包含下划线',
+      'id with underscore',
       { script: './main.js', api: 1, syncBackend: { id: 's3_custom', title: 'S3' } },
     ],
-    ['id 为空字符串', { script: './main.js', api: 1, syncBackend: { id: '', title: 'W' } }],
-    ['缺少 title', { script: './main.js', api: 1, syncBackend: { id: 'webdav' } }],
+    ['empty id', { script: './main.js', api: 1, syncBackend: { id: '', title: 'W' } }],
+    ['missing title', { script: './main.js', api: 1, syncBackend: { id: 'webdav' } }],
+    ['blank title', { script: './main.js', api: 1, syncBackend: { id: 'webdav', title: '   ' } }],
     [
-      'title 为空空白',
-      { script: './main.js', api: 1, syncBackend: { id: 'webdav', title: '   ' } },
-    ],
-    [
-      'description 类型非法',
+      'non-string description',
       { script: './main.js', api: 1, syncBackend: { id: 'webdav', title: 'W', description: 123 } },
     ],
-  ])('拒绝非法 syncBackend：%s', (_, entry) => {
+  ])('rejects invalid syncBackend: %s', (_, entry) => {
     expect(() => read(kettu(entry))).toThrowError(
       expect.objectContaining({ code: 'invalid_params' }),
     )
   })
 })
 
-describe('sh.kettu.category 字段白名单与可选非空字符串校验', () => {
-  it('省略 category 时解析为 null 且不产生告警', () => {
+describe('sh.kettu.category allowlist and optional non-empty string validation', () => {
+  it('parses omitted category as null with no warnings', () => {
     const parsed = read(kettu({}))
     expect(parsed.kettu?.category).toBeNull()
     expect(parsed.warnings).toEqual([])
   })
 
   it.each([
-    ['Marketplace v2 官方分类 development', 'development', 'development'],
-    ['Marketplace v2 官方分类 desktop-ui', 'desktop-ui', 'desktop-ui'],
-    ['Marketplace v2 官方分类 notifications', 'notifications', 'notifications'],
-    ['Marketplace v2 官方分类 bots', 'bots', 'bots'],
-    ['首尾含空白字符时自动裁剪', '  productivity  ', 'productivity'],
-  ])('合法识别 %s 且无未知字段警告', (_, rawCategory, expected) => {
+    ['category development', 'development', 'development'],
+    ['category desktop-ui', 'desktop-ui', 'desktop-ui'],
+    ['category notifications', 'notifications', 'notifications'],
+    ['category bots', 'bots', 'bots'],
+    ['trimmed whitespace', '  productivity  ', 'productivity'],
+  ])('accepts %s without unknown-field warnings', (_, rawCategory, expected) => {
     const parsed = read(kettu({ category: rawCategory }))
     expect(parsed.kettu?.category).toBe(expected)
     expect(parsed.warnings).toEqual([])
   })
 
   it.each([
-    ['空字符串', ''],
-    ['纯空白字符串', '   '],
+    ['empty string', ''],
+    ['blank string', '   '],
     ['null', null],
-    ['数字', 123],
-    ['布尔值', true],
-    ['数组', ['development']],
-    ['对象', { en: 'development' }],
-    ['超长字符串', 'a'.repeat(2001)],
-  ])('拒绝非法 category：%s', (_, invalidCategory) => {
+    ['number', 123],
+    ['boolean', true],
+    ['array', ['development']],
+    ['object', { en: 'development' }],
+    ['overlong string', 'a'.repeat(2001)],
+  ])('rejects invalid category: %s', (_, invalidCategory) => {
     expect(() => read(kettu({ category: invalidCategory }))).toThrowError(
       expect.objectContaining({ code: 'invalid_params' }),
     )
+  })
+})
+
+describe('manifest catalog metadata parity (category, tags, locales, i18n, native)', () => {
+  it('accepts top-level category, locales, and i18n without unknown-field warnings', () => {
+    const parsed = read(
+      manifest({
+        category: '  development  ',
+        locales: {
+          en: { name: 'Review Kit', description: 'Reviews pull requests.' },
+          'zh-CN': {
+            title: 'Review Kit ZH',
+            description: 'Reviews PRs in zh-CN.',
+            summary: 'PR review',
+          },
+        },
+        i18n: {
+          ja: {
+            title: 'Review Kit JA',
+            description: 'Reviews PRs in ja.',
+            about: 'Line 1\nLine 2',
+          },
+        },
+      }),
+    )
+    expect(parsed.category).toBe('development')
+    expect(parsed.locales).toEqual({
+      en: { name: 'Review Kit', description: 'Reviews pull requests.' },
+      'zh-CN': {
+        title: 'Review Kit ZH',
+        description: 'Reviews PRs in zh-CN.',
+        summary: 'PR review',
+      },
+    })
+    expect(parsed.i18n).toEqual({
+      ja: { title: 'Review Kit JA', description: 'Reviews PRs in ja.', about: 'Line 1\nLine 2' },
+    })
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it('still warns on truly unknown top-level fields alongside known metadata fields', () => {
+    const parsed = read(
+      manifest({
+        category: 'development',
+        locales: { en: { title: 'Kit' } },
+        i18n: { en: { summary: 'Kit summary' } },
+        unknownExtra: true,
+      }),
+    )
+    expect(parsed.warnings).toHaveLength(1)
+    expect(parsed.warnings[0]).toContain('unknownExtra')
+  })
+
+  it('accepts sh.kettu tags, locales, and native (boolean or non-empty object)', () => {
+    const withObjectNative = read(
+      kettu({
+        tags: ['  Git  ', 'review', 'git', 'code-quality'],
+        locales: {
+          en: { title: 'Review Kit', description: 'Automated PR review.', summary: 'PR review' },
+          'zh-CN': { name: 'Review Kit ZH', description: 'Automated review.' },
+        },
+        native: { platforms: ['darwin'], binary: 'kettu-helper' },
+      }),
+    )
+    expect(withObjectNative.kettu?.tags).toEqual(['Git', 'review', 'code-quality'])
+    expect(withObjectNative.kettu?.locales).toEqual({
+      en: { title: 'Review Kit', description: 'Automated PR review.', summary: 'PR review' },
+      'zh-CN': { name: 'Review Kit ZH', description: 'Automated review.' },
+    })
+    expect(withObjectNative.kettu?.native).toEqual({
+      platforms: ['darwin'],
+      binary: 'kettu-helper',
+    })
+    expect(withObjectNative.warnings).toEqual([])
+
+    const withBoolTrue = read(kettu({ native: true }))
+    expect(withBoolTrue.kettu?.native).toBe(true)
+    expect(withBoolTrue.warnings).toEqual([])
+
+    const withBoolFalse = read(kettu({ native: false }))
+    expect(withBoolFalse.kettu?.native).toBe(false)
+    expect(withBoolFalse.warnings).toEqual([])
+  })
+
+  it('accepts syncBackend alongside remote.* and usage.read permissions cleanly', () => {
+    const parsed = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['remote.hosts', 'remote.stream', 'remote.forward', 'usage.read'],
+        syncBackend: {
+          id: 'vault-s3',
+          title: { en: 'Vault S3' },
+          description: { en: 'Encrypted object storage' },
+        },
+      }),
+    )
+    expect(parsed.kettu?.permissions).toEqual([
+      'remote.hosts',
+      'remote.stream',
+      'remote.forward',
+      'usage.read',
+    ])
+    expect(parsed.kettu?.syncBackend).toEqual({
+      id: 'vault-s3',
+      title: { en: 'Vault S3' },
+      description: { en: 'Encrypted object storage' },
+    })
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it.each([
+    ['top-level category empty', manifest({ category: '' })],
+    ['top-level category whitespace', manifest({ category: '   ' })],
+    ['top-level category with newline', manifest({ category: 'dev\ntools' })],
+    ['top-level category non-string', manifest({ category: 42 })],
+    ['top-level locales not an object', manifest({ locales: ['en'] })],
+    [
+      'top-level locales invalid language tag',
+      manifest({ locales: { 'not a lang': { title: 'A' } } }),
+    ],
+    ['top-level locales non-object entry', manifest({ locales: { en: 'Review' } })],
+    ['top-level locales non-string value', manifest({ locales: { en: { title: 123 } } })],
+    ['top-level locales blank value', manifest({ locales: { en: { title: '   ' } } })],
+    ['top-level locales newline in title', manifest({ locales: { en: { title: 'A\nB' } } })],
+    ['top-level i18n not an object', manifest({ i18n: null })],
+    ['top-level i18n invalid language tag', manifest({ i18n: { '123': { title: 'A' } } })],
+    [
+      'top-level i18n too many locales',
+      manifest({
+        i18n: Object.fromEntries(
+          Array.from({ length: 13 }, (_, i) => [`en-r${i + 10}`, { title: 'A' }]),
+        ),
+      }),
+    ],
+    ['sh.kettu.tags not an array', kettu({ tags: 'git' })],
+    ['sh.kettu.tags non-string item', kettu({ tags: ['git', 1] })],
+    ['sh.kettu.tags blank item', kettu({ tags: ['  '] })],
+    ['sh.kettu.tags newline in item', kettu({ tags: ['git\nhub'] })],
+    ['sh.kettu.tags item over 32 chars', kettu({ tags: ['a'.repeat(33)] })],
+    [
+      'sh.kettu.tags more than 12 items',
+      kettu({ tags: Array.from({ length: 13 }, (_, i) => `tag-${i}`) }),
+    ],
+    ['sh.kettu.locales not an object', kettu({ locales: 'en' })],
+    ['sh.kettu.locales invalid language tag', kettu({ locales: { bad_tag: { title: 'A' } } })],
+    [
+      'sh.kettu.locales nested object value',
+      kettu({ locales: { en: { title: { nested: 'x' } } } }),
+    ],
+    ['sh.kettu.native empty object', kettu({ native: {} })],
+    ['sh.kettu.native null', kettu({ native: null })],
+    ['sh.kettu.native string', kettu({ native: 'darwin' })],
+    ['sh.kettu.native array', kettu({ native: ['darwin'] })],
+    ['sh.kettu.native number', kettu({ native: 1 })],
+  ])('refuses %s', (_, text) => {
+    expect(() => read(text)).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
   })
 })

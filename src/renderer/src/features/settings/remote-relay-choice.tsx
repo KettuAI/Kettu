@@ -17,6 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { TextField } from '@renderer/components/affect/text-field'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -630,82 +631,84 @@ function OwnRelayForm({
   const addressProblem = problem && !keyProblem ? problem : null
 
   return (
-    <form
-      className="k-block k-relay-form"
-      onSubmit={(event) => {
-        event.preventDefault()
-        submit()
-      }}
-    >
-      <TextField
-        label={t('remote.relay.own.address')}
-        inputClassName="k-mono"
-        value={address}
-        placeholder="https://relay.example.com"
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        autoComplete="off"
-        autoFocus={mode !== 'replace'}
-        readOnly={checking}
-        hint={pin ? t('remote.relay.own.pinnedHint') : t('remote.relay.own.addressHint')}
-        error={addressProblem && problemText(addressProblem)}
-        onChange={(event) => take(event.target.value, 'address')}
-      />
-      <TextField
-        label={t('remote.relay.own.key')}
-        inputClassName="k-mono"
-        type="password"
-        labels={fieldLabels}
-        value={key}
-        placeholder={keepsKey ? `krk_••••${keptEnd}` : 'krk_…'}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        autoComplete="off"
-        autoFocus={mode === 'replace'}
-        readOnly={checking}
-        hint={
-          keepsKey
-            ? t('remote.relay.own.keyKept', { end: keptEnd })
-            : t('remote.relay.own.keyHint', onHost)
-        }
-        error={keyProblem && problemText(keyProblem)}
-        onChange={(event) => take(event.target.value, 'key')}
-      />
-      {warnsOffline && (
-        <Notice
-          variant="warning"
-          title={t('remote.relay.confirm.offlineTitle', { count: offlineCount })}
-        >
-          {t('remote.relay.confirm.offlineBody', { count: offlineCount, ...onHost })}
-        </Notice>
-      )}
-      {phase.kind === 'error' && <ControlError error={phase.message} wrap />}
-      <div className="k-block-foot">
-        <a
-          className="k-relay-docs"
-          href={t('remote.relay.own.docsUrl')}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <Icon icon={BookOpen01Icon} size={14} />
-          {t('remote.relay.own.docs')}
-        </a>
-        <span className="k-relay-buttons">
-          <SetButton variant="ghost" onClick={onCancel} disabled={checking}>
-            {t('remote.relay.own.cancel')}
-          </SetButton>
-          <SetButton
-            variant="primary"
-            type="submit"
-            disabled={checking}
-            icon={checking ? <TurnDots phase="working" className="size-3" /> : undefined}
+    <ProtectedSurface surface="secret-entry" scope="settings">
+      <form
+        className="k-block k-relay-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          submit()
+        }}
+      >
+        <TextField
+          label={t('remote.relay.own.address')}
+          inputClassName="k-mono"
+          value={address}
+          placeholder="https://relay.example.com"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          autoFocus={mode !== 'replace'}
+          readOnly={checking}
+          hint={pin ? t('remote.relay.own.pinnedHint') : t('remote.relay.own.addressHint')}
+          error={addressProblem && problemText(addressProblem)}
+          onChange={(event) => take(event.target.value, 'address')}
+        />
+        <TextField
+          label={t('remote.relay.own.key')}
+          inputClassName="k-mono"
+          type="password"
+          labels={fieldLabels}
+          value={key}
+          placeholder={keepsKey ? `krk_••••${keptEnd}` : 'krk_…'}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          autoFocus={mode === 'replace'}
+          readOnly={checking}
+          hint={
+            keepsKey
+              ? t('remote.relay.own.keyKept', { end: keptEnd })
+              : t('remote.relay.own.keyHint', onHost)
+          }
+          error={keyProblem && problemText(keyProblem)}
+          onChange={(event) => take(event.target.value, 'key')}
+        />
+        {warnsOffline && (
+          <Notice
+            variant="warning"
+            title={t('remote.relay.confirm.offlineTitle', { count: offlineCount })}
           >
-            {t(checking ? 'remote.relay.own.checking' : 'remote.relay.own.use')}
-          </SetButton>
-        </span>
-      </div>
-    </form>
+            {t('remote.relay.confirm.offlineBody', { count: offlineCount, ...onHost })}
+          </Notice>
+        )}
+        {phase.kind === 'error' && <ControlError error={phase.message} wrap />}
+        <div className="k-block-foot">
+          <a
+            className="k-relay-docs"
+            href={t('remote.relay.own.docsUrl')}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Icon icon={BookOpen01Icon} size={14} />
+            {t('remote.relay.own.docs')}
+          </a>
+          <span className="k-relay-buttons">
+            <SetButton variant="ghost" onClick={onCancel} disabled={checking}>
+              {t('remote.relay.own.cancel')}
+            </SetButton>
+            <SetButton
+              variant="primary"
+              type="submit"
+              disabled={checking}
+              icon={checking ? <TurnDots phase="working" className="size-3" /> : undefined}
+            >
+              {t(checking ? 'remote.relay.own.checking' : 'remote.relay.own.use')}
+            </SetButton>
+          </span>
+        </div>
+      </form>
+    </ProtectedSurface>
   )
 }

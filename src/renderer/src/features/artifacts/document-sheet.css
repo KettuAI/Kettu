@@ -30,7 +30,7 @@
   overflow: hidden auto;
   overscroll-behavior: contain;
   background: var(--bg-app);
-  scrollbar-width: thin;
+  scrollbar-width: var(--scrollbar-width);
 }
 .ads-content {
   position: relative;
@@ -63,7 +63,7 @@
   z-index: 4;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .ads-float--start {
   left: 14px;
@@ -80,10 +80,10 @@
   z-index: 4;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   max-width: calc(100% - 24px);
   padding: 4px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   border-radius: 999px;
   background: var(--bg-raised);
   box-shadow: var(--elevation-popover);
@@ -98,8 +98,8 @@
 }
 .ads-capsule .avs-dock__btn[data-text] {
   padding: 0 9px;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
 }
 .ads-room[data-compact] .ads-capsule .avs-dock__btn {
   min-width: 30px;
@@ -109,7 +109,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 70px;
   color: var(--text-primary);
 }
@@ -129,7 +129,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 999px 999px 999px 4px;
+  border-radius: 999px 999px 999px calc(var(--radius) * 2 / 3);
   background: var(--fill-ink);
   font: 600 11px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -142,7 +142,7 @@
   color: var(--on-fill);
 }
 .ads-pin:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
@@ -160,11 +160,11 @@
   display: flex;
   width: max-content;
   align-items: center;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   height: 36px;
   padding: 3px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-raised);
   box-shadow: var(--elevation-popover);
   translate: -50% 0;
@@ -203,7 +203,7 @@
 /* The outline's heading count beside the card's title. */
 .ads-count {
   margin-left: 6px;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   color: var(--muted);
 }
 

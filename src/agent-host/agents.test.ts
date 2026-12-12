@@ -1,16 +1,16 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
-import type { AgentConnection, AgentInit } from './connection'
+import type { AgentConnection, AgentInit, ConnectionHooks, SessionOptions } from './connection'
 import type { Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
@@ -19,6 +19,8 @@ import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
+import { CURSOR } from './agents/cursor'
+import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
@@ -439,6 +441,61 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
       await agents.stopAll()
     }
   })
+
+  it('strips stored Pi permission mode on interactive sessions while opt-in toggle is off, and restores it when enabled', async () => {
+    let piModes = false
+    const { agents, program } = await createManager({
+      catalog: [PI],
+      settings: () =>
+        makeSettings({
+          agents: piModes
+            ? { pi: { enabled: true, permissionModes: true } }
+            : { pi: { enabled: true } },
+        }),
+      detect: async () => availableBinaryDetection(program),
+    })
+
+    const storedPiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      },
+    ]
+
+    try {
+      // Off by default: interactive Pi sessions drop stored mode, enforced sessions keep it.
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'user' })).toEqual([
+        storedPiConfig[1],
+      ])
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'routine' })).toEqual(
+        storedPiConfig,
+      )
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'task' })).toEqual(storedPiConfig)
+      expect(await agents.defaultMode('pi', path.dirname(program))).toBeNull()
+
+      // Opted in: interactive Pi sessions retain mode and defaultMode resolves to auto.
+      piModes = true
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'user' })).toEqual(storedPiConfig)
+      expect(await agents.defaultMode('pi', path.dirname(program))).toBe('auto')
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })
 
 describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
@@ -844,5 +901,1343 @@ describe('Antigravity CLI update prefers agy update over manifest download', () 
     } finally {
       await h.cleanup()
     }
+  })
+})
+
+describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5189) + Codex/Pi selfUpdate (#5191)', () => {
+  it('classifies ~/.claude/local npm wrapper as npm channel, avoids native binary check, and converges on unchanged version', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-local-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const localDir = path.join(home, '.claude', 'local')
+    const claudePath = path.join(localDir, 'claude')
+    await mkdir(path.join(localDir, 'node_modules', '@anthropic-ai', 'claude-code'), {
+      recursive: true,
+    })
+    await writeFile(
+      path.join(localDir, 'package.json'),
+      JSON.stringify({ dependencies: { '@anthropic-ai/claude-code': '^2.1.341' } }),
+    )
+    await writeFile(
+      path.join(localDir, 'node_modules', '@anthropic-ai', 'claude-code', 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.341' }),
+    )
+    await writeFile(claudePath, '#!/bin/bash\nexec "$0"\n')
+    await chmod(claudePath, 0o755)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let httpCheckCalled = false
+    let npmLatest = '2.1.341'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(claudePath, []),
+        cli: {
+          path: claudePath,
+          version: '2.1.341',
+          variable: null,
+          problem: null,
+        },
+      }),
+      fetchLatest: async (req) => {
+        if (req.package === '@anthropic-ai/claude-code') {
+          return { adapterVersion: npmLatest, cliVersion: null }
+        }
+        return { adapterVersion: '0.3.314', cliVersion: null }
+      },
+      fetchProgramLatest: async () => {
+        httpCheckCalled = true
+        return '2.1.345'
+      },
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        const output = new TextRing(4096)
+        output.push('Claude Code is up to date (2.1.341)\n')
+        return {
+          code: 0,
+          signal: null,
+          output,
+          stdout: 'Claude Code is up to date (2.1.341)\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('claude-code').cli?.method).toBe('npm')
+
+      // Native release endpoint is 2.1.345, but npm latest is 2.1.341 -> must NOT use HTTP endpoint.
+      await agents.checkUpdates()
+      expect(httpCheckCalled).toBe(false)
+      expect(agents.status('claude-code').cli?.update).toBeNull()
+
+      // When npm reports a newer version, `claude update` is offered; if it exits 0 without
+      // advancing the version, updateSkipped converges to true so the popup stops looping.
+      npmLatest = '2.1.345'
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.345',
+          command: 'claude update',
+        })
+      })
+      expect(agents.status('claude-code').updateSkipped).toBe(false)
+
+      await agents.updateCli('claude-code')
+      expect(ranPrograms).toEqual([{ program: claudePath, args: ['update'] }])
+      expect(agents.status('claude-code').updateSkipped).toBe(true)
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('offers and executes codex update for standalone and custom-path Codex installs', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-codex-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    const cases = [
+      {
+        rel: path.join('home', '.codex', 'packages', 'standalone', 'codex'),
+        expectedMethod: 'script' as const,
+        expectedCommand: 'codex update',
+      },
+      {
+        rel: path.join('custom', 'bin', 'codex'),
+        expectedMethod: null,
+        expectedCommand: null as string | null,
+      },
+    ]
+
+    try {
+      for (const tc of cases) {
+        const codexPath = path.join(root, tc.rel)
+        await mkdir(path.dirname(codexPath), { recursive: true })
+        await writeFile(codexPath, '')
+        await chmod(codexPath, 0o755)
+
+        let currentVersion = '0.176.0'
+        const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+        const agents = new AgentManager({
+          catalog: [CODEX],
+          platform,
+          nodeRuntime,
+          appVersion: '0.0.0-test',
+          env: new EnvironmentService({
+            platform,
+            nodeRuntime,
+            baseEnv: { PATH: '', HOME: home },
+            resolve: async ({ baseEnv }) => ({
+              env: baseEnv,
+              source: 'inherited',
+              shell: null,
+              durationMs: 0,
+              warning: null,
+            }),
+            probe: async () => ({
+              nodeVersion: '22.0.0',
+              npmPath: '/usr/local/bin/npm',
+              nodePath: process.execPath,
+            }),
+          }),
+          diagnostics: new Diagnostics(),
+          launcher: {
+            launch: () => {
+              throw new Error('should not launch real agent')
+            },
+          },
+          settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+          reportsDir: path.join(root, 'reports'),
+          adaptersDir: root,
+          detect: async () => ({
+            ...availableBinaryDetection(codexPath, ['app-server']),
+            cli: { path: codexPath, version: currentVersion, variable: null, problem: null },
+          }),
+          fetchLatest: async () => ({ adapterVersion: '0.177.0', cliVersion: null }),
+          runProgram: async (run) => {
+            ranPrograms.push({ program: run.program, args: run.args })
+            currentVersion = '0.177.0'
+            return {
+              code: 0,
+              signal: null,
+              output: new TextRing(4096),
+              stdout: 'Updated to 0.177.0\n',
+              timedOut: false,
+              aborted: false,
+            }
+          },
+          status: () => {},
+          processes: () => {},
+          authCommands: () => {},
+        })
+
+        try {
+          await agents.list()
+          expect(agents.status('codex').cli?.method).toBe(tc.expectedMethod)
+          await agents.checkUpdates()
+          const expectedCmd =
+            tc.expectedCommand ?? formatCommand({ command: codexPath, args: ['update'] }, platform)
+          await vi.waitFor(() => {
+            expect(agents.status('codex').cli?.update).toEqual({
+              version: '0.177.0',
+              command: expectedCmd,
+            })
+          })
+          await agents.updateCli('codex')
+          expect(ranPrograms).toEqual([{ program: codexPath, args: ['update'] }])
+          expect(agents.status('codex').cli?.update).toBeNull()
+        } finally {
+          await agents.stopAll()
+        }
+      }
+    } finally {
+      homedirSpy.mockRestore()
+    }
+  })
+
+  it('detects Pi managed symlink (~/.local/bin/pi -> ~/.pi/agent/bin/pi) and runs pi update --self', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-pi-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const piReal = path.join(home, '.pi', 'agent', 'bin', 'pi')
+    const piLink = path.join(home, '.local', 'bin', 'pi')
+    await mkdir(path.dirname(piReal), { recursive: true })
+    await mkdir(path.dirname(piLink), { recursive: true })
+    await writeFile(piReal, '#!/bin/sh\necho pi\n')
+    await chmod(piReal, 0o755)
+    await symlink(piReal, piLink)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let currentVersion = '1.9.0'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [PI],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { pi: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(piLink, ['--mode', 'rpc']),
+        cli: { path: piLink, version: currentVersion, variable: null, problem: null },
+      }),
+      fetchLatest: async () => ({ adapterVersion: '1.9.1', cliVersion: null }),
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = '1.9.1'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: 'Updated pi to 1.9.1\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('pi').cli?.method).toBe('script')
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('pi').cli?.update).toEqual({
+          version: '1.9.1',
+          command: 'pi update --self',
+        })
+      })
+      await agents.updateCli('pi')
+      expect(ranPrograms).toEqual([{ program: piLink, args: ['update', '--self'] }])
+      expect(agents.status('pi').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Cursor CLI --list-models empty-cache discovery', () => {
+  async function createCursorHarness(
+    runProgram: NonNullable<ConstructorParameters<typeof AgentManager>[0]['runProgram']>,
+    initialKnown = false,
+  ) {
+    const root = await tempFolder('kettu-cursor-models-')
+    const program = path.join(
+      root,
+      process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent',
+    )
+    await writeFile(program, '#!/bin/sh\nexit 0\n', 'utf8')
+    if (process.platform !== 'win32') await chmod(program, 0o755)
+    let known = initialKnown
+    const seen: ConfigOption[][] = []
+    let launchCount = 0
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const agents = new AgentManager({
+      catalog: [CURSOR],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.0',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          launchCount++
+          throw new Error('ACP launch should not be needed for cursor-agent --list-models')
+        },
+      },
+      settings: () => makeSettings(),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+      runProgram,
+      timings: { optionsMs: 5_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => known,
+      optionsSeen: (_id, config) => {
+        known = true
+        seen.push(config)
+      },
+      configChanged: () => {},
+    }
+    return {
+      agents,
+      program,
+      seen,
+      launchCount: () => launchCount,
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('populates Cursor models via cursor-agent --list-models without launching ACP when cache is empty', async () => {
+    const calls: { program: string; args: string[] }[] = []
+    const h = await createCursorHarness(async (opts) => {
+      calls.push({ program: opts.program, args: [...opts.args] })
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output: new TextRing(1024),
+        stdout: [
+          'Available models',
+          'auto - Auto (default)',
+          'composer-2-fast - Composer 2 Fast (current)',
+          'claude-4.5-opus-high-thinking - Claude 4.5 Opus (Thinking)',
+        ].join('\n'),
+      }
+    })
+    try {
+      await h.agents.readFirstOptions('cursor')
+      expect(calls).toEqual([{ program: h.program, args: ['--list-models'] }])
+      expect(h.launchCount()).toBe(0)
+      expect(h.seen).toEqual([
+        [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'composer-2-fast',
+            choices: [
+              { value: 'auto', name: 'Auto' },
+              { value: 'composer-2-fast', name: 'Composer 2 Fast' },
+              { value: 'claude-4.5-opus-high-thinking', name: 'Claude 4.5 Opus (Thinking)' },
+            ],
+          },
+        ],
+      ])
+      expect(h.agents.status('cursor').signIn).toBe('signed-in')
+
+      // Once options are known, subsequent calls do not overwrite richer ACP options via CLI.
+      await h.agents.readFirstOptions('cursor')
+      await h.agents.readOptions('cursor')
+      expect(calls).toHaveLength(1)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('marks Cursor as signIn required instead of throwing when --list-models reports auth required', async () => {
+    const h = await createCursorHarness(async () => {
+      const output = new TextRing(1024)
+      output.push('Authentication required. Please log in with `cursor-agent login`.\n')
+      return {
+        code: 1,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output,
+        stdout: '',
+      }
+    })
+    try {
+      await h.agents.readFirstOptions('cursor')
+      expect(h.seen).toEqual([])
+      expect(h.agents.status('cursor').signIn).toBe('required')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('throws agent_unavailable from readFirstOptions on timeout and degrades cleanly in readOptions', async () => {
+    const h = await createCursorHarness(async () => ({
+      code: null,
+      signal: 'SIGKILL',
+      timedOut: true,
+      aborted: false,
+      output: new TextRing(1024),
+      stdout: '',
+    }))
+    try {
+      await expect(h.agents.readFirstOptions('cursor')).rejects.toMatchObject({
+        code: 'agent_unavailable',
+      })
+      await expect(h.agents.readOptions('cursor')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('AgentManager Hermes model discovery from config.yaml (#5219)', () => {
+  async function createHermesHarness(
+    options: {
+      baseEnv?: Env
+      initiallyKnown?: boolean
+    } = {},
+  ) {
+    const root = await tempFolder('kettu-agents-hermes-models-')
+    const program = path.join(root, process.platform === 'win32' ? 'hermes.cmd' : 'hermes')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const seen: ConfigOption[][] = []
+    let known = options.initiallyKnown ?? false
+    let fingerprint: string | null = null
+    let launchCount = 0
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root, ...(options.baseEnv ?? {}) },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const agents = new AgentManager({
+      catalog: [HERMES],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.0',
+      env,
+      diagnostics: new Diagnostics(),
+      homeDir: root,
+      launcher: {
+        launch: () => {
+          launchCount++
+          throw new Error('ACP launch should not be needed to discover Hermes config.yaml models')
+        },
+      },
+      settings: () => makeSettings({ agents: { hermes: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '0.2.0' }),
+      timings: { optionsMs: 5_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => known,
+      optionsMeta: () =>
+        known ? { observedAt: Date.now(), configFingerprint: fingerprint } : null,
+      optionsFingerprintSeen: (_id, fp) => {
+        fingerprint = fp
+      },
+      optionsSeen: (_id, config) => {
+        known = true
+        seen.push(config)
+      },
+      configChanged: () => {},
+    }
+    return {
+      root,
+      agents,
+      seen,
+      launchCount: () => launchCount,
+      setKnown: (value: boolean) => {
+        known = value
+      },
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('populates Hermes models from HERMES_HOME config.yaml without launching hermes acp', async () => {
+    const customRoot = await tempFolder('kettu-hermes-nonascii-')
+    const hermesHome = path.join(customRoot, '编程AI', 'hermes-config')
+    await mkdir(hermesHome, { recursive: true })
+    await writeFile(
+      path.join(hermesHome, 'config.yaml'),
+      [
+        'model:',
+        '  default: SenseNova-V6-Pro',
+        '  provider: 商汤',
+        'custom_providers:',
+        '  - name: 商汤',
+        '    api_key: sk-secret-never-expose',
+        '    models:',
+        '      - id: SenseNova-V6-Pro',
+        '        name: SenseNova V6 Pro',
+        '      - SenseChat-5',
+        '  - name: OpenRouter',
+        '    models:',
+        '      - anthropic/claude-sonnet-4',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const h = await createHermesHarness({ baseEnv: { HERMES_HOME: hermesHome } })
+    try {
+      await h.agents.readFirstOptions('hermes')
+      expect(h.launchCount()).toBe(0)
+      expect(h.seen).toEqual([
+        [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'SenseNova-V6-Pro',
+            choices: [
+              { value: 'SenseNova-V6-Pro', name: 'SenseNova V6 Pro', group: '商汤' },
+              { value: 'SenseChat-5', name: 'SenseChat-5', group: '商汤' },
+              {
+                value: 'anthropic/claude-sonnet-4',
+                name: 'anthropic/claude-sonnet-4',
+                group: 'OpenRouter',
+              },
+            ],
+          },
+        ],
+      ])
+      expect(JSON.stringify(h.seen)).not.toContain('sk-secret')
+
+      // Unchanged config.yaml does not overwrite cached options on subsequent calls.
+      await h.agents.readFirstOptions('hermes')
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toHaveLength(1)
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(false)
+
+      // Editing config.yaml marks Hermes options stale and refreshes them via readOptions().
+      await writeFile(
+        path.join(hermesHome, 'config.yaml'),
+        [
+          'model:',
+          '  default: deepseek-r1',
+          'custom_providers:',
+          '  - name: api.hcnsec.cn',
+          '    models:',
+          '      - deepseek-r1',
+          '      - deepseek-v3',
+          '      - deepseek-chat',
+        ].join('\n'),
+        'utf8',
+      )
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(true)
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toHaveLength(2)
+      expect(h.seen[1]?.[0]?.value).toBe('deepseek-r1')
+      expect(h.seen[1]?.[0]?.choices?.map((c) => c.value)).toEqual([
+        'deepseek-r1',
+        'deepseek-v3',
+        'deepseek-chat',
+      ])
+      expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('degrades cleanly without throwing when Hermes config.yaml is missing or malformed', async () => {
+    const h = await createHermesHarness()
+    try {
+      await expect(h.agents.readFirstOptions('hermes')).resolves.toBeUndefined()
+      await expect(h.agents.readOptions('hermes')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
+
+      await mkdir(path.join(h.root, '.hermes'), { recursive: true })
+      await writeFile(path.join(h.root, '.hermes', 'config.yaml'), ':\n  - [bad yaml', 'utf8')
+      await expect(h.agents.readFirstOptions('hermes')).resolves.toBeUndefined()
+      await expect(h.agents.readOptions('hermes')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('preserves richer ACP-supplied Hermes options when config.yaml has not changed', async () => {
+    const h = await createHermesHarness({ initiallyKnown: true })
+    try {
+      await mkdir(path.join(h.root, '.hermes'), { recursive: true })
+      await writeFile(path.join(h.root, '.hermes', 'config.yaml'), 'model: fallback-only\n', 'utf8')
+      await h.agents.readFirstOptions('hermes')
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('AgentManager poisoned Antigravity process recycling (#5190)', () => {
+  it('recycles a single-process Antigravity runtime immediately when idle or once busy turns end', async () => {
+    const root = await tempFolder('kettu-agents-agy-poison-')
+    const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    const launches: Array<{ stopped: boolean; onStderr?: (text: string) => void }> = []
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: (_def, _spec, _launchEnv, output) => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          const record = { stopped: false, onStderr: output?.stderr }
+          launches.push(record)
+          return {
+            pid: 2000 + launches.length,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return record.stopped
+            },
+            stop: async () => {
+              record.stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              record.stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'agy',
+                version: '1.5.28',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: false,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: false,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              close: () => {},
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => makeSettings({ agents: { antigravity: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.5.28' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    let liveCount = 0
+    let busyCount = 0
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      busySessions: () => busyCount,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+      await agents.ensureReady('antigravity')
+      expect(launches).toHaveLength(1)
+
+      // 1. Idle runtime recycles immediately when recycleUnhealthy is invoked.
+      await agents.recycleUnhealthy('antigravity', 'empty model table')
+      expect(launches[0]!.stopped).toBe(true)
+
+      // 2. Restarted runtime with a busy session defers recycle on poisoned stderr until idle.
+      await agents.ensureReady('antigravity')
+      expect(launches).toHaveLength(2)
+      liveCount = 1
+      busyCount = 1
+      launches[1]!.onStderr?.('FetchAvailableModels failed: context deadline exceeded\n')
+      expect(launches[1]!.stopped).toBe(false)
+
+      liveCount = 0
+      busyCount = 0
+      agents.sessionsChanged('antigravity')
+      await vi.waitFor(() => {
+        expect(launches[1]!.stopped).toBe(true)
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager automatic model-options refresh on plan upgrade (#5362)', () => {
+  async function createCodexPlanHarness(options: {
+    initialAccount: AgentAccount
+    modelsForPlan: (label: string) => ConfigOption[]
+    onNewSession?: (planLabel: string) => Promise<void>
+  }) {
+    const root = await tempFolder('kettu-agents-codex-plan-')
+    const program = path.join(root, process.platform === 'win32' ? 'codex.cmd' : 'codex')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root, CODEX_HOME: path.join(root, '.codex') },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    let currentAccount = options.initialAccount
+    let connHooks: ConnectionHooks | null = null
+    let hiddenSessionReads = 0
+    const seenOptions: ConfigOption[][] = []
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          let stopped = false
+          return {
+            pid: 3001,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return stopped
+            },
+            stop: async () => {
+              stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: {
+        'codex-app-server': {
+          kind: 'process',
+          reads: { limits: true },
+          connect: (_transport, context) => {
+            const { hooks } = context
+            connHooks = hooks
+            return {
+              unpromptedSessions: true,
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'codex',
+                version: '0.177.0',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  authStatus: true,
+                  loadSession: true,
+                  listSessions: true,
+                  listAllSessions: true,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: true,
+                  forkSession: true,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: true,
+                  steering: true,
+                  mcpHttp: true,
+                  mcpSse: false,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+              }),
+              readAuthStatus: async () => {
+                hooks.account(currentAccount)
+              },
+              readLimits: async () => {
+                hooks.account(currentAccount)
+                return [
+                  {
+                    window: '5h',
+                    usedPercent: 10,
+                    resetsAt: Date.now() + 3_600_000,
+                    observedAt: Date.now(),
+                    pool: 'codex',
+                  },
+                ]
+              },
+              newSession: async (_cwd: string, sessionOpts?: SessionOptions) => {
+                if (sessionOpts?.hidden === 'options') {
+                  hiddenSessionReads++
+                  const planAtStart = currentAccount.label
+                  await options.onNewSession?.(planAtStart)
+                  return {
+                    sessionId: `hidden-${hiddenSessionReads}`,
+                    config: options.modelsForPlan(planAtStart),
+                    commands: [],
+                    modelLevels: {},
+                  }
+                }
+                return {
+                  sessionId: 'session-1',
+                  config: options.modelsForPlan(currentAccount.label),
+                  commands: [],
+                  modelLevels: {},
+                }
+              },
+              removeHidden: async () => {},
+              close: () => {},
+            } as unknown as AgentConnection
+          },
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '0.177.0' }),
+      timings: { optionsMs: 5_000, limitsMs: 0 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => seenOptions.length > 0,
+      optionsSeen: (_id, config) => {
+        seenOptions.push(config)
+      },
+      configChanged: () => {},
+    }
+
+    return {
+      agents,
+      seenOptions,
+      hiddenSessionReads: () => hiddenSessionReads,
+      setAccountOnServer: (next: AgentAccount) => {
+        currentAccount = next
+      },
+      emitAccount: (next: AgentAccount) => {
+        currentAccount = next
+        connHooks?.account(next)
+      },
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  function modelConfig(values: string[]): ConfigOption[] {
+    return [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: values[0]!,
+        choices: values.map((value) => ({ value, name: value })),
+      },
+    ]
+  }
+
+  it('refreshes cached Codex model options automatically when ChatGPT plan upgrades from Free to Plus without looping', async () => {
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Free', email: 'user@example.com' },
+      modelsForPlan: (label) =>
+        label === 'ChatGPT Free'
+          ? modelConfig(['gpt-5.3-mini'])
+          : modelConfig(['gpt-5.3-mini', 'gpt-5.4-pro']),
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+      // Initial discovery does not trigger an extra background options refresh.
+      expect(h.hiddenSessionReads()).toBe(0)
+
+      await h.agents.readOptions('codex')
+      expect(h.hiddenSessionReads()).toBe(1)
+      expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual(['gpt-5.3-mini'])
+
+      // Upgrade account from Free to Plus and trigger refreshLimits().
+      h.setAccountOnServer({ kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' })
+      await h.agents.refreshLimits('codex', { force: true })
+
+      await vi.waitFor(() => {
+        expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual([
+          'gpt-5.3-mini',
+          'gpt-5.4-pro',
+        ])
+      })
+      expect(h.hiddenSessionReads()).toBe(2)
+      expect(h.agents.status('codex').account?.label).toBe('ChatGPT Plus')
+
+      // Repeated limits refresh with unchanged ChatGPT Plus plan does not trigger redundant reads.
+      await h.agents.refreshLimits('codex', { force: true })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(h.hiddenSessionReads()).toBe(2)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('runs one fresh follow-up options read when a plan upgrade arrives mid-flight during readOptions', async () => {
+    let releaseFirstRead: (() => void) | null = null
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Free', email: 'user@example.com' },
+      modelsForPlan: (label) =>
+        label === 'ChatGPT Free'
+          ? modelConfig(['gpt-5.3-mini'])
+          : modelConfig(['gpt-5.3-mini', 'gpt-5.4-pro']),
+      onNewSession: async (planAtStart) => {
+        if (planAtStart === 'ChatGPT Free' && releaseFirstRead === null) {
+          await new Promise<void>((resolve) => {
+            releaseFirstRead = resolve
+          })
+        }
+      },
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+
+      // Start a readOptions() call while still on Free plan.
+      const firstRead = h.agents.readOptions('codex')
+      await vi.waitFor(() => {
+        expect(releaseFirstRead).not.toBeNull()
+      })
+
+      // While that Free read is still in flight, the account upgrades to Plus.
+      h.emitAccount({ kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' })
+      releaseFirstRead!()
+      await firstRead
+
+      // Coalesced follow-up read completes automatically with the Plus model list.
+      await vi.waitFor(() => {
+        expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual([
+          'gpt-5.3-mini',
+          'gpt-5.4-pro',
+        ])
+      })
+      expect(h.hiddenSessionReads()).toBe(2)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('clears cached Codex limits when switching ChatGPT plans/workspaces so stale monthly caps do not carry over', async () => {
+    const h = await createCodexPlanHarness({
+      initialAccount: {
+        kind: 'account',
+        label: 'ChatGPT Enterprise',
+        email: 'member@corp.example',
+      },
+      modelsForPlan: () => modelConfig(['gpt-5.3-mini']),
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+      h.agents.setLimit('codex', {
+        window: 'monthly',
+        label: 'Monthly',
+        usedPercent: 100,
+        resetsAt: 1_798_761_600_000,
+        state: 'reached',
+        observedAt: 1_770_000_000_000,
+      })
+      expect(h.agents.limitsOf('codex').map((l) => l.window)).toEqual(['monthly'])
+
+      h.emitAccount({
+        kind: 'account',
+        label: 'ChatGPT Business Premium',
+        email: 'member@corp.example',
+      })
+      expect(h.agents.limitsOf('codex')).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('AgentManager.cachedUsageLimits', () => {
+  it('reads restored cached limits across default and multi-account slots with zero probes or network calls', async () => {
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const workFolder = await tempFolder('kettu-codex-work-')
+    const settings = makeSettings({
+      addedAgents: [
+        {
+          id: 'codex~work',
+          name: 'Codex Work',
+          configDir: workFolder,
+          created: true,
+        },
+      ],
+    })
+    const { agents } = await createManager({
+      catalog: [CODEX, CLAUDE_CODE],
+      settings: () => settings,
+      detect,
+    })
+
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'personal@example.com' },
+          limits: [
+            {
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: 35,
+              resetsAt: 1_770_003_600_000,
+              state: 'ok',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+        'codex~work': {
+          account: { kind: 'account', label: 'ChatGPT Pro', email: 'work@corp.example' },
+          limits: [
+            {
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: null,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: 1_770_000_100_000,
+            },
+          ],
+        },
+      },
+    })
+
+    const all = agents.cachedUsageLimits()
+    expect(detect).not.toHaveBeenCalled()
+    expect(all.map((entry) => entry.agentId)).toEqual(['codex', 'codex~work'])
+    expect(all[0]).toMatchObject({
+      agentId: 'codex',
+      harnessId: 'codex',
+      agentName: 'Codex',
+      accountIdentity: 'personal@example.com',
+      limits: [expect.objectContaining({ window: 'five_hour', usedPercent: 35 })],
+    })
+    expect(all[1]).toMatchObject({
+      agentId: 'codex~work',
+      harnessId: 'codex',
+      agentName: 'Codex Work',
+      accountIdentity: 'work@corp.example',
+      limits: [expect.objectContaining({ window: 'five_hour', usedPercent: null, resetsAt: null })],
+    })
+
+    // Filtering by agentId returns only the requested slot; unknown/unregistered returns empty.
+    expect(agents.cachedUsageLimits('codex~work').map((entry) => entry.agentId)).toEqual([
+      'codex~work',
+    ])
+    expect(agents.cachedUsageLimits('claude-code')).toEqual([])
+
+    // Returned snapshots are defensive clones that cannot mutate internal cached limits.
+    all[0]!.limits[0]!.usedPercent = 99
+    expect(agents.cachedUsageLimits('codex')[0]?.limits[0]?.usedPercent).toBe(35)
+  })
+
+  it('prunes stale reached Codex monthly spend-control limits on restore and live setLimit', async () => {
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const enterpriseFolder = await tempFolder('kettu-codex-ent-')
+    const settings = makeSettings({
+      addedAgents: [
+        {
+          id: 'codex~ent',
+          name: 'Codex Enterprise',
+          configDir: enterpriseFolder,
+          created: true,
+        },
+      ],
+    })
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      settings: () => settings,
+      detect,
+    })
+
+    // 1. restore(): stale reached monthly alongside active 7d (1% used) is pruned on Codex,
+    // whereas pure-Enterprise monthly (no 5h/7d window) is preserved.
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: {
+            kind: 'account',
+            label: 'ChatGPT Business Premium',
+            email: 'member@biz.example',
+          },
+          limits: [
+            {
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 1,
+              resetsAt: 1_770_600_000_000,
+              state: 'ok',
+              observedAt: 1_770_000_000_000,
+            },
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt: 1_798_761_600_000,
+              state: 'reached',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+        'codex~ent': {
+          account: {
+            kind: 'account',
+            label: 'ChatGPT Enterprise',
+            email: 'member@ent.example',
+          },
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt: 1_798_761_600_000,
+              state: 'reached',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+      },
+    })
+
+    expect(agents.limitsOf('codex').map((l) => l.window)).toEqual(['seven_day'])
+    expect(agents.limitsOf('codex~ent').map((l) => l.window)).toEqual(['monthly'])
+
+    // 2. setLimit(): a fresher live 7d update clears an older stale reached monthly limit.
+    agents.setLimit('codex~ent', {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 1,
+      resetsAt: 1_770_600_000_000,
+      state: 'ok',
+      observedAt: 1_770_000_060_000,
+    })
+    expect(agents.limitsOf('codex~ent').map((l) => l.window)).toEqual(['seven_day'])
   })
 })

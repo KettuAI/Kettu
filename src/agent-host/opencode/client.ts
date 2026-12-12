@@ -380,10 +380,11 @@ export class OpenCodeClient {
   }
 
   /**
-   * OpenCode 2.0.32 has no usage route, so the Console credentials fall back to
-   * the Go endpoint of the official Console origin. 403 means no Go plan, not a
-   * failure; 401 and other answers are read as failures. A custom Console
-   * server is never sent to the official origin.
+   * OpenCode 2.0.32 has no usage route, and OpenCode 2.5+ returns `{ data: null }` from
+   * `/api/experimental/usage/limits` when only an API key (not Console OAuth) is configured.
+   * In either case, fall back to the official Go usage endpoint so API-key-only Go plans still
+   * report quota. 403 means no Go plan, not a failure; 401 and other answers are read as
+   * failures. A custom Console server is never sent to the official origin.
    */
   private async openCodeUsage(
     integration: Integration,
@@ -392,18 +393,30 @@ export class OpenCodeClient {
     saved: () => Map<string, StoredCredential> | null,
   ): Promise<ProviderUsage> {
     const answer = await this.get('/api/experimental/usage/limits')
-    if (answer.kind === 'ok') return mapNativeUsage(payloadOf(answer.value), now)
-    if (answer.kind !== 'missing') return failedUsage(now)
-    if (!hasCredential(integration)) return unsupportedUsage(now)
-    if (!(await load())) return failedUsage(now)
+    let nativeFallback: ProviderUsage | null = null
+    if (answer.kind === 'ok') {
+      const native = mapNativeUsage(payloadOf(answer.value), now)
+      if (
+        native.state === 'error' ||
+        (native.state === 'ready' && (native.limits.length > 0 || native.balances.length > 0))
+      ) {
+        return native
+      }
+      nativeFallback = native
+    } else if (answer.kind !== 'missing') {
+      return failedUsage(now)
+    }
+    if (hasCredential(integration) && !(await load())) {
+      return nativeFallback?.state === 'ready' ? nativeFallback : failedUsage(now)
+    }
     const access = this.goAccess(integration, saved())
-    if (!access) return unsupportedUsage(now)
+    if (!access) return nativeFallback ?? unsupportedUsage(now)
     return readProviderUsage({
       providerId: 'opencode-go',
       key: access.token,
       now,
       fetch: this.fetchImpl,
-      headers: { 'x-opencode-org-id': access.orgID },
+      ...(access.orgID ? { headers: { 'x-opencode-org-id': access.orgID } } : {}),
       forbidden: 'unsupported',
     })
   }
@@ -411,12 +424,27 @@ export class OpenCodeClient {
   private goAccess(
     integration: Integration,
     saved: Map<string, StoredCredential> | null,
-  ): { token: string; orgID: string } | null {
+  ): { token: string; orgID: string | null } | null {
     const active = this.selectedCredential(integration, saved)
-    if (!active || !active.officialServer || !active.orgID) return null
-    const token =
-      active.type === 'key' ? active.key : active.type === 'oauth' ? active.access : null
-    return token ? { token, orgID: active.orgID } : null
+    if (active) {
+      if (!active.officialServer) return null
+      if (active.type === 'key') {
+        return active.key ? { token: active.key, orgID: active.orgID } : null
+      }
+      if (active.type === 'oauth') {
+        return active.access && active.orgID ? { token: active.access, orgID: active.orgID } : null
+      }
+      return null
+    }
+    for (const item of integration.connections) {
+      const connection = record(item)
+      if (connection?.type !== 'env') continue
+      const name = text(connection.name)
+      if (!name) continue
+      const value = getEnv(this.options.env, name, this.options.platform)
+      if (value) return { token: value, orgID: null }
+    }
+    return null
   }
 
   /** A stored active flag wins; without one, OpenCode's connections are already active-first. */

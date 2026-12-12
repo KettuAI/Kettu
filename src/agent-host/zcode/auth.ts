@@ -30,9 +30,11 @@ export const ZCODE_PAGE_SIGN_INS: readonly string[] = [ZCODE_OAUTH_ZAI, ZCODE_OA
 
 const AUTH_URL_RE = /https?:\/\/[^\s"'<>]+/i
 const AUTH_ERROR_RE =
-  /\b(?:not logged in|authentication required|unauthorized|unauthenticated|invalid[_ ]?(?:token|api[_ ]?key|credentials?)|token[_ ]?expired|missing[_ ]?oauth|authorization failed|authorization timed out|no provider configured|no model configured|model is not configured|please run [`']?zcode login|status(?:\s+code)?\s*401|http\s*401|credential_secure_storage_unavailable|project_token_(?:unauthorized|rejected|missing_oauth))\b/i
+  /\b(?:not logged in|authentication required|unauthorized|unauthenticated|invalid[_ ]?(?:token|api[_ ]?key|credentials?)|token[_ ]?expired|missing[_ ]?oauth|authorization failed|authorization timed out|no provider configured|no model configured|model is not configured|select a model before sending a message|please run [`']?zcode login|status(?:\s+code)?\s*401|http\s*401|credential_secure_storage_unavailable|system credential storage is unavailable|project_token_(?:unauthorized|rejected|missing_oauth))\b/i
 const SECURE_STORAGE_RE =
   /CREDENTIAL_SECURE_STORAGE_UNAVAILABLE|system credential storage is unavailable/i
+const MODEL_NOT_SELECTED_RE =
+  /\b(?:select a model before sending a message|no model configured|model is not configured)\b/i
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 const LOGOUT_TIMEOUT_MS = 30_000
 
@@ -88,11 +90,14 @@ export function isZCodeAuthError(text: string): boolean {
   return AUTH_ERROR_RE.test(text)
 }
 
-/** 格式化 ZCode 登录/运行时错误，对系统安全存储不可用场景补充可执行排查说明。 */
+/** 格式化 ZCode 登录/运行时错误，对系统安全存储不可用及未选模型场景补充可执行排查说明。 */
 export function formatZCodeError(raw: string): string {
   const trimmed = raw.trim()
   if (SECURE_STORAGE_RE.test(trimmed)) {
     return t('zcode.secureStorageUnavailable')
+  }
+  if (MODEL_NOT_SELECTED_RE.test(trimmed)) {
+    return t('zcode.modelNotSelected')
   }
   return trimmed || t('zcode.loginFailed')
 }

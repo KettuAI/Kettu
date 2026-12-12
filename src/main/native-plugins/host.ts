@@ -41,6 +41,7 @@ import { DOWNLOADS_URL, GITHUB_SOURCE, releaseFileUrl } from '../update-sources'
 import {
   canReadFile,
   fetchSignedReleaseManifest,
+  hashFileSha256,
   installNativePluginBinary,
   NativePluginError,
   pluginBinaryPath,
@@ -896,12 +897,13 @@ export class ClientNativePluginHost {
     this.emitChanged()
   }
 
-  /** 初始化：加载持久化注册表、探测受管磁盘二进制，并在桌面模式下执行老用户灵动岛平滑迁移。 */
+  /** 初始化：加载持久化注册表、探测受管磁盘二进制，执行老用户灵动岛迁移与随包受管插件自动同步。 */
   async init(): Promise<void> {
     await this.loadRegistry()
     if (!this.headlessOnly) {
       await this.migrateLegacyDynamicIsland()
     }
+    await this.syncBundledInstalledPlugins()
     // 初始化时按已安装且启用的状态同步驱动或通用进程守护。
     for (const entry of this.catalog.values()) {
       if (!this.isEntryCompatible(entry)) continue
@@ -1336,6 +1338,101 @@ export class ClientNativePluginHost {
       this.log.warn(
         `迁移老用户灵动岛失败: ${error instanceof Error ? error.message : String(error)}`,
       )
+    }
+  }
+
+  /**
+   * 随 App 升级自动同步已安装的随包原生插件（如 `sh.kettu.dynamic-island`）：
+   * - 严格尊重 `uninstalledByUser` 与未安装状态，绝不偷偷重装；
+   * - 尊重显式回滚（`state.previousVersion === entry.version` 时不再覆盖回滚目标）；
+   * - 当应用版本变更、受管二进制缺失或同版本随包二进制摘要变化时，通过原子暂存/切换更新受管目录，
+   *   保留 `previousVersion` 用于回滚，并原子写入 `registry.json`；
+   * - 同步失败时保持现有版本完好，回退启动旧版受管二进制。
+   */
+  private async syncBundledInstalledPlugins(): Promise<void> {
+    for (const entry of this.catalog.values()) {
+      if (!this.isEntryCompatible(entry)) continue
+      const state = this.stored.get(entry.id)
+      if (!state?.installed || state.uninstalledByUser) continue
+
+      const bundled = this.deps.bundledSource?.(entry.id) ?? null
+      if (!bundled) continue
+      try {
+        await access(bundled, fsConstants.R_OK)
+        const info = await stat(bundled)
+        if (!info.isFile() || info.size <= 0) continue
+      } catch {
+        continue
+      }
+
+      const versionChanged = state.version !== entry.version
+      if (versionChanged && state.previousVersion === entry.version) {
+        // 用户已显式从此版本回滚至旧版，保持回滚选择直到下次 App 版本推进。
+        continue
+      }
+
+      const currentBinaryPath = this.getInstalledBinaryPath(entry.id)
+      if (!versionChanged && currentBinaryPath && state.binaryName === entry.binaryName) {
+        try {
+          const bundledHash = await hashFileSha256(bundled)
+          if (state.sha256 && state.sha256.toLowerCase() === bundledHash.sha256.toLowerCase()) {
+            continue
+          }
+        } catch {
+          continue
+        }
+      }
+
+      const trustBundledDigest =
+        !this.signedEntries.has(entry.id) && entry.sha256 === PLACEHOLDER_SHA256
+      const keepPreviousVersion =
+        versionChanged && state.version ? state.version : state.previousVersion
+      try {
+        const installed = await installNativePluginBinary(entry, {
+          baseDir: this.deps.baseDir,
+          route: this.deps.route(),
+          appVersion: this.deps.appVersion,
+          platform: this.platform,
+          arch: this.arch,
+          keys: this.deps.keys,
+          keepPreviousVersion,
+          bundledSourcePath: bundled,
+          trustBundledDigest,
+          preferBundled: true,
+          // 启动阶段随包同步仅允许本地随包来源，禁止因异常意外回退至网络下载阻塞启动。
+          fetcher: async () => {
+            throw new NativePluginError('network', 'bundled sync is offline-only')
+          },
+        })
+        const now = this.now()
+        const preservePrev = Boolean(versionChanged && state.version)
+        const next: StoredNativePluginEntry = {
+          ...state,
+          installed: true,
+          enabled: state.enabled,
+          version: installed.version,
+          binaryName: entry.binaryName,
+          sha256: installed.sha256,
+          sizeBytes: installed.sizeBytes,
+          previousVersion: preservePrev ? state.version : state.previousVersion,
+          previousBinaryName: preservePrev ? state.binaryName : state.previousBinaryName,
+          previousSha256: preservePrev ? state.sha256 : state.previousSha256,
+          previousSizeBytes: preservePrev ? state.sizeBytes : state.previousSizeBytes,
+          installedAt: state.installedAt ?? now,
+          updatedAt: now,
+          uninstalledByUser: false,
+        }
+        this.stored.set(entry.id, next)
+        this.installStates.set(entry.id, 'installed')
+        await this.saveRegistry()
+        this.log.info(
+          `已随应用版本同步受管原生插件 ${entry.id}: ${state.version ?? 'unknown'} -> ${installed.version}`,
+        )
+      } catch (error) {
+        this.log.warn(
+          `随应用版本同步原生插件 ${entry.id} 失败，继续保留现有版本 (${state.version ?? 'unknown'}): ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
     }
   }
 

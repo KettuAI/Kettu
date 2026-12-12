@@ -309,6 +309,23 @@ export function modelLists(
   }
 }
 
+/**
+ * Primary rows shown in a model menu before More models. When the user has pinned favorites,
+ * keeps all of them in their configured order and appends an unpinned active model as a temporary
+ * trailing row; in auto mode caps the primary list at `limit`.
+ */
+export function visibleMainModels(
+  lists: Pick<ModelLists, 'main' | 'extra' | 'hasFavorites'>,
+  limit: number = MAIN_MODELS,
+): { models: ModelRead[]; extra: ModelRead | null } {
+  const cap = Math.max(1, limit)
+  if (!lists.extra) return { models: lists.main, extra: null }
+  if (lists.hasFavorites) {
+    return { models: [...lists.main, lists.extra], extra: lists.extra }
+  }
+  return { models: [...lists.main.slice(0, cap - 1), lists.extra], extra: null }
+}
+
 /** The model a number key chooses among the main list's first four, for 1 to 4. */
 export function numberedModel(main: readonly ModelRead[], key: string): ModelRead | undefined {
   const n = Number(key)
@@ -390,4 +407,29 @@ export function defaultUses(read: ModelRead, all: readonly ModelRead[]): string 
   const id = read.choice.modelId
   if (!id) return null
   return all.find((r) => !r.isDefault && (r.choice.modelId ?? r.value) === id)?.name ?? id
+}
+
+/**
+ * Display name for a Model API provider model: prefers a provider/user-supplied display name
+ * distinct from its id, then the harness's official catalog name for the same model id when
+ * available, and otherwise keeps the raw model id as-is without inventing one.
+ */
+export function resolveProviderModelName(
+  modelId: string,
+  modelName: string | undefined,
+  officialModels: readonly ModelRead[] | undefined,
+): string {
+  const trimmedName = modelName?.trim()
+  if (trimmedName && trimmedName !== modelId) return trimmedName
+  if (officialModels && officialModels.length > 0) {
+    const key = modelId.trim().toLowerCase()
+    const match = officialModels.find(
+      (read) =>
+        !read.isDefault &&
+        (read.value.toLowerCase() === key ||
+          (read.choice.modelId && read.choice.modelId.toLowerCase() === key)),
+    )
+    if (match) return match.name
+  }
+  return modelId
 }

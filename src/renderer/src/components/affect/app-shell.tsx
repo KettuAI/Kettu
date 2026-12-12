@@ -64,6 +64,7 @@ import { SetupGuide, type SetupGroup } from "./setup-guide";
 import { CommandMenu, defaultGroups, type CommandGroup } from "./command-menu";
 import { applyPopoverLayout, applySubmenuLayout } from "../../lib/affect-popover";
 import { useBackLayer } from "@renderer/stores/back-layers";
+import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 
 /*
@@ -800,7 +801,8 @@ export function AppShell({
           </span>}
         </div>
       )}
-      <aside ref={sideRef} className="ui-as-side" data-rail={(collapsed && !narrow && !peek) || undefined} inert={sideHidden || overlay === "panel"}>
+      <aside ref={sideRef} data-kettu-region="sidebar" className="ui-as-side" data-rail={(collapsed && !narrow && !peek) || undefined} inert={sideHidden || overlay === "panel"}>
+        <ThemeRegionBackground region="sidebar" />
         {chrome === "mac" ? (
           <>
             <header className="ui-as-side__head" data-chrome="mac" data-has-actions={sidebarActions ? "" : undefined}>
@@ -836,6 +838,7 @@ export function AppShell({
                 <button
                   key={`${i}-${item.label}`}
                   type="button"
+                  data-kettu-slot="sidebar-item"
                   className="ui-as-side__item"
                   aria-current={active === item.label ? "page" : undefined}
                   aria-label={item.ariaLabel}
@@ -855,12 +858,13 @@ export function AppShell({
           {list ? list : groups ? (
             groups.map((group, gi) => (
               <div key={`${gi}-${group.label}`} className="ui-as-side__group">
-                <span className="ui-as-side__label">{group.label}</span>
+                <span data-kettu-slot="sidebar-group" className="ui-as-side__label">{group.label}</span>
                 {group.items.length === 0 && group.empty && <span className="ui-as-side__empty">{group.empty}</span>}
                 {group.items.map((item, i) => (
                   <button
                     key={`${i}-${item.label}`}
                     type="button"
+                    data-kettu-slot="sidebar-item"
                     className="ui-as-side__item"
                     aria-current={active === item.label ? "page" : undefined}
                     title={rail ? item.label : undefined}

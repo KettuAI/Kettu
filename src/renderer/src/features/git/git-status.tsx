@@ -163,9 +163,11 @@ export function BranchTrayLink({
 }
 
 function branchLabel(status: GitStatus, t: TFunction<'git'>): string {
-  return status.head.detached
-    ? t('status.detachedAt', { ref: status.head.oid?.slice(0, 7) ?? 'HEAD' })
-    : t('status.branch', { name: status.head.branch ?? '' })
+  if (status.head.detached) {
+    return t('status.detachedAt', { ref: status.head.oid?.slice(0, 7) ?? 'HEAD' })
+  }
+  if (!status.head.oid && !status.head.branch) return t('popover.unborn')
+  return t('status.branch', { name: status.head.branch ?? '' })
 }
 
 const RUNNING_KEY = {
@@ -195,14 +197,22 @@ function BranchSummary({ status }: { status: GitStatus }) {
   return (
     <>
       <Glyph icon={head.detached ? GitCommitIcon : GitBranchIcon} size={13} />
-      {/* The name truncates first. */}
-      <span className="kettu-branch__name" title={head.branch ?? undefined}>
-        {head.detached
-          ? (head.oid?.slice(0, 7) ?? 'HEAD')
-          : middleTruncate(head.branch ?? 'HEAD', 28)}
-      </span>
-      {unborn && !head.detached && (
-        <span className="kettu-branch__dim">{t('status.noCommits')}</span>
+      {unborn && !head.detached && !head.branch ? (
+        <span className="kettu-branch__name" data-unborn="">
+          {t('popover.unborn')}
+        </span>
+      ) : (
+        <>
+          {/* The name truncates first. */}
+          <span className="kettu-branch__name" title={head.branch ?? undefined}>
+            {head.detached
+              ? (head.oid?.slice(0, 7) ?? 'HEAD')
+              : middleTruncate(head.branch ?? 'HEAD', 28)}
+          </span>
+          {unborn && !head.detached && (
+            <span className="kettu-branch__dim">{t('status.noCommits')}</span>
+          )}
+        </>
       )}
       {/* A write takes the place of the counts, so the popover can close while it runs. */}
       {running && running !== 'fetch' ? (

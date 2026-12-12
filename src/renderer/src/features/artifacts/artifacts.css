@@ -55,7 +55,7 @@
    so the tools move under the kinds before a kind's label breaks. */
 .k-arts .ui-as-section-head .ui-as-toolbar {
   flex-wrap: wrap;
-  row-gap: 10px;
+  row-gap: calc(10px * var(--spacing-scale));
 }
 .k-arts .ui-as-tabs__tab {
   white-space: nowrap;
@@ -63,13 +63,13 @@
 .k-arts__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 20px 14px;
+  gap: var(--space-5) calc(14px * var(--spacing-scale));
   margin-top: 16px;
 }
 .k-arts__none {
   display: grid;
   justify-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 16px;
 }
 .k-arts__none .ui-as-empty {
@@ -78,12 +78,12 @@
 .k-arts__bin {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin-top: 28px;
   padding: 6px 8px;
   margin-left: -8px;
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: var(--ui-size);
   color: var(--muted);
 }
 .k-arts__bin:hover {
@@ -102,7 +102,7 @@
 .k-bone {
   display: block;
   height: 10px;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
   background: var(--chip);
 }
 
@@ -113,23 +113,23 @@
 .k-arts__make-label {
   display: block;
   margin-bottom: 8px;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--muted);
 }
 .k-arts__make-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
 }
 .k-arts__make-tile {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   min-width: 0;
   height: 52px;
   padding: 0 12px 0 10px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--card);
   box-shadow: var(--card-shadow);
   text-align: left;
@@ -148,7 +148,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   color: var(--k-mark);
   background: color-mix(in srgb, var(--k-mark) 11%, var(--card));
 }
@@ -178,16 +178,16 @@
 }
 .k-arts__make-text b {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 18px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .k-arts__make-text small {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--muted);
   white-space: nowrap;
@@ -202,19 +202,19 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin-top: 12px;
 }
 .k-arts__chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 26px;
   padding: 0 4px 0 9px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--card);
   box-shadow: var(--card-shadow);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--ink);
 }
 .k-arts__chip-group {
@@ -225,7 +225,7 @@
   place-items: center;
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
   color: var(--muted);
 }
 .k-arts__chip button:hover {
@@ -234,9 +234,9 @@
 }
 .k-arts__link {
   padding: 2px 4px;
-  border-radius: 5px;
-  font-size: 12.5px;
-  font-weight: 500;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
   color: var(--accent);
 }
 .k-arts__link:hover {
@@ -253,7 +253,7 @@
   flex-wrap: wrap;
   height: auto;
   min-height: 22px;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
 }
 
 /* The quiet lines over the cards: what changed since last opened, how many match the search. */
@@ -262,7 +262,7 @@
   align-items: center;
   height: 22px;
   margin: 14px 0 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--text);
   animation: k-arts-line var(--duration-fast) var(--ease-standard) both;
 }
@@ -295,7 +295,7 @@
 .k-arts__grid-row {
   display: grid;
   grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
-  column-gap: 14px;
+  column-gap: calc(14px * var(--spacing-scale));
 }
 
 /* 仅对首屏初始入场卡片播放交错浮现动画，虚拟滚动动态挂载的新行即时呈现零闪烁。 */
@@ -303,8 +303,8 @@
   min-width: 0;
 }
 .k-arts__cell[data-enter] {
-  animation: k-arts-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--i, 0) * 18ms);
+  animation: k-arts-in var(--duration-card-in) var(--ease-out-quint) both;
+  animation-delay: calc(var(--i, 0) * calc(18ms * var(--motion-scale)));
 }
 @keyframes k-arts-in {
   from {
@@ -327,7 +327,7 @@
 .k-arts__group-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 0;
 }
 .k-arts__group-row:has(.k-arts__group-check) .k-arts__group-head {
@@ -336,14 +336,14 @@
 .k-arts__group-head {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   max-width: 100%;
   height: 28px;
   padding: 0 8px 0 6px;
   margin-left: -6px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--strong);
 }
 .k-arts__group-head:hover {
@@ -365,14 +365,14 @@
 }
 .k-arts__group-head small {
   flex: none;
-  font-size: 12.5px;
-  font-weight: 400;
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-normal);
   color: var(--faint);
 }
 .k-arts__group-fold {
   display: grid;
   color: var(--faint);
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--duration-card-in) var(--ease-out-quint);
 }
 .k-arts__group[data-folded] .k-arts__group-fold,
 .k-arts__group-vrow[data-folded] .k-arts__group-fold {
@@ -392,9 +392,9 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   padding: 6px 10px 6px 8px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   border: 1px dashed var(--border-default);
   background: var(--bg-subtle);
 }
@@ -404,28 +404,28 @@
   padding: 4px 6px;
 }
 .k-arts__bin-title {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
 .k-arts__bin-meta {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--faint);
 }
 .k-arts__bin-actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .k-arts__bin-action {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
   transition:
     background-color var(--duration-fast) var(--ease-standard),
@@ -464,21 +464,21 @@
 }
 .k-arts__bin-chevron {
   display: grid;
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--duration-card-in) var(--ease-out-quint);
 }
 .k-arts__bin-box[data-open] .k-arts__bin-chevron {
   transform: rotate(90deg);
 }
 .k-arts__bin-body {
-  animation: k-arts-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: k-arts-in var(--duration-card-in) var(--ease-out-quint) both;
 }
 .k-arts__bin-note {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   margin: 10px 0 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
 }
 .k-arts__bin-body .k-arts__grid {
@@ -496,14 +496,14 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   max-width: calc(100% - 24px);
   padding: 7px 10px 7px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--toast);
   color: var(--toast-foreground);
   box-shadow: var(--elevation-toast);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   animation: k-arts-bulk-in var(--duration-fast) var(--ease-standard) both;
 }
 @keyframes k-arts-bulk-in {
@@ -514,20 +514,20 @@
 }
 .k-arts__bulk-count {
   margin-right: 4px;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
 .k-arts__bulk-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 28px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: color-mix(in srgb, var(--toast-foreground) 12%, transparent);
   color: var(--toast-foreground);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
@@ -568,7 +568,7 @@
 }
 .k-arts__bulk-kbd {
   font-family: inherit;
-  font-size: 11px;
+  font-size: var(--text-caption);
   opacity: 0.8;
 }
 
@@ -578,32 +578,32 @@
 }
 .k-arts__empty h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px * var(--type-scale-heading));
   line-height: 22px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--strong);
 }
 .k-arts__empty > p {
   margin: 2px 0 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 20px;
   color: var(--muted);
 }
 .k-arts__empty-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: calc(14px * var(--spacing-scale));
   margin-top: 16px;
 }
 .k-arts__empty-name {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .k-arts__empty-name .k-arts__make-mark {
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 .k-arts__empty .k-art__head {
   padding-right: 9px;
@@ -614,9 +614,9 @@
 .k-arts__empty-import {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 24px;
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--muted);
 }
 

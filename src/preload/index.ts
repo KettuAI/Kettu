@@ -98,6 +98,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
+const onPowerChanged = subscribe('power:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -201,6 +202,7 @@ const api: KettuApi = {
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
+    reloadWindow: () => send('app:reload-window'),
     quitByShortcut: () => send('app:quit-shortcut'),
     onShortcut,
   },
@@ -388,13 +390,28 @@ const api: KettuApi = {
   themes: {
     get: () => invoke('themes:get'),
     install: () => invoke('themes:install'),
+    installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),
     remove: (id) => invoke('themes:remove', id),
     export: (text) => invoke('themes:export', text),
     reveal: (id) => invoke('themes:reveal', id),
-    catalog: (refresh) => invoke('themes:catalog', refresh),
-    installCatalog: (id) => invoke('themes:install-catalog', id),
+    installMarketplace: (listingId, options) =>
+      invoke('themes:install-marketplace', listingId, options ?? {}),
+    readCss: (id) => invoke('themes:read-css', id),
+    readTweakCss: (id) => invoke('themes:read-tweak-css', id),
+    readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
+    setTweak: (id, input) => invoke('themes:set-tweak', id, input),
+    clearTweak: (id) => invoke('themes:clear-tweak', id),
+    pickTweakAsset: (id, category) => invoke('themes:pick-tweak-asset', id, category),
+    removeTweakAsset: (id, asset) => invoke('themes:remove-tweak-asset', id, asset),
+    exportPackage: (options) => invoke('themes:export-package', options),
+    enterSafeMode: () => invoke('themes:enter-safe-mode'),
+    exitSafeMode: (keepBuiltin) => invoke('themes:exit-safe-mode', keepBuiltin),
     onChanged: onThemesChanged,
+  },
+  power: {
+    get: () => invoke('power:get'),
+    onChanged: onPowerChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
@@ -589,6 +606,8 @@ const api: KettuApi = {
     dismiss: () => invoke('update:dismiss'),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
+    releaseNotesHighlight: (version, options) =>
+      invoke('update:release-notes-highlight', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {

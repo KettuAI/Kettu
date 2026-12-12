@@ -1,0 +1,35 @@
+{
+  "name": "Retro Terminal",
+  "type": "dark",
+  "colors": {
+    "editor.foreground": "#8cffaa",
+    "editor.background": "#ff00ff",
+    "editorLineNumber.foreground": "#48614d"
+  },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment"],
+      "settings": { "foreground": "#455c4a", "fontStyle": "italic" }
+    },
+    {
+      "scope": ["keyword", "storage.type", "storage.modifier"],
+      "settings": { "foreground": "#52ff80", "fontStyle": "bold" }
+    },
+    {
+      "scope": ["string", "string.quoted", "string.template"],
+      "settings": { "foreground": "#f5d76e" }
+    },
+    {
+      "scope": ["constant.numeric", "constant.language"],
+      "settings": { "foreground": "#ff9e64" }
+    },
+    {
+      "scope": ["entity.name.function", "support.function"],
+      "settings": { "foreground": "#75f0ff" }
+    },
+    {
+      "scope": ["entity.name.type", "entity.name.class", "support.type"],
+      "settings": { "foreground": "#b8ff7a" }
+    }
+  ]
+}

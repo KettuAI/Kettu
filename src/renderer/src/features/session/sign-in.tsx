@@ -16,6 +16,7 @@ import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import {
   Empty,
   EmptyContent,
@@ -160,287 +161,291 @@ export function SignIn({
   }
 
   return (
-    <Empty className="animate-in fade-in animation-duration-(--duration-slow)">
-      <EmptyHeader>
-        <EmptyMedia>
-          <AgentTile agent={agentId} hostId={hostId} />
-        </EmptyMedia>
-        <EmptyTitle>
-          {t(
-            recovery.credentialExpired
-              ? 'signIn.expiredTitle'
-              : modelProviders
-                ? 'signIn.providerTitle'
-                : 'signIn.title',
-            { agent: name },
+    <ProtectedSurface surface="sign-in" elevated className="w-full">
+      <Empty className="animate-in fade-in animation-duration-(--duration-slow)">
+        <EmptyHeader>
+          <EmptyMedia>
+            <AgentTile agent={agentId} hostId={hostId} />
+          </EmptyMedia>
+          <EmptyTitle>
+            {t(
+              recovery.credentialExpired
+                ? 'signIn.expiredTitle'
+                : modelProviders
+                  ? 'signIn.providerTitle'
+                  : 'signIn.title',
+              { agent: name },
+            )}
+          </EmptyTitle>
+          <EmptyDescription>
+            {t(
+              recovery.credentialExpired
+                ? recovery.canClearCredentials
+                  ? 'signIn.expiredDescriptionWithClear'
+                  : 'signIn.expiredDescription'
+                : modelProviders
+                  ? 'signIn.providerDescription'
+                  : methods.some((method) => method.type === 'env')
+                    ? 'signIn.descriptionWithKey'
+                    : 'signIn.description',
+              { agent: name },
+            )}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className="max-w-[440px] gap-3">
+          {credentialsCleared && page === null && (
+            <p className="text-xs text-muted-foreground">
+              {t('signIn.credentialsClearedHint', { agent: name })}
+            </p>
           )}
-        </EmptyTitle>
-        <EmptyDescription>
-          {t(
-            recovery.credentialExpired
-              ? recovery.canClearCredentials
-                ? 'signIn.expiredDescriptionWithClear'
-                : 'signIn.expiredDescription'
-              : modelProviders
-                ? 'signIn.providerDescription'
-                : methods.some((method) => method.type === 'env')
-                  ? 'signIn.descriptionWithKey'
-                  : 'signIn.description',
-            { agent: name },
+          {recovery.credentialExpired && page === null && hasDirectAgentMethods && (
+            <p className="text-xs font-medium text-muted-foreground">{t('signIn.reSignIn')}</p>
           )}
-        </EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent className="max-w-[440px] gap-3">
-        {credentialsCleared && page === null && (
-          <p className="text-xs text-muted-foreground">
-            {t('signIn.credentialsClearedHint', { agent: name })}
-          </p>
-        )}
-        {recovery.credentialExpired && page === null && hasDirectAgentMethods && (
-          <p className="text-xs font-medium text-muted-foreground">{t('signIn.reSignIn')}</p>
-        )}
-        {page !== null && (
-          <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
-            <div className="flex flex-col gap-0.5">
-              <span className="flex items-center gap-1.5 text-ui font-medium">
-                <Spinner className="size-3" />
-                {t('signIn.pageOpen')}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {t('signIn.pageOpenHint', { agent: name })}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <Button variant="outline" size="compact" onClick={() => openSignInPage(page)}>
-                {t('signIn.openPageAgain')}
-              </Button>
-              <Button
-                variant="outline"
-                size="compact"
-                onClick={() =>
-                  void cancelAgentSignIn(hostId, agentId).catch((e: unknown) =>
-                    setError(errorMessage(e)),
-                  )
-                }
-              >
-                {t('common:actions.cancel')}
-              </Button>
-            </div>
-          </div>
-        )}
-        {methods.length === 0 && (
-          <p className="text-ui text-muted-foreground">{t('signIn.noMethods', { agent: name })}</p>
-        )}
-        {listed.map((method) =>
-          method.type === 'terminal' && method.command ? (
-            <div
-              key={method.id}
-              className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
-            >
+          {page !== null && (
+            <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
               <div className="flex flex-col gap-0.5">
-                <span className="text-ui font-medium">{method.name}</span>
-                {method.description && (
-                  <span className="text-xs text-muted-foreground">{method.description}</span>
-                )}
-              </div>
-              <div className="flex items-center gap-1 rounded-lg bg-muted py-1 pr-1 pl-2.5">
-                <code
-                  className="min-w-0 flex-1 truncate font-mono text-xs"
-                  data-selectable=""
-                  title={method.command}
-                >
-                  {method.command}
-                </code>
-                <CopyButton text={method.command} label={t('signIn.copyCommand')} />
+                <span className="flex items-center gap-1.5 text-ui font-medium">
+                  <Spinner className="size-3" />
+                  {t('signIn.pageOpen')}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {t('signIn.pageOpenHint', { agent: name })}
+                </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {panel !== null && (
-                  <Button
-                    size="compact"
-                    onClick={() =>
-                      emitAppEvent({
-                        kind: 'sign-in-terminal',
-                        panel,
-                        command: method.command!,
-                        agentId,
-                      })
-                    }
+                <Button variant="outline" size="compact" onClick={() => openSignInPage(page)}>
+                  {t('signIn.openPageAgain')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="compact"
+                  onClick={() =>
+                    void cancelAgentSignIn(hostId, agentId).catch((e: unknown) =>
+                      setError(errorMessage(e)),
+                    )
+                  }
+                >
+                  {t('common:actions.cancel')}
+                </Button>
+              </div>
+            </div>
+          )}
+          {methods.length === 0 && (
+            <p className="text-ui text-muted-foreground">
+              {t('signIn.noMethods', { agent: name })}
+            </p>
+          )}
+          {listed.map((method) =>
+            method.type === 'terminal' && method.command ? (
+              <div
+                key={method.id}
+                className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-ui font-medium">{method.name}</span>
+                  {method.description && (
+                    <span className="text-xs text-muted-foreground">{method.description}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-muted py-1 pr-1 pl-2.5">
+                  <code
+                    className="min-w-0 flex-1 truncate font-mono text-xs"
+                    data-selectable=""
+                    title={method.command}
                   >
+                    {method.command}
+                  </code>
+                  <CopyButton text={method.command} label={t('signIn.copyCommand')} />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {panel !== null && (
+                    <Button
+                      size="compact"
+                      onClick={() =>
+                        emitAppEvent({
+                          kind: 'sign-in-terminal',
+                          panel,
+                          command: method.command!,
+                          agentId,
+                        })
+                      }
+                    >
+                      <HugeiconsIcon
+                        icon={ComputerTerminal01Icon}
+                        strokeWidth={1.9}
+                        aria-hidden
+                        data-icon="inline-start"
+                      />
+                      {t(
+                        modelProviders
+                          ? 'signIn.configureInTerminal'
+                          : recovery.credentialExpired
+                            ? 'signIn.reSignInInTerminal'
+                            : 'signIn.inTerminal',
+                      )}
+                    </Button>
+                  )}
+                  <Button variant="outline" size="compact" onClick={onRetry}>
                     <HugeiconsIcon
-                      icon={ComputerTerminal01Icon}
+                      icon={RefreshIcon}
                       strokeWidth={1.9}
                       aria-hidden
                       data-icon="inline-start"
                     />
-                    {t(
-                      modelProviders
-                        ? 'signIn.configureInTerminal'
-                        : recovery.credentialExpired
-                          ? 'signIn.reSignInInTerminal'
-                          : 'signIn.inTerminal',
-                    )}
+                    {t(modelProviders ? 'signIn.providerConfigured' : 'signIn.signedIn')}
                   </Button>
-                )}
-                <Button variant="outline" size="compact" onClick={onRetry}>
-                  <HugeiconsIcon
-                    icon={RefreshIcon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    data-icon="inline-start"
-                  />
-                  {t(modelProviders ? 'signIn.providerConfigured' : 'signIn.signedIn')}
-                </Button>
-              </div>
-            </div>
-          ) : method.type === 'env' ? (
-            // The key is set on the agent's page; the agent has nothing to authenticate.
-            <div
-              key={method.id}
-              className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
-            >
-              <div className="flex flex-col gap-0.5">
-                <span className="text-ui font-medium">{method.name}</span>
-                {method.description && (
-                  <span className="text-xs text-muted-foreground">{method.description}</span>
-                )}
-                <span className="text-xs text-muted-foreground">
-                  {t('signIn.envHint', { agent: name })}
-                </span>
-              </div>
-              {method.envVars && method.envVars.length > 0 && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted px-2.5 py-1.5">
-                  {method.envVars.map((variable) => (
-                    <span key={variable.name} className="text-xs">
-                      <code className="font-mono" data-selectable="">
-                        {variable.name}
-                      </code>
-                      {variable.optional && (
-                        <span className="text-muted-foreground"> · {t('signIn.optional')}</span>
-                      )}
-                    </span>
-                  ))}
                 </div>
-              )}
-              <div className="flex flex-wrap gap-1.5">
-                <Button
-                  size="compact"
-                  onClick={() => openHostSettingsItem(hostId, 'agents', agentId)}
-                >
-                  <HugeiconsIcon
-                    icon={Key01Icon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    data-icon="inline-start"
-                  />
-                  {t('signIn.inSettings')}
-                </Button>
-                <Button variant="outline" size="compact" onClick={onRetry}>
-                  <HugeiconsIcon
-                    icon={RefreshIcon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    data-icon="inline-start"
-                  />
-                  {t('signIn.keySet')}
-                </Button>
               </div>
-            </div>
-          ) : method.type === 'agent' && remote && !method.delegated ? (
-            <div
-              key={method.id}
-              className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
-            >
-              <div className="flex flex-col gap-0.5">
-                <span className="text-ui font-medium">{method.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  {t('signIn.onComputer', { agent: name })}
-                </span>
+            ) : method.type === 'env' ? (
+              // The key is set on the agent's page; the agent has nothing to authenticate.
+              <div
+                key={method.id}
+                className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-ui font-medium">{method.name}</span>
+                  {method.description && (
+                    <span className="text-xs text-muted-foreground">{method.description}</span>
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {t('signIn.envHint', { agent: name })}
+                  </span>
+                </div>
+                {method.envVars && method.envVars.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted px-2.5 py-1.5">
+                    {method.envVars.map((variable) => (
+                      <span key={variable.name} className="text-xs">
+                        <code className="font-mono" data-selectable="">
+                          {variable.name}
+                        </code>
+                        {variable.optional && (
+                          <span className="text-muted-foreground"> · {t('signIn.optional')}</span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    size="compact"
+                    onClick={() => openHostSettingsItem(hostId, 'agents', agentId)}
+                  >
+                    <HugeiconsIcon
+                      icon={Key01Icon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    {t('signIn.inSettings')}
+                  </Button>
+                  <Button variant="outline" size="compact" onClick={onRetry}>
+                    <HugeiconsIcon
+                      icon={RefreshIcon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    {t('signIn.keySet')}
+                  </Button>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                <Button variant="outline" size="compact" onClick={onRetry}>
-                  <HugeiconsIcon
-                    icon={RefreshIcon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    data-icon="inline-start"
-                  />
-                  {t('signIn.signedIn')}
-                </Button>
+            ) : method.type === 'agent' && remote && !method.delegated ? (
+              <div
+                key={method.id}
+                className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-ui font-medium">{method.name}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t('signIn.onComputer', { agent: name })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button variant="outline" size="compact" onClick={onRetry}>
+                    <HugeiconsIcon
+                      icon={RefreshIcon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    {t('signIn.signedIn')}
+                  </Button>
+                </div>
               </div>
-            </div>
-          ) : (
-            <Button
-              key={method.id}
-              size="compact"
-              disabled={busy !== null || clearing}
-              onClick={() => void authenticate(method)}
-              title={method.description}
-            >
-              {busy === method.id ? (
-                <Spinner data-icon="inline-start" className="size-3" />
-              ) : (
-                <HugeiconsIcon
-                  icon={Login03Icon}
-                  strokeWidth={1.9}
-                  aria-hidden
-                  data-icon="inline-start"
-                />
-              )}
-              {method.name}
-            </Button>
-          ),
-        )}
-        {methods.length === 0 && (
-          <Button variant="outline" size="compact" onClick={onRetry}>
-            <HugeiconsIcon
-              icon={RefreshIcon}
-              strokeWidth={1.9}
-              aria-hidden
-              data-icon="inline-start"
-            />
-            {t(recovery.credentialExpired ? 'signIn.reSignInRetry' : 'common:actions.retry')}
-          </Button>
-        )}
-        {recovery.canClearCredentials && page === null && (
-          <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
-            <div className="flex flex-col gap-0.5">
-              <span className="flex items-center gap-1.5 text-ui font-medium">
-                <HugeiconsIcon
-                  icon={Alert02Icon}
-                  strokeWidth={1.9}
-                  aria-hidden
-                  className="size-4 text-warning"
-                />
-                {t('signIn.clearCredentialsTitle')}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {t('signIn.clearCredentialsDescription', { agent: name })}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
+            ) : (
               <Button
-                variant="destructive-outline"
+                key={method.id}
                 size="compact"
                 disabled={busy !== null || clearing}
-                onClick={() => void clearAndReSignIn()}
+                onClick={() => void authenticate(method)}
+                title={method.description}
               >
-                {clearing ? (
+                {busy === method.id ? (
                   <Spinner data-icon="inline-start" className="size-3" />
                 ) : (
                   <HugeiconsIcon
-                    icon={Delete02Icon}
+                    icon={Login03Icon}
                     strokeWidth={1.9}
                     aria-hidden
                     data-icon="inline-start"
                   />
                 )}
-                {t('signIn.clearCredentialsAndReSignIn')}
+                {method.name}
               </Button>
+            ),
+          )}
+          {methods.length === 0 && (
+            <Button variant="outline" size="compact" onClick={onRetry}>
+              <HugeiconsIcon
+                icon={RefreshIcon}
+                strokeWidth={1.9}
+                aria-hidden
+                data-icon="inline-start"
+              />
+              {t(recovery.credentialExpired ? 'signIn.reSignInRetry' : 'common:actions.retry')}
+            </Button>
+          )}
+          {recovery.canClearCredentials && page === null && (
+            <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
+              <div className="flex flex-col gap-0.5">
+                <span className="flex items-center gap-1.5 text-ui font-medium">
+                  <HugeiconsIcon
+                    icon={Alert02Icon}
+                    strokeWidth={1.9}
+                    aria-hidden
+                    className="size-4 text-warning"
+                  />
+                  {t('signIn.clearCredentialsTitle')}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {t('signIn.clearCredentialsDescription', { agent: name })}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  variant="destructive-outline"
+                  size="compact"
+                  disabled={busy !== null || clearing}
+                  onClick={() => void clearAndReSignIn()}
+                >
+                  {clearing ? (
+                    <Spinner data-icon="inline-start" className="size-3" />
+                  ) : (
+                    <HugeiconsIcon
+                      icon={Delete02Icon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                  )}
+                  {t('signIn.clearCredentialsAndReSignIn')}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-        {error && <p className="text-xs text-danger">{error}</p>}
-      </EmptyContent>
-    </Empty>
+          )}
+          {error && <p className="text-xs text-danger">{error}</p>}
+        </EmptyContent>
+      </Empty>
+    </ProtectedSurface>
   )
 }

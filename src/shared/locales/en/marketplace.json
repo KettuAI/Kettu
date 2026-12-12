@@ -15,7 +15,8 @@
       "skills": "Skills",
       "workflow": "Workflows",
       "published": "Published",
-      "plugins": "Plugins"
+      "plugins": "Plugins",
+      "themes": "Themes"
     },
     "searchPublished": "Search what you published"
   },
@@ -37,7 +38,9 @@
     "pluginGithub": "A plugin from GitHub…",
     "pluginGithubLine": "A repository, or a folder in one",
     "pluginFolder": "A plugin from a folder…",
-    "pluginFolderLine": "A folder with a plugin.json, for developing one"
+    "pluginFolderLine": "A folder with a plugin.json, for developing one",
+    "themeFile": "Theme from file or folder",
+    "themeFileLine": "Install a theme package folder, .zip archive, or format 1 JSON file."
   },
   "sections": {
     "featured": "Featured",
@@ -323,7 +326,8 @@
     "mcp": "MCP",
     "plugin": "Plugin",
     "skill": "Skill",
-    "workflow": "Workflow"
+    "workflow": "Workflow",
+    "theme": "Theme"
   },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
@@ -343,7 +347,9 @@
     "skills": "The skills catalog is empty. Add a skill from GitHub or a folder with Add.",
     "pluginsTitle": "No plugins to show",
     "plugins": "A Kettu plugin works on every agent you run. Add one from GitHub or a folder with Add.",
-    "pluginsWeb": "A Kettu plugin works on every agent you run. Add one from GitHub with Add."
+    "pluginsWeb": "A Kettu plugin works on every agent you run. Add one from GitHub with Add.",
+    "themesTitle": "No themes to show",
+    "themes": "No Marketplace themes are listed yet. You can still install a theme from a file or folder in Installed > Themes."
   },
   "plugin": {
     "installs_one": "{{value}} install",
@@ -412,6 +418,10 @@
       "remoteForward": {
         "name": "Request loopback port forwards",
         "description": "Request controlled loopback port forwards to paired hosts that explicitly opted in."
+      },
+      "usageRead": {
+        "name": "Read subscription usage limits",
+        "description": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests."
       },
       "network": {
         "name": "Network",
@@ -550,6 +560,14 @@
       "workflow": "Workflow",
       "theme": "Theme",
       "template": "Template",
+      "templateType": {
+        "document": "Document",
+        "slides": "Slides",
+        "sheet": "Sheet"
+      },
+      "templateFiles_one": "{{count}} starter file",
+      "templateFiles_other": "{{count}} starter files",
+      "templateSummaryFiles": "{{summary}} · {{files}}",
       "open": "Manage"
     },
     "row": {
@@ -2222,9 +2240,9 @@
       "readyWithTools_other": "Ready · {{count}} tools",
       "workflowMenu": "In the Workflow menu",
       "builtIntoKettu": "Built into Kettu",
-      "builtInSummary": "Artifacts, browser, sessions and workflows · always on for every agent",
-      "builtInSummaryWithSkills_one": "Artifacts, browser, sessions, workflows and {{count}} skill · always on for every agent",
-      "builtInSummaryWithSkills_other": "Artifacts, browser, sessions, workflows and {{count}} skills · always on for every agent"
+      "builtInSummary": "Artifacts, browser, sessions and workflows · configurable MCP tool groups per agent",
+      "builtInSummaryWithSkills_one": "Artifacts, browser, sessions, workflows and {{count}} built-in skill · configurable per agent",
+      "builtInSummaryWithSkills_other": "Artifacts, browser, sessions, workflows and {{count}} built-in skills · configurable per agent"
     },
     "mcpPage": {
       "lastUsed": "Last used {{when}}",
@@ -2327,6 +2345,348 @@
       "kettuOfficialTagline": "Official plugins and workflows from the team that makes Kettu.",
       "publishingSince": "Publishing since",
       "empty": "No public listings from this publisher yet."
+    }
+  },
+  "themes": {
+    "inUse": "In use",
+    "use": "Use",
+    "installAndUse": "Install & use",
+    "reinstall": "Reinstall",
+    "openThemes": "Open Themes",
+    "manageInstalled": "Manage installed themes",
+    "customizeMix": "Mix & manage",
+    "viewListing": "View listing",
+    "openPlugin": "Open plugin",
+    "installFromFile": "Install from file...",
+    "installFileOption": "Theme file (.zip, .json)...",
+    "installFolderOption": "Theme folder...",
+    "fromMarketplace": "Marketplace",
+    "fromMarketplaceBy": "Marketplace - {{publisher}}",
+    "modesBoth": "Light & dark",
+    "modeOnly": {
+      "light": "Light only",
+      "dark": "Dark only"
+    },
+    "whatItIncludes": "What it includes",
+    "cloudOffNote": "Kettu cloud services are off. Installed themes keep working, and you can install themes from files or folders.",
+    "loadFailedMarker": "Theme failed to load",
+    "loadFailedAttentionNote": "Kettu switched to its built-in theme. Open Themes to recover or reinstall.",
+    "installFailed": "Could not install {{name}}: {{reason}}.",
+    "contrastWarningTitle": "Low contrast warning",
+    "contrastCountMode": "{{mode}}: {{count}} pair(s) below recommended contrast",
+    "contrastBeforeDetail": "Some text or control color pairs have lower contrast than recommended.",
+    "contrastWarningInstalled": "{{count}} color pair(s) fall below recommended contrast and may be harder to read.",
+    "contrastWarningSummary": "{{count}} color pair(s) in this theme fall below recommended contrast and may be harder to read.",
+    "facts": {
+      "modes": "Modes",
+      "includes": "Includes"
+    },
+    "parts": {
+      "colors": "Colors",
+      "fonts": "Fonts",
+      "shape": "Shape",
+      "type": "Typography",
+      "density": "Density",
+      "components": "Components",
+      "background": "Background",
+      "icons": "File icons",
+      "sounds": "Sounds",
+      "code": "Code colors",
+      "css": "Custom CSS"
+    },
+    "partDetails": {
+      "colors": "Palette colors for surfaces, text, borders, and accents.",
+      "fonts": "Bundled or packaged font faces for UI, prose, headings, and code.",
+      "shape": "Corner radii, borders, shadows, and window styling.",
+      "type": "Type scale, line heights, and heading styles.",
+      "density": "Spacing and control sizing across panels and lists.",
+      "components": "Component-level visual tokens.",
+      "background": "Custom background artwork for window, sidebar, thread, or composer.",
+      "icons": "Custom file type icon pack for files and explorers.",
+      "sounds": "Custom notification sound effects.",
+      "code": "Syntax highlighting palette for code blocks and diffs.",
+      "css": "Additional stylesheet checked against Kettu rules."
+    },
+    "cssNote": {
+      "title": "Includes custom CSS",
+      "description": "Kettu checks theme.css before installing and never applies custom theme styles to permission prompts or recovery notices."
+    },
+    "before": {
+      "checkedTitle": "Checked before writing",
+      "checkedDetail": "Every file, asset, and stylesheet in the package is verified before installation.",
+      "protectedTitle": "Recovery stays readable",
+      "protectedDetail": "Permission dialogs and recovery notices always keep built-in Kettu contrast.",
+      "cssTitle": "Includes custom CSS",
+      "cssDetail": "Applies checked rules from theme.css across the app workspace."
+    },
+    "toast": {
+      "installed": "Installed theme {{name}}",
+      "updated": "Updated theme {{name}}",
+      "reinstalled": "Reinstalled theme"
+    },
+    "preview": {
+      "screenLabel": "Preview screen",
+      "screens": {
+        "session": "Session",
+        "files": "Files & code",
+        "settings": "Settings",
+        "image": "Preview image"
+      },
+      "mock": {
+        "explorer": "Files",
+        "settings": "Settings",
+        "general": "General",
+        "appearance": "Appearance",
+        "appearanceSub": "Colors, surfaces, and text contrast",
+        "shortcuts": "Shortcuts",
+        "accent": "Primary action",
+        "accentSub": "Buttons and selected highlights",
+        "apply": "Apply",
+        "sessions": "Sessions",
+        "sessionOne": "Design review",
+        "sessionTwo": "Fix unit tests",
+        "sessionThree": "Release checklist",
+        "userMsg": "Run the unit tests for theme validation.",
+        "assistantMsg": "All package checks passed with zero errors.",
+        "askPlaceholder": "Ask anything..."
+      }
+    },
+    "mix": {
+      "title": "Mix",
+      "description": "Keep your chosen theme and borrow individual parts from another installed theme.",
+      "followTheme": "Follow theme",
+      "parts": {
+        "backgrounds": {
+          "title": "Background",
+          "description": "Window, sidebar, thread, and composer backgrounds."
+        },
+        "fileIcons": {
+          "title": "File icons",
+          "description": "File type icons in the explorer and tabs."
+        },
+        "sounds": {
+          "title": "Sounds",
+          "description": "Notification sound effects."
+        },
+        "code": {
+          "title": "Code colors",
+          "description": "Syntax highlighting in code blocks and file previews."
+        }
+      }
+    },
+    "update": "Update",
+    "tweaks": {
+      "title": "Customize theme",
+      "heading": "Tweak {{name}}",
+      "subtitle": "Stored separately for this theme without changing its package files. Switching themes keeps each theme's tweaks isolated.",
+      "tweakedBadge": "Tweaked",
+      "saving": "Saving...",
+      "editModeLabel": "Color mode to edit",
+      "modeLockedHint": "This theme only defines {{mode}} mode.",
+      "clearTweaks": "Clear tweaks",
+      "clearedToast": "Cleared tweaks for {{name}}",
+      "saveAsTheme": "Save as theme",
+      "safeModePaused": "Theme safe mode is active. Exit safe mode to preview and apply tweaks.",
+      "livePreview": "Live preview",
+      "contrastOk": "All checked contrast pairs pass",
+      "darkenOverlay": "Darken overlay",
+      "darkenApplied": "Increased overlay opacity to restore passing contrast",
+      "resetControl": "Reset to theme value",
+      "remove": "Remove",
+      "chooseFile": "Choose file...",
+      "layersLabel": "Theme layers",
+      "layers": {
+        "colors": "Colors",
+        "shape": "Shape",
+        "type": "Type",
+        "density": "Density & motion",
+        "components": "Components",
+        "background": "Background & window",
+        "icons": "Icons",
+        "sounds": "Sounds",
+        "code": "Code",
+        "css": "Custom CSS"
+      },
+      "colors": {
+        "searchPlaceholder": "Filter color tokens...",
+        "groups": {
+          "surfaces": "Surfaces",
+          "text": "Text & icons",
+          "borders": "Borders",
+          "accent": "Accent & controls",
+          "status": "Status",
+          "syntax": "Syntax & diff",
+          "terminal": "Terminal"
+        }
+      },
+      "shape": {
+        "radius": "Corner radius",
+        "borders": "Border widths",
+        "blur": "Backdrop blur",
+        "shadows": "Shadows & elevation",
+        "shadowPresets": {
+          "none": "None",
+          "subtle": "Subtle",
+          "medium": "Medium",
+          "deep": "Deep"
+        }
+      },
+      "type": {
+        "baseSizeNote": "Base text size and code font size remain personal preferences in Settings > Appearance.",
+        "families": "Font families",
+        "followTheme": "Follow theme",
+        "roles": {
+          "ui": "Interface",
+          "prose": "Prose",
+          "heading": "Headings & display",
+          "code": "Code"
+        },
+        "fontNames": {
+          "system": "System",
+          "inter": "Inter",
+          "source-serif-4": "Source Serif 4",
+          "jetbrains-mono": "JetBrains Mono"
+        },
+        "customFonts": "Custom font files (.woff2, .ttf, .otf)",
+        "familyPlaceholder": "Font family name (optional)",
+        "addFontFile": "Add font file...",
+        "scale": "Type scale ratios",
+        "rhythm": "Line height, tracking & weight"
+      },
+      "density": {
+        "spacing": "Control & row heights",
+        "motion": "Motion",
+        "motionNote": "System Reduce motion and Settings > Reduce motion always override theme motion.",
+        "reduceMotion": "Disable theme animations"
+      },
+      "components": {
+        "groups": {
+          "messages": "Messages",
+          "links": "Links",
+          "codeBlock": "Code block",
+          "composer": "Composer",
+          "sidebar": "Sidebar",
+          "tabs": "Tabs",
+          "buttons": "Buttons",
+          "switches": "Switches",
+          "scrollbars": "Scrollbars",
+          "subagents": "Subagents",
+          "statusDots": "Status dots"
+        }
+      },
+      "background": {
+        "regionsTitle": "Region background",
+        "regions": {
+          "window": "Window",
+          "sidebar": "Sidebar",
+          "thread": "Thread",
+          "composer": "Composer"
+        },
+        "mediaLabel": "Image, GIF, or looping video",
+        "none": "None",
+        "chooseMedia": "Choose media...",
+        "fit": "Fit",
+        "fits": {
+          "cover": "Cover",
+          "contain": "Contain",
+          "fill": "Fill",
+          "tile": "Tile"
+        },
+        "position": "Position",
+        "mediaOpacity": "Media opacity",
+        "blur": "Blur",
+        "overlayColor": "Overlay color",
+        "overlayOpacity": "Overlay opacity",
+        "contrastShortfall": "This region's background lowers text contrast below recommended levels.",
+        "windowTitle": "Window translucency",
+        "windowNote": "Applies native translucency on macOS and Windows. System Reduce transparency always overrides it.",
+        "windowMaterial": "Window material",
+        "windowOpacity": "Window opacity",
+        "materials": {
+          "none": "Opaque (none)",
+          "vibrancy": "Vibrancy",
+          "under-window": "Under window",
+          "sidebar": "Sidebar",
+          "hud": "HUD",
+          "mica": "Mica",
+          "acrylic": "Acrylic"
+        }
+      },
+      "icons": {
+        "files": "File icons",
+        "folders": "Folder icons",
+        "ui": "UI icon overrides",
+        "desktopTitle": "App & menu bar icons (opt-in)",
+        "app": "App icon",
+        "tray": "Menu bar / tray icon",
+        "defaultIcon": "Default",
+        "fileKeyPlaceholder": "Extension or filename (e.g. rs, Dockerfile)",
+        "folderKeyPlaceholder": "Folder name (e.g. tests, components)",
+        "uiKeyPlaceholder": "Icon name (e.g. send, terminal, search)"
+      },
+      "sounds": {
+        "note": "Custom notification sounds accept .wav, .mp3, .ogg, .m4a, and .flac files.",
+        "defaultSound": "Default notification sound",
+        "chooseAudio": "Choose audio...",
+        "preview": "Preview sound",
+        "playFailed": "Could not play that audio file.",
+        "scenarios": {
+          "approval": "Permission & approval",
+          "turnEnded": "Turn completed",
+          "bot": "Bot message",
+          "subtask": "Subagent finished",
+          "error": "Error"
+        }
+      },
+      "code": {
+        "syntaxTitle": "Code highlighting",
+        "contrastLiftNote": "Syntax colors below 4.5:1 against the code block surface are automatically lifted for legibility.",
+        "shikiPreset": "Shiki code theme",
+        "defaultTheme": "Default (Kettu)",
+        "textmateLabel": "TextMate JSON theme",
+        "noTextmate": "None imported",
+        "importJson": "Import .json...",
+        "terminalTitle": "Terminal cursor",
+        "cursorStyle": "Cursor style",
+        "cursors": {
+          "bar": "Bar",
+          "block": "Block",
+          "underline": "Underline"
+        }
+      },
+      "css": {
+        "note": "Checked with the same rules as theme packages: no @import, no external URLs, no text injection, and protected dialogs stay isolated.",
+        "additiveNote": "Applied after this theme's own theme.css. Checked with the same security rules; protected dialogs stay isolated.",
+        "placeholder": "/* Example:\n[data-kettu-region=\"sidebar\"] {\n  backdrop-filter: blur(12px);\n}\n*/",
+        "valid": "CSS passed all checks",
+        "empty": "No custom CSS",
+        "apply": "Apply CSS",
+        "assetsTitle": "Available package & tweak assets",
+        "addImage": "Add image...",
+        "addFont": "Add font...",
+        "noAssets": "No image or font assets yet. Add one above to reference with url(\"assets/tweaks/...\").",
+        "copyUrl": "Copy url() snippet",
+        "copiedUrl": "Copied url(\"{{asset}}\")"
+      },
+      "saveDialog": {
+        "title": "Save as theme",
+        "description": "Export this theme merged with your tweaks as a validated format 2 theme package ready to share or publish to the Marketplace.",
+        "nameLabel": "Theme name",
+        "nameInvalid": "Enter a name up to 64 characters.",
+        "authorLabel": "Author",
+        "authorPlaceholder": "Your name or handle",
+        "versionLabel": "Version",
+        "versionInvalid": "Use semantic versioning (e.g. 1.0.0).",
+        "licenseLabel": "License",
+        "descriptionLabel": "Description",
+        "descriptionPlaceholder": "Short summary of your theme",
+        "formatLabel": "Package format",
+        "formatHint": "Folders can be published directly in Marketplace > Publish; .zip files are easy to share.",
+        "formatFolder": "Theme folder",
+        "formatZip": "Zip archive (.zip)",
+        "submit": "Export package",
+        "exportedToast": "Saved {{name}} ({{count}} files)"
+      }
     }
   }
 }

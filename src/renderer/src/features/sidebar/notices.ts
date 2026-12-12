@@ -5,6 +5,7 @@ import type { SignInEnd } from '@shared/sign-in-end'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndNotice } from '@renderer/features/agents/sign-in-end'
 import { updateCardLabel, type UpdateCard } from '@renderer/features/updates/card-model'
+import { deriveFleetViewModel } from '@renderer/features/updates/fleet-view-model'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { i18n } from '@renderer/lib/i18n'
 import { useClock } from '@renderer/lib/use-now'
@@ -93,39 +94,12 @@ function firstSignInEnd(
   return first && { ...first, text: signInEndNotice(first.status.name, first.end, now) }
 }
 
-function fleetNoticeLabel(fleet: FleetSidebarState | null): string | null {
+function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string | null {
   if (!fleet) return null
-  const { summary, harnesses, combined } = fleet
-  switch (combined.overallPhase) {
-    case 'available':
-      if (summary.counts.triggerable > 0 && harnesses.counts.triggerable > 0) {
-        return i18n.t('updates:fleet.sidebarTitleMixedAvailable', {
-          count: combined.totalTriggerable,
-        })
-      }
-      if (summary.counts.triggerable > 0) {
-        return i18n.t('updates:fleet.sidebarTitleAvailable', { count: summary.counts.triggerable })
-      }
-      if (harnesses.counts.triggerable > 0) {
-        return i18n.t('updates:fleet.sidebarTitleHarnessesAvailable', {
-          count: harnesses.counts.triggerable,
-        })
-      }
-      return i18n.t('updates:fleet.sidebarTitleManualHarnesses', { count: harnesses.counts.manual })
-    case 'running':
-      return i18n.t('updates:fleet.sidebarTitleRunningMixed', {
-        done: combined.totalUpdated,
-        total: combined.totalScope,
-      })
-    case 'attention':
-      return i18n.t('updates:fleet.sidebarTitleAttentionMixed', { count: combined.totalAttention })
-    case 'self_ready':
-      return i18n.t('updates:fleet.sidebarTitleSelfReady')
-    case 'done':
-      return i18n.t('updates:fleet.sidebarTitleDoneMixed', { count: combined.totalUpdated })
-    default:
-      return null
-  }
+  return deriveFleetViewModel(fleet, {
+    now,
+    t: i18n.getFixedT(null, 'updates'),
+  }).title
 }
 
 /** The sign-in and update notices, from the agents and the updater, and their summary. */
@@ -170,7 +144,7 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
     signIn,
     signInEnd: firstSignInEnd(ending, now, dismissed),
     update: useUpdates().card,
-    fleetLabel: fleetNoticeLabel(fleet),
+    fleetLabel: fleetNoticeLabel(fleet, now),
   }
   return { ...notices, summary: noticeSummary(notices) }
 }

@@ -316,6 +316,8 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
         state.reason === 'development'
           ? t('about.updates.offDevelopment')
           : t('about.updates.offPackageManager')
+      action = whatsNew(status.current, 'about', null)
+      break
   }
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (

@@ -4,6 +4,7 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   useCallback,
   useEffect,
@@ -24,13 +25,16 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, KettuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { carriedEffort } from '@shared/effort'
 import {
+  buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   formatContextTokens,
   formatProviderBalance,
   isProviderUnreachable,
+  providerEffortOptionId,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
@@ -38,7 +42,13 @@ import {
   type SessionProviderTarget,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
+import {
+  booleanConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type HarnessId,
+  type SessionProviderView,
+} from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
   ModelPicker,
@@ -49,10 +59,8 @@ import {
 } from '@renderer/components/affect/model-picker'
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { brandKeyForModelFamily } from '@renderer/components/providers/brand-icons'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
-import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
@@ -63,13 +71,12 @@ import {
   MAIN_MODELS,
   matchesModel,
   modelLists,
+  resolveProviderModelName,
 } from '@renderer/features/session/composer/model-list'
+import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
-import {
-  modelCatalogDescription,
-  modelRating,
-} from '@renderer/features/session/composer/model-ratings'
+import { modelRating } from '@renderer/features/session/composer/model-ratings'
 import {
   formatModelPriceAmount,
   hostOfEndpoints,
@@ -99,8 +106,10 @@ import { suggestedAgent } from '@renderer/features/session/new-session/role-choi
 import {
   agentNeed,
   canStart,
+  preparedConfig,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
+import { peerSpeedOptionIds } from '@shared/speed-option'
 import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -233,14 +242,6 @@ const isEffortOption = (o: ConfigOption): o is SelectOption =>
 const isModelConfigSelect = (o: ConfigOption): o is SelectOption =>
   o.category === 'model_config' && isSelect(o)
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    (document.documentElement.dataset.reduceMotion === 'always' ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  )
-}
-
 function modelHasReasoning(modelId: string | null | undefined, provider?: ModelProvider): boolean {
   if (!modelId) return false
   const listed = provider?.models.find((m) => m.id === modelId)
@@ -259,6 +260,41 @@ function resolveProviderProtocol(
     if (protocol) return protocol
   }
   return 'anthropic'
+}
+
+function resolveProviderEffortOption({
+  harnessId,
+  providerView,
+  providerRecord,
+  knownLevels,
+  fallbackOption,
+  pickedValue,
+}: {
+  harnessId: HarnessId | null
+  providerView: SessionProviderView | null
+  providerRecord: ModelProvider | undefined
+  knownLevels: Readonly<Record<string, ConfigOption>> | undefined
+  fallbackOption: SelectOption | undefined
+  pickedValue: string | undefined
+}): SelectOption | undefined {
+  if (!harnessId || !providerView) return fallbackOption
+  const modelMeta = providerRecord?.models.find((m) => m.id === providerView.model) ?? null
+  if (modelMeta?.reasoning === false) return undefined
+  const effectivePicked =
+    pickedValue ?? (fallbackOption?.value !== undefined ? String(fallbackOption.value) : undefined)
+  if (!modelMeta?.reasoningLevels?.length) {
+    const known = knownLevels?.[providerView.model]
+    if (known && isSelect(known) && known.choices.length > 0) {
+      const levels = known.choices.map((c) => c.value)
+      const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
+      return {
+        ...known,
+        value: carried ?? String(known.value),
+      }
+    }
+  }
+  const built = buildProviderEffortOption(harnessId, modelMeta, effectivePicked)
+  return built && isSelect(built) ? built : undefined
 }
 
 /** Loading placeholder shown while initial agents/options are still being discovered. */
@@ -408,6 +444,9 @@ export function AgentModelPicker({
   const shownOptions = useAgentOptionsStore((s) =>
     shownId ? optionsOn(s, hostId)[shownId] : undefined,
   )
+  const ownStoredPicks = useAgentOptionsStore((s) =>
+    activeAgentId && surface === 'newSession' ? picksOf(s, hostId, activeAgentId) : undefined,
+  )
   const shownStoredPicks = useAgentOptionsStore((s) =>
     shownId && surface === 'newSession' ? picksOf(s, hostId, shownId) : undefined,
   )
@@ -497,8 +536,36 @@ export function AgentModelPicker({
     return ownOptions?.config ?? []
   }, [isBotMode, config, ownOptions?.config])
 
+  const activeHarnessId = activeAgentId ? harnessOf(activeAgentId) : null
+  const activeProviderEffortId = activeHarnessId ? providerEffortOptionId(activeHarnessId) : null
+  const ownPickedEffort =
+    activeProviderEffortId && typeof ownStoredPicks?.[activeProviderEffortId] === 'string'
+      ? (ownStoredPicks[activeProviderEffortId] as string)
+      : undefined
   const currentModelOpt = currentConfig.find(isModelOption)
-  const currentEffortOpt = currentConfig.find(isEffortOption)
+  const rawCurrentEffortOpt = currentConfig.find(isEffortOption)
+  const currentEffortOpt = useMemo(
+    () =>
+      isBotMode
+        ? rawCurrentEffortOpt
+        : resolveProviderEffortOption({
+            harnessId: activeHarnessId,
+            providerView: activeProvider,
+            providerRecord: activeProviderRecord,
+            knownLevels: ownOptions?.levels,
+            fallbackOption: rawCurrentEffortOpt,
+            pickedValue: ownPickedEffort,
+          }),
+    [
+      isBotMode,
+      rawCurrentEffortOpt,
+      activeHarnessId,
+      activeProvider,
+      activeProviderRecord,
+      ownOptions?.levels,
+      ownPickedEffort,
+    ],
+  )
   const currentSelectOpts = currentConfig.filter(isModelConfigSelect)
   const currentSwitchOpts = currentConfig.filter((o) => o.type === 'boolean')
 
@@ -543,7 +610,7 @@ export function AgentModelPicker({
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (activeProvider) {
       const entry = activeProviderRecord?.models.find((m) => m.id === activeProvider.model)
-      return entry?.name || activeProvider.model
+      return resolveProviderModelName(activeProvider.model, entry?.name, currentLists?.all)
     }
     if (isBotMode && botOwnLists) {
       return resolveTriggerModelName(
@@ -673,7 +740,17 @@ export function AgentModelPicker({
     if (isBotMode) return shownOptions?.config ?? []
     if (viewingCurrent) return currentConfig
     if (shownId === originalAgentId && originalConfig && originalConfig.length > 0) {
-      return overlayConfig(originalConfig, viewOverrides[shownId])
+      const overrides = viewOverrides[shownId]
+      return overrides && Object.keys(overrides).length > 0
+        ? preparedConfig(
+            originalConfig,
+            shownOptions?.levels ?? {},
+            overrides,
+            shownOptions?.noLevels,
+            shownOptions?.speeds,
+            shownOptions?.noSpeeds,
+          )
+        : overlayConfig(originalConfig, overrides)
     }
     if (!shownOptions) return []
     const mergedPicks = { ...(shownStoredPicks ?? {}), ...(viewOverrides[shownId] ?? {}) }
@@ -707,7 +784,7 @@ export function AgentModelPicker({
   )
 
   const shownModelOpt = shownConfig.find(isModelOption)
-  const shownEffortOpt = isBotMode
+  const rawShownEffortOpt = isBotMode
     ? botPickerLevelsOn(
         shownOptions,
         viewingCurrent ? botOwnModel : resolveSavedModel(shownOptions, null),
@@ -786,6 +863,69 @@ export function AgentModelPicker({
   const shownActiveProviderRecord = shownActiveProvider
     ? providerById.get(shownActiveProvider.providerId)
     : undefined
+  const shownProviderEffortId = shownHarnessId ? providerEffortOptionId(shownHarnessId) : null
+  const shownPickedEffort = (() => {
+    if (!shownId || !shownProviderEffortId) return undefined
+    const over = viewOverrides[shownId]?.[shownProviderEffortId]
+    if (typeof over === 'string') return over
+    const stored = shownStoredPicks?.[shownProviderEffortId]
+    if (typeof stored === 'string') return stored
+    return undefined
+  })()
+  const shownPreviewProvider = useMemo<{
+    view: SessionProviderView
+    record: ModelProvider | undefined
+  } | null>(() => {
+    if (shownActiveProvider) {
+      return { view: shownActiveProvider, record: shownActiveProviderRecord }
+    }
+    if (!viewingCurrent && !rawShownEffortOpt && boundProviders.length > 0) {
+      const first = boundProviders[0]!
+      const modelId =
+        first.mainModel ||
+        first.provider.models.find((m) => m.enabled)?.id ||
+        first.provider.models[0]?.id ||
+        ''
+      if (modelId) {
+        return {
+          view: { providerId: first.provider.id, protocol: first.protocol, model: modelId },
+          record: first.provider,
+        }
+      }
+    }
+    return null
+  }, [
+    shownActiveProvider,
+    shownActiveProviderRecord,
+    viewingCurrent,
+    rawShownEffortOpt,
+    boundProviders,
+  ])
+  const shownEffortOpt = useMemo(
+    () =>
+      isBotMode
+        ? rawShownEffortOpt
+        : viewingCurrent
+          ? currentEffortOpt
+          : resolveProviderEffortOption({
+              harnessId: shownHarnessId,
+              providerView: shownPreviewProvider?.view ?? null,
+              providerRecord: shownPreviewProvider?.record,
+              knownLevels: shownOptions?.levels,
+              fallbackOption: rawShownEffortOpt,
+              pickedValue: shownPickedEffort,
+            }),
+    [
+      isBotMode,
+      rawShownEffortOpt,
+      viewingCurrent,
+      currentEffortOpt,
+      shownHarnessId,
+      shownPreviewProvider,
+      shownOptions?.levels,
+      shownPickedEffort,
+    ],
+  )
   const shownBaseProviderRecord = shownBaseProvider
     ? providerById.get(shownBaseProvider.providerId)
     : undefined
@@ -839,6 +979,7 @@ export function AgentModelPicker({
     more: PickerModel[]
     sources: ReadonlyMap<string, RowSource>
     order?: readonly string[]
+    hasFavorites?: boolean
   }>(() => {
     if (!useGroupedMenu || !shownHarnessId || !shownId) {
       return { direct: basePicker.models, more: basePicker.more, sources: new Map() }
@@ -871,7 +1012,14 @@ export function AgentModelPicker({
                 plan: officialAccountLabel ?? officialGroup,
               })
             : (m.description ?? m.name)
-        allRows.push({ ...m, group: undefined, hideUnratedLabel: true, caption })
+        allRows.push({
+          ...m,
+          group: undefined,
+          tag: undefined,
+          separated: undefined,
+          hideUnratedLabel: true,
+          caption,
+        })
         sources.set(m.id, officialSource)
       }
     }
@@ -935,13 +1083,14 @@ export function AgentModelPicker({
           currentHasReasoning: currentReasoning,
         })
         const isRouterAuto = provider.isLocal && entry.id.toLowerCase() === 'auto'
-        const rating = isRouterAuto
-          ? null
-          : modelRating({ value: entry.id, name: entry.name || entry.id })
+        const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
+        const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
+        const ctx = entry.contextWindow ? formatContextTokens(entry.contextWindow) : null
         const desc = isRouterAuto
           ? t('providers.routerModelDesc', { name: provider.name })
-          : (modelCatalogDescription(entry.id, entry.name) ?? undefined)
-        const ctx = entry.contextWindow ? formatContextTokens(entry.contextWindow) : null
+          : [provider.name, displayName !== entry.id ? entry.id : '', ctx]
+              .filter(Boolean)
+              .join(' · ') || undefined
         const priceInfo = entry.price
           ? t('providers.modelPriceCaption', {
               input: formatModelPriceAmount(entry.price.input, entry.price.currency),
@@ -960,16 +1109,17 @@ export function AgentModelPicker({
         const rowId = encodeProviderModelChoice(provider.id, entry.id)
         allRows.push({
           id: rowId,
-          name: entry.name || entry.id,
+          name: displayName,
           ...(desc ? { description: desc } : {}),
           icon: (
-            <ProviderMark
-              name={provider.name}
-              icon={brandKeyForModelFamily(entry.id) ?? provider.icon}
+            <ProviderModelMark
+              modelId={entry.id}
+              modelName={displayName}
+              providerName={provider.name}
+              providerIcon={provider.icon}
               presetId={provider.presetId}
-              local={provider.isLocal}
-              size={18}
-              boxSize={18}
+              isLocal={provider.isLocal}
+              agentId={shownId}
             />
           ),
           ...(rating ?? {}),
@@ -983,9 +1133,28 @@ export function AgentModelPicker({
 
     if (shownActiveProvider && !seenProviderIds.has(shownActiveProvider.providerId)) {
       const activeName = shownActiveProviderRecord?.name ?? shownActiveProvider.providerId
+      const activeEntry = shownActiveProviderRecord?.models.find(
+        (m) => m.id === shownActiveProvider.model,
+      )
+      const activeDisplayName = resolveProviderModelName(
+        shownActiveProvider.model,
+        activeEntry?.name,
+        shownLists.all,
+      )
+      const activeCtx = activeEntry?.contextWindow
+        ? formatContextTokens(activeEntry.contextWindow)
+        : null
+      const activeDesc =
+        [
+          activeName,
+          activeDisplayName !== shownActiveProvider.model ? shownActiveProvider.model : '',
+          activeCtx,
+        ]
+          .filter(Boolean)
+          .join(' · ') || undefined
       const rating = modelRating({
         value: shownActiveProvider.model,
-        name: shownActiveProvider.model,
+        name: activeDisplayName,
       })
       const activeId = encodeProviderModelChoice(
         shownActiveProvider.providerId,
@@ -998,18 +1167,17 @@ export function AgentModelPicker({
       })
       allRows.push({
         id: activeId,
-        name: shownActiveProvider.model,
-        description: modelCatalogDescription(shownActiveProvider.model) ?? undefined,
+        name: activeDisplayName,
+        ...(activeDesc ? { description: activeDesc } : {}),
         icon: (
-          <ProviderMark
-            name={activeName}
-            icon={
-              brandKeyForModelFamily(shownActiveProvider.model) ?? shownActiveProviderRecord?.icon
-            }
+          <ProviderModelMark
+            modelId={shownActiveProvider.model}
+            modelName={activeDisplayName}
+            providerName={activeName}
+            providerIcon={shownActiveProviderRecord?.icon}
             presetId={shownActiveProviderRecord?.presetId}
-            local={shownActiveProviderRecord?.isLocal}
-            size={18}
-            boxSize={18}
+            isLocal={shownActiveProviderRecord?.isLocal}
+            agentId={shownId}
           />
         ),
         ...(rating ?? {}),
@@ -1017,8 +1185,30 @@ export function AgentModelPicker({
       })
     }
 
-    // Ranked by what the menu shows first: the active model, then recent use, then the healthy
-    // sources in turn, so every working source is represented; the card fills from the top of it.
+    // Honor the agent's pinned favorites first when set; otherwise rank by active model,
+    // recent use, and healthy sources in turn so every working source is represented.
+    const pinnedRows = (shownOptions?.pinned ?? [])
+      .map((id) => allRows.find((r) => r.id === id))
+      .filter((r): r is PickerModel => Boolean(r))
+      .slice(0, MAIN_MODELS)
+
+    if (pinnedRows.length > 0) {
+      const direct: PickerModel[] = [...pinnedRows]
+      const activeRow = activeMenuSelectionId
+        ? allRows.find((r) => r.id === activeMenuSelectionId)
+        : undefined
+      if (activeRow && !direct.includes(activeRow)) {
+        direct.push({
+          ...activeRow,
+          tag: t('controls.currentTag'),
+          separated: true,
+        })
+      }
+      const directSet = new Set(direct.map((r) => r.id))
+      const more = allRows.filter((r) => !directSet.has(r.id))
+      return { direct, more, sources, hasFavorites: true }
+    }
+
     const ranked: PickerModel[] = []
     const rank = (row: PickerModel | undefined) => {
       if (row && !ranked.includes(row)) ranked.push(row)
@@ -1042,13 +1232,14 @@ export function AgentModelPicker({
     const direct = ranked.slice(0, MAIN_MODELS)
     const more = ranked.slice(MAIN_MODELS)
     // Shown in source order (official first, then each provider) whatever the card fills with.
-    return { direct, more, sources, order: allRows.map((r) => r.id) }
+    return { direct, more, sources, order: allRows.map((r) => r.id), hasFavorites: false }
   }, [
     useGroupedMenu,
     shownHarnessId,
     shownId,
     basePicker.models,
     basePicker.more,
+    shownLists.all,
     viewingCurrent,
     hasTurns,
     officialAccountLabel,
@@ -1060,6 +1251,7 @@ export function AgentModelPicker({
     shownActiveProviderRecord,
     activeMenuSelectionId,
     recentMenuModels,
+    shownOptions?.pinned,
     t,
   ])
 
@@ -1112,10 +1304,15 @@ export function AgentModelPicker({
     !isRolesView &&
     !reading &&
     shownId &&
-    shownModelOpt &&
-    shownModelOpt.choices.length > 0 &&
     !shownEffortOpt &&
-    (harnessOf(shownId) === 'claude-code' || Object.keys(shownOptions?.levels ?? {}).length > 0),
+    ((shownActiveProvider &&
+      (shownHarnessId === 'codex' ||
+        shownHarnessId === 'claude-code' ||
+        shownHarnessId === 'pi')) ||
+      (shownModelOpt &&
+        shownModelOpt.choices.length > 0 &&
+        (harnessOf(shownId) === 'claude-code' ||
+          Object.keys(shownOptions?.levels ?? {}).length > 0))),
   )
 
   const handleEffortChange = (next: string) => {
@@ -1175,10 +1372,11 @@ export function AgentModelPicker({
             if (!shownId) return
             if (viewingCurrent) curSelectPicks.pick(o, nextVal)
             else {
-              setViewOverrides((all) => ({
-                ...all,
-                [shownId]: { ...(all[shownId] ?? {}), [o.id]: nextVal },
-              }))
+              setViewOverrides((all) => {
+                const next = { ...(all[shownId] ?? {}), [o.id]: nextVal }
+                for (const peerId of peerSpeedOptionIds(o.id)) delete next[peerId]
+                return { ...all, [shownId]: next }
+              })
             }
           },
         }
@@ -1188,7 +1386,7 @@ export function AgentModelPicker({
     ? []
     : shownSwitchOpts.map((o) => {
         const ultra = isUltracode(o)
-        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : Boolean(o.value)
+        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : booleanConfigValue(o) === true
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
@@ -1240,10 +1438,13 @@ export function AgentModelPicker({
     changeOpen(false)
   }
 
+  const hasBoundProviders = useGroupedMenu && boundProviders.length > 0
+  const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders
+
   const cardBody: ReactNode = (() => {
     if (isRolesView || !shownStatus || !shownId) return undefined
     const row = agentPickerRow(shownStatus)
-    if (shownNeed === 'sign-in') {
+    if (signInBlocks) {
       const modelProviders = usesModelProviders(shownStatus)
       const title = modelProviders
         ? t('agentPicker.noProviderTitle', { agent: shownStatus.name })
@@ -1462,7 +1663,7 @@ export function AgentModelPicker({
           provider,
           protocol,
           modelId: decoded.modelId,
-          modelName: modelEntry?.name || decoded.modelId,
+          modelName: resolveProviderModelName(decoded.modelId, modelEntry?.name, shownLists.all),
           mode,
         },
         pendingOpts,
@@ -1530,7 +1731,7 @@ export function AgentModelPicker({
   const idleCaption: string | undefined = (() => {
     if (isRolesView) return t('agentPicker.rolesCaption')
     if (!shownStatus || !shownId) return undefined
-    if (shownNeed === 'sign-in') {
+    if (signInBlocks) {
       return usesModelProviders(shownStatus)
         ? t('agentPicker.addProviderCaption', { agent: shownStatus.name })
         : t('agentPicker.signInCaption', { agent: shownStatus.name })
@@ -1582,7 +1783,9 @@ export function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={!isRolesView && (useGroupedMenu || !shownLists.hasFavorites)}
+          fillList={
+            !isRolesView && (useGroupedMenu ? !groupedSplit.hasFavorites : !shownLists.hasFavorites)
+          }
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
@@ -1697,6 +1900,7 @@ export function AgentModelPicker({
               showCols={shownAnyRated}
               source={row ? rowSources.get(row.id) : undefined}
               aboutRow={pointing}
+              hasProvider={hasBoundProviders}
             />
           )}
           busy={busyText}
@@ -1719,7 +1923,11 @@ export function AgentModelPicker({
           efforts={shownEfforts}
           effort={shownDial?.shown ?? ''}
           onEffortChange={handleEffortChange}
-          effortLabel={shownEffortOpt?.name || t('controls.effort')}
+          effortLabel={
+            shownPreviewProvider
+              ? t('controls.effort')
+              : shownEffortOpt?.name || t('controls.effort')
+          }
           effortHint={
             isBotMode ? undefined : t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })
           }
@@ -1735,10 +1943,11 @@ export function AgentModelPicker({
             if (!option) return
             if (viewingCurrent) curSwitchPicks.pick(option, on)
             else {
-              setViewOverrides((all) => ({
-                ...all,
-                [shownId]: { ...(all[shownId] ?? {}), [option.id]: on },
-              }))
+              setViewOverrides((all) => {
+                const next = { ...(all[shownId] ?? {}), [option.id]: on }
+                for (const peerId of peerSpeedOptionIds(option.id)) delete next[peerId]
+                return { ...all, [shownId]: next }
+              })
             }
           }}
           labels={{
@@ -1786,6 +1995,7 @@ function UnifiedHead({
   showCols,
   source,
   aboutRow,
+  hasProvider = false,
 }: {
   isRoles: boolean
   status: AgentStatus | undefined
@@ -1793,6 +2003,7 @@ function UnifiedHead({
   showCols: boolean
   source?: RowSource | undefined
   aboutRow: boolean
+  hasProvider?: boolean
 }) {
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -1808,14 +2019,15 @@ function UnifiedHead({
 
   const row = agentPickerRow(status)
   const need = agentNeed(status)
-  const isSignedOut = need === 'sign-in'
+  const isSignedOut = need === 'sign-in' && !hasProvider
   const subText = isSignedOut
     ? usesModelProviders(status)
       ? tSession('newSession.picker.tag.addProvider')
       : tSession('newSession.picker.notSignedIn')
     : row.tier
   const whoText = isSignedOut ? null : row.account
-  const headTagText = tag && !isSignedOut ? (tag.compact ?? tag.text) : null
+  const headTagText =
+    tag && !isSignedOut && !(hasProvider && need === 'sign-in') ? (tag.compact ?? tag.text) : null
 
   if (source && !isSignedOut) {
     return (
@@ -1962,12 +2174,45 @@ function UnifiedRail({
   const [tipData, setTipData] = useState<RailTooltipData | null>(null)
   const [tipVisible, setTipVisible] = useState(false)
   const [tipGlide, setTipGlide] = useState(false)
+  const [railFade, setRailFade] = useState<'top' | 'bottom' | 'both' | undefined>(undefined)
   const [prevOpen, setPrevOpen] = useState(open)
   if (prevOpen !== open) {
     setPrevOpen(open)
     if (!open) setTipVisible(false)
   }
   const tipTargetElRef = useRef<HTMLElement | null>(null)
+
+  const syncRailFade = useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    if (el.scrollHeight - el.clientHeight <= 1) {
+      setRailFade(undefined)
+      return
+    }
+    const above = el.scrollTop > 1
+    const below = el.scrollTop + el.clientHeight < el.scrollHeight - 1
+    setRailFade(above && below ? 'both' : above ? 'top' : below ? 'bottom' : undefined)
+  }, [])
+
+  const scrollSlotIntoView = useCallback(
+    (btn: HTMLElement) => {
+      const container = listRef.current
+      if (!container || container.scrollHeight - container.clientHeight <= 1) return
+      const pad = 16
+      const top = btn.offsetTop
+      const bottom = top + btn.offsetHeight
+      if (top < container.scrollTop + pad) {
+        container.scrollTop = Math.max(0, top - pad)
+      } else if (bottom > container.scrollTop + container.clientHeight - pad) {
+        container.scrollTop = Math.min(
+          container.scrollHeight - container.clientHeight,
+          bottom - container.clientHeight + pad,
+        )
+      }
+      syncRailFade()
+    },
+    [syncRailFade],
+  )
 
   const hideHover = useCallback(() => {
     const el = hoverRef.current
@@ -2012,7 +2257,23 @@ function UnifiedRail({
     }, 80)
   }, [])
 
+  const dismissTipNow = useCallback(() => {
+    window.clearTimeout(tipTimerRef.current)
+    tipShownRef.current = false
+    setTipVisible(false)
+  }, [])
+
   useEffect(() => () => window.clearTimeout(tipTimerRef.current), [])
+
+  // Keep edge fade masks in sync when the rail resizes (e.g. short window caps popover height).
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el || !open) return
+    syncRailFade()
+    const observer = new ResizeObserver(() => syncRailFade())
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [open, hasRoles, agents.length, syncRailFade])
 
   // Reset transient hover/tooltip and glide-priming flags whenever the menu closes.
   useEffect(() => {
@@ -2025,7 +2286,7 @@ function UnifiedRail({
     hideHover()
   }, [open, hideHover])
 
-  // Position gliding viewed-tile fill.
+  // Position gliding viewed-tile fill and keep the viewed slot scrolled into view.
   useLayoutEffect(() => {
     const el = selRef.current
     const container = listRef.current
@@ -2036,13 +2297,14 @@ function UnifiedRail({
       selShownRef.current = false
       return
     }
+    scrollSlotIntoView(btn)
     el.setAttribute('data-glide', String(selShownRef.current && !prefersReducedMotion()))
     el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
     el.style.width = `${btn.offsetWidth}px`
     el.style.height = `${btn.offsetHeight}px`
     el.style.opacity = '1'
     selShownRef.current = true
-  }, [open, viewed, hasRoles, agents.length])
+  }, [open, viewed, hasRoles, agents.length, scrollSlotIntoView])
 
   // Position gliding in-use blue bar.
   useLayoutEffect(() => {
@@ -2169,8 +2431,18 @@ function UnifiedRail({
         role="tablist"
         aria-orientation="vertical"
         aria-label={t('agentPicker.agents')}
-        className="kettu-agent-picker__agents"
+        className="kettu-agent-picker__agents no-scrollbar"
+        data-fade={railFade}
         onKeyDown={onKeyDown}
+        onScroll={() => {
+          syncRailFade()
+          hideHover()
+          dismissTipNow()
+        }}
+        onFocus={(e) => {
+          const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-slot-id]')
+          if (btn) scrollSlotIntoView(btn)
+        }}
         onPointerLeave={hideHover}
       >
         <span ref={hoverRef} className="kettu-agent-picker__rail-hover" aria-hidden="true" />

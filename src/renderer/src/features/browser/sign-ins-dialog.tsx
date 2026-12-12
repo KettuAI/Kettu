@@ -57,7 +57,7 @@ export function SignInsDialog() {
     closeSignInsDialog()
   }
   return (
-    <Dialog open={!!dialog} onOpenChange={(open) => !open && close()}>
+    <Dialog protected surface="sign-in" open={!!dialog} onOpenChange={(open) => !open && close()}>
       <DialogContent
         showCloseButton={false}
         className="ksi gap-0 p-0 sm:max-w-[min(560px,calc(100vw-48px))]"

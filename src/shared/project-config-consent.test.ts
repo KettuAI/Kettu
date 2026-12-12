@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isGeminiUntrustedFolderError,
   projectConfigSkippedMessageKind,
   sameProjectConfigSkipped,
   sortProjectConfigConsents,
@@ -122,5 +123,20 @@ describe('sameProjectConfigSkipped & projectConfigSkippedMessageKind', () => {
     expect(projectConfigSkippedMessageKind({ settings: true, mcpCount: 0 })).toBe('settings')
     expect(projectConfigSkippedMessageKind({ settings: false, mcpCount: 2 })).toBe('mcp')
     expect(projectConfigSkippedMessageKind({ settings: true, mcpCount: 1 })).toBe('both')
+  })
+
+  it('recognizes Gemini CLI untrusted folder approval errors', () => {
+    expect(
+      isGeminiUntrustedFolderError(
+        'Cannot enable privileged approval modes in an untrusted folder.',
+      ),
+    ).toBe(true)
+    expect(
+      isGeminiUntrustedFolderError(
+        'Internal error: Cannot enable privileged approval modes in an untrusted folder',
+      ),
+    ).toBe(true)
+    expect(isGeminiUntrustedFolderError('Permission denied')).toBe(false)
+    expect(isGeminiUntrustedFolderError(null)).toBe(false)
   })
 })

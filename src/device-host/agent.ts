@@ -9,7 +9,7 @@ import path from 'node:path'
 import { deleteEnv, getEnv, type Env } from '../agent-host/find-command'
 import type { DeviceAction, DeviceActionResult } from '@shared/device-agent'
 import type { Platform } from '@shared/platform'
-import type { FoundDevice, Tools } from './discovery'
+import { run as runCommand, type FoundDevice, type Tools } from './discovery'
 import {
   classifyPhysicalIosRunnerFailure,
   extractDiagnosticLogPath,
@@ -23,8 +23,17 @@ import { nodeCommand, packageRoot } from './runtime'
 
 const COMMAND_TIMEOUT_MS = 180_000
 const PROBE_TIMEOUT_MS = 120_000
+const SESSION_CLOSE_TIMEOUT_MS = 2_000
+const DAEMON_STOP_TIMEOUT_MS = 4_000
+const DAEMON_REAP_WAIT_MS = 1_500
+const DAEMON_REAP_KILL_WAIT_MS = 500
+const DAEMON_REAP_POLL_MS = 50
+export const IDLE_DAEMON_MS = 60_000
 const MAX_OUTPUT = 512 * 1024
 const SPRINGBOARD = 'com.apple.springboard'
+const EMPTY_TOOLS: Pick<Tools, 'adb' | 'emulator'> = { adb: null, emulator: null }
+const AGENT_DEVICE_DAEMON_CMD_RE =
+  /(?:^|[\\/])dist[\\/]src[\\/](?:internal[\\/])?daemon\.js(?=$|[\s"'])|agent-device[^\n]*daemon\.js(?=$|[\s"'])/i
 
 export class ActionError extends Error {
   constructor(
@@ -52,6 +61,131 @@ export interface AgentDeviceEnvInput {
   tools: Pick<Tools, 'adb' | 'emulator'>
   platform: Platform
   iosTeamId?: string | null
+}
+
+export interface AgentActionsOptions {
+  /** Idle delay before stopping the background agent-device daemon after the last session closes. */
+  idleDaemonMs?: number
+  /** Injectable CLI runner for deterministic unit tests. */
+  execCli?: (args: string[], signal: AbortSignal, env: Env, timeoutMs: number) => Promise<Output>
+  /** Injectable daemon state-file PID reader for unit tests. */
+  readDaemonPid?: (stateDir: string) => Promise<number | null>
+  /** Injectable fallback daemon reaper for unit tests. */
+  reapDaemon?: (stateDir: string) => Promise<boolean>
+}
+
+export interface ReapDaemonDeps {
+  platform?: Platform
+  env?: Env
+  readCommand?: (pid: number) => Promise<string | null>
+  signal?: (pid: number, sig: NodeJS.Signals | 0) => boolean
+  sleep?: (ms: number) => Promise<void>
+  termWaitMs?: number
+  killWaitMs?: number
+}
+
+export function agentDeviceStateDir(
+  dataDir: string,
+  platform: Platform = process.platform,
+): string {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  return pathApi.join(dataDir, 'agent-device')
+}
+
+export function isAgentDeviceDaemonCommand(command: string): boolean {
+  return AGENT_DEVICE_DAEMON_CMD_RE.test(command.trim())
+}
+
+/** Reads the PID recorded in `<stateDir>/daemon.json`, or null when absent/unusable. */
+export async function readAgentDeviceDaemonPid(stateDir: string): Promise<number | null> {
+  const infoPath = path.join(stateDir, 'daemon.json')
+  const raw = await readFile(infoPath, 'utf8').catch(() => null)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown }
+    const pid = parsed?.pid
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) {
+      return null
+    }
+    return pid
+  } catch {
+    return null
+  }
+}
+
+function defaultSignal(pid: number, sig: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(pid, sig)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function defaultReadCommand(
+  pid: number,
+  platform: Platform,
+  env: Env,
+): Promise<string | null> {
+  if (platform === 'win32') return null
+  const psBin = platform === 'darwin' ? '/bin/ps' : 'ps'
+  const out = await runCommand(psBin, ['-ww', '-o', 'command=', '-p', String(pid)], env).catch(
+    () => null,
+  )
+  const trimmed = out?.trim()
+  return trimmed ? trimmed : null
+}
+
+async function waitProcessExit(
+  pid: number,
+  waitMs: number,
+  signal: (pid: number, sig: NodeJS.Signals | 0) => boolean,
+  sleep: (ms: number) => Promise<void>,
+): Promise<boolean> {
+  for (let waited = 0; waited < waitMs; waited += DAEMON_REAP_POLL_MS) {
+    if (!signal(pid, 0)) return true
+    await sleep(Math.min(DAEMON_REAP_POLL_MS, waitMs - waited))
+  }
+  return !signal(pid, 0)
+}
+
+/**
+ * Safety-net reaper for `<stateDir>/daemon.json`: removes stale records whose PID is gone, and
+ * terminates a still-running `agent-device` `daemon.js` process only after verifying its command.
+ */
+export async function reapAgentDeviceDaemonByStateFile(
+  stateDir: string,
+  log: (message: string) => void,
+  deps: ReapDaemonDeps = {},
+): Promise<boolean> {
+  const infoPath = path.join(stateDir, 'daemon.json')
+  const pid = await readAgentDeviceDaemonPid(stateDir)
+  if (pid === null) return false
+  const signal = deps.signal ?? defaultSignal
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
+  if (!signal(pid, 0)) {
+    await rm(infoPath, { force: true }).catch(() => undefined)
+    return false
+  }
+  const platform = deps.platform ?? process.platform
+  const command = deps.readCommand
+    ? await deps.readCommand(pid)
+    : await defaultReadCommand(pid, platform, deps.env ?? process.env)
+  if (!command || !isAgentDeviceDaemonCommand(command)) {
+    log(`Refused to signal pid ${pid} from agent-device daemon.json: command did not match daemon`)
+    return false
+  }
+  log(`Stopping leftover agent-device daemon ${pid}`)
+  const termWaitMs = deps.termWaitMs ?? DAEMON_REAP_WAIT_MS
+  const killWaitMs = deps.killWaitMs ?? DAEMON_REAP_KILL_WAIT_MS
+  if (signal(pid, 'SIGTERM')) {
+    const exited = await waitProcessExit(pid, termWaitMs, signal, sleep)
+    if (!exited && signal(pid, 'SIGKILL')) {
+      await waitProcessExit(pid, killWaitMs, signal, sleep)
+    }
+  }
+  await rm(infoPath, { force: true }).catch(() => undefined)
+  return true
 }
 
 function setEnv(env: Env, name: string, value: string, platform: Platform): void {
@@ -91,7 +225,7 @@ function uniqueToolDirs(dirs: string[], platform: Platform): string[] {
 export function buildAgentDeviceEnv(input: AgentDeviceEnvInput): Env {
   const { base, dataDir, tools, platform, iosTeamId } = input
   const pathApi = platform === 'win32' ? path.win32 : path.posix
-  const stateDir = pathApi.join(dataDir, 'agent-device')
+  const stateDir = agentDeviceStateDir(dataDir, platform)
   const env: Env = { ...base }
 
   setEnv(env, 'AGENT_DEVICE_HOME', stateDir, platform)
@@ -127,7 +261,16 @@ export function buildAgentDeviceEnv(input: AgentDeviceEnvInput): Env {
 
 export class AgentActions {
   /** The sessions agent-device has open, so the first action on a device opens one. */
-  private readonly opened = new Set<string>()
+  private readonly opened = new Map<string, { sessionId: string; device: FoundDevice }>()
+  private readonly idleDaemonMs: number
+  private readonly readDaemonPid: (stateDir: string) => Promise<number | null>
+  private readonly reapDaemon: (stateDir: string) => Promise<boolean>
+  private inFlight = 0
+  private daemonUsed = false
+  private disposed = false
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private staleCleanup: Promise<void> | null = null
+  private stopping: Promise<void> | null = null
 
   constructor(
     private readonly dataDir: string,
@@ -135,7 +278,20 @@ export class AgentActions {
     private readonly tools: () => Promise<Tools>,
     private readonly log: (message: string) => void,
     private readonly platform: Platform = process.platform,
-  ) {}
+    private readonly options: AgentActionsOptions = {},
+  ) {
+    this.idleDaemonMs = options.idleDaemonMs ?? IDLE_DAEMON_MS
+    this.readDaemonPid = options.readDaemonPid ?? readAgentDeviceDaemonPid
+    this.reapDaemon =
+      options.reapDaemon ??
+      (async (stateDir: string) => {
+        const base = await this.env().catch(() => process.env)
+        return reapAgentDeviceDaemonByStateFile(stateDir, this.log, {
+          platform: this.platform,
+          env: base,
+        })
+      })
+  }
 
   async run(
     sessionId: string,
@@ -143,218 +299,309 @@ export class AgentActions {
     action: DeviceAction,
     signal: AbortSignal,
   ): Promise<DeviceActionResult> {
-    const session = this.sessionName(sessionId, device)
-    const selector = this.selector(device)
-    if (action.type === 'launch') {
-      const out = await this.cli(
-        ['open', action.app, ...selector, '--session', session, '--relaunch'],
-        signal,
-        device,
-      )
-      this.opened.add(session)
-      return { text: this.text(out) }
-    }
-    if (action.type === 'open_url') {
-      const out = await this.cli(
-        ['open', action.url, ...selector, '--session', session],
-        signal,
-        device,
-      )
-      this.opened.add(session)
-      return { text: this.text(out) }
-    }
-    if (action.type === 'install') {
-      const out = await this.cli(
-        ['install', action.path, ...selector, '--session', session],
-        signal,
-        device,
-      )
-      return { text: this.text(out) }
-    }
-    await this.ensureSession(session, device, selector, signal)
-    switch (action.type) {
-      case 'snapshot': {
-        let out = await this.cli(['snapshot', '-i', '--session', session], signal, device, true)
-        // An iOS session follows one app; reading the screen with none open reads the home screen.
-        if (
-          out.code !== 0 &&
-          /requires an active app session|No foreground app/.test(out.stdout + out.stderr)
-        ) {
-          await this.cli(['open', SPRINGBOARD, '--session', session], signal, device)
-          out = await this.cli(['snapshot', '-i', '--session', session], signal, device)
-        } else if (out.code !== 0) {
-          throw await this.failure(out, device)
-        }
+    this.clearIdleTimer()
+    this.inFlight += 1
+    this.daemonUsed = true
+    try {
+      await this.waitForDaemonTransitions()
+      const session = this.sessionName(sessionId, device)
+      const selector = this.selector(device)
+      if (action.type === 'launch') {
+        const out = await this.cli(
+          ['open', action.app, ...selector, '--session', session, '--relaunch'],
+          signal,
+          device,
+        )
+        this.opened.set(session, { sessionId, device })
         return { text: this.text(out) }
       }
-      case 'tap': {
-        const target = 'ref' in action ? [action.ref] : [String(action.x), String(action.y)]
-        const verb = action.long ? 'longpress' : 'press'
-        return {
-          text: this.text(
-            await this.cli([verb, ...target, '--settle', '--session', session], signal, device),
-          ),
-        }
+      if (action.type === 'open_url') {
+        const out = await this.cli(
+          ['open', action.url, ...selector, '--session', session],
+          signal,
+          device,
+        )
+        this.opened.set(session, { sessionId, device })
+        return { text: this.text(out) }
       }
-      case 'fill':
-        return {
-          text: this.text(
-            await this.cli(
-              ['fill', action.ref, action.text, '--settle', '--session', session],
-              signal,
-              device,
-            ),
-          ),
-        }
-      case 'type':
-        return {
-          text: this.text(
-            await this.cli(['type', action.text, '--session', session], signal, device),
-          ),
-        }
-      case 'scroll':
-        return {
-          text: this.text(
-            await this.cli(
-              ['scroll', action.direction, '--settle', '--session', session],
-              signal,
-              device,
-            ),
-          ),
-        }
-      case 'swipe':
-        return {
-          text: this.text(
-            await this.cli(
-              [
-                'gesture',
-                'pan',
-                String(action.from.x),
-                String(action.from.y),
-                String(action.to.x - action.from.x),
-                String(action.to.y - action.from.y),
-                '--session',
-                session,
-              ],
-              signal,
-              device,
-            ),
-          ),
-        }
-      case 'button': {
-        const args =
-          action.button === 'home'
-            ? ['home']
-            : action.button === 'back'
-              ? ['back']
-              : action.button === 'recents'
-                ? ['app-switcher']
-                : [
-                    'hardware-button',
-                    action.button === 'lock'
-                      ? 'power'
-                      : action.button === 'volumeUp'
-                        ? 'volume-up'
-                        : 'volume-down',
-                  ]
-        return { text: this.text(await this.cli([...args, '--session', session], signal, device)) }
+      if (action.type === 'install') {
+        const out = await this.cli(
+          ['install', action.path, ...selector, '--session', session],
+          signal,
+          device,
+        )
+        return { text: this.text(out) }
       }
-      case 'rotate':
-        return {
-          text: this.text(
-            await this.cli(
-              ['orientation', action.orientation.replace(/_/g, '-'), '--session', session],
-              signal,
-              device,
+      await this.ensureSession(session, sessionId, device, selector, signal)
+      switch (action.type) {
+        case 'snapshot': {
+          let out = await this.cli(['snapshot', '-i', '--session', session], signal, device, true)
+          // An iOS session follows one app; reading the screen with none open reads the home screen.
+          if (
+            out.code !== 0 &&
+            /requires an active app session|No foreground app/.test(out.stdout + out.stderr)
+          ) {
+            await this.cli(['open', SPRINGBOARD, '--session', session], signal, device)
+            out = await this.cli(['snapshot', '-i', '--session', session], signal, device)
+          } else if (out.code !== 0) {
+            throw await this.failure(out, device)
+          }
+          return { text: this.text(out) }
+        }
+        case 'tap': {
+          const target = 'ref' in action ? [action.ref] : [String(action.x), String(action.y)]
+          const verb = action.long ? 'longpress' : 'press'
+          return {
+            text: this.text(
+              await this.cli([verb, ...target, '--settle', '--session', session], signal, device),
             ),
-          ),
+          }
         }
-      case 'terminate':
-        return {
-          text: this.text(
-            await this.cli(['close', action.app, '--session', session], signal, device),
-          ),
+        case 'fill':
+          return {
+            text: this.text(
+              await this.cli(
+                ['fill', action.ref, action.text, '--settle', '--session', session],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'type':
+          return {
+            text: this.text(
+              await this.cli(['type', action.text, '--session', session], signal, device),
+            ),
+          }
+        case 'scroll':
+          return {
+            text: this.text(
+              await this.cli(
+                ['scroll', action.direction, '--settle', '--session', session],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'swipe':
+          return {
+            text: this.text(
+              await this.cli(
+                [
+                  'gesture',
+                  'pan',
+                  String(action.from.x),
+                  String(action.from.y),
+                  String(action.to.x - action.from.x),
+                  String(action.to.y - action.from.y),
+                  '--session',
+                  session,
+                ],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'button': {
+          const args =
+            action.button === 'home'
+              ? ['home']
+              : action.button === 'back'
+                ? ['back']
+                : action.button === 'recents'
+                  ? ['app-switcher']
+                  : [
+                      'hardware-button',
+                      action.button === 'lock'
+                        ? 'power'
+                        : action.button === 'volumeUp'
+                          ? 'volume-up'
+                          : 'volume-down',
+                    ]
+          return {
+            text: this.text(await this.cli([...args, '--session', session], signal, device)),
+          }
         }
-      case 'logs': {
-        const out = await this.cli(['logs', 'path', '--session', session], signal, device, true)
-        const file = /(\/\S+\.log)\b/.exec(out.stdout)?.[1]
-        const text = file ? await readFile(file, 'utf8').catch(() => '') : ''
-        if (text) return { text: text.split('\n').slice(-action.lines).join('\n') }
-        await this.cli(['logs', 'start', '--session', session], signal, device, true)
-        return {
-          text: 'Log capture started for the app open in this session. Read the logs again after the app has run.',
+        case 'rotate':
+          return {
+            text: this.text(
+              await this.cli(
+                ['orientation', action.orientation.replace(/_/g, '-'), '--session', session],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'terminate':
+          return {
+            text: this.text(
+              await this.cli(['close', action.app, '--session', session], signal, device),
+            ),
+          }
+        case 'logs': {
+          const out = await this.cli(['logs', 'path', '--session', session], signal, device, true)
+          const file = /(\/\S+\.log)\b/.exec(out.stdout)?.[1]
+          const text = file ? await readFile(file, 'utf8').catch(() => '') : ''
+          if (text) return { text: text.split('\n').slice(-action.lines).join('\n') }
+          await this.cli(['logs', 'start', '--session', session], signal, device, true)
+          return {
+            text: 'Log capture started for the app open in this session. Read the logs again after the app has run.',
+          }
         }
+        case 'screenshot': {
+          const out = await this.cli(['screenshot', '--session', session, '--json'], signal, device)
+          const file = (JSON.parse(out.stdout) as { data?: { path?: string } }).data?.path
+          if (!file) throw new ActionError('screenshot', 'No screenshot was saved')
+          const png = await readFile(file)
+          await rm(file, { force: true })
+          return { text: 'Screenshot of the device.', image: png.toString('base64') }
+        }
+        case 'appearance':
+          return {
+            text: this.text(
+              await this.cli(
+                ['settings', 'appearance', action.mode, '--session', session],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'location':
+          return {
+            text: this.text(
+              await this.cli(
+                [
+                  'settings',
+                  'location',
+                  'set',
+                  String(action.latitude),
+                  String(action.longitude),
+                  '--session',
+                  session,
+                ],
+                signal,
+                device,
+              ),
+            ),
+          }
+        case 'permission':
+          return {
+            text: this.text(
+              await this.cli(
+                [
+                  'settings',
+                  'permission',
+                  action.grant ? 'grant' : 'deny',
+                  action.permission,
+                  '--app',
+                  action.app,
+                  '--session',
+                  session,
+                ],
+                signal,
+                device,
+              ),
+            ),
+          }
       }
-      case 'screenshot': {
-        const out = await this.cli(['screenshot', '--session', session, '--json'], signal, device)
-        const file = (JSON.parse(out.stdout) as { data?: { path?: string } }).data?.path
-        if (!file) throw new ActionError('screenshot', 'No screenshot was saved')
-        const png = await readFile(file)
-        await rm(file, { force: true })
-        return { text: 'Screenshot of the device.', image: png.toString('base64') }
-      }
-      case 'appearance':
-        return {
-          text: this.text(
-            await this.cli(
-              ['settings', 'appearance', action.mode, '--session', session],
-              signal,
-              device,
-            ),
-          ),
-        }
-      case 'location':
-        return {
-          text: this.text(
-            await this.cli(
-              [
-                'settings',
-                'location',
-                'set',
-                String(action.latitude),
-                String(action.longitude),
-                '--session',
-                session,
-              ],
-              signal,
-              device,
-            ),
-          ),
-        }
-      case 'permission':
-        return {
-          text: this.text(
-            await this.cli(
-              [
-                'settings',
-                'permission',
-                action.grant ? 'grant' : 'deny',
-                action.permission,
-                '--app',
-                action.app,
-                '--session',
-                session,
-              ],
-              signal,
-              device,
-            ),
-          ),
-        }
+    } finally {
+      this.inFlight -= 1
+      this.maybeScheduleIdleStop()
     }
   }
 
+  /** Closes the agent-device session for one device when a session closes or hands it off. */
+  async closeDevice(sessionId: string, deviceId: string): Promise<void> {
+    const matches: [string, FoundDevice][] = []
+    for (const [session, entry] of this.opened) {
+      if (entry.sessionId === sessionId && entry.device.id === deviceId) {
+        matches.push([session, entry.device])
+      }
+    }
+    if (matches.length === 0) return
+    await this.closeEntries(matches)
+    this.maybeScheduleIdleStop()
+  }
+
   /** Ends the agent-device sessions of a Kettu session, leaving the devices as they are. */
-  async endSession(sessionId: string, devices: FoundDevice[]): Promise<void> {
+  async endSession(sessionId: string, devices: FoundDevice[] = []): Promise<void> {
+    const matches = new Map<string, FoundDevice>()
     for (const device of devices) {
       const session = this.sessionName(sessionId, device)
-      if (!this.opened.delete(session)) continue
-      await this.cli(
-        ['close', '--session', session],
-        new AbortController().signal,
-        device,
-        true,
-      ).catch(() => undefined)
+      if (this.opened.has(session)) matches.set(session, device)
     }
+    for (const [session, entry] of this.opened) {
+      if (entry.sessionId === sessionId) matches.set(session, entry.device)
+    }
+    if (matches.size === 0) return
+    await this.closeEntries([...matches.entries()])
+    this.maybeScheduleIdleStop()
+  }
+
+  /** Ends agent-device sessions for every ended Kettu session. */
+  async endSessions(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0 || this.opened.size === 0) return
+    const ended = new Set(sessionIds)
+    const matches: [string, FoundDevice][] = []
+    for (const [session, entry] of this.opened) {
+      if (ended.has(entry.sessionId)) matches.push([session, entry.device])
+    }
+    if (matches.length === 0) return
+    await this.closeEntries(matches)
+    this.maybeScheduleIdleStop()
+  }
+
+  /**
+   * Stops an orphaned `agent-device` daemon left behind by an earlier dead Kettu run in this data
+   * folder. No-op when no `daemon.json` exists or the current instance already started using it.
+   */
+  cleanupStaleDaemon(): Promise<void> {
+    if (this.disposed || this.daemonUsed || this.inFlight > 0 || this.opened.size > 0) {
+      return Promise.resolve()
+    }
+    if (this.staleCleanup) return this.staleCleanup
+    const run = (async () => {
+      const stateDir = agentDeviceStateDir(this.dataDir, this.platform)
+      const pid = await this.readDaemonPid(stateDir)
+      if (pid === null) return
+      this.log(`Cleaning up stale agent-device daemon (pid ${pid}) from previous run`)
+      await this.stopDaemonProcess(stateDir)
+    })().finally(() => {
+      if (this.staleCleanup === run) this.staleCleanup = null
+    })
+    this.staleCleanup = run
+    return run
+  }
+
+  /** Cleanly shuts down the background `agent-device` daemon in Kettu's state directory. */
+  stopDaemon(): Promise<void> {
+    this.clearIdleTimer()
+    if (this.stopping) return this.stopping
+    const run = (async () => {
+      const stateDir = agentDeviceStateDir(this.dataDir, this.platform)
+      const hasStateFile = (await this.readDaemonPid(stateDir)) !== null
+      if (!this.daemonUsed && !hasStateFile) return
+      await this.stopDaemonProcess(stateDir)
+      if (this.inFlight === 0 && this.opened.size === 0) this.daemonUsed = false
+    })().finally(() => {
+      if (this.stopping === run) this.stopping = null
+    })
+    this.stopping = run
+    return run
+  }
+
+  /** Closes any remaining agent-device sessions and stops the background daemon. */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.clearIdleTimer()
+    if (this.staleCleanup) await this.staleCleanup.catch(() => undefined)
+    if (this.opened.size > 0) {
+      const remaining: [string, FoundDevice][] = [...this.opened.entries()].map(
+        ([session, entry]) => [session, entry.device],
+      )
+      await this.closeEntries(remaining)
+    }
+    await this.stopDaemon()
   }
 
   /**
@@ -366,7 +613,11 @@ export class AgentActions {
     signal: AbortSignal,
   ): Promise<PhysicalIosRunnerProbeResult> {
     if (device.platform !== 'ios' || device.kind !== 'physical') return { ok: true }
+    this.clearIdleTimer()
+    this.inFlight += 1
+    this.daemonUsed = true
     try {
+      await this.waitForDaemonTransitions()
       const out = await this.cli(
         ['prepare', 'ios-runner', '--platform', 'ios', '--udid', device.target, '--json'],
         signal,
@@ -393,11 +644,15 @@ export class AgentActions {
         problem: classifyPhysicalIosRunnerFailure({ message }),
         message,
       }
+    } finally {
+      this.inFlight -= 1
+      this.maybeScheduleIdleStop()
     }
   }
 
   private async ensureSession(
     session: string,
+    sessionId: string,
     device: FoundDevice,
     selector: string[],
     signal: AbortSignal,
@@ -407,7 +662,72 @@ export class AgentActions {
     if (out.code !== 0 && !/already/i.test(out.stdout + out.stderr)) {
       throw await this.failure(out, device)
     }
-    this.opened.add(session)
+    this.opened.set(session, { sessionId, device })
+  }
+
+  private async closeEntries(entries: [string, FoundDevice][]): Promise<void> {
+    for (const [session] of entries) this.opened.delete(session)
+    this.inFlight += 1
+    try {
+      await Promise.allSettled(
+        entries.map(([session, device]) =>
+          this.cli(
+            ['close', '--session', session],
+            new AbortController().signal,
+            device,
+            true,
+            SESSION_CLOSE_TIMEOUT_MS,
+          ).catch(() => undefined),
+        ),
+      )
+    } finally {
+      this.inFlight -= 1
+    }
+  }
+
+  private async waitForDaemonTransitions(): Promise<void> {
+    if (this.staleCleanup) await this.staleCleanup.catch(() => undefined)
+    if (this.stopping) await this.stopping.catch(() => undefined)
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private maybeScheduleIdleStop(): void {
+    if (this.disposed || this.idleTimer) return
+    if (!this.daemonUsed || this.inFlight > 0 || this.opened.size > 0) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.disposed || this.inFlight > 0 || this.opened.size > 0) return
+      void this.stopDaemon().catch((error: unknown) => {
+        this.log(`Cannot stop idle agent-device daemon: ${String(error)}`)
+      })
+    }, this.idleDaemonMs)
+    this.idleTimer.unref?.()
+  }
+
+  private async stopDaemonProcess(stateDir: string): Promise<void> {
+    const base = await this.env().catch(() => process.env)
+    const env = buildAgentDeviceEnv({
+      base,
+      dataDir: this.dataDir,
+      tools: EMPTY_TOOLS,
+      platform: this.platform,
+    })
+    await this.execCli(
+      ['daemon', 'stop', '--clean', '--state-dir', stateDir, '--json'],
+      new AbortController().signal,
+      env,
+      DAEMON_STOP_TIMEOUT_MS,
+    ).catch((error: unknown) => {
+      this.log(`agent-device daemon stop failed: ${String(error)}`)
+    })
+    await this.reapDaemon(stateDir).catch((error: unknown) => {
+      this.log(`agent-device fallback daemon reap failed: ${String(error)}`)
+    })
   }
 
   private selector(device: FoundDevice): string[] {
@@ -472,8 +792,24 @@ export class AgentActions {
       platform: this.platform,
       iosTeamId,
     })
+    const out = await this.execCli(args, signal, env, timeoutMs)
+    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
+    if (out.code !== 0) {
+      this.log(`agent-device ${args[0]} failed: ${(out.stderr || out.stdout).slice(0, 500)}`)
+      if (!allowFailure) throw await this.failure(out, device)
+    }
+    return out
+  }
+
+  private execCli(
+    args: string[],
+    signal: AbortSignal,
+    env: Env,
+    timeoutMs: number,
+  ): Promise<Output> {
+    if (this.options.execCli) return this.options.execCli(args, signal, env, timeoutMs)
     const node = nodeCommand(env as NodeJS.ProcessEnv, { platform: this.platform })
-    const out = await new Promise<Output>((resolve, reject) => {
+    return new Promise<Output>((resolve, reject) => {
       const child = spawn(node.file, [cli(), ...args], {
         env: node.env,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -494,6 +830,7 @@ export class AgentActions {
       signal.addEventListener('abort', abort, { once: true })
       child.once('error', (error) => {
         clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
         reject(error)
       })
       child.once('exit', (code) => {
@@ -502,11 +839,5 @@ export class AgentActions {
         resolve({ code, stdout, stderr })
       })
     })
-    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
-    if (out.code !== 0) {
-      this.log(`agent-device ${args[0]} failed: ${(out.stderr || out.stdout).slice(0, 500)}`)
-      if (!allowFailure) throw await this.failure(out, device)
-    }
-    return out
   }
 }

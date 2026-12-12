@@ -63,7 +63,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SessionProviderView } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
@@ -137,6 +137,8 @@ export interface TaskStepStart {
   /** The worktree is new, so the session prepares it before its first message. */
   prepare: boolean
   options: Record<string, string | boolean>
+  /** Optional explicit model provider override (or null for official). */
+  provider?: SessionProviderView | null
   /** Task-level permission policy resolved at task start, applied safely to this step's harness. */
   permission?: TaskPermissionPolicy | null
   prompt: string
@@ -277,6 +279,8 @@ export interface TaskEngineDeps {
   resolveProject(projectPath: string): Promise<string>
   /** The host's agents as picks are checked against them. */
   agents(): WorkflowAgent[]
+  /** Probes an agent's options on demand when a pick names a model before its cache is populated. */
+  readAgentOptions?(agentId: AgentId): Promise<void>
   /** The option values that start an agent's session with a pick's model and effort. */
   optionsOf(pick: StepPick): Record<string, string | boolean>
   /** The pick the tray's option values stand for. */
@@ -1733,6 +1737,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (
         pick.model === null &&
         pick.effort === null &&
+        (pick.fast ?? null) === null &&
         pick.agentId === task.first.agentId &&
         previous?.by &&
         previous.pickedBy.kind === kind &&
@@ -2405,7 +2410,11 @@ export class TaskEngine implements TaskSessionHooks {
             })
             return
           }
-          if (concrete.model !== round.by.model || concrete.effort !== round.by.effort) {
+          if (
+            concrete.model !== round.by.model ||
+            concrete.effort !== round.by.effort ||
+            (concrete.fast ?? null) !== (round.by.fast ?? null)
+          ) {
             round.by = concrete
           }
         }
@@ -2414,7 +2423,8 @@ export class TaskEngine implements TaskSessionHooks {
           round.pickedBy.kind === 'first' &&
           round.by!.agentId === task.first.agentId &&
           round.by!.model === inherited.model &&
-          round.by!.effort === inherited.effort
+          round.by!.effort === inherited.effort &&
+          (round.by!.fast ?? null) === (inherited.fast ?? null)
         const stepPermission = this.stepPermissionOf(task, round.stepId)
         const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const summary = await this.deps.sessions.createStep({
@@ -4551,7 +4561,27 @@ export class TaskEngine implements TaskSessionHooks {
         round.picks.refusals = 0
       }
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
-      const agents = this.deps.agents()
+      let agents = this.deps.agents()
+      if (this.deps.readAgentOptions) {
+        const missingIds = new Set<AgentId>()
+        for (const input of picks) {
+          if (!owed.includes(input.step) || !input.model) continue
+          const matched = agents.find(
+            (agent) =>
+              agent.id === input.agent &&
+              !agent.disabled &&
+              !agent.missing &&
+              agent.models === null,
+          )
+          if (matched) missingIds.add(matched.id)
+        }
+        if (missingIds.size > 0) {
+          for (const id of missingIds) {
+            await this.deps.readAgentOptions(id).catch(() => {})
+          }
+          agents = this.deps.agents()
+        }
+      }
       const inherited = this.inheritedPick(task)
       const pool = effectiveAutoPool(task)
       const allowed = (agent: WorkflowAgent) =>
@@ -6055,6 +6085,7 @@ function samePick(a: StepPick | null, b: StepPick): boolean {
     a?.agentId === b.agentId &&
     a.model === b.model &&
     a.effort === b.effort &&
+    (a.fast ?? null) === (b.fast ?? null) &&
     (a.host ?? null) === (b.host ?? null) &&
     (a.project ?? null) === (b.project ?? null) &&
     (a.permissionMode ?? null) === (b.permissionMode ?? null)

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useLayoutEffect,
   useRef,
   useState,
@@ -9,11 +11,11 @@ import {
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { useHistoryDialog } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BackForward } from '@renderer/features/shell/back-forward'
 import { DebugMarker } from '@renderer/features/shell/debug-mode'
-import { HistoryDialog } from '@renderer/features/shell/history-dialog'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { ToolbarButtonShell, ToolbarItemButton } from '@renderer/features/shell/toolbar-buttons'
 import { useToolbarStore, visibleToolbarItems } from '@renderer/features/shell/toolbar-model'
@@ -27,6 +29,10 @@ import { toggleSidebar, useViewStore } from '@renderer/stores/view'
 import { useCornered } from './corner'
 import { useNarrowWindow } from './narrow'
 import { leaveToggle, pointAtToggle } from './sidebar-peek'
+
+const HistoryDialog = lazy(() =>
+  import('@renderer/features/shell/history-dialog').then((m) => ({ default: m.HistoryDialog })),
+)
 
 /**
  * A sheet's head, as App Shell's chat bar: 52 px, the window's drag region. In the window's top
@@ -46,6 +52,7 @@ export function TopBar({
   const cornered = (given ?? true) && corner
   return (
     <header
+      data-kettu-region="topbar"
       className={cn(
         '@container/top-bar app-region-drag flex h-top-bar shrink-0 items-center gap-2.5 bg-app pr-3 pl-5 [--agent-dot-ring:var(--bg-app)]',
         className,
@@ -118,6 +125,9 @@ export function CornerControls() {
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
   const folded = useToolbarStore((s) => s.folded)
+  const historyOpen = useHistoryDialog((s) => s.open)
+  const [historyMounted, setHistoryMounted] = useState(historyOpen)
+  if (historyOpen && !historyMounted) setHistoryMounted(true)
 
   const { left, showHistory } = visibleToolbarItems({ toolbarLeft, toolbarRight, toolbarHidden })
   const foldedSet = new Set(folded)
@@ -131,7 +141,11 @@ export function CornerControls() {
         <ToolbarItemButton key={item} item={item} side="left" />
       ))}
       <DebugMarker />
-      <HistoryDialog />
+      {historyMounted && (
+        <Suspense fallback={null}>
+          <HistoryDialog />
+        </Suspense>
+      )}
     </>
   )
 }

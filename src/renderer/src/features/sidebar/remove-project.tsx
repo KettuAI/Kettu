@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
@@ -14,8 +15,13 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import {
+  archivedHostKey,
+  refreshArchivedStats,
+  useArchivedStatsStore,
+} from '@renderer/stores/archived-sessions'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { projectGroupSummaries, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
 import { isRunning } from './session-menu-model'
 
@@ -36,18 +42,24 @@ export function RemoveProjectDialog({
   const hostId = hostOfPath(project.path)
   const hostName = useHostLabel(hostId)
   const projects = useProjectsStore((s) => s.projects)
+  const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(hostId)] ?? null)
+  useEffect(() => {
+    if (open) void refreshArchivedStats(hostId)
+  }, [open, hostId])
   // A sub-agent is part of its session, so it is not counted on its own.
-  const [sessions, running] = useSessionsStore(
+  const [activeSessions, running] = useSessionsStore(
     useShallow((s) => {
-      const own = Object.values(s.byId).filter(
+      const own = projectGroupSummaries(s.byId, project, hostId, projects).filter(
         (x) =>
           !x.scratch &&
           x.origin !== 'subagent' &&
-          findProjectForSession(projects, x)?.path === project.path,
+          findProjectForSession(projects, x)?.path === project.path &&
+          (archivedStats === null || !sessionArchived(s.byId, x.id)),
       )
       return [own.length, own.filter(isRunning).length]
     }),
   )
+  const sessions = activeSessions + (archivedStats?.byProject[project.path] ?? 0)
   const remove = async () => {
     onOpenChange(false)
     try {

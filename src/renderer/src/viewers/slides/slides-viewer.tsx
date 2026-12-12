@@ -193,7 +193,7 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
     return (
       <div className="flex h-full flex-col bg-background" style={deckStyle(deck)}>
         <Stage size={size}>{slide(at)}</Stage>
-        <div className="absolute inset-x-0 bottom-4 mx-auto flex w-max items-center gap-3 rounded-xl bg-popover/85 py-1 pr-3.5 pl-1 shadow-menu backdrop-blur">
+        <div className="absolute inset-x-0 bottom-4 mx-auto flex w-max items-center gap-3 rounded-xl bg-popover/85 py-1 pr-3.5 pl-1 shadow-menu backdrop-blur-[calc(var(--blur-medium)*2/3)]">
           {nav}
           <span className="text-ui text-tertiary">{t('slides.exit')}</span>
         </div>

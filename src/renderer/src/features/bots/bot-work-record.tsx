@@ -614,17 +614,22 @@ function DeleteWorkRecordsDialog({
             className="k-ar-dlg-list"
             data-scrollable={shown.length > DELETE_LIST_CAP || undefined}
           >
-            {shown.map((item) => (
-              <div key={item.id} className="k-ar-dlg-row">
-                <SourceMark bot={bot} request={item} />
-                <span className="k-ar-dlg-row__t" title={item.title}>
-                  {item.title}
-                </span>
-                <span className="k-ar-dlg-row__subs">
-                  {item.workspace ? t('bots:tasks.space', { name: bot.name }) : item.projectName}
-                </span>
-              </div>
-            ))}
+            {shown.map((item) => {
+              const targetLabel = item.workspace
+                ? t('bots:tasks.space', { name: bot.name })
+                : item.projectName
+              return (
+                <div key={item.id} className="k-ar-dlg-row">
+                  <SourceMark bot={bot} request={item} />
+                  <span className="k-ar-dlg-row__t" title={item.title}>
+                    {item.title}
+                  </span>
+                  <span className="k-ar-dlg-row__subs" title={targetLabel}>
+                    {targetLabel}
+                  </span>
+                </div>
+              )
+            })}
           </div>
         )}
         <AlertDialogFooter className="pt-1">

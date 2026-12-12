@@ -684,4 +684,23 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(requests[0]!.headers['x-goog-api-key']).toBe('google-api-key-secret')
     expect(requests[0]!.headers.Authorization).toBeUndefined()
   })
+
+  it('ships current Google Gemini preset models usable by new API keys', () => {
+    const manifest = loadBundledProviderManifest()
+    const gemini = manifest.presets.find((p) => p.id === 'gemini')
+    expect(gemini).toBeDefined()
+    const modelIds = gemini!.models.map((m) => m.id)
+    expect(modelIds).not.toContain('gemini-2.5-pro')
+    expect(modelIds).not.toContain('gemini-2.5-flash')
+    expect(modelIds[0]).toBe('gemini-3-flash-preview')
+    expect(modelIds).toEqual(
+      expect.arrayContaining([
+        'gemini-3-flash-preview',
+        'gemini-3.1-pro-preview',
+        'gemini-3.1-flash-lite',
+        'gemini-flash-latest',
+      ]),
+    )
+    expect(gemini!.models.filter((m) => m.recommended).length).toBeGreaterThanOrEqual(2)
+  })
 })

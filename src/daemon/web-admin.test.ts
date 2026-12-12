@@ -79,6 +79,8 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'sync.setAutoTrustHandoff': stub,
     'sync.setRequireExecutableGate': stub,
     'sync.reset': stub,
+    'proxy.get': stub,
+    'proxy.set': stub,
     ...overrides,
   }
   const server = await serveControl(socketPath, handlers, () => {})

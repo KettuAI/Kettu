@@ -1,9 +1,11 @@
 // Pi through its RPC mode: one `pi --mode rpc` process per open session, the user's own pi, spoken
 // to over JSON lines on its stdio. A process holds one session, so a session that is closed loses
 // its process and the next use starts another on the session's file; a fork starts one from a copy
-// pi makes. On Pi >= 1.0.0, Kettu's extension intercepts every `tool_call` and routes it through
-// Kettu's managed permission modes (`default`, `accept-edits`, `auto`, `plan`, `full-access`) or outer
-// Routine/workflow/Bot scopes without restarting the Pi process.
+// pi makes. By default interactive sessions keep Pi native without injecting permission modes or
+// tool interception. When the user opts in via Settings > Agents > Pi (on Pi >= 1.0.0), or when
+// `SessionOptions.enforcePermissions` is set for Routine/workflow/Bot scopes, Kettu's extension
+// intercepts every `tool_call` and routes it through Kettu's managed permission modes (`default`,
+// `accept-edits`, `auto`, `plan`, `full-access`) without restarting the Pi process.
 
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -24,6 +26,7 @@ import {
   RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -40,7 +43,12 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
-import { addTokenTotals, type MapperContext, type MapperOutput } from '../session-updates'
+import {
+  addTokenTotals,
+  toolEntryId,
+  type MapperContext,
+  type MapperOutput,
+} from '../session-updates'
 import { compareVersions } from '../versions'
 import {
   autoCompactWord,
@@ -178,6 +186,10 @@ interface Proc {
   stop: AbortController
   ready: Promise<void>
   stopping: boolean
+  /** Process launch + handshake duration in milliseconds, captured once `ready` resolves. */
+  coldStartMs: number | null
+  /** True once a prompt turn has run on this process (distinguishes warm vs fresh cold start). */
+  used: boolean
   /** The end of what it wrote to stderr, which says why a start failed. */
   stderr: string
 }
@@ -461,6 +473,11 @@ export class PiConnection implements AgentConnection {
     return this.extension !== null
   }
 
+  /** Whether Kettu-managed permission modes are enabled for interactive Pi sessions (off by default). */
+  private permissionModesEnabled(): boolean {
+    return this.context.piPermissionModes?.() === true
+  }
+
   /** Kettu manages Pi's Full access mode via its extension gate whenever Pi >= 1.0.0. */
   offersFullAccess(): boolean {
     return this.extension !== null
@@ -559,8 +576,11 @@ export class PiConnection implements AgentConnection {
 
   private initialMode(options: SessionOptions, remembered?: PiMode): PiMode | null {
     if (!this.extension || !this.since(EXTENSION_SINCE)) return null
+    if (options.enforcePermissions) {
+      return options.fullAccess ? 'full-access' : 'default'
+    }
+    if (options.hidden === 'side' || !this.permissionModesEnabled()) return null
     if (options.fullAccess) return 'full-access'
-    if (options.enforcePermissions) return 'default'
     return remembered ?? DEFAULT_PI_MODE
   }
 
@@ -1229,7 +1249,7 @@ export class PiConnection implements AgentConnection {
         args.push('-e', this.extension)
         extra[SCOPE_VARIABLE] = '1'
         extra[NAVIGATE_VARIABLE] = '1'
-        if (!session.hidden && this.since(EXTENSION_SINCE)) {
+        if (!session.hidden && session.mode !== null && this.since(EXTENSION_SINCE)) {
           const nonce = randomBytes(32).toString('hex')
           session.permissionNonce = nonce
           extra[PERMISSION_GATE_VARIABLE] = '1'
@@ -1261,6 +1281,7 @@ export class PiConnection implements AgentConnection {
       }
     }
     session.options.signal?.throwIfAborted()
+    const launchedAt = performance.now()
     const stop = new AbortController()
     const child = this.context.spawn({
       command,
@@ -1275,6 +1296,8 @@ export class PiConnection implements AgentConnection {
       stop,
       ready: Promise.resolve(),
       stopping: false,
+      coldStartMs: null,
+      used: false,
       stderr: '',
     }
     child.stderr?.on('data', (chunk: Buffer | string) => {
@@ -1287,7 +1310,9 @@ export class PiConnection implements AgentConnection {
         this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`),
     })
     void proc.rpc.closed.then(() => this.exited(session, proc))
-    proc.ready = this.handshake(session, proc, start)
+    proc.ready = this.handshake(session, proc, start).then(() => {
+      proc.coldStartMs = Math.max(0, Math.round(performance.now() - launchedAt))
+    })
     // A start that failed is reported by the caller that awaits it.
     proc.ready.catch(() => {})
     return proc
@@ -1524,6 +1549,7 @@ export class PiConnection implements AgentConnection {
     images: readonly PiImage[],
     sent?: (ref: string) => void,
   ): Promise<PromptResult> {
+    proc.used = true
     session.cancelling = false
     const done = new Promise<PromptResult>((resolve, reject) => {
       this.newTurn(session, false, resolve, reject, sent)
@@ -1568,19 +1594,41 @@ export class PiConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    const startedAt = performance.now()
+    const hadWarmProc = Boolean(session.proc && !session.proc.stopping && session.proc.used)
     const proc = await this.ready(session)
+    const coldStartMs = hadWarmProc ? 0 : (proc.coldStartMs ?? 0)
     const texts: string[] = []
     session.collected = texts
     const { message, images } =
       typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
+    let result: PromptResult
     try {
-      await this.run(session, proc, message, images)
+      result = await this.run(session, proc, message, images)
     } finally {
       session.collected = null
     }
-    return texts
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model =
+      result.models[0]?.model ??
+      (session.model ? `${session.model.provider}/${session.model.id}` : null)
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs,
+    }
   }
 
   async steer(
@@ -1657,7 +1705,9 @@ export class PiConnection implements AgentConnection {
       if (session.mode === null) {
         throw new AgentRequestError(
           'agent_error',
-          t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
+          !this.extension || !this.since(EXTENSION_SINCE)
+            ? t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE })
+            : t('pi.permissions.disabled'),
         )
       }
       if (!isPiMode(value)) {
@@ -2034,7 +2084,7 @@ export class PiConnection implements AgentConnection {
       return
     }
     const callId = `pi-ui-${request.id}`
-    const entryId = `t:${callId}`
+    const entryId = toolEntryId(target.context(), callId)
     const entry: ToolEntry = {
       kind: 'tool',
       id: entryId,
@@ -2172,16 +2222,17 @@ export class PiConnection implements AgentConnection {
         }
         decisionSessionGrant = decision.sessionGrant
         const options = optionsWithPiSessionGrant(permission.options, decision.sessionGrant)
+        const ctx = target.context()
         const toolCallId = payload.toolCallId || `pi-gate-${request.id}`
-        const toolEntryId = `t:${toolCallId}`
-        const existing = target.context().thread.byId[toolEntryId]
+        const entryId = toolEntryId(ctx, toolCallId)
+        const existing = ctx.thread.byId[entryId]
         const output: MapperOutput =
           existing?.kind === 'tool'
             ? {
                 patches: [
                   {
                     op: 'entry.update',
-                    id: toolEntryId,
+                    id: entryId,
                     changes: {
                       title: permission.title,
                       toolKind: permission.toolKind,
@@ -2206,7 +2257,7 @@ export class PiConnection implements AgentConnection {
                     op: 'entry.add',
                     entry: {
                       kind: 'tool',
-                      id: toolEntryId,
+                      id: entryId,
                       status: 'pending',
                       permission: null,
                       permissionResult: null,
@@ -2231,7 +2282,7 @@ export class PiConnection implements AgentConnection {
         answer = await target.requestPermission(
           {
             toolCallId,
-            toolEntryId,
+            toolEntryId: entryId,
             output,
             options,
             risk: decision.risk,
@@ -2318,9 +2369,10 @@ export class PiConnection implements AgentConnection {
       proc.rpc.answer(request.id, { cancelled: true })
       return
     }
+    const ctx = target.context()
     const toolCallId = payload.toolCallId || `pi-plan-${request.id}`
-    const toolEntryId = `t:${toolCallId}`
-    const existing = target.context().thread.byId[toolEntryId]
+    const entryId = toolEntryId(ctx, toolCallId)
+    const existing = ctx.thread.byId[entryId]
     const output: MapperOutput =
       existing?.kind === 'tool'
         ? existing.content.length === 0
@@ -2328,7 +2380,7 @@ export class PiConnection implements AgentConnection {
               patches: [
                 {
                   op: 'entry.update',
-                  id: toolEntryId,
+                  id: entryId,
                   changes: { content: [{ type: 'markdown', markdown: payload.plan }] },
                 },
               ],
@@ -2341,7 +2393,7 @@ export class PiConnection implements AgentConnection {
                 op: 'entry.add',
                 entry: {
                   kind: 'tool',
-                  id: toolEntryId,
+                  id: entryId,
                   title: t('pi.plan.title'),
                   toolKind: 'switch_mode',
                   status: 'pending',
@@ -2364,7 +2416,7 @@ export class PiConnection implements AgentConnection {
       answer = await target.requestPermission(
         {
           toolCallId,
-          toolEntryId,
+          toolEntryId: entryId,
           output,
           options,
           plan: payload.plan,

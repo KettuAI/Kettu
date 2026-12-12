@@ -3,20 +3,21 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from 'cn'
 
 const variants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-xl text-ui font-medium whitespace-nowrap transition-all outline-none select-none focus-ring active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-(--button-radius) text-ui font-(weight:--button-font-weight) whitespace-nowrap transition-all outline-none select-none focus-ring active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default:
           'bg-(image:--primary-gradient) text-(--primary-foreground) shadow-primary hover:bg-(image:--primary-gradient-hover)',
         outline:
-          'bg-card text-foreground shadow-outline hover:bg-subtle hover:shadow-outline-hover aria-expanded:bg-accent',
+          'bg-(--button-outline-bg) text-(--button-outline-fg) shadow-(--button-outline-ring) hover:bg-subtle hover:shadow-outline-hover aria-expanded:bg-accent',
         secondary:
-          'bg-secondary text-secondary-foreground hover:bg-hover aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
+          'bg-(--button-secondary-bg) text-(--button-secondary-fg) hover:bg-(--button-secondary-hover-bg) aria-expanded:bg-(--button-secondary-bg) aria-expanded:text-(--button-secondary-fg)',
         ghost:
-          'text-secondary hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground',
+          'text-(--button-ghost-fg) hover:bg-(--button-ghost-hover-bg) hover:text-foreground aria-expanded:bg-(--button-ghost-hover-bg) aria-expanded:text-foreground',
         // Confirms a deletion in a dialog, and nowhere else.
-        destructive: 'bg-(--shell-danger) text-(--on-fill) hover:bg-(--shell-danger-hover)',
+        destructive:
+          'bg-(--button-destructive-bg) text-(--button-destructive-fg) hover:bg-(--button-destructive-hover-bg)',
         // Delete and remove in rows and popovers: the surface with a thin red ring.
         'destructive-outline':
           'bg-card text-destructive shadow-destructive-ring hover:shadow-destructive-ring-hover aria-expanded:bg-accent disabled:text-tertiary',
@@ -29,24 +30,24 @@ const variants = cva(
       },
       size: {
         default:
-          'h-8 gap-1.5 px-3.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
-        xs: "h-6 gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-7 gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: 'h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
+          'h-(--button-height) gap-1.5 px-3.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
+        xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
+        lg: 'h-(--control-height-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
         // A dialog's footer buttons and a card's actions, App Shell's small button.
         dialog:
-          'h-6.5 gap-1.25 rounded-[7px] px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
+          'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
         compact:
           "h-control gap-1.5 px-2.5 text-control has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4",
         // Icon buttons hover on the option tile's corner.
         'icon-compact': "size-(--control-height) rounded-tile [&_svg:not([class*='size-'])]:size-5",
-        icon: 'size-8 rounded-tile',
+        icon: 'size-(--button-height) rounded-tile',
         'icon-xs':
-          "size-6 rounded-md in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+          "size-(--control-height-sm) rounded-md in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
         // The base variant's 16 px icon in the 24 px box, for a message's quiet actions.
-        'icon-message': 'size-6 rounded-md',
-        'icon-sm': 'size-7 rounded-tile in-data-[slot=button-group]:rounded-lg',
-        'icon-lg': 'size-9 rounded-tile',
+        'icon-message': 'size-(--control-height-sm) rounded-md',
+        'icon-sm': 'size-(--control-height) rounded-tile in-data-[slot=button-group]:rounded-lg',
+        'icon-lg': 'size-(--control-height-lg) rounded-tile',
       },
     },
     defaultVariants: {
@@ -65,6 +66,9 @@ function Button({
   return (
     <ButtonPrimitive
       data-slot="button"
+      data-kettu-slot="button"
+      data-variant={variant}
+      data-size={size}
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     />

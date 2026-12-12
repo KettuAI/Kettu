@@ -11,6 +11,7 @@ import {
   type MarketListing,
   type MarketLocaleText,
   type MarketRuntimeTier,
+  type MarketThemeSummary,
   type PublishAdds,
   type PublishHarness,
   type PublishKind,
@@ -280,6 +281,10 @@ export interface CommunityItem {
   adds?: PublishAdds[]
   /** A plugin's icon as a data URL, the host's checked copy of the one its version stores. */
   icon?: string | null
+  /** Summary for theme listings so cards draw without downloading the package. */
+  theme?: MarketThemeSummary
+  /** A theme's preview image as a data URL, checked by the host. */
+  themeImage?: string | null
 }
 
 export interface CommunityDirectory {
@@ -306,6 +311,8 @@ export type CommunityListing =
       bundle: BundleRef | null
       /** A plugin's icon as a data URL, as `CommunityItem.icon`; absent from older hosts. */
       icon?: string | null
+      /** A theme's preview image as a data URL, checked by the host. */
+      themeImage?: string | null
     }
   | { state: 'taken-down' }
   // Deleted, never there, or another account's Only me listing.

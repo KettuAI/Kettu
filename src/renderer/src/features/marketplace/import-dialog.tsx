@@ -39,7 +39,7 @@ export function ImportFromAgentsDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="mx-import-dialog">
         {open && <ImportDialogInner onClose={() => onOpenChange(false)} />}
       </SettingsDialogContent>

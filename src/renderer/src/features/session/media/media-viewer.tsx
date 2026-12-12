@@ -700,7 +700,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
         }
         className={
           canvas
-            ? 'fixed inset-0 z-50 bg-viewer-canvas-scrim backdrop-blur-md'
+            ? 'fixed inset-0 z-50 bg-viewer-canvas-scrim backdrop-blur-(--blur-medium)'
             : 'fixed inset-0 z-50 bg-viewer-scrim'
         }
       />

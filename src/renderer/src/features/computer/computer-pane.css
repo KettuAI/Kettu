@@ -3,10 +3,10 @@
 .kp-cph {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   min-width: 0;
   padding-left: 6px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -20,7 +20,7 @@
   text-overflow: ellipsis;
 }
 .kp-cph b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kp-cph__icon {
@@ -32,13 +32,13 @@
 .kp-cph__live {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 20px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: color-mix(in srgb, var(--pane-fox) 10%, transparent);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
   letter-spacing: 0.02em;
   color: var(--attention);
   text-transform: uppercase;
@@ -48,7 +48,7 @@
   height: 6px;
   border-radius: 50%;
   background: var(--pane-fox);
-  animation: kp-live 1400ms ease-in-out infinite;
+  animation: kp-live calc(1400ms * var(--motion-scale)) ease-in-out infinite;
 }
 .kp-cph__live[data-paused] {
   background: var(--bg-subtle);
@@ -72,7 +72,7 @@
   place-items: center;
   min-height: 0;
   padding: 34px 40px 72px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background:
     repeating-linear-gradient(45deg, transparent 0 10px, var(--shell-line-soft) 10px 11px),
     var(--shell-tray);
@@ -113,10 +113,10 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin: 0;
   padding: 0 4px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 

@@ -23,6 +23,7 @@ import {
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type FolderHooks,
   type ForkPoint,
   type ListedSession,
@@ -52,13 +53,14 @@ import {
   firstUserMessage,
   mergeConfig,
   repeatsFirstMessage,
+  toolEntryId,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
-import { sideOverridesDiffer } from '../side-chat'
+import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { versionAtLeast } from '../versions'
 import {
   compactWindows,
@@ -71,6 +73,7 @@ import {
   availableModes,
   buildConfig,
   buildModelLevels,
+  buildModelSpeeds,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
@@ -334,6 +337,8 @@ interface Session {
   ultracodeDefault: boolean | null
   /** What a session at its default effort runs at, besides the model's own default. */
   inheritedEffort: InheritedEffort
+  /** Tunable effort levels from a third-party provider model when launched via providerLaunch. */
+  customEffortLevels?: readonly string[]
   /** Set for a session opened only to read from. */
   quiet: boolean
   /** Its Claude Code process, while it runs. */
@@ -364,10 +369,12 @@ function setupOf(session: Session): SessionSetup {
     session.models.length > 0
       ? buildModelLevels(session.models, session.inheritedEffort)
       : undefined
+  const modelSpeeds = session.models.length > 0 ? buildModelSpeeds(session.models) : undefined
   return {
     config: session.config,
     ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
     ...(modelLevels ? { modelLevels } : {}),
+    ...(modelSpeeds ? { modelSpeeds } : {}),
   }
 }
 
@@ -1287,6 +1294,7 @@ export class ClaudeConnection implements AgentConnection {
         env: this.env.CLAUDE_CODE_EFFORT_LEVEL,
         modelSettings: settings.values.modelSettings,
       },
+      customEffortLevels: options.providerLaunch?.effortLevels,
       quiet: how.quiet === true,
       process: null,
       version: undefined,
@@ -1624,6 +1632,7 @@ export class ClaudeConnection implements AgentConnection {
       modes,
       session.ultracodeDefault,
       session.inheritedEffort,
+      session.customEffortLevels,
     )
     this.sessions.set(sessionId, session)
     if (!session.quiet) {
@@ -2516,12 +2525,29 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
     this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
-    await turn
-    return texts
+    const result = await turn
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model = result.models[0]?.model ?? session.model ?? null
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   async steer(
@@ -2605,7 +2631,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
-    const answer = await query.askSideQuestion(ask.question, {
+    const answer = await query.askSideQuestion(nativeSidePrompt(ask.question), {
       ...(history.length > 0 ? { history } : {}),
       signal,
     })
@@ -2663,7 +2689,10 @@ export class ClaudeConnection implements AgentConnection {
         session.choices.model = value
         // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
         // nearest lower level it offers, else to its default.
-        const levels = effortLevelsForModel(session.models, value)
+        const levels =
+          session.customEffortLevels !== undefined
+            ? [...session.customEffortLevels]
+            : effortLevelsForModel(session.models, value)
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)
@@ -2686,6 +2715,7 @@ export class ClaudeConnection implements AgentConnection {
           session.modes,
           session.ultracodeDefault,
           session.inheritedEffort,
+          session.customEffortLevels,
         )
         return
       }
@@ -2699,6 +2729,7 @@ export class ClaudeConnection implements AgentConnection {
           session.modes,
           session.ultracodeDefault,
           session.inheritedEffort,
+          session.customEffortLevels,
         )
         return
       case OPTION_IDS.fast:
@@ -2710,6 +2741,7 @@ export class ClaudeConnection implements AgentConnection {
           session.modes,
           session.ultracodeDefault,
           session.inheritedEffort,
+          session.customEffortLevels,
         )
         return
       case OPTION_IDS.ultracode: {
@@ -2723,6 +2755,7 @@ export class ClaudeConnection implements AgentConnection {
           session.modes,
           session.ultracodeDefault,
           session.inheritedEffort,
+          session.customEffortLevels,
         )
         return
       }
@@ -2787,6 +2820,7 @@ export class ClaudeConnection implements AgentConnection {
       session.modes,
       session.ultracodeDefault,
       session.inheritedEffort,
+      session.customEffortLevels,
     )
     const config = session.config
     this.deliver({
@@ -2814,6 +2848,7 @@ export class ClaudeConnection implements AgentConnection {
       session.modes,
       session.ultracodeDefault,
       session.inheritedEffort,
+      session.customEffortLevels,
     )
   }
 
@@ -2844,16 +2879,18 @@ export class ClaudeConnection implements AgentConnection {
         toolName !== 'ExitPlanMode')
     ) {
       const options = permissionOptions(toolName, permission, session.modes)
+      const ctx = target.context()
       const output = session.mapper.permissionTool(
-        target.context(),
+        ctx,
         { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
         targetId,
       )
+      const entryId = toolEntryId(ctx, permission.toolUseID)
       if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
         const denied = await target.checkPermissionPlugin(
           {
             toolCallId: permission.toolUseID,
-            toolEntryId: `t:${permission.toolUseID}`,
+            toolEntryId: entryId,
             output,
             options,
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
@@ -2911,11 +2948,13 @@ export class ClaudeConnection implements AgentConnection {
       session.modes,
       plan ? this.buildMode(session, target) : undefined,
     )
+    const ctx = target.context()
     const output = session.mapper.permissionTool(
-      target.context(),
+      ctx,
       { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
       targetId,
     )
+    const entryId = toolEntryId(ctx, permission.toolUseID)
     const mcpOrigin = mcpCallOf(toolName)
     let picked: { optionId: string; note?: string } | null
     try {
@@ -2923,7 +2962,7 @@ export class ClaudeConnection implements AgentConnection {
         await target.requestPermission(
           {
             toolCallId: permission.toolUseID,
-            toolEntryId: `t:${permission.toolUseID}`,
+            toolEntryId: entryId,
             output,
             options,
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
@@ -2983,13 +3022,16 @@ export class ClaudeConnection implements AgentConnection {
     const questions = askedQuestions(input)
     if (!questions) return { behavior: 'deny', message: QUESTION_UNREADABLE, toolUseID }
     const block = { type: 'tool_use' as const, id: toolUseID, name: 'AskUserQuestion', input }
+    const ctx = target.context()
+    const output = session.mapper.permissionTool(ctx, block, session.id)
+    const entryId = toolEntryId(ctx, toolUseID)
     let answer: PermissionAnswer
     try {
       answer = await target.requestPermission(
         {
           toolCallId: toolUseID,
-          toolEntryId: `t:${toolUseID}`,
-          output: session.mapper.permissionTool(target.context(), block, session.id),
+          toolEntryId: entryId,
+          output,
           options: questionOptions(questions[0]!),
           questions: pendingQuestions(questions),
         },

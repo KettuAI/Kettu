@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
+import type { ProviderImportLink } from '@shared/provider-links'
 import type {
   ModelProvider,
   ProviderBalance,
@@ -32,13 +33,40 @@ export const EMPTY_HOST_PROVIDERS: HostProvidersState = {
   presets: null,
 }
 
+export interface PendingProviderImport {
+  nonce: number
+  draft: ProviderImportLink
+}
+
 interface ProvidersStore {
   byHost: Record<string, HostProvidersState>
+  /** Pending deep-link import targeting this computer's provider library. */
+  pendingImport: PendingProviderImport | null
 }
+
+let nextImportNonce = 1
 
 export const useProvidersStore = create<ProvidersStore>()(() => ({
   byHost: {},
+  pendingImport: null,
 }))
+
+export function queuePendingProviderImport(draft: ProviderImportLink): void {
+  const nonce = nextImportNonce++
+  useProvidersStore.setState({ pendingImport: { nonce, draft } })
+}
+
+export function clearPendingProviderImport(nonce?: number): void {
+  useProvidersStore.setState((s) => {
+    if (!s.pendingImport) return s
+    if (nonce !== undefined && s.pendingImport.nonce !== nonce) return s
+    return { pendingImport: null }
+  })
+}
+
+export function usePendingProviderImport(): PendingProviderImport | null {
+  return useProvidersStore((s) => s.pendingImport)
+}
 
 function hostKey(hostId: string | null): string {
   return hostId ?? ''

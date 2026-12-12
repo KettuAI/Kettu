@@ -64,10 +64,6 @@ import {
   openSettingsItem,
   useViewStore,
 } from '@renderer/stores/view'
-import {
-  CheckAllUpdatesButton,
-  FleetUpdateCard,
-} from '@renderer/features/updates/fleet-update-card'
 import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
@@ -217,7 +213,7 @@ import {
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
-import { ThemeTiles } from './theme-section'
+import { ThemeRow } from './theme-section'
 import {
   ClearRecord,
   FromComputer,
@@ -529,6 +525,7 @@ export function useConversationSection(): SectionDef {
 
 export function useAppearanceSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const themeGroup = group('theme', t('appearance.groups.theme'))
   const scale = group('scale', t('appearance.groups.scale'))
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
@@ -586,18 +583,15 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'theme',
         setting: 'appearance.theme',
-        group: group('theme', t('appearance.groups.theme'), {
-          actions: <ColorMode />,
-          plain: true,
-        }),
+        group: themeGroup,
         layout: 'custom',
-        render: () => <ThemeTiles />,
+        render: () => <ThemeRow />,
       },
       {
         id: 'color-mode',
         setting: 'appearance.color-mode',
-        searchOnly: true,
-        render: () => null,
+        group: themeGroup,
+        render: () => <ColorMode />,
       },
       {
         id: 'app-icon',
@@ -1690,13 +1684,11 @@ function useDesktopHostsSection(): SectionDef {
     void loadHosts()
   }, [active])
   const hosts = status?.hosts
-  const hasRemoteHosts = (hosts?.length ?? 0) > 0
   const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
   const list = group('hosts', t('hosts.connectedGroup'), {
     count: status ? 1 + (hosts?.length ?? 0) : undefined,
     actions: (
       <>
-        {hasRemoteHosts && <CheckAllUpdatesButton />}
         <ConnectPhoneButton />
         <AddHostButton />
       </>
@@ -1849,12 +1841,9 @@ function useDesktopHostsSection(): SectionDef {
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
     hero: (
-      <>
-        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
-          {t('pages.hosts')}
-        </PageHeader>
-        <FleetUpdateCard />
-      </>
+      <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+        {t('pages.hosts')}
+      </PageHeader>
     ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,

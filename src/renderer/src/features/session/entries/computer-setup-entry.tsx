@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import type { ComputerSetupStep, ComputerUseStatus } from '@shared/computer-use'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { BrandIcon } from '@renderer/components/brand'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -252,63 +253,67 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
       data-elsewhere={canAct ? undefined : ''}
       className={cn('min-w-0', animation)}
     >
-      <ApprovalCard
-        className="ks-setup"
-        title={
-          canAct
-            ? t(`computerSetup.${step}.title`)
-            : t('computerSetup.elsewhere', { host: where ?? t('computerSetup.thatComputer') })
-        }
-        description={
-          canAct
-            ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
-            : t('computerSetup.elsewhereBody', { agent: agentName })
-        }
-        icon={<Icon icon={ComputerIcon} size={15} />}
-        label={granting ? t('computerSetup.granting') : t('computerSetup.waiting')}
-        approveLabel={
-          granting
-            ? t('computerSetup.openAgain')
-            : step === 'enable'
-              ? t('computerSetup.enable.action')
-              : t('computerSetup.open')
-        }
-        denyLabel={t('computerSetup.notNow')}
-        allowAlways={false}
-        shortcuts
-        status="pending"
-        onApprove={() => doStep()}
-        onDeny={() => void decline()}
-        preview={
-          canAct ? (
-            <div className="ks-setup__body">
-              <Picture step={step} waiting={granting} />
-              <div className="ks-setup__steps">
-                <span className="ks-plan__label">
-                  {t('computerSetup.step', { n: index + 1, count: entry.steps.length })}
-                </span>
-                {entry.steps.length > 1 && (
-                  <span className="ks-setup__dots" aria-hidden>
-                    {entry.steps.map((s, i) => (
-                      <span
-                        key={s}
-                        data-state={
-                          i === index ? 'current' : entry.done.includes(s) ? 'done' : undefined
-                        }
-                      />
-                    ))}
-                  </span>
-                )}
-              </div>
-            </div>
-          ) : undefined
-        }
-      />
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <div data-elsewhere={canAct ? undefined : ''}>
+          <ApprovalCard
+            className="ks-setup"
+            title={
+              canAct
+                ? t(`computerSetup.${step}.title`)
+                : t('computerSetup.elsewhere', { host: where ?? t('computerSetup.thatComputer') })
+            }
+            description={
+              canAct
+                ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
+                : t('computerSetup.elsewhereBody', { agent: agentName })
+            }
+            icon={<Icon icon={ComputerIcon} size={15} />}
+            label={granting ? t('computerSetup.granting') : t('computerSetup.waiting')}
+            approveLabel={
+              granting
+                ? t('computerSetup.openAgain')
+                : step === 'enable'
+                  ? t('computerSetup.enable.action')
+                  : t('computerSetup.open')
+            }
+            denyLabel={t('computerSetup.notNow')}
+            allowAlways={false}
+            shortcuts
+            status="pending"
+            onApprove={() => doStep()}
+            onDeny={() => void decline()}
+            preview={
+              canAct ? (
+                <div className="ks-setup__body">
+                  <Picture step={step} waiting={granting} />
+                  <div className="ks-setup__steps">
+                    <span className="ks-plan__label">
+                      {t('computerSetup.step', { n: index + 1, count: entry.steps.length })}
+                    </span>
+                    {entry.steps.length > 1 && (
+                      <span className="ks-setup__dots" aria-hidden>
+                        {entry.steps.map((s, i) => (
+                          <span
+                            key={s}
+                            data-state={
+                              i === index ? 'current' : entry.done.includes(s) ? 'done' : undefined
+                            }
+                          />
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : undefined
+            }
+          />
+          {error && (
+            <p role="alert" className="ks-card-error">
+              {error}
+            </p>
+          )}
+        </div>
+      </ProtectedSurface>
     </div>
   )
 })

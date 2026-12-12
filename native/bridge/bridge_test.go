@@ -368,15 +368,24 @@ func TestProxyUsedForRemoteAndBypassedForLoopback(t *testing.T) {
 
 func TestConversionErrorReportingAndSecretRedaction(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Fail") == "401" {
-			w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("X-Fail") {
+		case "401":
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"message":"Invalid key sk-super-secret-value"}}`))
-			return
+		case "404":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"This model models/gemini-2.5-flash is no longer available to new users for sk-super-secret-value"}}`))
+		case "422":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported tool schema for sk-super-secret-value"}}`))
+		case "502":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"Upstream unavailable for sk-super-secret-value"}}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported tool schema for sk-super-secret-value"}}`))
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"message":"Unsupported tool schema for sk-super-secret-value"}}`))
 	}))
 	defer upstream.Close()
 
@@ -387,65 +396,65 @@ func TestConversionErrorReportingAndSecretRedaction(t *testing.T) {
 	srv := httptest.NewServer(newBridgeServer(store, transports, newControlWriter(&events)))
 	defer srv.Close()
 
-	// 400 triggers a conversion_error event with redacted secret.
-	store.Set(Lease{
-		Token:            "tok-400",
-		UpstreamURL:      upstream.URL + "/v1",
-		AgentProtocol:    "openai-response",
-		UpstreamProtocol: "openai",
-		AuthKind:         "bearer",
-		APIKey:           "sk-super-secret-value",
-	})
-	// 401 is an auth error, NOT a protocol conversion failure.
-	store.Set(Lease{
-		Token:            "tok-401",
-		UpstreamURL:      upstream.URL + "/v1",
-		AgentProtocol:    "openai-response",
-		UpstreamProtocol: "openai",
-		AuthKind:         "bearer",
-		APIKey:           "sk-super-secret-value",
-		Headers:          map[string]string{"X-Fail": "401"},
-	})
-
-	req400, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"deepseek-chat","input":"hi"}`))
-	req400.Header.Set("Authorization", "Bearer tok-400")
-	resp400, err := http.DefaultClient.Do(req400)
-	if err != nil {
-		t.Fatalf("req400: %v", err)
-	}
-	body400, _ := io.ReadAll(resp400.Body)
-	resp400.Body.Close()
-	if resp400.StatusCode != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", resp400.StatusCode)
-	}
-	if strings.Contains(string(body400), "sk-super-secret-value") {
-		t.Fatalf("API key leaked into HTTP error response: %s", string(body400))
+	cases := []struct {
+		token      string
+		failHeader string
+		wantStatus int
+	}{
+		// 400 and 422 trigger a conversion_error event (stage="upstream") with redacted secret.
+		{token: "tok-400", failHeader: "", wantStatus: http.StatusBadRequest},
+		{token: "tok-422", failHeader: "422", wantStatus: http.StatusUnprocessableEntity},
+		// 401 (auth), 404 (model/endpoint not found), and 502 (upstream outage) are NOT conversion failures.
+		{token: "tok-401", failHeader: "401", wantStatus: http.StatusUnauthorized},
+		{token: "tok-404", failHeader: "404", wantStatus: http.StatusNotFound},
+		{token: "tok-502", failHeader: "502", wantStatus: http.StatusBadGateway},
 	}
 
-	req401, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"deepseek-chat","input":"hi"}`))
-	req401.Header.Set("Authorization", "Bearer tok-401")
-	resp401, err := http.DefaultClient.Do(req401)
-	if err != nil {
-		t.Fatalf("req401: %v", err)
-	}
-	body401, _ := io.ReadAll(resp401.Body)
-	resp401.Body.Close()
-	if resp401.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("want 401, got %d", resp401.StatusCode)
-	}
-	if strings.Contains(string(body401), "sk-super-secret-value") {
-		t.Fatalf("API key leaked into 401 response: %s", string(body401))
+	for _, tc := range cases {
+		headers := map[string]string{}
+		if tc.failHeader != "" {
+			headers["X-Fail"] = tc.failHeader
+		}
+		store.Set(Lease{
+			Token:            tc.token,
+			UpstreamURL:      upstream.URL + "/v1",
+			AgentProtocol:    "openai-response",
+			UpstreamProtocol: "openai",
+			AuthKind:         "bearer",
+			APIKey:           "sk-super-secret-value",
+			Headers:          headers,
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"deepseek-chat","input":"hi"}`))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.token, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != tc.wantStatus {
+			t.Fatalf("%s: want %d, got %d", tc.token, tc.wantStatus, resp.StatusCode)
+		}
+		if strings.Contains(string(body), "sk-super-secret-value") {
+			t.Fatalf("%s: API key leaked into HTTP error response: %s", tc.token, string(body))
+		}
 	}
 
 	emitted := parseControlEvents(t, &events)
-	if len(emitted) != 1 {
-		t.Fatalf("want exactly 1 conversion_error event (for 400, not 401), got %d: %+v", len(emitted), emitted)
+	if len(emitted) != 2 {
+		t.Fatalf("want exactly 2 conversion_error events (for 400 and 422, not 401/404/502), got %d: %+v", len(emitted), emitted)
 	}
-	if emitted[0].Type != "conversion_error" || emitted[0].Token != "tok-400" || emitted[0].Status != 400 {
-		t.Fatalf("unexpected conversion_error event: %+v", emitted[0])
+	if emitted[0].Type != "conversion_error" || emitted[0].Token != "tok-400" || emitted[0].Status != 400 || emitted[0].Stage != "upstream" {
+		t.Fatalf("unexpected first conversion_error event: %+v", emitted[0])
 	}
-	if strings.Contains(emitted[0].Detail, "sk-super-secret-value") {
-		t.Fatalf("API key leaked into conversion_error detail: %q", emitted[0].Detail)
+	if emitted[1].Type != "conversion_error" || emitted[1].Token != "tok-422" || emitted[1].Status != 422 || emitted[1].Stage != "upstream" {
+		t.Fatalf("unexpected second conversion_error event: %+v", emitted[1])
+	}
+	for _, ev := range emitted {
+		if strings.Contains(ev.Detail, "sk-super-secret-value") {
+			t.Fatalf("API key leaked into conversion_error detail: %q", ev.Detail)
+		}
 	}
 }
 

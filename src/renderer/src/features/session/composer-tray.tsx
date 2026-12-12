@@ -175,6 +175,7 @@ export function ComposerTray(props: TrayProps) {
   const tray = (
     <div
       ref={root}
+      data-kettu-slot="composer-tray"
       className={props.alone ? 'ks-tray ui-ccc__body' : 'ks-tray'}
       data-open={open ? '' : undefined}
       data-alone={props.alone ? '' : undefined}

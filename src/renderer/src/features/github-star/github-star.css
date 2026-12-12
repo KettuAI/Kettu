@@ -8,7 +8,7 @@
   fill: currentColor;
 }
 .kstar-pop {
-  animation: kstar-pop 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: kstar-pop calc(560ms * var(--motion-scale)) var(--ease-out-quint);
 }
 @keyframes kstar-pop {
   0% {
@@ -47,7 +47,8 @@
   border-radius: 50%;
   background: var(--send);
   opacity: 0;
-  animation: kstar-fly 680ms cubic-bezier(0.2, 0.7, 0.3, 1) var(--d) forwards;
+  animation: kstar-fly calc(680ms * var(--motion-scale)) cubic-bezier(0.2, 0.7, 0.3, 1) var(--d)
+    forwards;
 }
 .kstar-burst i[data-amber] {
   background: var(--tile-amber);
@@ -90,7 +91,7 @@
   border-radius: 50%;
   box-shadow: 0 0 0 1.5px var(--send);
   opacity: 0;
-  animation: kstar-ring 620ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  animation: kstar-ring calc(620ms * var(--motion-scale)) cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
 }
 @keyframes kstar-ring {
   0% {
@@ -130,7 +131,7 @@
   position: absolute !important;
   inset: 0;
   opacity: 0.42;
-  transition: opacity 600ms ease;
+  transition: opacity calc(600ms * var(--motion-scale)) ease;
 }
 .kstar-card[data-busy] .kstar-floor {
   opacity: 0.6;
@@ -173,14 +174,14 @@
 .kstar-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 4px 4px 4px 12px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--composer-faint);
   white-space: nowrap;
   pointer-events: auto;
-  transition: opacity 180ms ease;
+  transition: opacity var(--duration-base) ease;
 }
 .kstar-foot[data-hidden] {
   visibility: hidden;
@@ -194,7 +195,7 @@
   border-radius: 999px;
   color: var(--composer-faint);
   opacity: 0;
-  transition: opacity 150ms ease;
+  transition: opacity var(--duration-fast) ease;
 }
 .kstar-foot:hover .kstar-foot__close,
 .kstar-foot:focus-within .kstar-foot__close {
@@ -209,7 +210,7 @@
 .kstar-onb {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: calc(11px * var(--spacing-scale));
   margin-top: 12px;
   padding: 10px 12px 10px 14px;
 }
@@ -219,7 +220,7 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-app);
   box-shadow: inset 0 0 0 0.5px var(--border-default);
 }
@@ -229,18 +230,18 @@
 }
 .kstar-onb__text b {
   display: block;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
 }
 .kstar-onb__text small {
   display: block;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--shell-muted);
 }
 
 :is(.kettu-settings, .kettu-sd) .k-about > .k-row:has(.kstar-about) {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 @media (prefers-reduced-motion: reduce) {

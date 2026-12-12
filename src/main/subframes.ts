@@ -18,6 +18,8 @@ export interface SubframeOptions {
   isOpenedIsolatedFrame?(url: string): boolean
   /** Runs once each time the page loses its access. */
   onRevoked(): void
+  /** Runs once each time a revoked page restores access after reloading cleanly. */
+  onRestored?(): void
   commitTimeoutMs?: number
 }
 
@@ -159,11 +161,21 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     }
     return revoke(`it created a frame (${url || 'about:blank'})`)
   })
+  // Never let a revoked page's beforeunload handler (including a hung or untrusted subframe) block
+  // reloading back into a trusted document.
+  contents.on('will-prevent-unload', (event) => {
+    if (guard.revoked) event.preventDefault()
+  })
   // A new document replaces the frames of the old one; one that still has frames stays refused.
   contents.on('did-navigate', () => {
     if (contents.mainFrame.frames.length > 0) return
+    const wasRevoked = guard.revoked
     guard.revoked = false
     forget()
+    if (wasRevoked) {
+      log.info(`Restored IPC and permissions for window ${contents.id} after reload`)
+      options.onRestored?.()
+    }
   })
   contents.once('destroyed', forget)
 }

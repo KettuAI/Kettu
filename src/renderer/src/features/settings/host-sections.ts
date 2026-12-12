@@ -12,6 +12,7 @@ import { windowHost } from '@renderer/stores/window-host'
 export const HOST_SECTIONS: ReadonlySet<SettingsPart> = new Set<SettingsPart>([
   'remote',
   'agents',
+  'harnesses',
   'providers',
   'memory',
   'workflows',

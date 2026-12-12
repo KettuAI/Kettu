@@ -16,23 +16,9 @@ import {
   type ProjectSortMode,
 } from '@shared/project-sort'
 import { harnessOf, type HarnessId } from '@shared/thread'
+import { userWaitingCount } from '@shared/session-groups'
 import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
-import {
-  collectVisibleSidebarOrder,
-  hasOpenSidebarId,
-  isBackgroundSessionSummary,
-  isCollapsedFolderSessionVisible,
-  isCollapsedVisibleRow,
-  isCollapsedVisibleSessionNode,
-  isCollapsedVisibleSessionSummary,
-  isOpenSessionNode,
-  isOpenSidebarRow,
-  isRunningSessionSummary,
-  isUnreadSessionSummary,
-  partitionCollapsedRows,
-  primarySidebarId,
-  resolveOpenSidebarIds,
-} from '@shared/sidebar-collapsed'
+import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import type { TaskSummary } from '@shared/workflow'
 import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
@@ -79,11 +65,17 @@ interface SessionsStore {
   /** Why this computer's list could not be read, until it is. */
   error: string | null
   /** Replaces the sessions of one host, null being this computer, and leaves the others'. */
-  setAll(summaries: SessionSummary[], hostId?: string | null): void
-  upsert(summary: SessionSummary): void
-  /** 在单次状态提交中批量应用多条会话摘要，配合同帧合批减少重复渲染。 */
-  upsertMany(summaries: readonly SessionSummary[]): void
+  setAll(
+    summaries: SessionSummary[],
+    hostId?: string | null,
+    options?: { clearHydrated?: boolean },
+  ): void
+  upsert(summary: SessionSummary, options?: { hydrated?: boolean }): void
+  /** Batch-applies session summaries in one state commit, paired with frame batching. */
+  upsertMany(summaries: readonly SessionSummary[], options?: { hydrated?: boolean }): void
   remove(sessionId: string): void
+  /** Evicts an archived session and any non-open descendants from `byId` without dropping host routing. */
+  evictArchivedSubtree(sessionId: string): void
   setRegeneratingTitle(sessionId: string, active: boolean): void
   refresh(): Promise<void>
   /**
@@ -101,6 +93,32 @@ interface SessionsStore {
 
 /** Sessions archived here that the host has not answered for yet, with when. */
 const archiving = new Map<string, number>()
+
+/** Whether an optimistic archive request is currently in flight for `sessionId`. */
+export function isSessionArchiving(sessionId: string): boolean {
+  return archiving.has(sessionId)
+}
+
+type OpenSessionIdsReader = () => ReadonlySet<string>
+type ArchivedLazyBridge = {
+  hostSupportsLazy(hostId: string | null): boolean
+  refreshLocal(): Promise<SessionSummary[]>
+  notePresent(sessionId: string): void
+  scheduleStatsRefresh(hostId: string | null): void
+}
+
+let openSessionIdsReader: OpenSessionIdsReader | null = null
+let archivedLazyBridge: ArchivedLazyBridge | null = null
+
+/** Registers a reader returning session IDs currently open in the window layout. */
+export function registerOpenSessionIdsReader(reader: OpenSessionIdsReader): void {
+  openSessionIdsReader = reader
+}
+
+/** Registers the lazy archived-sessions bridge without introducing circular store imports. */
+export function registerSessionsArchiveBridge(bridge: ArchivedLazyBridge): void {
+  archivedLazyBridge = bridge
+}
 
 /** Sessions deleted here that the host has not answered for yet, with their restore snapshots. */
 const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
@@ -155,18 +173,18 @@ export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
 }
 
 /**
- * 判断会话是否应在项目侧边栏中展示：
- * 包含常规项目会话，以及已完成或至少完成过一轮的 Bot 工作会话（`origin === 'bot_work'`），
- * 使 Bot 面板归档任务后仍可在对应项目侧边栏回看完整历史并独立归档。
+ * Whether a session belongs in a project's sidebar list: ordinary project sessions plus Bot
+ * work sessions (`origin === 'bot_work'`) immediately upon creation, unless the owning Bot
+ * explicitly hides its work sessions from projects (`showWorkInProjects === false`).
  */
 export function projectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+  summary: Pick<SessionSummary, 'origin' | 'bot'>,
+  hiddenBotIds?: ReadonlySet<string>,
 ): boolean {
   if (listedOrigin(summary)) return true
-  return (
-    summary.origin === 'bot_work' &&
-    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
-  )
+  if (summary.origin !== 'bot_work') return false
+  const botId = summary.bot?.botId
+  return !botId || !hiddenBotIds?.has(botId)
 }
 
 function sameJsonValue(a: unknown, b: unknown): boolean {
@@ -217,6 +235,12 @@ interface SessionIndex {
   pinnedIds: Set<string>
   needsYouRelated: SessionSummary[]
   needsYouIds: Set<string>
+  waitingSessions: SessionSummary[]
+  waitingSessionIds: Set<string>
+  runningNowSessions: SessionSummary[]
+  runningNowIds: Set<string>
+  activeBotSessionsByBot: Map<string, SessionSummary[]>
+  activeBotSessionIds: Set<string>
   botWorkRelated: SessionSummary[]
   botWorkRelatedIds: Set<string>
   activityRoots: Set<string>
@@ -294,6 +318,7 @@ function formatHarnessRunningKey(
 function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
   return (
     hostId !== null &&
+    !(summary.archivedAt !== null && archivedLazyBridge?.hostSupportsLazy(hostId)) &&
     (summary.scratch ? listedOrigin(summary) : projectListedSession(summary)) &&
     !summary.prepared
   )
@@ -304,7 +329,7 @@ function isActivityOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
   return listedOrigin(summary) || summary.origin === 'bot_main' || summary.origin === 'bot_work'
 }
 
-function isActivityActiveNode(summary: SessionSummary): boolean {
+function isLiveActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
   return (
     summary.permissionCount > 0 ||
@@ -321,11 +346,64 @@ function isActivityActiveNode(summary: SessionSummary): boolean {
   )
 }
 
+/**
+ * Whether an unarchived session has completed a run and should remain in the sidebar Activity
+ * view's persistent Completed section until explicitly archived or resumed.
+ *
+ * Restricted to archivable ordinary user sessions so permanent/non-archivable special rows
+ * (`bot_main`, `bot_work`, `subagent`, `task`, `routine`) never clutter Completed permanently.
+ */
+export function isPersistentCompletedSummary(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
+  if (summary.origin !== 'user') return false
+  if (summary.prepared || summary.empty === true) return false
+  if (
+    summary.status === 'failed' ||
+    summary.status === 'auth_required' ||
+    summary.attention === 'error'
+  ) {
+    return false
+  }
+  return summary.lastTurn != null || summary.status === 'closed' || summary.attention === 'unread'
+}
+
+function isActivityActiveNode(summary: SessionSummary): boolean {
+  return isLiveActiveNode(summary) || isPersistentCompletedSummary(summary)
+}
+
 function isOverviewActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
+  return summary.origin === 'bot_work' || summary.status === 'failed' || isLiveActiveNode(summary)
+}
+
+function isUserWaitingSession(summary: SessionSummary): boolean {
+  return summary.archivedAt === null && userWaitingCount(summary) > 0
+}
+
+function isRunningNowCandidate(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
   return (
-    summary.origin === 'bot_work' || summary.status === 'failed' || isActivityActiveNode(summary)
+    userWaitingCount(summary) > 0 ||
+    summary.status === 'awaiting_permission' ||
+    isActivelyRunning(summary) ||
+    summary.status === 'starting' ||
+    isWaitingBackground(summary) ||
+    summary.stillRunning != null ||
+    Boolean(summary.interrupted)
   )
+}
+
+function isActiveBotSession(summary: SessionSummary): boolean {
+  if (!summary.bot?.botId || summary.archivedAt !== null) return false
+  if (
+    summary.origin !== 'bot_main' &&
+    summary.origin !== 'bot_work' &&
+    summary.origin !== 'routine'
+  ) {
+    return false
+  }
+  if (summary.status === 'awaiting_permission' || userWaitingCount(summary) > 0) return false
+  return isActivelyRunning(summary) || summary.status === 'starting'
 }
 
 function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
@@ -415,6 +493,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const pinnedIds = new Set<string>()
   const needsYouSet = new Set<SessionSummary>()
   const needsYouIds = new Set<string>()
+  const waitingSessions: SessionSummary[] = []
+  const waitingSessionIds = new Set<string>()
+  const runningNowSessions: SessionSummary[] = []
+  const runningNowIds = new Set<string>()
+  const activeBotSessionsByBot = new Map<string, SessionSummary[]>()
+  const activeBotSessionIds = new Set<string>()
   const botWorkRelated: SessionSummary[] = []
   const botWorkRelatedIds = new Set<string>()
   const activityRoots = new Set<string>()
@@ -469,6 +553,24 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       }
     }
 
+    if (isUserWaitingSession(s)) {
+      waitingSessions.push(s)
+      waitingSessionIds.add(s.id)
+    }
+
+    if (isRunningNowCandidate(s)) {
+      runningNowSessions.push(s)
+      runningNowIds.add(s.id)
+    }
+
+    if (isActiveBotSession(s)) {
+      const botId = s.bot!.botId
+      let botList = activeBotSessionsByBot.get(botId)
+      if (!botList) activeBotSessionsByBot.set(botId, (botList = []))
+      botList.push(s)
+      activeBotSessionIds.add(s.id)
+    }
+
     const archived = sessionArchived(byId, s.id)
     if (!archived) {
       activeBrowserIds.push(s.id)
@@ -521,6 +623,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     pinnedIds,
     needsYouRelated: [...needsYouSet],
     needsYouIds,
+    waitingSessions,
+    waitingSessionIds,
+    runningNowSessions,
+    runningNowIds,
+    activeBotSessionsByBot,
+    activeBotSessionIds,
     botWorkRelated,
     botWorkRelatedIds,
     activityRoots,
@@ -598,6 +706,27 @@ export function pinnedSummaries(byId: Record<string, SessionSummary>): SessionSu
 /** O(1) indexed lookup of sessions waiting for user action or errored, plus their ancestors. */
 export function needsYouSummaries(byId: Record<string, SessionSummary>): SessionSummary[] {
   return indexOf(byId).needsYouRelated
+}
+
+/** O(1) indexed lookup of non-archived sessions currently waiting on user action. */
+export function waitingSessionSummaries(
+  byId: Record<string, SessionSummary>,
+): readonly SessionSummary[] {
+  return indexOf(byId).waitingSessions
+}
+
+/** O(1) indexed lookup of non-archived active, waiting, background, or interrupted sessions. */
+export function runningNowSessionSummaries(
+  byId: Record<string, SessionSummary>,
+): readonly SessionSummary[] {
+  return indexOf(byId).runningNowSessions
+}
+
+/** O(1) indexed map of actively executing bot sessions grouped by owning bot ID. */
+export function activeBotSessionsByBotId(
+  byId: Record<string, SessionSummary>,
+): ReadonlyMap<string, readonly SessionSummary[]> {
+  return indexOf(byId).activeBotSessionsByBot
 }
 
 /** O(1) indexed check for whether `hostId` has any visible No project session. */
@@ -779,6 +908,65 @@ function updateIndexForUpsert(
     needsYouTree = undefined
   }
 
+  let waitingSessions = prevIndex.waitingSessions
+  let waitingSessionIds = prevIndex.waitingSessionIds
+  const wasWaiting = waitingSessionIds.has(next.id)
+  const isWaiting = isUserWaitingSession(next)
+  if (wasWaiting && isWaiting) {
+    waitingSessions = replaceInList(waitingSessions, next.id, next)
+  } else if (!wasWaiting && isWaiting) {
+    waitingSessions = [...waitingSessions, next]
+    waitingSessionIds = new Set(waitingSessionIds)
+    waitingSessionIds.add(next.id)
+  } else if (wasWaiting && !isWaiting) {
+    waitingSessions = waitingSessions.filter((item) => item.id !== next.id)
+    waitingSessionIds = new Set(waitingSessionIds)
+    waitingSessionIds.delete(next.id)
+  }
+
+  let runningNowSessions = prevIndex.runningNowSessions
+  let runningNowIds = prevIndex.runningNowIds
+  const wasRunningNow = runningNowIds.has(next.id)
+  const isRunningNow = isRunningNowCandidate(next)
+  if (wasRunningNow && isRunningNow) {
+    runningNowSessions = replaceInList(runningNowSessions, next.id, next)
+  } else if (!wasRunningNow && isRunningNow) {
+    runningNowSessions = [...runningNowSessions, next]
+    runningNowIds = new Set(runningNowIds)
+    runningNowIds.add(next.id)
+  } else if (wasRunningNow && !isRunningNow) {
+    runningNowSessions = runningNowSessions.filter((item) => item.id !== next.id)
+    runningNowIds = new Set(runningNowIds)
+    runningNowIds.delete(next.id)
+  }
+
+  let activeBotSessionsByBot = prevIndex.activeBotSessionsByBot
+  let activeBotSessionIds = prevIndex.activeBotSessionIds
+  const botId = next.bot?.botId
+  if (botId) {
+    const wasActiveBot = activeBotSessionIds.has(next.id)
+    const isActiveBot = isActiveBotSession(next)
+    if (wasActiveBot && isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      activeBotSessionsByBot.set(botId, replaceInList(prevList, next.id, next))
+    } else if (!wasActiveBot && isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      activeBotSessionsByBot.set(botId, [...prevList, next])
+      activeBotSessionIds = new Set(activeBotSessionIds)
+      activeBotSessionIds.add(next.id)
+    } else if (wasActiveBot && !isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      const filtered = prevList.filter((item) => item.id !== next.id)
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      if (filtered.length === 0) activeBotSessionsByBot.delete(botId)
+      else activeBotSessionsByBot.set(botId, filtered)
+      activeBotSessionIds = new Set(activeBotSessionIds)
+      activeBotSessionIds.delete(next.id)
+    }
+  }
+
   let botWorkRelated = prevIndex.botWorkRelated
   let botWorkTrees = prevIndex.botWorkTrees
   if (prevIndex.botWorkRelatedIds.has(next.id)) {
@@ -866,6 +1054,12 @@ function updateIndexForUpsert(
     pinnedIds: prevIndex.pinnedIds,
     needsYouRelated,
     needsYouIds: prevIndex.needsYouIds,
+    waitingSessions,
+    waitingSessionIds,
+    runningNowSessions,
+    runningNowIds,
+    activeBotSessionsByBot,
+    activeBotSessionIds,
     botWorkRelated,
     botWorkRelatedIds: prevIndex.botWorkRelatedIds,
     activityRoots,
@@ -892,16 +1086,12 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   regeneratingTitles: {},
   loaded: false,
   error: null,
-  setAll(summaries, hostId = null) {
-    // 清理该主机尚未提交的挂起摘要，避免旧摘要回写覆盖最新列表。
+  setAll(summaries, hostId = null, options) {
+    // Cancel pending batched summaries for this host so stale events do not overwrite the refresh.
     cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
-    // The list leaves out routine runs and task steps; ones already open stay for their view, and
-    // their removal comes as a session.removed event.
-    const kept = (summary: SessionSummary) =>
-      hostOfPath(summary.projectPath) !== hostId ||
-      (hostId === null && (summary.origin === 'routine' || summary.origin === 'task'))
     const incoming: [string, SessionSummary][] = []
     for (const summary of summaries) {
+      archivedLazyBridge?.notePresent(summary.id)
       const pending = deleting.get(summary.id)
       if (pending) {
         pending.summary = summary
@@ -909,22 +1099,52 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       }
       incoming.push([summary.id, listed(summary)])
     }
-    set((state) => ({
-      byId: {
-        ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
-        ...Object.fromEntries(incoming),
-      },
-      loaded: hostId === null ? true : state.loaded,
-      error: hostId === null ? null : state.error,
-    }))
+    const openIds = options?.clearHydrated ? null : openSessionIdsReader?.()
+    set((state) => {
+      // Preserve archived sessions currently open in panes (plus their ancestor/family chain) so
+      // host reconnects and refreshes do not blank out an open archived session view.
+      let keepOpenIds: Set<string> | null = null
+      if (openIds && openIds.size > 0) {
+        for (const id of openIds) {
+          const existing = state.byId[id]
+          if (!existing || hostOfPath(existing.projectPath) !== hostId) continue
+          if (!sessionArchived(state.byId, id)) continue
+          keepOpenIds ??= new Set<string>()
+          let cursor: SessionSummary | undefined = existing
+          while (cursor && !keepOpenIds.has(cursor.id)) {
+            keepOpenIds.add(cursor.id)
+            cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
+          }
+          for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
+            keepOpenIds.add(descendantId)
+          }
+        }
+      }
+      // The list leaves out routine runs and task steps; ones already open stay for their view, and
+      // their removal comes as a session.removed event.
+      const kept = (summary: SessionSummary) =>
+        hostOfPath(summary.projectPath) !== hostId ||
+        (hostId === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
+        (keepOpenIds !== null && keepOpenIds.has(summary.id))
+      return {
+        byId: {
+          ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
+          ...Object.fromEntries(incoming),
+        },
+        loaded: hostId === null ? true : state.loaded,
+        error: hostId === null ? null : state.error,
+      }
+    })
   },
-  upsert(summary) {
-    get().upsertMany([summary])
+  upsert(summary, options) {
+    get().upsertMany([summary], options)
   },
-  upsertMany(summaries) {
+  upsertMany(summaries, options) {
     if (summaries.length === 0) return
+    const hydrated = options?.hydrated === true
     const eligible: SessionSummary[] = []
     for (const summary of summaries) {
+      archivedLazyBridge?.notePresent(summary.id)
       const pending = deleting.get(summary.id)
       if (pending) {
         pending.summary = summary
@@ -933,6 +1153,9 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       eligible.push(summary)
     }
     if (eligible.length === 0) return
+    const openIds = hydrated ? null : openSessionIdsReader?.()
+    const toEvict: string[] = []
+    const statsHosts = new Set<string | null>()
     set((state) => {
       let byId: Record<string, SessionSummary> | null = null
       let nextIndex: SessionIndex | null | undefined = sessionIndexes.get(state.byId)
@@ -940,6 +1163,21 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         const curById = byId ?? state.byId
         const next = listed(summary)
         const prev = curById[summary.id]
+        const summaryHost = hostOfSession(next)
+        const lazyHost = !hydrated && archivedLazyBridge?.hostSupportsLazy(summaryHost) === true
+        if (lazyHost && next.archivedAt !== null && !archiving.has(next.id)) {
+          statsHosts.add(summaryHost)
+          const isOpen = openIds?.has(next.id) === true
+          if (!prev && !isOpen) {
+            // Do not pollute `byId` with live updates for non-open archived sessions.
+            continue
+          }
+          if (!isOpen || (prev && !prev.archivedAt)) {
+            toEvict.push(next.id)
+          }
+        } else if (lazyHost && next.archivedAt === null && (!prev || prev.archivedAt !== null)) {
+          statsHosts.add(summaryHost)
+        }
         if (prev && sameSummary(prev, next)) continue
         byId ??= { ...state.byId }
         byId[summary.id] = next
@@ -952,6 +1190,51 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       if (!byId) return state
       if (nextIndex) sessionIndexes.set(byId, nextIndex)
       return { byId }
+    })
+    for (const id of toEvict) {
+      if (!archiving.has(id) && !openSessionIdsReader?.().has(id)) {
+        get().evictArchivedSubtree(id)
+      }
+    }
+    for (const hostId of statsHosts) {
+      archivedLazyBridge?.scheduleStatsRefresh(hostId)
+    }
+  },
+  evictArchivedSubtree(sessionId) {
+    const current = get().byId
+    if (!(sessionId in current)) return
+    const openIds = openSessionIdsReader?.()
+    const protectedIds = new Set<string>()
+    if (openIds && openIds.size > 0) {
+      for (const openId of openIds) {
+        let cursor: SessionSummary | undefined = current[openId]
+        while (cursor && !protectedIds.has(cursor.id)) {
+          protectedIds.add(cursor.id)
+          cursor = cursor.parentId ? current[cursor.parentId] : undefined
+        }
+      }
+    }
+    const ids = collectSubtreeIds(current, sessionId).filter((id) => !protectedIds.has(id))
+    if (ids.length === 0) return
+    for (const id of ids) cancelPendingSummary(id)
+    set((state) => {
+      let byId: Record<string, SessionSummary> | null = null
+      let regeneratingTitles: Record<string, true> | null = null
+      for (const id of ids) {
+        if (id in state.byId) {
+          byId ??= { ...state.byId }
+          delete byId[id]
+        }
+        if (id in state.regeneratingTitles) {
+          regeneratingTitles ??= { ...state.regeneratingTitles }
+          delete regeneratingTitles[id]
+        }
+      }
+      if (!byId && !regeneratingTitles) return state
+      return {
+        ...(byId ? { byId } : {}),
+        ...(regeneratingTitles ? { regeneratingTitles } : {}),
+      }
     })
   },
   remove(sessionId) {
@@ -986,14 +1269,17 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     })
   },
   async refresh() {
-    let summaries: SessionSummary[]
     try {
-      summaries = await host('sessions.list', {})
+      if (archivedLazyBridge) {
+        await archivedLazyBridge.refreshLocal()
+        return
+      }
+      const summaries = await host('sessions.list', {})
+      useSessionsStore.getState().setAll(summaries)
     } catch (error) {
       set({ error: errorMessage(error) })
       throw error
     }
-    useSessionsStore.getState().setAll(summaries)
   },
   archiveNow(sessionId, leave = []) {
     cancelPendingSummary(sessionId)
@@ -1041,6 +1327,16 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       })
       if (!archived) mark(at, null)
       reparent(back, true)
+      if (archived) {
+        const current = get().byId[sessionId]
+        const summaryHost = current ? hostOfSession(current) : null
+        if (current && archivedLazyBridge?.hostSupportsLazy(summaryHost)) {
+          if (!openSessionIdsReader?.().has(sessionId)) {
+            get().evictArchivedSubtree(sessionId)
+          }
+          archivedLazyBridge.scheduleStatsRefresh(summaryHost)
+        }
+      }
     }
   },
   deleteNow(sessionId) {
@@ -1204,6 +1500,7 @@ export function sessionTree(
   byId: Record<string, SessionSummary>,
   projectPath: string | null,
   hostId: string | null = null,
+  hiddenBotIds?: ReadonlySet<string>,
 ): SessionNode[] {
   const index = indexOf(byId)
   if (projectPath === null) {
@@ -1219,17 +1516,25 @@ export function sessionTree(
     }
     return cached
   }
-  let cached = index.projectTrees.get(projectPath)
-  if (!cached) {
-    cached = buildTree(
-      byId,
-      index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
-      (s) => projectListedSession(s) && s.projectPath === projectPath,
-      (s) => !isGloballyPinned(s) && !s.archivedAt,
-    ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
-    index.projectTrees.set(projectPath, cached)
+  if (!hiddenBotIds || hiddenBotIds.size === 0) {
+    let cached = index.projectTrees.get(projectPath)
+    if (!cached) {
+      cached = buildTree(
+        byId,
+        index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
+        (s) => projectListedSession(s) && s.projectPath === projectPath,
+        (s) => !isGloballyPinned(s) && !s.archivedAt,
+      ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+      index.projectTrees.set(projectPath, cached)
+    }
+    return cached
   }
-  return cached
+  return buildTree(
+    byId,
+    index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
+    (s) => projectListedSession(s, hiddenBotIds) && s.projectPath === projectPath,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
+  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
 /**
@@ -1240,19 +1545,20 @@ export function projectSessionTree(
   byId: Record<string, SessionSummary>,
   project: Project,
   allProjects?: readonly Project[],
+  hiddenBotIds?: ReadonlySet<string>,
 ): SessionNode[] {
   const index = indexOf(byId)
   const folders = projectFolders(project)
   const owned = index.byOwner.get(project.path)
   if (folders.length === 1 && (!owned || owned.length === 0)) {
-    return sessionTree(byId, project.path)
+    return sessionTree(byId, project.path, null, hiddenBotIds)
   }
   const candidates = projectGroupSummaries(byId, project, null, allProjects)
   return buildTree(
     byId,
     candidates,
     (s) =>
-      projectListedSession(s) &&
+      projectListedSession(s, hiddenBotIds) &&
       !s.scratch &&
       (projectOwnsPath(project, s.projectPath) ||
         (s.projectOwner === project.path &&
@@ -1273,6 +1579,7 @@ export function groupSessionTree(
   project: Project | null,
   hostId: string | null,
   allProjects?: readonly Project[],
+  hiddenBotIds?: ReadonlySet<string>,
 ): SessionNode[] {
   if (
     project &&
@@ -1282,6 +1589,7 @@ export function groupSessionTree(
       Object.fromEntries(summaries.map((s) => [s.id, s])),
       project,
       allProjects,
+      hiddenBotIds,
     )
   }
   const ids = new Set(summaries.map((s) => s.id))
@@ -1291,7 +1599,7 @@ export function groupSessionTree(
     summaries,
     path === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
-      : (s) => projectListedSession(s) && s.projectPath === path,
+      : (s) => projectListedSession(s, hiddenBotIds) && s.projectPath === path,
     (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
@@ -1336,24 +1644,6 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
   return index.needsYouTree
 }
 
-/** Every top-level session on any host that is not archived, as trees, pinned ones included. */
-const liveTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
-
-/** Built once for each version of the sessions, which several views read on every update. */
-export function liveTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
-  let tree = liveTrees.get(byId)
-  if (!tree) {
-    tree = buildTree(
-      byId,
-      Object.values(byId),
-      (s) => listedOrigin(s),
-      (s) => !s.archivedAt,
-    )
-    liveTrees.set(byId, tree)
-  }
-  return tree
-}
-
 /** 仅针对当前处于活跃/待办/未读状态的非归档会话子树（含 Bot 对话与 Bot 工作会话）建树，避免每次更新全表扫描。 */
 export function activeActivityTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
@@ -1367,23 +1657,6 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
     )
   }
   return index.activityTree
-}
-
-const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
-
-/** 所有宿主上未归档的普通会话、Bot 主对话与 Bot 工作会话树，供总览页使用。 */
-export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
-  let tree = overviewTrees.get(byId)
-  if (!tree) {
-    tree = buildTree(
-      byId,
-      Object.values(byId),
-      (s) => isActivityOrigin(s),
-      (s) => !s.archivedAt,
-    )
-    overviewTrees.set(byId, tree)
-  }
-  return tree
 }
 
 /** 仅针对 Overview 关心的活跃会话、Bot 主对话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
@@ -1740,8 +2013,6 @@ export interface SidebarView {
   main: MainView
   collapsedProjects: Record<string, true>
   expandedParents: Record<string, boolean>
-  /** Additional session IDs currently visible in split panes beside `main`. */
-  openSessionIds?: readonly string[]
   /**
    * With other hosts added, the hosts the list shows in its order, null being this computer, and
    * Needs you above them; without, the list is this computer's alone.
@@ -1753,19 +2024,8 @@ export interface SidebarView {
   projectSort?: ProjectSortMode
   /** Session IDs holding unsent composer drafts; defaults to live `draftedIds()` when omitted. */
   draftedIds?: ReadonlySet<string>
-}
-
-export {
-  isBackgroundSessionSummary,
-  isCollapsedVisibleRow,
-  isCollapsedVisibleSessionNode,
-  isCollapsedVisibleSessionSummary,
-  isOpenSessionNode,
-  isOpenSidebarRow,
-  isRunningSessionSummary,
-  isUnreadSessionSummary,
-  partitionCollapsedRows,
-  resolveOpenSidebarIds,
+  /** Bot IDs whose project work sessions are hidden from the project sidebar. */
+  hiddenBotIds?: ReadonlySet<string>
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -1800,6 +2060,7 @@ export function hostOrderedSidebarEntries(params: {
   away: boolean
   byId: Record<string, SessionSummary>
   tasks: Record<string, TaskSummary>
+  hiddenBotIds?: ReadonlySet<string>
 }): HostSidebarEntry<Project>[] {
   const {
     mode,
@@ -1811,6 +2072,7 @@ export function hostOrderedSidebarEntries(params: {
     away,
     byId,
     tasks,
+    hiddenBotIds,
   } = params
   const unpinned = projects.filter((project) => project.pinnedAt == null)
   const scratchTree = !pinned ? sessionTree(byId, null, hostId) : []
@@ -1826,7 +2088,7 @@ export function hostOrderedSidebarEntries(params: {
       mode === 'activity'
         ? (project) =>
             summarizeProjectActivity(
-              projectSessionTree(byId, project, allProjects),
+              projectSessionTree(byId, project, allProjects, hiddenBotIds),
               listedTasks(tasks, projectFolders(project)),
               { away },
             )
@@ -1838,11 +2100,9 @@ export function hostOrderedSidebarEntries(params: {
 
 /**
  * The rows the sidebar lists, in its order: Pinned, then each host's No project and projects
- * (in manual or activity order). Collapsed online project and No-project folders keep their
- * surfaced running, waiting, background, open, and newly completed unread rows, while collapsed
- * Pinned, host, Projects, named project group, parent, or task containers hide their contents.
- * A row is a session's id, a task's, or a task's step: its session's id, or `taskId/stepId` for a
- * person's step.
+ * (in manual or activity order). A collapsed group, folder, parent or task leaves out the rows it
+ * hides. A row is a session's id, a task's, or a task's step: its session's id, or `taskId/stepId`
+ * for a person's step.
  */
 export function visibleOrder(
   view: SidebarView,
@@ -1898,13 +2158,14 @@ export function visibleOrder(
         away: hostId !== null && (view.away?.includes(hostId) ?? false),
         byId,
         tasks,
+        hiddenBotIds: view.hiddenBotIds,
       })
     },
     projectRows: (project) => {
       const sortMode = projectSessionSort(project)
       return prioritizeDraftRows(
         sortedSidebarRows(
-          projectSessionTree(byId, project, projects),
+          projectSessionTree(byId, project, projects, view.hiddenBotIds),
           listedTasks(tasks, projectFolders(project)),
           sortMode,
           project.sessionOrder,
@@ -1956,7 +2217,7 @@ function isFastVisibleSession(
   if (
     !s ||
     s.archivedAt ||
-    !(s.scratch ? listedOrigin(s) : projectListedSession(s)) ||
+    !(s.scratch ? listedOrigin(s) : projectListedSession(s, view.hiddenBotIds)) ||
     s.origin === 'subagent' ||
     s.parentId
   ) {
@@ -1972,11 +2233,6 @@ function isFastVisibleSession(
   if (isGloballyPinned(s)) {
     return !isSessionInArchivedProject(s, projects) && !view.collapsedProjects[PINNED_GROUP]
   }
-  const away = hostId !== null && Boolean(view.away?.includes(hostId))
-  const isShown = hasOpenSidebarId(
-    resolveOpenSidebarIds(primarySidebarId(view.main), view.openSessionIds),
-    sessionId,
-  )
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
@@ -1988,12 +2244,7 @@ function isFastVisibleSession(
     ) {
       return false
     }
-    return isCollapsedFolderSessionVisible({
-      collapsed: Boolean(view.collapsedProjects[noProjectGroup(hostId)]),
-      away,
-      isShown,
-      summary: s,
-    })
+    return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
@@ -2015,12 +2266,7 @@ function isFastVisibleSession(
       return false
     }
   }
-  return isCollapsedFolderSessionVisible({
-    collapsed: Boolean(view.collapsedProjects[project.path]),
-    away,
-    isShown,
-    summary: s,
-  })
+  return !view.collapsedProjects[project.path]
 }
 
 /**
@@ -2095,6 +2341,7 @@ export function sidebarTabStop(
       away: hostId !== null && (view.away?.includes(hostId) ?? false),
       byId,
       tasks,
+      hiddenBotIds: view.hiddenBotIds,
     })
     if (hasHostHeadings(view) && view.collapsedProjects[projectsGroupKey(hostId)]) {
       if (entries.length > 0) return { kind: 'group', key: projectsGroupKey(hostId) }
@@ -2107,7 +2354,7 @@ export function sidebarTabStop(
       if (entry.kind === 'project') {
         firstStopKey ??= entry.key
         if (
-          projectSessionTree(byId, entry.project, projects).length > 0 ||
+          projectSessionTree(byId, entry.project, projects, view.hiddenBotIds).length > 0 ||
           listedTasks(tasks, projectFolders(entry.project)).length > 0
         ) {
           return { kind: 'group', key: entry.key }
@@ -2118,7 +2365,7 @@ export function sidebarTabStop(
       if (view.collapsedProjects[entry.key]) {
         const hasActivity = entry.projects.some(
           (p) =>
-            projectSessionTree(byId, p, projects).length > 0 ||
+            projectSessionTree(byId, p, projects, view.hiddenBotIds).length > 0 ||
             listedTasks(tasks, projectFolders(p)).length > 0,
         )
         if (hasActivity) return { kind: 'group', key: entry.key }
@@ -2126,7 +2373,7 @@ export function sidebarTabStop(
       }
       const project = entry.projects.find(
         (p) =>
-          projectSessionTree(byId, p, projects).length > 0 ||
+          projectSessionTree(byId, p, projects, view.hiddenBotIds).length > 0 ||
           listedTasks(tasks, projectFolders(p)).length > 0,
       )
       if (project) return { kind: 'group', key: project.path }

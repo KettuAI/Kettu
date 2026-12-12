@@ -807,6 +807,9 @@
     "handle": "代号",
     "roleFoot": "Bot 自己改不了职责，只能在对话里提议，你点了才写入。",
     "projectsAndComputers": "项目和电脑",
+    "projectSidebar": "项目侧边栏",
+    "showWorkInProjects": "在项目侧边栏展示工作会话",
+    "showWorkInProjectsHint": "在左侧项目侧边栏自动展示 {{name}} 的运行中与已完成工作会话；关闭后仅在 {{name}} 视图内查看和管理。",
     "sshServers": "SSH 服务器",
     "sshNote": "只列 Kettu 保管的服务器。{{name}} 用 Kettu 的 SSH 工具操作，审计日志写明是 {{name}}。",
     "noGrants": "还没有授权",
@@ -1558,6 +1561,13 @@
     "resize": "调整浏览器面板宽度",
     "newTab": "新建标签页",
     "closeTab": "关闭标签页"
+  },
+  "swarm": {
+    "title": "Swarm 协作",
+    "close": "收起 Swarm 面板",
+    "expand": "展开 Swarm 面板",
+    "restore": "还原分栏",
+    "resize": "调整 Swarm 面板宽度"
   },
   "needsYou": {
     "clearDismissible": "清理可忽略项",

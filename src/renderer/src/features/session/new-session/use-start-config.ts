@@ -18,7 +18,16 @@ function resolveStartConfig(
   prepared: { config: readonly ConfigOption[] } | undefined,
   inheritedMode?: { optionId: string; value: string } | null,
 ): ConfigOption[] | null {
-  if (prepared) return preparedConfig(prepared.config, entry?.levels ?? {}, picks, entry?.noLevels)
+  if (prepared) {
+    return preparedConfig(
+      prepared.config,
+      entry?.levels ?? {},
+      picks,
+      entry?.noLevels,
+      entry?.speeds,
+      entry?.noSpeeds,
+    )
+  }
   return entry ? startConfig(entry, picks, { startMode: true, inheritedMode }) : null
 }
 

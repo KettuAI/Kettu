@@ -1,20 +1,36 @@
 import { useTranslation } from 'react-i18next'
-import type { CatalogInstallError, ThemeFileError } from '@shared/themes'
+import type { ThemeFileError, ThemeMarketplaceInstallError } from '@shared/themes'
 
-type Failure = ThemeFileError | CatalogInstallError | { code: 'unreadable' } | { code: 'missing' }
+type Failure =
+  ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' } | { code: 'missing' }
 
-/** Why a file, a catalog theme or the chosen theme failed, as the end of a sentence. */
+/** Why a theme file, Marketplace package or chosen theme failed, as the end of a sentence. */
 export function useReason(): (error: Failure) => string {
   const { t } = useTranslation('settings')
   return (error) => {
+    let message: string
     switch (error.code) {
       case 'invalid-field':
       case 'invalid-color':
-        return t(`appearance.theme.errors.${error.code}`, { path: error.path })
+        message = t(`appearance.theme.errors.${error.code}`, { path: error.path })
+        break
       case 'missing-variant':
-        return t('appearance.theme.errors.missing-variant', { variant: error.variant })
+        message = t('appearance.theme.errors.missing-variant', { variant: error.variant })
+        break
+      case 'missing-asset':
+        message = t('appearance.theme.errors.missing-asset', { asset: error.asset })
+        break
+      case 'css-at-rule':
+        message = t('appearance.theme.errors.css-at-rule', { rule: error.rule })
+        break
       default:
-        return t(`appearance.theme.errors.${error.code}`)
+        message = t(`appearance.theme.errors.${error.code}`)
+        break
     }
+    if ('file' in error && error.file) {
+      const loc = error.line ? `${error.file}:${error.line}` : error.file
+      return `${message} (${loc})`
+    }
+    return message
   }
 }

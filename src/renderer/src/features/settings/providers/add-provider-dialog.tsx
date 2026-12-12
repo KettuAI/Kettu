@@ -14,14 +14,27 @@ import {
   CheckmarkCircle02Icon,
   InformationCircleIcon,
   Key01Icon,
+  Link01Icon,
+  Shield01Icon,
   SquareLock02Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  isKettuDeepLink,
+  parseProviderImportLink,
+  resolveProviderImportTarget,
+  summarizeImportTargetHosts,
+  type ProviderImportLink,
+  type ProviderImportLinkErrorReason,
+} from '@shared/provider-links'
+import {
   PROVIDER_PROTOCOLS,
+  isLocalEndpoints,
   isLoopbackUrl,
+  presetBaseAddress,
   providerProtocols,
+  rewritePresetEndpointsBaseUrl,
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderCreateInput,
@@ -68,10 +81,21 @@ import { ModelFamilyPicker } from './model-family-picker'
 import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
 export type AddProviderStart =
-  { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
+  | { kind: 'pick' }
+  | { kind: 'preset'; preset: ProviderPreset }
+  | { kind: 'custom' }
+  | { kind: 'import'; draft: ProviderImportLink; nonce: number }
 
 type ScreenState =
   { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
+
+interface ImportNoticeState {
+  hasKey: boolean
+  alreadyAdded: boolean
+  customName: string | null
+  currency: string | null
+  unknownPresetFallback: string | null
+}
 
 type KeyState = 'empty' | 'testing' | 'error' | 'ok'
 
@@ -115,6 +139,70 @@ function mergeDiscoveredWithPreset(
   return [...byId.values()]
 }
 
+function mergeDiscoveredWithCustom(
+  existing: readonly ProviderModel[],
+  discovered: ProviderTestResult['models'],
+): ProviderModel[] {
+  if (existing.length === 0) return mergeDiscoveredWithPreset(null, discovered)
+  const discoveredById = new Map(discovered.map((d) => [d.id, d]))
+  const out: ProviderModel[] = []
+  const seen = new Set<string>()
+
+  for (const prev of existing) {
+    seen.add(prev.id)
+    const match = discoveredById.get(prev.id)
+    if (match) {
+      out.push({
+        ...prev,
+        ...(match.name && !prev.name ? { name: match.name } : {}),
+        contextWindow: prev.contextWindow ?? match.contextWindow,
+        ...(prev.maxOutputTokens === undefined && match.maxOutputTokens !== undefined
+          ? { maxOutputTokens: match.maxOutputTokens }
+          : {}),
+        ...(prev.reasoning === undefined && match.reasoning !== undefined
+          ? { reasoning: match.reasoning }
+          : {}),
+        ...(prev.reasoningLevels === undefined && match.reasoningLevels
+          ? { reasoningLevels: match.reasoningLevels }
+          : {}),
+        ...(prev.protocols === undefined && match.protocols ? { protocols: match.protocols } : {}),
+      })
+    } else {
+      out.push(prev)
+    }
+  }
+
+  for (const d of discovered) {
+    if (seen.has(d.id)) continue
+    out.push({
+      id: d.id,
+      ...(d.name ? { name: d.name } : {}),
+      contextWindow: d.contextWindow,
+      ...(d.maxOutputTokens !== undefined ? { maxOutputTokens: d.maxOutputTokens } : {}),
+      ...(d.reasoning !== undefined ? { reasoning: d.reasoning } : {}),
+      ...(d.reasoningLevels ? { reasoningLevels: d.reasoningLevels } : {}),
+      ...(d.protocols ? { protocols: d.protocols } : {}),
+      price: null,
+      enabled: false,
+      source: 'synced',
+    })
+  }
+  return out
+}
+
+function importLinkErrorKey(reason: ProviderImportLinkErrorReason) {
+  switch (reason) {
+    case 'invalid_endpoint':
+      return 'providers.add.importLink.errorEndpoint' as const
+    case 'missing_target':
+      return 'providers.add.importLink.errorMissingTarget' as const
+    case 'too_long':
+      return 'providers.add.importLink.errorTooLong' as const
+    default:
+      return 'providers.add.importLink.errorInvalid' as const
+  }
+}
+
 export function AddProviderDialog({
   open,
   start,
@@ -138,24 +226,42 @@ export function AddProviderDialog({
   const { t } = useTranslation(['settings', 'common'])
   const { hostId } = useHostScope()
 
-  const [screen, setScreen] = useState<ScreenState>(start)
+  const [screen, setScreen] = useState<ScreenState>(() =>
+    start.kind === 'import' ? { kind: 'pick' } : start,
+  )
   const [query, setQuery] = useState('')
+  const [linkBarOpen, setLinkBarOpen] = useState(false)
+  const [linkInput, setLinkInput] = useState('')
+  const [linkError, setLinkError] = useState<string | null>(null)
+  const [importNotice, setImportNotice] = useState<ImportNoticeState | null>(null)
   const [apiKey, setApiKey] = useState('')
   const [customName, setCustomName] = useState('')
   const [customAddress, setCustomAddress] = useState('')
-  const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>({})
-  const [authKind, setAuthKind] = useState<ProviderAuthKind>('bearer')
+  const [presetAddress, setPresetAddress] = useState(() =>
+    start.kind === 'preset' && start.preset.category === 'local'
+      ? presetBaseAddress(start.preset.endpoints)
+      : '',
+  )
+  const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>(() =>
+    start.kind === 'preset' ? { ...start.preset.endpoints } : {},
+  )
+  const [authKind, setAuthKind] = useState<ProviderAuthKind>(() =>
+    start.kind === 'preset' ? start.preset.authKind : 'bearer',
+  )
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([])
   const [advOpen, setAdvOpen] = useState(false)
 
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<ProviderTestResult | null>(null)
-  const [models, setModels] = useState<ProviderModel[]>([])
+  const [models, setModels] = useState<ProviderModel[]>(() =>
+    start.kind === 'preset' ? buildInitialModelsFromPreset(start.preset) : [],
+  )
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
   const keyInputRef = useRef<HTMLInputElement>(null)
   const addressInputRef = useRef<HTMLInputElement>(null)
+  const linkInputRef = useRef<HTMLInputElement>(null)
   const nameFieldId = useId()
   const addressFieldId = useId()
   const keyFieldId = useId()
@@ -168,9 +274,16 @@ export function AddProviderDialog({
 
   const resetForScreen = (next: ScreenState) => {
     setScreen(next)
+    setImportNotice(null)
+    setLinkError(null)
     setApiKey('')
     setCustomName('')
     setCustomAddress('')
+    setPresetAddress(
+      next.kind === 'preset' && next.preset.category === 'local'
+        ? presetBaseAddress(next.preset.endpoints)
+        : '',
+    )
     setOverrideEndpoints(next.kind === 'preset' ? { ...next.preset.endpoints } : {})
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
@@ -181,16 +294,116 @@ export function AddProviderDialog({
     setSaveError(null)
   }
 
+  const applyImportDraft = (draft: ProviderImportLink) => {
+    const resolved = resolveProviderImportTarget(draft, presets)
+    if (resolved.kind === 'unknown_preset') {
+      resetForScreen({ kind: 'pick' })
+      setLinkBarOpen(true)
+      setLinkError(t('providers.add.importLink.errorUnknownPreset', { preset: resolved.presetId }))
+      return
+    }
+
+    setLinkBarOpen(false)
+    setLinkInput('')
+    setLinkError(null)
+    setTesting(false)
+    setTestResult(null)
+    setSaveError(null)
+
+    if (resolved.kind === 'preset') {
+      const headerRows = resolved.headers
+        ? Object.entries(resolved.headers).map(([name, value]) => ({ name, value }))
+        : []
+      setScreen({ kind: 'preset', preset: resolved.preset })
+      setApiKey(resolved.apiKey ?? '')
+      setCustomName('')
+      setCustomAddress('')
+      setPresetAddress(
+        resolved.preset.category === 'local' ? presetBaseAddress(resolved.preset.endpoints) : '',
+      )
+      setOverrideEndpoints({ ...resolved.preset.endpoints })
+      setAuthKind(resolved.preset.authKind)
+      setHeaders(headerRows)
+      setAdvOpen(headerRows.length > 0)
+      setModels(buildInitialModelsFromPreset(resolved.preset))
+      setImportNotice({
+        hasKey: Boolean(resolved.apiKey),
+        alreadyAdded: addedPresetIds.has(resolved.preset.id),
+        customName: resolved.name ?? null,
+        currency: resolved.currency ?? null,
+        unknownPresetFallback: null,
+      })
+      return
+    }
+
+    const headerRows = resolved.headers
+      ? Object.entries(resolved.headers).map(([name, value]) => ({ name, value }))
+      : []
+    const hasExplicitEndpoints = Object.keys(resolved.endpoints).length > 0
+    const normalizedName = resolved.name.trim().toLowerCase()
+    const duplicateName =
+      normalizedName !== '' &&
+      existingProviders.some((p) => p.name.trim().toLowerCase() === normalizedName)
+    setScreen({ kind: 'custom' })
+    setCustomName(resolved.name)
+    setCustomAddress(resolved.baseUrl ?? '')
+    setPresetAddress('')
+    setOverrideEndpoints({ ...resolved.endpoints })
+    setAuthKind(resolved.authKind)
+    setHeaders(headerRows)
+    setApiKey(resolved.apiKey ?? '')
+    setAdvOpen(hasExplicitEndpoints || resolved.authKind !== 'bearer' || headerRows.length > 0)
+    setModels(
+      resolved.models.map((id) => ({
+        id,
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      })),
+    )
+    setImportNotice({
+      hasKey: Boolean(resolved.apiKey),
+      alreadyAdded: duplicateName,
+      customName: null,
+      currency: resolved.currency ?? null,
+      unknownPresetFallback: resolved.unknownPresetId ?? null,
+    })
+  }
+
+  const handleLinkImport = (raw: string) => {
+    const parsed = parseProviderImportLink(raw)
+    if (!parsed.ok) {
+      setLinkBarOpen(true)
+      setLinkError(t(importLinkErrorKey(parsed.reason)))
+      return
+    }
+    applyImportDraft(parsed.draft)
+  }
+
   // Re-initialize when the dialog opens with a new start target.
   const openKey = open
-    ? `${start.kind}:${start.kind === 'preset' ? start.preset.id : ''}`
+    ? start.kind === 'preset'
+      ? `preset:${start.preset.id}`
+      : start.kind === 'import'
+        ? `import:${start.nonce}`
+        : start.kind
     : 'closed'
-  const [seenOpenKey, setSeenOpenKey] = useState(openKey)
+  const [seenOpenKey, setSeenOpenKey] = useState(() =>
+    open && start.kind === 'import' ? '__init__' : openKey,
+  )
   if (seenOpenKey !== openKey) {
     setSeenOpenKey(openKey)
     if (open) {
       setQuery('')
-      resetForScreen(start)
+      setLinkBarOpen(false)
+      setLinkInput('')
+      setLinkError(null)
+      if (start.kind === 'import') {
+        applyImportDraft(start.draft)
+      } else {
+        resetForScreen(start)
+      }
     }
   }
 
@@ -198,11 +411,23 @@ export function AddProviderDialog({
   useEffect(() => {
     if (!open || screen.kind === 'pick') return
     const timer = window.setTimeout(() => {
-      if (screen.kind === 'preset') keyInputRef.current?.focus()
-      else addressInputRef.current?.focus()
+      if (keyInputRef.current?.value) return
+      if (screen.kind === 'preset' && screen.preset.category !== 'local') {
+        keyInputRef.current?.focus()
+      } else if (screen.kind === 'custom' && addressInputRef.current?.value.trim()) {
+        keyInputRef.current?.focus()
+      } else {
+        addressInputRef.current?.focus()
+      }
     }, 30)
     return () => window.clearTimeout(timer)
   }, [open, screen])
+
+  useEffect(() => {
+    if (!open || !linkBarOpen) return
+    const timer = window.setTimeout(() => linkInputRef.current?.focus(), 30)
+    return () => window.clearTimeout(timer)
+  }, [open, linkBarOpen])
 
   const effectiveEndpoints: ProviderEndpoints = useMemo(() => {
     if (screen.kind === 'preset') {
@@ -227,17 +452,22 @@ export function AddProviderDialog({
     return {}
   }, [screen, overrideEndpoints, testResult])
 
+  const isLocalPreset = screen.kind === 'preset' && screen.preset.category === 'local'
   const isLocalTarget =
     screen.kind === 'preset'
-      ? screen.preset.category === 'local'
-      : customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())
+      ? isLocalPreset || isLocalEndpoints(effectiveEndpoints)
+      : (customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())) ||
+        isLocalEndpoints(overrideEndpoints)
 
   const runTest = async (overrideKey?: string) => {
     if (screen.kind === 'pick') return
     const keyVal = (overrideKey ?? apiKey).trim()
     const customHdrs = headersToRecord(headers)
 
-    if (screen.kind === 'preset' && !isLocalTarget && !keyVal) return
+    if (screen.kind === 'preset') {
+      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return
+      if (!isLocalTarget && !keyVal) return
+    }
     if (
       screen.kind === 'custom' &&
       !customAddress.trim() &&
@@ -254,7 +484,7 @@ export function AddProviderDialog({
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
         input = {
           ...(hasManualOverrides
-            ? { endpoints: overrideEndpoints }
+            ? { endpoints: effectiveEndpoints }
             : { baseUrl: customAddress.trim() }),
           authKind: keyVal
             ? authKind === 'none'
@@ -290,7 +520,7 @@ export function AddProviderDialog({
             return mergeDiscoveredWithPreset(screen.preset, res.models)
           }
           if (res.models.length > 0) {
-            return mergeDiscoveredWithPreset(null, res.models)
+            return mergeDiscoveredWithCustom(prev, res.models)
           }
           return prev
         })
@@ -346,16 +576,28 @@ export function AddProviderDialog({
 
   const resolvedName =
     screen.kind === 'preset'
-      ? presetDisplayName(screen.preset)
+      ? importNotice?.customName?.trim() || presetDisplayName(screen.preset)
       : customName.trim() ||
         (customAddress.trim() ? hostOfEndpoints({ chat: customAddress.trim() }) : '') ||
         t('providers.catalog.customAddress')
 
+  const importTargetHosts = useMemo(
+    () =>
+      importNotice
+        ? summarizeImportTargetHosts(
+            effectiveEndpoints,
+            screen.kind === 'custom' ? customAddress.trim() || undefined : undefined,
+          )
+        : [],
+    [importNotice, effectiveEndpoints, screen.kind, customAddress],
+  )
+
   const canSubmit = (() => {
     if (saving || testing || screen.kind === 'pick') return false
     if (screen.kind === 'preset') {
+      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
-        return testPassed || providerProtocols({ endpoints: effectiveEndpoints }).length > 0
+        return true
       }
       return testPassed
     }
@@ -388,14 +630,14 @@ export function AddProviderDialog({
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {
-              name: presetDisplayName(screen.preset),
+              name: importNotice?.customName?.trim() || presetDisplayName(screen.preset),
               icon: screen.preset.icon,
               presetId: screen.preset.id,
               endpoints: finalEndpoints,
               authKind: finalAuth,
               ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
               apiKey: trimmedKey,
-              currency: screen.preset.currency ?? null,
+              currency: importNotice?.currency ?? screen.preset.currency ?? null,
               balanceSpec: screen.preset.balance ?? null,
               models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
             }
@@ -406,6 +648,7 @@ export function AddProviderDialog({
               authKind: finalAuth,
               ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
               apiKey: trimmedKey,
+              ...(importNotice?.currency ? { currency: importNotice.currency } : {}),
               models,
             }
       await onCreate(input)
@@ -527,7 +770,7 @@ export function AddProviderDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="secret-entry" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
         className={
           screen.kind === 'pick' ? 'kmp-sd-center kmp-sd-catalog' : 'kmp-sd-center kmp-sd-setup'
@@ -543,10 +786,61 @@ export function AddProviderDialog({
               <div className="kmp-m4-top">
                 <FindField
                   value={query}
-                  onChange={setQuery}
+                  onChange={(next) => {
+                    if (isKettuDeepLink(next)) {
+                      setQuery('')
+                      setLinkInput(next.trim())
+                      handleLinkImport(next)
+                      return
+                    }
+                    setQuery(next)
+                  }}
                   label={t('providers.catalog.searchPlaceholder', { count: presets.length })}
                   clearLabel={t('common:actions.clear')}
                 />
+                {linkBarOpen && (
+                  <div className="kmp-m4-link">
+                    <form
+                      className="kmp-m4-link__row"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        handleLinkImport(linkInput)
+                      }}
+                    >
+                      <div className="ui-sg-url kmp-m4-link__input">
+                        <Icon icon={Link01Icon} size={14} />
+                        <input
+                          ref={linkInputRef}
+                          type="text"
+                          spellCheck={false}
+                          className="k-mono"
+                          value={linkInput}
+                          placeholder={t('providers.add.importLink.placeholder')}
+                          onChange={(e) => {
+                            setLinkInput(e.target.value)
+                            if (linkError) setLinkError(null)
+                          }}
+                        />
+                      </div>
+                      <SetButton type="submit" disabled={!linkInput.trim()}>
+                        {t('providers.add.importLink.action')}
+                      </SetButton>
+                      <button
+                        type="button"
+                        className="ui-as-icon-btn"
+                        aria-label={t('common:actions.close')}
+                        onClick={() => {
+                          setLinkBarOpen(false)
+                          setLinkInput('')
+                          setLinkError(null)
+                        }}
+                      >
+                        <Icon icon={Cancel01Icon} size={14} />
+                      </button>
+                    </form>
+                    <ControlError error={linkError} wrap />
+                  </div>
+                )}
               </div>
 
               <div className="kmp-m4-list">
@@ -725,7 +1019,8 @@ export function AddProviderDialog({
                   </b>
                   <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
                     {screen.kind === 'preset'
-                      ? hostOfEndpoints(screen.preset.endpoints)
+                      ? hostOfEndpoints(effectiveEndpoints) ||
+                        hostOfEndpoints(screen.preset.endpoints)
                       : t('providers.catalog.customAddressHint')}
                   </small>
                 </div>
@@ -737,6 +1032,74 @@ export function AddProviderDialog({
                   {t('providers.add.changeProvider')}
                 </button>
               </div>
+
+              {/* External deep-link verification banner */}
+              {importNotice && (
+                <div className="kmp-m5-import" role="status">
+                  <Icon icon={Shield01Icon} size={15} />
+                  <div className="kmp-m5-import__body">
+                    <div className="kmp-m5-import__head">
+                      <b>{t('providers.add.importLink.bannerTitle')}</b>
+                      {importNotice.hasKey && (
+                        <span className="kmp-m5-import__tag">
+                          {t('providers.add.importLink.bannerKeyPrefilled')}
+                        </span>
+                      )}
+                    </div>
+                    <p>
+                      {importTargetHosts.length > 0
+                        ? t('providers.add.importLink.bannerDesc')
+                        : t('providers.add.importLink.bannerDescNoHost')}
+                    </p>
+                    {importTargetHosts.length > 0 && (
+                      <div className="kmp-m5-import__hosts">
+                        <span>{t('providers.add.importLink.bannerTargetHost')}</span>
+                        <code className="k-mono">{importTargetHosts.join(', ')}</code>
+                      </div>
+                    )}
+                    {importNotice.unknownPresetFallback && (
+                      <p className="kmp-m5-import__meta">
+                        {t('providers.add.importLink.bannerUnknownPresetFallback', {
+                          preset: importNotice.unknownPresetFallback,
+                        })}
+                      </p>
+                    )}
+                    {importNotice.alreadyAdded && (
+                      <p className="kmp-m5-import__meta">
+                        {t('providers.add.importLink.bannerDuplicateHint')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Local preset editable base address (e.g. custom port or LAN host for Magpie/Ollama) */}
+              {isLocalPreset && (
+                <div className="kmp-m5-field">
+                  <div className="kmp-m5-label">
+                    <label htmlFor={addressFieldId}>{t('providers.add.addressLabel')}</label>
+                  </div>
+                  <input
+                    ref={addressInputRef}
+                    id={addressFieldId}
+                    type="url"
+                    spellCheck={false}
+                    className={DIALOG_MONO_FIELD}
+                    value={presetAddress}
+                    placeholder={presetBaseAddress(screen.preset.endpoints)}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setPresetAddress(val)
+                      setOverrideEndpoints((prev) => ({
+                        ...prev,
+                        ...rewritePresetEndpointsBaseUrl(screen.preset.endpoints, val),
+                      }))
+                      if (testResult) setTestResult(null)
+                    }}
+                  />
+                  <span className="kmp-m5-hint">{t('providers.add.localPresetAddressHint')}</span>
+                </div>
+              )}
 
               {/* Custom address fields: Name + ONE Address */}
               {screen.kind === 'custom' && (
@@ -853,7 +1216,9 @@ export function AddProviderDialog({
                     loading={testing}
                     disabled={
                       testing ||
-                      (screen.kind === 'preset' && !isLocalTarget && !apiKey.trim()) ||
+                      (screen.kind === 'preset' &&
+                        (providerProtocols({ endpoints: effectiveEndpoints }).length === 0 ||
+                          (!isLocalTarget && !apiKey.trim()))) ||
                       (screen.kind === 'custom' &&
                         !customAddress.trim() &&
                         providerProtocols({ endpoints: overrideEndpoints }).length === 0)
@@ -879,7 +1244,7 @@ export function AddProviderDialog({
                     retrying={testing}
                     onRetry={() => void runTest()}
                     onEditAddress={
-                      screen.kind === 'custom'
+                      screen.kind === 'custom' || isLocalPreset
                         ? () => addressInputRef.current?.focus()
                         : () => setAdvOpen(true)
                     }
@@ -954,118 +1319,126 @@ export function AddProviderDialog({
               )}
 
               {/* Collapsible Advanced: per-protocol endpoint overrides, authKind, custom headers */}
-              {(testPassed || screen.kind === 'custom' || advOpen) && (
-                <div className="kmp-m5-adv-wrap">
-                  <button
-                    type="button"
-                    className="kmp-m5-adv"
-                    aria-expanded={advOpen}
-                    onClick={() => setAdvOpen((prev) => !prev)}
-                  >
-                    <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
-                    {t('providers.add.advancedToggle')}
-                    <span>
-                      {screen.kind === 'custom'
-                        ? t('providers.add.advancedHintCustom')
-                        : t('providers.add.advancedHintPreset')}
-                    </span>
-                  </button>
+              <div className="kmp-m5-adv-wrap">
+                <button
+                  type="button"
+                  className="kmp-m5-adv"
+                  aria-expanded={advOpen}
+                  onClick={() => setAdvOpen((prev) => !prev)}
+                >
+                  <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+                  {t('providers.add.advancedToggle')}
+                  <span>
+                    {screen.kind === 'custom'
+                      ? t('providers.add.advancedHintCustom')
+                      : t('providers.add.advancedHintPreset')}
+                  </span>
+                </button>
 
-                  {advOpen && (
-                    <div className="kmp-m5-adv-body">
-                      {PROVIDER_PROTOCOLS.map((proto) => (
-                        <div key={proto} className="kmp-m5-addr">
-                          <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
-                          <input
-                            type="url"
-                            spellCheck={false}
-                            className={DIALOG_MONO_FIELD}
-                            value={overrideEndpoints[proto] ?? ''}
-                            placeholder={
-                              screen.kind === 'preset'
-                                ? (screen.preset.endpoints[proto] ?? '—')
-                                : t('providers.add.optionalEndpointPlaceholder')
-                            }
-                            onChange={(e) => {
-                              const val = e.target.value
-                              setOverrideEndpoints((prev) => ({ ...prev, [proto]: val }))
-                            }}
-                          />
-                        </div>
-                      ))}
-
-                      <div className="kmp-row2">
-                        <SettingsField label={t('providers.add.authModeLabel')}>
-                          <SettingSelect
-                            label={t('providers.add.authModeLabel')}
-                            value={authKind}
-                            fullWidth
-                            options={[
-                              { value: 'bearer', label: t('providers.add.authBearer') },
-                              { value: 'x-api-key', label: t('providers.add.authXApiKey') },
-                              { value: 'none', label: t('providers.add.authNone') },
-                            ]}
-                            onChange={setAuthKind}
-                          />
-                        </SettingsField>
-                        <SettingsField label={t('providers.add.extraHeadersLabel')}>
-                          <button
-                            type="button"
-                            className="kmp-add"
-                            onClick={() => setHeaders((prev) => [...prev, { name: '', value: '' }])}
-                          >
-                            <Icon icon={Add01Icon} size={14} />
-                            {t('providers.add.addHeader')}
-                          </button>
-                        </SettingsField>
+                {advOpen && (
+                  <div className="kmp-m5-adv-body">
+                    {PROVIDER_PROTOCOLS.map((proto) => (
+                      <div key={proto} className="kmp-m5-addr">
+                        <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
+                        <input
+                          type="url"
+                          spellCheck={false}
+                          className={DIALOG_MONO_FIELD}
+                          value={overrideEndpoints[proto] ?? ''}
+                          placeholder={
+                            screen.kind === 'preset'
+                              ? (screen.preset.endpoints[proto] ?? '—')
+                              : t('providers.add.optionalEndpointPlaceholder')
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOverrideEndpoints((prev) => ({ ...prev, [proto]: val }))
+                            if (testResult) setTestResult(null)
+                          }}
+                        />
                       </div>
+                    ))}
 
-                      {headers.length > 0 && (
-                        <div className="kmp-headers">
-                          {headers.map((h, idx) => (
-                            <div key={idx} className="kmp-header-row">
-                              <input
-                                className={DIALOG_MONO_FIELD}
-                                value={h.name}
-                                placeholder={t('providers.add.headerNamePlaceholder')}
-                                onChange={(e) =>
-                                  setHeaders((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, name: e.target.value } : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              <input
-                                className={DIALOG_MONO_FIELD}
-                                value={h.value}
-                                placeholder={t('providers.add.headerValuePlaceholder')}
-                                onChange={(e) =>
-                                  setHeaders((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, value: e.target.value } : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              <button
-                                type="button"
-                                className="ui-as-icon-btn"
-                                aria-label={t('providers.add.removeEndpoint')}
-                                onClick={() =>
-                                  setHeaders((prev) => prev.filter((_, i) => i !== idx))
-                                }
-                              >
-                                <Icon icon={Cancel01Icon} size={14} />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                    <div className="kmp-row2">
+                      <SettingsField label={t('providers.add.authModeLabel')}>
+                        <SettingSelect
+                          label={t('providers.add.authModeLabel')}
+                          value={authKind}
+                          fullWidth
+                          options={[
+                            { value: 'bearer', label: t('providers.add.authBearer') },
+                            { value: 'x-api-key', label: t('providers.add.authXApiKey') },
+                            { value: 'none', label: t('providers.add.authNone') },
+                          ]}
+                          onChange={(next) => {
+                            setAuthKind(next)
+                            if (testResult) setTestResult(null)
+                          }}
+                        />
+                      </SettingsField>
+                      <SettingsField label={t('providers.add.extraHeadersLabel')}>
+                        <button
+                          type="button"
+                          className="kmp-add"
+                          onClick={() => {
+                            setHeaders((prev) => [...prev, { name: '', value: '' }])
+                            if (testResult) setTestResult(null)
+                          }}
+                        >
+                          <Icon icon={Add01Icon} size={14} />
+                          {t('providers.add.addHeader')}
+                        </button>
+                      </SettingsField>
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {headers.length > 0 && (
+                      <div className="kmp-headers">
+                        {headers.map((h, idx) => (
+                          <div key={idx} className="kmp-header-row">
+                            <input
+                              className={DIALOG_MONO_FIELD}
+                              value={h.name}
+                              placeholder={t('providers.add.headerNamePlaceholder')}
+                              onChange={(e) => {
+                                setHeaders((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, name: e.target.value } : row,
+                                  ),
+                                )
+                                if (testResult) setTestResult(null)
+                              }}
+                            />
+                            <input
+                              className={DIALOG_MONO_FIELD}
+                              value={h.value}
+                              placeholder={t('providers.add.headerValuePlaceholder')}
+                              onChange={(e) => {
+                                setHeaders((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, value: e.target.value } : row,
+                                  ),
+                                )
+                                if (testResult) setTestResult(null)
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="ui-as-icon-btn"
+                              aria-label={t('providers.add.removeEndpoint')}
+                              onClick={() => {
+                                setHeaders((prev) => prev.filter((_, i) => i !== idx))
+                                if (testResult) setTestResult(null)
+                              }}
+                            >
+                              <Icon icon={Cancel01Icon} size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
               {testPassed && (
@@ -1104,7 +1477,17 @@ export function AddProviderDialog({
                 >
                   {t('providers.catalog.enterCustomAddress')}
                 </button>
-                {t('providers.catalog.footerTail')}
+                {' · '}
+                <button
+                  type="button"
+                  className="kmp-link"
+                  onClick={() => {
+                    setLinkBarOpen(true)
+                    setLinkError(null)
+                  }}
+                >
+                  {t('providers.catalog.importFromLink')}
+                </button>
               </span>
             ) : undefined
           }

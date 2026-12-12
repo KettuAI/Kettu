@@ -22,6 +22,8 @@ const LIVE_COOLDOWN_MS = 250
 const PLAY_TIMEOUT_MS = 5_000
 
 const WINDOWS_PLAY_SCRIPT = '(New-Object System.Media.SoundPlayer $env:KETTU_SOUND_PATH).PlaySync()'
+const WINDOWS_MEDIA_PLAY_SCRIPT =
+  'Add-Type -AssemblyName presentationCore; $p = New-Object System.Windows.Media.MediaPlayer; $p.Open([Uri]$env:KETTU_SOUND_PATH); $p.Play(); Start-Sleep -Milliseconds 1800; $p.Close()'
 
 interface PlayerCommand {
   file: string
@@ -87,6 +89,18 @@ export class NotificationSoundPlayer {
     return this.playPreset(preset, 'live')
   }
 
+  /** Plays a validated theme audio file with the same live cooldown window; returns false on failure. */
+  async playFile(filePath: string, options: { preview?: boolean } = {}): Promise<boolean> {
+    if (!filePath) return false
+    const slot = options.preview ? 'preview' : 'live'
+    if (slot === 'live') {
+      const now = this.now()
+      if (now - this.lastLiveAt < this.cooldownMs) return true
+      this.lastLiveAt = now
+    }
+    return this.runAudioPath(filePath, slot)
+  }
+
   /** Plays an immediate Settings preview sound, stopping any previous preview cleanly. */
   async preview(preset: NotificationSoundPreset): Promise<boolean> {
     if (!isPlayableNotificationSoundPreset(preset)) {
@@ -114,12 +128,16 @@ export class NotificationSoundPlayer {
       return false
     }
 
-    const candidates = this.commandsFor(wavPath)
+    return this.runAudioPath(wavPath, slot)
+  }
+
+  private async runAudioPath(audioPath: string, slot: 'live' | 'preview'): Promise<boolean> {
+    const candidates = this.commandsFor(audioPath)
     for (const candidate of candidates) {
       if (this.missingCommands.has(candidate.file)) continue
       const outcome = await this.runCommand(candidate, slot)
       if (outcome === 'ok' || outcome === 'cancelled') {
-        if (this.platform === 'linux') {
+        if (this.platform === 'linux' && audioPath.toLowerCase().endsWith('.wav')) {
           this.linuxPlayer = candidate.file as 'paplay' | 'pw-play' | 'aplay'
         }
         return true
@@ -128,14 +146,16 @@ export class NotificationSoundPlayer {
         this.missingCommands.add(candidate.file)
         continue
       }
+      if (this.platform === 'linux') continue
       return false
     }
     return false
   }
 
-  private commandsFor(wavPath: string): PlayerCommand[] {
+  private commandsFor(audioPath: string): PlayerCommand[] {
+    const isWav = audioPath.toLowerCase().endsWith('.wav')
     if (this.platform === 'darwin') {
-      return [{ file: 'afplay', args: [wavPath] }]
+      return [{ file: 'afplay', args: [audioPath] }]
     }
     if (this.platform === 'win32') {
       return [
@@ -147,19 +167,23 @@ export class NotificationSoundPlayer {
             '-WindowStyle',
             'Hidden',
             '-Command',
-            WINDOWS_PLAY_SCRIPT,
+            isWav ? WINDOWS_PLAY_SCRIPT : WINDOWS_MEDIA_PLAY_SCRIPT,
           ],
-          env: { ...process.env, KETTU_SOUND_PATH: wavPath },
+          env: { ...process.env, KETTU_SOUND_PATH: audioPath },
         },
       ]
     }
     if (this.platform === 'linux') {
-      const order: readonly ('paplay' | 'pw-play' | 'aplay')[] = this.linuxPlayer
-        ? [this.linuxPlayer]
-        : ['paplay', 'pw-play', 'aplay']
+      const defaults: readonly ('paplay' | 'pw-play' | 'aplay')[] = isWav
+        ? ['paplay', 'pw-play', 'aplay']
+        : ['pw-play', 'paplay']
+      const order =
+        this.linuxPlayer && (isWav || this.linuxPlayer !== 'aplay')
+          ? [this.linuxPlayer, ...defaults.filter((item) => item !== this.linuxPlayer)]
+          : defaults
       return order.map((file) => ({
         file,
-        args: file === 'aplay' ? ['-q', wavPath] : [wavPath],
+        args: file === 'aplay' ? ['-q', audioPath] : [audioPath],
       }))
     }
     return []

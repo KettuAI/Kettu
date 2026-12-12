@@ -1,8 +1,8 @@
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { geminiProviderHome } from './gemini-home'
+import { geminiProviderHome, syncGeminiHome } from './gemini-home'
 
 const dirs: string[] = []
 
@@ -76,5 +76,114 @@ describe('geminiProviderHome', () => {
     expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
       security: { auth: { selectedType: 'gateway' } },
     })
+  })
+
+  it('pins model.name to the selected model and overrides conflicting user model settings (#5278)', async () => {
+    const user = await tempDir()
+    const kettu = await tempDir()
+    const own = path.join(user, '.gemini')
+    await mkdir(own, { recursive: true })
+    const rawUserSettings = JSON.stringify({
+      security: { auth: { selectedType: 'oauth-personal' } },
+      model: { name: 'gemini-3.8-flash', maxSessionTurns: 40 },
+    })
+    await writeFile(path.join(own, 'settings.json'), rawUserSettings)
+
+    const home = await geminiProviderHome(kettu, user, 'gemini-3.5-flash')
+    expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
+      security: { auth: { selectedType: 'gateway' } },
+      model: { name: 'gemini-3.5-flash', maxSessionTurns: 40 },
+    })
+    // User settings stay untouched.
+    expect(await readFile(path.join(own, 'settings.json'), 'utf8')).toBe(rawUserSettings)
+
+    // Without an explicit model, stale model.name is stripped while non-conflicting keys remain.
+    await geminiProviderHome(kettu, user)
+    expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
+      security: { auth: { selectedType: 'gateway' } },
+      model: { maxSessionTurns: 40 },
+    })
+  })
+
+  it('refreshes copied trustedFolders.json on Windows when symlink fails with EPERM', async () => {
+    const user = await tempDir()
+    const kettu = await tempDir()
+    const own = path.join(user, '.gemini')
+    await mkdir(own, { recursive: true })
+    await writeFile(path.join(own, 'trustedFolders.json'), JSON.stringify({ '/a': 'TRUST_FOLDER' }))
+
+    const epermSymlink = async () => {
+      const err = new Error('operation not permitted') as NodeJS.ErrnoException
+      err.code = 'EPERM'
+      throw err
+    }
+
+    const home = await geminiProviderHome(kettu, user, undefined, {
+      platform: 'win32',
+      createSymlink: epermSymlink,
+    })
+    const copiedTrust = path.join(home, '.gemini', 'trustedFolders.json')
+    expect((await lstat(copiedTrust)).isSymbolicLink()).toBe(false)
+    expect(await readJson(copiedTrust)).toEqual({ '/a': 'TRUST_FOLDER' })
+
+    // User later trusts another folder; next start must refresh the copied file instead of keeping stale data.
+    await writeFile(
+      path.join(own, 'trustedFolders.json'),
+      JSON.stringify({ '/a': 'TRUST_FOLDER', '/b': 'TRUST_FOLDER' }),
+    )
+    await geminiProviderHome(kettu, user, undefined, {
+      platform: 'win32',
+      createSymlink: epermSymlink,
+    })
+    expect(await readJson(copiedTrust)).toEqual({
+      '/a': 'TRUST_FOLDER',
+      '/b': 'TRUST_FOLDER',
+    })
+  })
+
+  it('enforces ignoreLocalEnv and folderTrust and mirrors root .env/.agents when requested for held provider runs', async () => {
+    const user = await tempDir()
+    const kettu = await tempDir()
+    const own = path.join(user, '.gemini')
+    await mkdir(own, { recursive: true })
+    await mkdir(path.join(user, '.agents'), { recursive: true })
+    await writeFile(
+      path.join(own, 'settings.json'),
+      JSON.stringify({
+        advanced: { ignoreLocalEnv: false, excludedEnvVars: ['X'] },
+        security: { auth: { selectedType: 'oauth-personal' }, folderTrust: { enabled: false } },
+      }),
+    )
+    await writeFile(path.join(own, 'oauth_creds.json'), '{"refresh_token":"secret"}')
+    await writeFile(path.join(user, '.env'), 'HOME_ENV=1\n')
+
+    const home = await geminiProviderHome(kettu, user, 'gemini-3.5-flash', {
+      ignoreLocalEnv: true,
+      enforceFolderTrust: true,
+    })
+
+    expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
+      advanced: { ignoreLocalEnv: true, excludedEnvVars: ['X'] },
+      security: { auth: { selectedType: 'gateway' }, folderTrust: { enabled: true } },
+      model: { name: 'gemini-3.5-flash' },
+    })
+    expect(await readlink(path.join(home, '.env'))).toBe(path.join(user, '.env'))
+    expect(await readlink(path.join(home, '.agents'))).toBe(path.join(user, '.agents'))
+    await expect(lstat(path.join(home, '.gemini', 'oauth_creds.json'))).rejects.toThrow()
+  })
+
+  it('refuses to overwrite userHome directly and ignores dangling symlinks in syncGeminiHome', async () => {
+    const user = await tempDir()
+    await expect(
+      syncGeminiHome(user, user, { transformSettings: (settings) => settings }),
+    ).rejects.toThrow(/must not match/i)
+
+    const kettu = await tempDir()
+    await mkdir(path.join(user, '.gemini'), { recursive: true })
+    await symlink(path.join(user, 'missing'), path.join(user, '.gemini', 'dangling'))
+    const home = await syncGeminiHome(kettu, user, {
+      transformSettings: (settings) => settings,
+    })
+    await expect(lstat(path.join(home, '.gemini', 'dangling'))).rejects.toThrow()
   })
 })

@@ -9,7 +9,7 @@
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 8px 0 1em;
 }
 .kd-prose div[data-raw][data-drawn][data-html-images][data-align='left'] {
@@ -117,7 +117,7 @@
 .kd-prose div[data-raw][data-drawn][data-html-block] kbd {
   display: inline-block;
   padding: 1px 5px;
-  border: 1px solid var(--border-strong);
+  border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   font-family: var(--font-mono);
@@ -129,12 +129,12 @@
 .kd-prose div[data-raw][data-drawn][data-html-block] details {
   margin: 0 0 1em;
   padding: 10px 14px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-card);
 }
 .kd-prose div[data-raw][data-drawn][data-html-block] summary {
   cursor: pointer;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .kd-prose div[data-raw][data-drawn][data-html-block] details[open] > summary {
@@ -153,7 +153,7 @@
   align-items: center;
   padding: 1px 8px;
   margin: 2px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   font-family: var(--font-sans);

@@ -64,6 +64,7 @@ function kindLabelFor(
   if (kind === 'skill') return t('kind.skill')
   if (kind === 'workflow') return t('kind.workflow')
   if (kind === 'mcp-server') return t('kind.mcp')
+  if (kind === 'theme') return t('kind.theme')
   return t('kind.plugin')
 }
 
@@ -339,7 +340,7 @@ function ListingDetail({
                 <Icon icon={PencilEdit02Icon} size={14} />
                 <span>{t('redesign.listing.changeWhoCanFind')}</span>
               </button>
-              {listing.visibility !== 'private' && !listing.takenDown && (
+              {listing.visibility !== 'private' && !listing.takenDown && !closed && (
                 <button
                   type="button"
                   onClick={() =>

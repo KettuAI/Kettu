@@ -43,15 +43,31 @@ export function HostBanner() {
     }
   }
 
+  const reloadWindow = (): void => {
+    if (!isWeb && typeof window.kettu?.app?.reloadWindow === 'function') {
+      try {
+        window.kettu.app.reloadWindow()
+        return
+      } catch {
+        // Fall through to a renderer-side reload if the preload bridge is unavailable.
+      }
+    }
+    window.location.reload()
+  }
+
   return (
     <div
       className={cn(
-        'pointer-events-none absolute inset-x-0 z-50 flex justify-center gap-2',
-        said && !hasBand
-          ? 'top-[calc(var(--sheet-gap)+var(--top-bar)+8px)]'
-          : hasBand
-            ? 'top-[calc((var(--title-bar)-26px)/2)]'
-            : 'top-[calc(var(--sheet-gap)+(var(--top-bar)-26px)/2)]',
+        'pointer-events-none fixed inset-x-0 z-[70] flex justify-center gap-2 px-4',
+        revoked
+          ? hasBand
+            ? 'top-[calc(var(--title-bar)+8px)]'
+            : 'top-[calc(var(--sheet-gap)+var(--top-bar)+8px)]'
+          : said && !hasBand
+            ? 'top-[calc(var(--sheet-gap)+var(--top-bar)+8px)]'
+            : hasBand
+              ? 'top-[calc((var(--title-bar)-26px)/2)]'
+              : 'top-[calc(var(--sheet-gap)+(var(--top-bar)-26px)/2)]',
       )}
     >
       <AnimatePresence initial={false}>
@@ -59,10 +75,16 @@ export function HostBanner() {
           <motion.div
             key={state}
             role="status"
+            data-overlay-layer=""
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0, transition: { duration: 0.2 } }}
             exit={fadeExit}
-            className="app-region-no-drag pointer-events-auto flex h-[26px] items-center gap-1.5 rounded-full bg-popover pr-1 pl-3 text-xs text-secondary shadow-menu"
+            className={cn(
+              'app-region-no-drag pointer-events-auto flex items-center bg-popover text-xs text-secondary shadow-menu',
+              revoked
+                ? 'min-h-[26px] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
+                : 'h-[26px] gap-1.5 rounded-full pr-1 pl-3',
+            )}
           >
             {waiting ? (
               <>
@@ -73,13 +95,14 @@ export function HostBanner() {
               </>
             ) : revoked ? (
               <>
-                <Glyph icon={Alert02Icon} size={14} className="text-danger" />
+                <Glyph icon={Alert02Icon} size={14} className="shrink-0 text-danger" />
                 <span>{t('hostBanner.windowRevoked')}</span>
                 <Button
+                  type="button"
                   variant="quiet"
                   size="xs"
-                  className="rounded-full"
-                  onClick={() => window.location.reload()}
+                  className="app-region-no-drag shrink-0 rounded-full"
+                  onClick={reloadWindow}
                 >
                   <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
                   {t('hostBanner.reloadWindow')}

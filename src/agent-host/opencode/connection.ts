@@ -25,6 +25,7 @@ import {
   RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -44,7 +45,12 @@ import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { OpenCodeSessions } from '../model-requests/opencode'
 import { pathKey } from '../paths'
-import { addTokenTotals, type MapperContext, type MapperOutput } from '../session-updates'
+import {
+  addTokenTotals,
+  toolEntryId,
+  type MapperContext,
+  type MapperOutput,
+} from '../session-updates'
 import { assistantMessageId, SessionMapper, tokenTotals } from './mapper'
 import {
   CONFIG,
@@ -1689,18 +1695,38 @@ export class OpenCodeConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
     const session = this.require(sessionId)
+    const startedAt = performance.now()
     const texts: string[] = []
     session.collected = texts
+    let result: PromptResult
     try {
-      await this.prompt(
+      result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
     } finally {
       session.collected = null
     }
-    return texts
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model =
+      result.models[0]?.model ??
+      (session.chosen.model ? modelValue(session.chosen.model) : session.stepModel)
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   async steer(
@@ -2429,7 +2455,9 @@ export class OpenCodeConnection implements AgentConnection {
       await this.api.request('POST', route, { decision: 'reject' }).catch(() => {})
       return
     }
-    const { callId, output } = session.mapper.asked(request, target.context())
+    const ctx = target.context()
+    const { callId, output } = session.mapper.asked(request, ctx)
+    const entryId = toolEntryId(ctx, callId)
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
@@ -2453,7 +2481,7 @@ export class OpenCodeConnection implements AgentConnection {
     let answer: PermissionAnswer
     try {
       answer = await target.requestPermission(
-        { toolCallId: callId, toolEntryId: `t:${callId}`, output, options },
+        { toolCallId: callId, toolEntryId: entryId, output, options },
         abort.signal,
       )
     } catch {
@@ -2493,9 +2521,11 @@ export class OpenCodeConnection implements AgentConnection {
     }
     const toolId = form.metadata?.tool?.id
     const callId = toolId ?? form.id
+    const ctx = target.context()
     const output: MapperOutput = toolId
       ? { patches: [], effects: [] }
-      : session.mapper.formRow(form.id, form.title, target.context())
+      : session.mapper.formRow(form.id, form.title, ctx)
+    const entryId = toolEntryId(ctx, callId)
     const first = questions?.[0]
     const options: PermissionOption[] = questions
       ? [
@@ -2523,7 +2553,7 @@ export class OpenCodeConnection implements AgentConnection {
       answer = await target.requestPermission(
         {
           toolCallId: callId,
-          toolEntryId: `t:${callId}`,
+          toolEntryId: entryId,
           output,
           options,
           ...(questions ? { questions } : {}),

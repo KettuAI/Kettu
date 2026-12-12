@@ -327,9 +327,9 @@
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
-      "name": "Allow agents to auto-archive finished sessions",
-      "description": "Off by default. Keep finished sessions in the sidebar until you archive them yourself. Sessions currently open in view are never auto-archived even when turned on.",
-      "keywords": "archive auto archive finished session sidebar keep manual agent"
+      "name": "Allow agents to archive sessions",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions; sessions currently open in view are never archived even when turned on.",
+      "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     }
   },
   "appearance": {
@@ -345,8 +345,9 @@
       "exported": "Saved {{file}} to {{folder}}",
       "remove": "Remove…",
       "install": "Install file…",
+      "installFolder": "Install folder...",
       "moreThemes": "More themes",
-      "moreDescription": "From the Kettu catalog, or a .json file.",
+      "moreDescription": "From the Kettu catalog, a .json file, a .zip package, or a folder.",
       "lowContrast": "Low contrast",
       "contrastPair": "{{mode}}: {{fg}} on {{bg}}, {{ratio}}:1",
       "contrastMore": "and {{count}} more",
@@ -364,44 +365,46 @@
       "removed": "{{name}} is removed",
       "loadFailed": "The theme “{{id}}” couldn’t load",
       "loadFailedDescription": "Kettu’s theme shows instead: {{reason}}.",
+      "pluginLoadFailed": "The plugin theme \"{{id}}\" from {{plugin}} could not load",
+      "pluginLoadFailedDescription": "It was skipped: {{reason}}.",
       "useBuiltIn": "Use Kettu",
+      "restoreDefaultTitle": "Custom theme active",
+      "restoreDefaultDescription": "Switch back to Kettu's built-in theme at any time.",
+      "restoreDefault": "Restore default appearance",
       "errors": {
-        "too-large": "it’s larger than 256 KB",
+        "too-large": "it exceeds the size limit",
+        "file-too-large": "a file exceeds its size limit",
         "not-json": "it isn’t a JSON file",
         "not-theme": "it isn’t a Kettu theme",
+        "not-package": "it is not a valid theme package",
         "newer-format": "it needs a newer version of Kettu",
         "reserved-name": "its name is the built-in theme’s",
         "missing-variant": "it has no {{variant}} variant",
         "invalid-field": "{{path}} isn’t valid",
         "invalid-color": "{{path}} isn’t a color",
+        "unsafe-path": "it contains an unsafe file path",
+        "disallowed-file": "it contains a disallowed file type",
+        "invalid-asset": "it contains an invalid asset file",
+        "invalid-font": "it contains an unsupported font file",
+        "unsafe-svg": "an SVG file contains disallowed markup",
+        "missing-asset": "referenced asset \"{{asset}}\" is missing",
+        "css-syntax": "theme.css has a syntax error",
+        "css-import": "theme.css may not use @import",
+        "css-at-rule": "theme.css may not use @{{rule}}",
+        "css-url": "theme.css url() may only reference package assets",
+        "css-content": "theme.css content may not insert arbitrary text",
         "unreadable": "its file can’t be read",
         "missing": "its file is gone",
         "unreachable": "it couldn’t be downloaded",
-        "mismatch": "the download doesn’t match the catalog"
-      }
-    },
-    "catalog": {
-      "browse": "Browse",
-      "title": "Browse themes",
-      "description": "Themes from the Kettu catalog on GitHub. Installing one applies it.",
-      "search": "Search themes",
-      "byline": "{{author}} · {{license}}",
-      "install": "Install",
-      "installLabel": "Install {{name}}",
-      "update": "Update to {{version}}",
-      "updateLabel": "Update {{name}} to {{version}}",
-      "installed": "Installed",
-      "loading": "Loading themes…",
-      "none": "The catalog has no themes yet.",
-      "noMatch": "No themes match “{{query}}”.",
-      "tryAgain": "Try again",
-      "installFailed": "Couldn’t install {{name}}: {{reason}}.",
-      "errors": {
-        "unreachable": "Couldn’t reach the theme catalog. Check your connection or proxy, then try again.",
-        "invalid": "The theme catalog couldn’t be read.",
-        "newer-format": "The theme catalog needs a newer version of Kettu."
+        "mismatch": "the download does not match the Marketplace listing",
+        "cloud-off": "Kettu cloud services are turned off",
+        "not-found": "the theme listing could not be found",
+        "taken-down": "the theme listing is no longer available",
+        "signed-out": "sign in to access this theme listing"
       },
-      "done": "Done"
+      "manageInMarketplace": "Choose, install, or mix themes in Marketplace",
+      "loadFailedShort": "Could not load \"{{id}}\" - using Kettu",
+      "installErrorTitle": "Could not install theme"
     },
     "colorMode": {
       "name": "Color mode",
@@ -575,7 +578,7 @@
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
     "sidebarPages": {
-      "overview": "Overview",
+      "overview": "Home",
       "artifacts": "Artifacts",
       "routines": "Routines",
       "marketplace": "Marketplace",
@@ -607,7 +610,7 @@
         "search": "Search",
         "activity": "Activity",
         "new-session": "New session",
-        "overview": "Overview",
+        "overview": "Home",
         "all-history": "History",
         "terminal": "Terminal",
         "settings": "Settings"
@@ -1539,6 +1542,11 @@
       "full": "Up to {{count}} favorite models. Turn one off to choose another.",
       "move": "Move {{name}}"
     },
+    "piPermissionModes": {
+      "name": "Permission modes",
+      "description": "Off by default to keep Pi native without injecting permission modes or tool interception. Turn on to enable Kettu’s permission modes (Default, Accept edits, Auto, Plan, Full access) for interactive sessions.",
+      "keywords": "pi permission mode native pure inject plan tool gate"
+    },
     "startMode": {
       "name": "Mode for new sessions",
       "description": "The permission mode a new session starts in, whatever a project’s own settings say. Sessions an agent starts never get Full access.",
@@ -1641,6 +1649,11 @@
     "via": "{{vendor}} · through {{adapter}}",
     "direct": "{{vendor}} · runs in ACP mode itself",
     "ownInterface": "{{vendor}} · through its own interface",
+    "rpcMode": "{{vendor}} · through its RPC mode",
+    "ownServer": "{{vendor}} · through its own server",
+    "ownServerWithAcpFallback": "{{vendor}} · through its own server, with ACP fallback",
+    "ownSdk": "{{vendor}} · through its own SDK",
+    "ownSdkWithAcpFallback": "{{vendor}} · through its own SDK, with ACP fallback",
     "usageUpdated": "Read {{ago}}",
     "refreshUsage": "Read plan usage again",
     "versionGroup": "Version",
@@ -1705,7 +1718,8 @@
       "buttonDialog": "Install…"
     },
     "default": "Default",
-    "footer": "\"Update available\" means the harness the agent runs on has a newer version; open the agent to update it. Agents that share a harness all get one update. To use another program, choose Add agent: a harness that is not installed is installed there.",
+    "footerBefore": "To use another program, install it in ",
+    "footerAfter": ".",
     "registrationNote": "Kettu adds an agent for each harness it finds when a computer first starts, and for each one you install in Kettu. Any other, such as a program you install later in a terminal, you add here yourself. An agent you remove is not added back on its own.",
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
@@ -1716,12 +1730,6 @@
     },
     "openHarnessButton": "Open",
     "harness": "Harness",
-    "harnessGroup": {
-      "details": "Program and install details",
-      "detailsHint": "The program that runs, how it was installed, and the package Kettu adds for it.",
-      "hint": "The program behind this agent. Updating or uninstalling it changes this agent.",
-      "shared": "The program behind this agent. {{agents}} share it, so updating or uninstalling it changes them all."
-    },
     "signInRow": "Sign-in",
     "signInRowHint": "The harness signs in itself, in a terminal; Kettu never sees the credentials.",
     "signInAgain": "Sign in again in terminal",
@@ -1868,9 +1876,7 @@
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
       "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
-      "submit": "Add agent",
-      "installFirst": "{{name}} is not installed yet. Install it first; Kettu adds its agent once it is installed.",
-      "installHint": "Not installed yet; Kettu installs it first"
+      "submit": "Add agent"
     },
     "key": {
       "row": "API key",
@@ -2180,6 +2186,12 @@
       "modelCount": "{{count}} models",
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
+      "noModelsHint": "0 models · click to add",
+      "emptyModelsDesc": "No models yet. Sync from the API or add a model ID manually.",
+      "openDetail": "Full settings",
+      "editConnection": "Edit connection",
+      "setApiKey": "Set API key",
+      "replaceApiKey": "Replace API key",
       "convertedBadge": "Converted",
       "conversionFootnote": "Converted: {{agent}} speaks {{agentProto}}, so Kettu converts locally. Thinking signatures do not carry across protocols, prompt caching uses the upstream cache, and provider-specific server tools are omitted.",
       "bridge": {
@@ -3953,6 +3965,9 @@
     "project": {
       "group": "Project",
       "picker": "Project",
+      "all": "All projects",
+      "addTarget": "Add to project",
+      "filterBy": "Show only {{project}}",
       "count_one": "{{count}} entry",
       "count_other": "{{count}} entries"
     },
@@ -3965,6 +3980,7 @@
       "botTitle": "Nothing in Bot memory yet",
       "botHint": "Facts and preferences learned by this Bot appear here. You can add things yourself too.",
       "projectTitle": "Nothing remembered for {{project}} yet",
+      "allProjectsTitle": "Nothing in project memory yet",
       "projectHint": "Agents note how to run it, its pitfalls and decisions as they work. You can add things yourself too.",
       "noProjectsTitle": "No projects yet",
       "noProjectsHint": "Once you open a project, agents note what they learn about it as they work."
@@ -4086,6 +4102,7 @@
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",
       "agentOff": "A turned-off agent stops its running turns and starts no more sessions.",
       "startMode": "New sessions of this agent will start in this mode without asking.",
+      "piPermissionModes": "Changes whether Kettu injects its permission modes and tool gate into Pi’s interactive sessions.",
       "kettuMcp": "Without it, this agent loses Kettu’s tools and the guide that comes with them.",
       "remote": "Paired devices will be able to connect to this computer and use its sessions.",
       "direct": "Devices on the same network, a VPN or a forwarded port will reach this computer directly.",
@@ -4429,6 +4446,7 @@
       "customAddressHint": "Self-hosted API, company gateway, or local proxy",
       "footerLead": "Not listed?",
       "enterCustomAddress": "Enter a custom address",
+      "importFromLink": "Import from link",
       "footerTail": "(self-hosted API, company gateway, or local proxy)",
       "searchNameMatches": "Matching providers",
       "searchModelMatches": "Providers offering “{{query}}”",
@@ -4495,6 +4513,9 @@
       "selectAll": "Select all models",
       "deselectAll": "Deselect all models",
       "invertSelection": "Invert model selection",
+      "selectAllShort": "Select all",
+      "deselectAllShort": "Deselect all",
+      "invertShort": "Invert",
       "toggleFamilyHint": "Click to toggle all models in {{family}}",
       "olderFamilies": "{{families}} older families · {{models}} models",
       "olderFamiliesShort": "{{families}} more families · {{models}} models",
@@ -4505,7 +4526,8 @@
       "legendNew": "New on sync",
       "legendUnknownContext": "Context length unknown",
       "tipClickAdd": "Click to add to model menu",
-      "tipClickRemove": "Click to remove from model menu"
+      "tipClickRemove": "Click to remove from model menu",
+      "tipRightClickEdit": "Right-click to edit or delete"
     },
     "empty": {
       "title": "No model providers yet",
@@ -4644,6 +4666,7 @@
       "addressLabel": "Address",
       "addressPlaceholder": "http://127.0.0.1:8317 or https://api.example.com/v1",
       "addressAutoDetectHint": "Enter one base address. Testing probes Anthropic, OpenAI Chat, and OpenAI Responses automatically.",
+      "localPresetAddressHint": "Changing the host or port updates the protocol endpoints below; adjust individual protocols in Advanced.",
       "customNamePlaceholder": "Magpie / Company gateway",
       "advancedToggle": "Advanced",
       "advancedHintPreset": "Override endpoints, auth mode, or headers",
@@ -4652,6 +4675,22 @@
       "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
       "submitNamed": "Add {{name}}",
+      "importLink": {
+        "placeholder": "Paste a kettu://provider/import?... link",
+        "action": "Import",
+        "bannerTitle": "Prefilled from an external link",
+        "bannerDesc": "Verify the target host below before clicking Test or Add.",
+        "bannerDescNoHost": "Verify the endpoint address below before clicking Test or Add.",
+        "bannerTargetHost": "Target host",
+        "bannerKeyPrefilled": "API key prefilled (masked)",
+        "bannerDuplicateHint": "A similar provider already exists. Saving creates a separate entry without overwriting it.",
+        "bannerUnknownPresetFallback": "Preset “{{preset}}” is not in this catalog; using the custom address from the link instead.",
+        "errorInvalid": "This import link is invalid. Check that the full link was copied.",
+        "errorEndpoint": "The link contains an invalid endpoint URL (only http and https without credentials are allowed).",
+        "errorMissingTarget": "The import link is missing a preset ID or endpoint address.",
+        "errorTooLong": "The import link is too long to parse.",
+        "errorUnknownPreset": "Preset “{{preset}}” was not found. Update Kettu or add it with a custom address."
+      },
       "stepOf": "Step {{step}} of {{total}}",
       "pickTitle": "Add provider",
       "pickDesc": "Pick a preset with endpoints and recommended models ready, or choose Custom to enter your own.",
@@ -4726,6 +4765,8 @@
       "save": "Save",
       "editEndpointsTitle": "Edit connection for {{name}}",
       "editEndpointsDesc": "Update per-protocol base URLs, authentication and extra request headers.",
+      "baseAddressLabel": "Base address",
+      "baseAddressHint": "Changing the host or port updates all protocol endpoints below.",
       "modelMetaAddTitle": "Add model",
       "modelMetaEditTitle": "Edit {{id}}",
       "modelMetaDesc": "Set context length and optional pricing per million tokens for usage estimates.",
@@ -4734,6 +4775,9 @@
       "contextLengthLabel": "Context length",
       "contextCustomPlaceholder": "e.g. 128000",
       "reasoningLabel": "Reasoning model",
+      "reasoningLevelsLabel": "Reasoning effort levels",
+      "reasoningLevelsHint": "Leave empty to use the harness defaults",
+      "deleteModel": "Delete model",
       "inputPriceLabel": "Input price / 1M tokens",
       "outputPriceLabel": "Output price / 1M tokens",
       "pricePlaceholder": "Optional",

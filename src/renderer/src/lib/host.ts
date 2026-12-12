@@ -67,6 +67,9 @@ const ownRoutines = new Set<string>()
 /** The other host a task runs on, learned from that host's lists and events. */
 const taskHosts = new Map<string, string>()
 
+/** The other host a non-blocking Agent inbox item lives on, learned from its lists and events. */
+const agentInboxHosts = new Map<string, string>()
+
 /** The other host a Bot lives on, learned from that host's lists and events. */
 const botHosts = new Map<string, string>()
 
@@ -98,7 +101,7 @@ function normalizeWorkspacePath(rawPath: string): string {
 }
 
 /** The other hosts that last heard which of their sessions the window shows. */
-let showing = new Set<string>()
+const showing = new Set<string>()
 
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
@@ -137,6 +140,7 @@ export function forgetHostSessions(hostId: string): void {
   }
   for (const [id, on] of routineHosts) if (on === hostId) routineHosts.delete(id)
   for (const [id, on] of taskHosts) if (on === hostId) taskHosts.delete(id)
+  for (const [id, on] of agentInboxHosts) if (on === hostId) agentInboxHosts.delete(id)
   for (const [workspace, botId] of botWorkspaces) {
     if (botHosts.get(botId) === hostId) botWorkspaces.delete(workspace)
   }
@@ -210,6 +214,17 @@ export function taskHost(id: string): string | null {
 export function learnTaskHost(id: string, hostId: string | null): void {
   if (hostId === null) taskHosts.delete(id)
   else taskHosts.set(id, hostId)
+}
+
+/** The other host an Agent inbox item is kept on, or null for this computer's and the unknown. */
+export function agentInboxHost(id: string): string | null {
+  return agentInboxHosts.get(id) ?? null
+}
+
+/** Remembers where an Agent inbox item is kept: on this computer when `hostId` is null. */
+export function learnAgentInboxHost(id: string, hostId: string | null): void {
+  if (hostId === null) agentInboxHosts.delete(id)
+  else agentInboxHosts.set(id, hostId)
 }
 
 /** The other host a Bot lives on, or null for this computer's and the unknown. */
@@ -298,6 +313,9 @@ export function routeOf(method: string, params: unknown): string | null {
   if (method.startsWith('tasks.') && typeof fields.taskId === 'string') {
     return taskHost(fields.taskId)
   }
+  if (method.startsWith('agentInbox.') && typeof fields.id === 'string') {
+    return agentInboxHost(fields.id)
+  }
   // Everything of a Bot is kept on its home host, even a request naming a session elsewhere.
   if (method.startsWith('bots.')) {
     if (typeof fields.botId === 'string') return botHost(fields.botId)
@@ -376,22 +394,56 @@ export function hostAt<M extends HostMethod>(
     .then((result) => fromHost(hostId, method, result) as HostResult<M>)
 }
 
-/** Each host hears which of its sessions the window shows, a host that showed some none now. */
-async function showOnHosts(sessionIds: string[]): Promise<void> {
+export interface ShowOnHostsDeps {
+  sendLocal(sessionIds: string[]): Promise<unknown>
+  sendRemote(hostId: string, sessionIds: string[]): Promise<unknown>
+  hostOf?(sessionId: string): string | null
+}
+
+/**
+ * Each host hears which of its sessions the window shows, a host that showed some none now.
+ * Awaits local and remote deliveries so callers know when a remote host did not acknowledge.
+ */
+export async function dispatchShowOnHosts(
+  sessionIds: string[],
+  shownHosts: Set<string>,
+  deps: ShowOnHostsDeps,
+): Promise<void> {
+  const hostOf = deps.hostOf ?? sessionHost
   const byHost = new Map<string | null, string[]>([[null, []]])
-  for (const hostId of showing) byHost.set(hostId, [])
+  for (const hostId of shownHosts) byHost.set(hostId, [])
   for (const sessionId of sessionIds) {
-    const hostId = sessionHost(sessionId)
+    const hostId = hostOf(sessionId)
     byHost.set(hostId, [...(byHost.get(hostId) ?? []), sessionId])
   }
-  showing = new Set(
-    [...byHost].filter(([id, ids]) => id !== null && ids.length > 0).map(([id]) => id!),
-  )
-  const local = window.kettu.agents.request('sessions.show', { sessionIds: byHost.get(null)! })
-  for (const [hostId, ids] of byHost) {
-    if (hostId !== null) void hostAt(hostId, 'sessions.show', { sessionIds: ids }).catch(() => {})
+  shownHosts.clear()
+  for (const [id, ids] of byHost) {
+    if (id !== null && ids.length > 0) shownHosts.add(id)
   }
-  await local
+  const remoteEntries = [...byHost].filter(([hostId]) => hostId !== null) as [string, string[]][]
+  const settled = await Promise.allSettled([
+    deps.sendLocal(byHost.get(null)!),
+    ...remoteEntries.map(([hostId, ids]) => deps.sendRemote(hostId, ids)),
+  ])
+  // Keep any remote host whose clear (`[]`) failed so the next sync retries clearing it.
+  for (let i = 0; i < remoteEntries.length; i++) {
+    const [hostId, ids] = remoteEntries[i]!
+    if (ids.length === 0 && settled[i + 1]?.status === 'rejected') {
+      shownHosts.add(hostId)
+    }
+  }
+  const firstRejected = settled.find(
+    (item): item is PromiseRejectedResult => item.status === 'rejected',
+  )
+  if (firstRejected) throw firstRejected.reason
+}
+
+/** Each host hears which of its sessions the window shows, a host that showed some none now. */
+async function showOnHosts(sessionIds: string[]): Promise<void> {
+  await dispatchShowOnHosts(sessionIds, showing, {
+    sendLocal: (ids) => window.kettu.agents.request('sessions.show', { sessionIds: ids }),
+    sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', { sessionIds: ids }),
+  })
 }
 
 /** `params` as the host writes its paths: a copy, with each folder of the window's unqualified. */
@@ -467,6 +519,8 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') qualifySessions(hostId, result)
+  if (method === 'sessions.archivedStats') qualifyArchivedStats(hostId, result)
+  if (method === 'sessions.search') learnSearchHits(hostId, result)
   if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
   if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
@@ -483,6 +537,14 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   const promoted = (result as { artifactId?: unknown } | null)?.artifactId
   if (method === 'genui.promote' && typeof promoted === 'string') {
     learnArtifactHost(promoted, hostId)
+  }
+  if (method.startsWith('agentInbox.') && result && typeof result === 'object') {
+    const record = result as { items?: unknown; item?: unknown }
+    if (Array.isArray(record.items)) {
+      for (const item of record.items) qualifyAgentInboxItem(hostId, item)
+    }
+    if (record.item !== undefined) qualifyAgentInboxItem(hostId, record.item)
+    return result
   }
   qualify(hostId, result, 0)
   return result
@@ -515,6 +577,11 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
   }
   if (event.type.startsWith('bot.')) {
     learnBots(hostId, event)
+    return event
+  }
+  if (event.type === 'agentInbox.changed') {
+    if (event.item !== undefined) qualifyAgentInboxItem(hostId, event.item)
+    if (typeof event.removedId === 'string') agentInboxHosts.delete(event.removedId)
     return event
   }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
@@ -701,6 +768,35 @@ function qualifySessions(hostId: string, value: unknown): void {
   }
 }
 
+function qualifyPathCountMap(hostId: string, value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const out: Record<string, number> = {}
+  for (const [key, count] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof count !== 'number') continue
+    const qualified = hostOfPath(key) === null ? onHost(hostId, key) : key
+    out[qualified] = count
+  }
+  return out
+}
+
+function qualifyArchivedStats(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const stats = value as { byProject?: unknown; byProjectTopLevel?: unknown }
+  const byProject = qualifyPathCountMap(hostId, stats.byProject)
+  if (byProject) stats.byProject = byProject
+  const byProjectTopLevel = qualifyPathCountMap(hostId, stats.byProjectTopLevel)
+  if (byProjectTopLevel) stats.byProjectTopLevel = byProjectTopLevel
+}
+
+function learnSearchHits(hostId: string, value: unknown): void {
+  const hits = (value as { hits?: unknown } | null)?.hits
+  if (!Array.isArray(hits)) return
+  for (const hit of hits) {
+    const id = (hit as { sessionId?: unknown } | null)?.sessionId
+    if (typeof id === 'string' && id.length > 0) sessionHosts.set(id, hostId)
+  }
+}
+
 function qualifyWorktreeSettings(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const settings = value as { repositories?: unknown }
@@ -749,6 +845,41 @@ function qualifyWorktree(hostId: string, value: unknown): void {
   }
 }
 
+function qualifyAgentInboxItem(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as {
+    id?: unknown
+    sessionId?: unknown
+    projectPath?: unknown
+    artifacts?: unknown
+    done?: { artifacts?: unknown } | null
+    options?: unknown
+  }
+  if (typeof record.id === 'string') agentInboxHosts.set(record.id, hostId)
+  if (typeof record.sessionId === 'string') sessionHosts.set(record.sessionId, hostId)
+  if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
+    record.projectPath = onHost(hostId, record.projectPath)
+  }
+  const hintArtifacts = (list: unknown): void => {
+    if (!Array.isArray(list)) return
+    for (const art of list) {
+      const id = (art as { id?: unknown } | null)?.id
+      if (typeof id === 'string') hintArtifactHost(id, hostId)
+    }
+  }
+  hintArtifacts(record.artifacts)
+  hintArtifacts(record.done?.artifacts)
+  if (Array.isArray(record.options)) {
+    for (const opt of record.options) {
+      const preview = (opt as { preview?: { kind?: unknown; artifactId?: unknown } } | null)
+        ?.preview
+      if (preview?.kind === 'artifact' && typeof preview.artifactId === 'string') {
+        hintArtifactHost(preview.artifactId, hostId)
+      }
+    }
+  }
+}
+
 /** Qualifies each project path in place, as a result is the host's own copy, and learns sessions. */
 function qualify(hostId: string, value: unknown, depth: number): void {
   if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return
@@ -761,7 +892,11 @@ function qualify(hostId: string, value: unknown, depth: number): void {
   if (record.kind === 'artifact' && typeof record.artifactId === 'string') {
     hintArtifactHost(record.artifactId, hostId)
   }
-  if (typeof record.id === 'string' && typeof record.agentId === 'string') {
+  if (
+    typeof record.id === 'string' &&
+    typeof record.agentId === 'string' &&
+    typeof record.sessionId !== 'string'
+  ) {
     qualifySession(hostId, record)
   } else {
     if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {

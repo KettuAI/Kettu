@@ -5,12 +5,14 @@ import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@share
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
+import { archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { updateTask } from '@renderer/features/tasks/actions'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, host } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import {
@@ -20,9 +22,11 @@ import {
   resumeInterruptedSession,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
   activityContextText,
+  collectArchivableCompletedTargets,
   collectInterruptedSessionIds,
   collectUnreadSessionIds,
   collectUnreadTaskIds,
@@ -60,13 +64,19 @@ function isEditableOrInteractiveTarget(target: EventTarget | null): boolean {
   return target.closest('.cm-editor, .ProseMirror, .xterm') !== null
 }
 
+async function setTaskArchived(taskId: string, archived: boolean): Promise<void> {
+  const view = await host('tasks.update', { taskId, archived })
+  useTasksStore.getState().receive(view, useTasksStore.getState().hosts[taskId] ?? null)
+}
+
 /**
  * Focused sidebar list showing non-archived sessions that need attention, were interrupted by a
- * restart/update/crash, are actively running, or finished in the background with unread replies.
+ * restart/update/crash, are actively running, or completed a run and await archiving.
  */
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
+  const [archivingCompleted, setArchivingCompleted] = useState(false)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -124,6 +134,16 @@ export function ActivityView() {
     [items],
   )
   const completed = useMemo(() => items.filter((item) => item.bucket === 'completed'), [items])
+  const archivableCompleted = useMemo(
+    () => collectArchivableCompletedTargets(completed),
+    [completed],
+  )
+  const hasUnreadCompleted = useMemo(
+    () =>
+      collectUnreadSessionIds(completed, activeIds).length > 0 ||
+      collectUnreadTaskIds(completed, activeTaskIds).length > 0,
+    [completed, activeIds, activeTaskIds],
+  )
 
   const tabStopId = useMemo(() => {
     if (items.length === 0) return null
@@ -138,6 +158,58 @@ export function ActivityView() {
     for (const taskId of taskIds) {
       void updateTask(taskId, { unread: false }).catch(() => {})
     }
+  }
+
+  const handleArchiveAllCompleted = () => {
+    if (archivingCompleted || archivableCompleted.total === 0) return
+    const { sessionIds, taskIds, total } = archivableCompleted
+    setArchivingCompleted(true)
+    void Promise.allSettled([
+      ...sessionIds.map((id) => archiveSession(id, true)),
+      ...taskIds.map((id) => setTaskArchived(id, true)),
+    ])
+      .then((results) => {
+        const doneSessions: string[] = []
+        const doneTasks: string[] = []
+        let firstError: string | null = null
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled') {
+            if (index < sessionIds.length) doneSessions.push(sessionIds[index]!)
+            else doneTasks.push(taskIds[index - sessionIds.length]!)
+          } else if (firstError === null) {
+            firstError = errorMessage(result.reason)
+          }
+        })
+        const doneCount = doneSessions.length + doneTasks.length
+        if (doneCount === 0) {
+          if (firstError) toast(firstError, undefined, { tone: 'warning' })
+          return
+        }
+        const message = firstError
+          ? t('activity.archivedSome', { done: doneCount, total, error: firstError })
+          : t('activity.archivedCompleted', { count: doneCount })
+        toast(
+          message,
+          {
+            label: t('row.undo'),
+            onClick: () => {
+              void Promise.allSettled([
+                ...doneSessions.map((id) => unarchiveSession(id)),
+                ...doneTasks.map((id) => setTaskArchived(id, false)),
+              ]).then((undoResults) => {
+                const failed = undoResults.find(
+                  (item): item is PromiseRejectedResult => item.status === 'rejected',
+                )
+                if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
+              })
+            },
+          },
+          firstError ? { tone: 'warning' } : undefined,
+        )
+      })
+      .finally(() => {
+        setArchivingCompleted(false)
+      })
   }
 
   const handleDismissAllInterrupted = () => {
@@ -232,14 +304,28 @@ export function ActivityView() {
               onOpenSession={handleOpenCompletedSession}
               onOpenTask={handleOpenCompletedTask}
               action={
-                <button
-                  type="button"
-                  data-activity-mark-all-read=""
-                  onClick={handleMarkAllRead}
-                  className="kettu-activity-section__action"
-                >
-                  {t('activity.markAllRead')}
-                </button>
+                archivableCompleted.total > 0 ? (
+                  <button
+                    type="button"
+                    disabled={archivingCompleted}
+                    data-activity-archive-all=""
+                    title={t('activity.archiveAllCompleted')}
+                    aria-label={t('activity.archiveAllCompleted')}
+                    onClick={handleArchiveAllCompleted}
+                    className="kettu-activity-section__action"
+                  >
+                    {t('activity.archiveAll')}
+                  </button>
+                ) : hasUnreadCompleted ? (
+                  <button
+                    type="button"
+                    data-activity-mark-all-read=""
+                    onClick={handleMarkAllRead}
+                    className="kettu-activity-section__action"
+                  >
+                    {t('activity.markAllRead')}
+                  </button>
+                ) : undefined
               }
             />
           )}

@@ -112,7 +112,7 @@ function InstallDialog({
   // A missing program or Node.js sends the user to its page; otherwise the vendor's own guide.
   const guide = status.installUrl ?? offer?.guide ?? null
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       {/* The body scrolls between the title and the actions in a short window. */}
       <SettingsDialogContent className="flex flex-col overflow-y-hidden sm:max-w-125">
         <SettingsDialogHeader title={t('harnesses.install.title', { name: status.harnessName })}>

@@ -194,7 +194,7 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
 2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
-3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass \`"auto"\` when you already have Full access, or the child may pause on approval cards while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
+3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
 ## Reusing vs archiving and starting fresh
@@ -231,9 +231,18 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 - By default \`request_decision\` returns \`{ id, status: "waiting" }\` right away so you can end your turn or continue independent work; once the user picks, Kettu sends their choice, its \`then\` action, and any note back to wake this session. Pass \`wait: true\` only when this turn must block for the answer (up to 10 minutes).
 - Pass \`id\` to post a revised version (v2+) when the user asks for another version, or \`id\` with \`withdraw: true\` if the choice is no longer needed.
 
+## Posting non-blocking inbox messages (\`post_inbox\`)
+
+Use \`post_inbox\` when you want to surface a structured update in the user's Inbox without blocking your turn or triggering an approval badge:
+- \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
+- \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
+- \`report\`: a completion summary with \`facts\` (e.g. PR, diff stats, checks) and \`artifacts\`. Kettu auto-generates a \`report\` at turn end for substantive work if you did not post one during that turn.
+- \`failed\`: a non-blocking failure report with optional recovery \`options\` (\`pros\` / \`cons\`).
+- \`post_inbox\` always returns \`{ id, status: "open" }\` right away. Kettu only wakes this session if the user sends a reply, switches away from the recommended default, picks a recovery option, or approves a follow-up action.
+
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never archive a session the user is currently viewing, and respect the user's Settings > Conversation auto-archive preferences: leave finished user sessions and finished Bot work sessions in the sidebar unless the user enabled auto-archiving for them or explicitly asked you to archive. For ordinary delegated sub-sessions you started, archive them once you have their result (call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never archive a session the user is currently viewing, and do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them). For ordinary delegated sub-sessions you started, archive them once you have their result (call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -613,9 +622,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-sessions',
     topic: 'sessions',
     description: () =>
-      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), or ' +
-      'ask the user to pick between 2-4 visual options with request_decision. Load after a ' +
-      'substantial change too, to offer a review.',
+      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), ' +
+      'post a non-blocking inbox update with post_inbox, or ask the user to pick between 2-4 ' +
+      'visual options with request_decision. Load after a substantial change too, to offer a review.',
     body: sessions,
   },
   {
@@ -754,6 +763,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
       "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
       'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
+      '- Splitting into a sibling chat (`open_bot_chat`): during a user-initiated turn in a ' +
+      'personal Bot chat, call `open_bot_chat` with `title`, `brief`, and optional `start_turn` ' +
+      '(default `false` pre-seeds the brief without spending a turn; `true` starts the opening ' +
+      'turn immediately) to open an independent sibling conversation under the same Bot (shared ' +
+      'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
+      'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
+      'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +
@@ -883,7 +899,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
       'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
-      'default to canary-first execution with automatic circuit breaking on error.\n' +
+      'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
+      '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +
+      'arguments to keep waiting without opening a second card, or end the turn and Kettu will ' +
+      'keep the card open and report the outcome once the user answers.\n' +
       '5. To preview a web service or dashboard running on a remote server, call `ssh_list_ports` ' +
       'to discover active TCP LISTEN ports (Linux `ss`/`netstat` and macOS `lsof`), then call ' +
       '`ssh_forward_port` to map a remote loopback port (`127.0.0.1`, `::1`, or `localhost` only; ' +

@@ -8,6 +8,8 @@ import {
   LISTING_ID,
   MARKET_ICON_LIMITS,
   MARKET_ICON_TYPES,
+  MARKET_PREVIEW_LIMITS,
+  MARKET_THEME_PARTS,
   VERSION,
   type ListingChange,
   type ListingVisibility,
@@ -25,6 +27,8 @@ import {
   type MarketPublisher,
   type MarketRuntimeTier,
   type MarketStandingRecord,
+  type MarketThemePart,
+  type MarketThemeSummary,
   type MarketVersionFiles,
   type MineListing,
   type MineVersion,
@@ -33,14 +37,23 @@ import {
   type PublishKind,
   type PublishManifest,
   type PublishResult,
+  type PublishableKind,
   type VersionCheck,
   type VersionFile,
   type VersionFinding,
   type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
+import {
+  isThemeBackgroundToken,
+  parseColor,
+  parseGradient,
+  PREVIEW_TOKENS,
+  THEME_MODES,
+  type ThemeMode,
+} from '@shared/themes'
 import { locale, t } from './i18n'
-import { readBody } from './theme-catalog'
+import { readBody } from './read-body'
 
 const TIMEOUT_MS = 120_000
 const ICON_TIMEOUT_MS = 20_000
@@ -92,7 +105,17 @@ function unexpected(what: Answered): MarketApiError {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-const KINDS: readonly PublishKind[] = ['skill', 'workflow', 'plugin', 'mcp-server', 'agent-plugin']
+const KINDS: readonly PublishKind[] = [
+  'skill',
+  'workflow',
+  'plugin',
+  'mcp-server',
+  'agent-plugin',
+  'theme',
+]
+const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
+const MAX_PREVIEW_COLOR = 100
+const MAX_PREVIEW_GRADIENT = 512
 const VISIBILITIES: readonly ListingVisibility[] = ['public', 'private', 'unlisted']
 
 function kindOf(value: unknown): PublishKind | null {
@@ -363,6 +386,67 @@ function parseCategory(value: unknown): { category?: string | null } {
   return typeof value === 'string' && value.trim() !== '' ? { category: value.trim() } : {}
 }
 
+function parseThemeSummary(value: unknown): { theme?: MarketThemeSummary } {
+  const fields = record(value)
+  if (!fields) return {}
+  const modes: ThemeMode[] = []
+  if (Array.isArray(fields.modes)) {
+    for (const raw of fields.modes) {
+      if ((raw === 'light' || raw === 'dark') && !modes.includes(raw)) modes.push(raw)
+    }
+  }
+  const preview: Partial<Record<ThemeMode, Record<string, string>>> = {}
+  const rawPreview = record(fields.preview)
+  if (rawPreview) {
+    for (const mode of THEME_MODES) {
+      const rawColors = record(rawPreview[mode])
+      if (!rawColors) continue
+      const colors: Record<string, string> = {}
+      for (const token of PREVIEW_TOKENS) {
+        const rawColor = rawColors[token]
+        if (typeof rawColor !== 'string') continue
+        const validColor = rawColor.length <= MAX_PREVIEW_COLOR && parseColor(rawColor) !== null
+        const validGradient =
+          isThemeBackgroundToken(token) &&
+          rawColor.length <= MAX_PREVIEW_GRADIENT &&
+          parseGradient(rawColor) !== null
+        if (validColor || validGradient) colors[token] = rawColor.trim()
+      }
+      if (Object.keys(colors).length > 0) preview[mode] = colors
+    }
+  }
+  const parts: MarketThemePart[] = []
+  if (Array.isArray(fields.parts)) {
+    for (const raw of fields.parts) {
+      if (
+        typeof raw === 'string' &&
+        THEME_PARTS.has(raw) &&
+        !parts.includes(raw as MarketThemePart)
+      ) {
+        parts.push(raw as MarketThemePart)
+      }
+    }
+  }
+  const contrast: Partial<Record<ThemeMode, number>> = {}
+  const rawContrast = record(fields.contrast)
+  if (rawContrast) {
+    for (const mode of THEME_MODES) {
+      if (isCount(rawContrast[mode])) contrast[mode] = rawContrast[mode]
+    }
+  }
+  const image = fields.image === null ? null : parseIcon(fields.image)
+  return {
+    theme: {
+      modes,
+      preview,
+      ...(fields.image !== undefined ? { image } : {}),
+      parts,
+      contrast,
+      css: fields.css === true,
+    },
+  }
+}
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
@@ -378,6 +462,7 @@ function parseListing(value: unknown): MarketListing {
       ? fields.versions.filter((v): v is string => typeof v === 'string')
       : [version],
     icon: parseIcon(fields.icon),
+    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...parseAdds(fields.adds),
     ...parseServer(fields.server),
     installs: isCount(fields.installs) ? fields.installs : 0,
@@ -544,7 +629,7 @@ function version(value: string): string {
 export interface MarketApiDeps {
   /** The account service's base, which serves `/api/v1/marketplace`. */
   base: string
-  /** 访问令牌；公开只读目录与详情在未登录时允许传 null 以匿名访问。 */
+  /** Access token, or null for anonymous read-only directory and listing requests. */
   token: string | null
   fetch: Fetch
 }
@@ -577,8 +662,7 @@ export class MarketApi {
     for (const file of files) {
       data.append(file.path, new Blob([file.bytes as Uint8Array<ArrayBuffer>]), file.path)
     }
-    // 预先将多文件 FormData 编码为定长连续字节数组并保留精确 boundary Content-Type，
-    // 避免 Electron session.fetch 经 HTTP/2 发送无 Content-Length 的多 Blob 流时触发 ERR_HTTP2_PROTOCOL_ERROR。
+    // Pre-encode FormData into a fixed-length byte array with explicit boundary to avoid Electron HTTP/2 streaming errors.
     const encoded = new Response(data)
     const contentType = encoded.headers.get('content-type')
     const bodyBytes = new Uint8Array(await encoded.arrayBuffer())
@@ -630,7 +714,7 @@ export class MarketApi {
 
   async directory(query: {
     q?: string
-    kind?: PublishKind
+    kind?: PublishableKind
     category?: string
     publisher?: string
     sort?: MarketDirectorySort
@@ -656,7 +740,7 @@ export class MarketApi {
     return parseListing(body?.listing)
   }
 
-  /** 批量查询多个条目的在线状态与最新版本，减少客户端 N+1 请求。 */
+  /** Batch-fetches listing standings and latest versions to avoid N+1 requests. */
   async standings(ids: readonly string[]): Promise<Record<string, MarketStandingRecord>> {
     const validIds = ids.map((id) => listing(id))
     if (validIds.length === 0) return {}
@@ -710,10 +794,13 @@ export class MarketApi {
   }
 
   /**
-   * A version's icon at the path the listing named, with the SHA-256 the service says it has; the
-   * caller checks it. No more than the largest icon allowed is read.
+   * A version's icon or theme preview image at the path the listing named, with the SHA-256 the
+   * service says it has; the caller checks it. No more than `maxBytes` is read.
    */
-  async icon(url: string): Promise<{ bytes: Uint8Array; sha256: string | null }> {
+  async icon(
+    url: string,
+    maxBytes: number = MARKET_ICON_LIMITS.bytes,
+  ): Promise<{ bytes: Uint8Array; sha256: string | null }> {
     const path = iconPath(url)
     if (path === null) {
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Not an icon address.' })
@@ -724,7 +811,7 @@ export class MarketApi {
       ICON_TIMEOUT_MS,
     )
     if (!response.ok) await this.refused(response)
-    const bytes = await readBody(response, MARKET_ICON_LIMITS.bytes)
+    const bytes = await readBody(response, maxBytes)
     if (bytes === null) {
       throw new MarketApiError({
         code: 'too_large',
@@ -831,7 +918,7 @@ export interface MarketCallsDeps {
   withToken: WithToken
   /** Whether an error `withToken` threw means there is no sign-in to use. */
   signedOut: (error: unknown) => boolean
-  /** 未登录时是否允许公开只读目录匿名访问（关闭云服务时应返回 false）。 */
+  /** Whether anonymous read-only directory requests are allowed while signed out. */
   allowAnonymous?: () => boolean
 }
 
@@ -903,7 +990,10 @@ export function marketCallOf(value: unknown): MarketCall | null {
     case 'file':
       return id() && at() && isText(call.path, 1024) ? (call as MarketCall) : null
     case 'icon':
-      return isText(call.url, 1024) ? (call as MarketCall) : null
+      return isText(call.url, 1024) &&
+        (call.preview === undefined || typeof call.preview === 'boolean')
+        ? (call as MarketCall)
+        : null
     case 'install':
       return id() && at() && (call.reason === 'install' || call.reason === 'update')
         ? (call as MarketCall)
@@ -936,7 +1026,7 @@ export async function runMarketCall(
   } catch (error) {
     if (error instanceof MarketApiError) return { error: error.failure }
     if (deps.signedOut(error)) {
-      // 公开只读接口在未登录且云服务开启时，优雅降级为匿名请求，不阻断用户浏览目录。
+      // Fall back to anonymous access for public read-only endpoints when signed out.
       if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(
@@ -1004,7 +1094,10 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'icon': {
-      const { bytes, sha256 } = await api.icon(call.url)
+      const { bytes, sha256 } = await api.icon(
+        call.url,
+        call.preview ? MARKET_PREVIEW_LIMITS.bytes : MARKET_ICON_LIMITS.bytes,
+      )
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'install':

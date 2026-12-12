@@ -2,6 +2,7 @@
 // holds, the ids its items are kept by, and an update that waits for the user.
 
 import path from 'node:path'
+import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
@@ -32,8 +33,10 @@ import {
   parseBotChannels,
   parseChannels,
   parseLinks,
+  parseLocales,
   parseMentions,
   parseSyncBackend,
+  parseTags,
   parseViews,
 } from './manifest'
 import { safePackagePath } from './package'
@@ -123,6 +126,7 @@ function items(value: unknown, name: RegExp): PluginItem[] {
         name: raw.name,
         ...(text(raw.title, 200) ? { title: raw.title } : {}),
         description: text(raw.description) ? raw.description : '',
+        ...(isArtifactTypeName(raw.artifactType) ? { artifactType: raw.artifactType } : {}),
         path: raw.path,
       },
     ]
@@ -197,13 +201,30 @@ function botChannelsOf(
   }
 }
 
-/** 反序列化已落盘插件的云同步存储后端声明；非法数据安全回退为 null。 */
+/** Deserializes a stored sync backend declaration; falls back to null on invalid data. */
 function syncBackendOf(value: unknown): PluginContents['syncBackend'] {
   if (value === undefined || value === null) return null
   try {
     return parseSyncBackend(value, 'syncBackend', [])
   } catch {
     return null
+  }
+}
+
+function tagsOf(value: unknown): string[] {
+  try {
+    return parseTags(value ?? undefined, 'tags')
+  } catch {
+    return []
+  }
+}
+
+function localesOf(value: unknown): PluginContents['locales'] {
+  try {
+    const parsed = parseLocales(value ?? undefined, 'locales')
+    return Object.keys(parsed).length > 0 ? parsed : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -226,6 +247,10 @@ function contentsOf(value: unknown): PluginContents | null {
         (item): item is string => typeof item === 'string' && isPluginPermission(item),
       )
     : []
+  const category =
+    text(value.category, 200) && value.category.trim() !== '' ? value.category.trim() : null
+  const tags = tagsOf(value.tags)
+  const locales = localesOf(value.locales)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -237,6 +262,10 @@ function contentsOf(value: unknown): PluginContents | null {
     license: nullableText(value.license),
     titles: texts(value.titles),
     descriptions: texts(value.descriptions),
+    ...(category !== null ? { category } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(locales ? { locales } : {}),
+    ...(value.native === true ? { native: true } : {}),
     kettu: nullableText(value.kettu),
     icon: text(value.icon, MAX_ICON) && value.icon.startsWith('data:image/') ? value.icon : null,
     skills: items(value.skills, SKILL_NAME).map(({ name, description, path: folder }) => ({

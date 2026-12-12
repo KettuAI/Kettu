@@ -27,6 +27,7 @@ import {
   type PushEvent,
   type PushRefusal,
 } from '@shared/remote/push'
+import { writeLog } from '@shared/log/process-log'
 import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
 import type { LogFn } from '../agent-host/storage'
@@ -45,6 +46,7 @@ const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
 
 /** How long one request to the gateway may take. */
 const REQUEST_TIMEOUT_MS = 15_000
+const ROUTINE_SLOW_PUSH_MS = 2_000
 /** Transient Live Activity pushes (`start`/`update`) older than this are dropped instead of retried. */
 const MAX_TRANSIENT_ACTIVITY_AGE_MS = 45_000
 /** APNs expiration TTL (seconds) for transient turn/routine completion alerts. */
@@ -451,13 +453,18 @@ export class PushSender {
       entry.delivered = true
       entry.uncertainDelivery = false
       const acceptedAt = this.now()
-      logDevicePush({
+      const timing = {
         device: deviceId,
         kind: entry.job.type,
         ms: Math.max(0, Math.round(acceptedAt - entry.queuedAt)),
         gatewayMs: Math.max(0, Math.round(acceptedAt - sentAt)),
         attempts: attemptNumber,
-      })
+      }
+      if (entry.job.type === 'alert' || attemptNumber > 1 || timing.ms >= ROUTINE_SLOW_PUSH_MS) {
+        logDevicePush(timing)
+      } else {
+        writeLog('debug', 'request', 'push accepted', timing)
+      }
       return null
     }
     entry.uncertainDelivery = false

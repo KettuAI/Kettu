@@ -101,12 +101,48 @@ import {
 
 export const SCHEMA_VERSION = 17
 
-/** 超过该长度且不含媒体 blob 引用的工具条目落盘时透明启用 gzip+base64 压缩（KTGZ: 前缀），严格兼容 STRICT TEXT 列与历史明文行。 */
-const COMPRESS_TOOL_MIN_CHARS = 16 * 1024
+/**
+ * Minimum JSON character length before settled tool, thought, and agent entries without stored
+ * blob references use transparent gzip+base64 storage (`KTGZ:` prefix), compatible with STRICT
+ * TEXT columns and legacy plaintext rows.
+ */
+const COMPRESS_ENTRY_MIN_CHARS = 16 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
-function encodeStoredEntryJson(entry: Pick<ThreadEntry, 'kind'>, json: string): string {
-  if (entry.kind !== 'tool' || json.length < COMPRESS_TOOL_MIN_CHARS || json.includes('"blob"')) {
+function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
+  if (typeof ref.blob === 'string' && ref.blob !== '') return true
+  if (ref.kind === 'attachment' && typeof ref.attachment === 'object' && ref.attachment !== null) {
+    const blob = (ref.attachment as { blob?: unknown }).blob
+    if (typeof blob === 'string' && blob !== '') return true
+  }
+  return false
+}
+
+function hasStoredBlobRef(entry: Record<string, unknown>): boolean {
+  let found = false
+  mapRefs(entry, (ref) => {
+    if (!found && isRefWithStoredBlob(ref)) found = true
+    return ref
+  })
+  return found
+}
+
+function isCompressibleEntry(entry: Record<string, unknown>): boolean {
+  if (entry.kind === 'tool') return true
+  if (entry.kind === 'agent' || entry.kind === 'thought') return entry.streaming === false
+  return false
+}
+
+function encodeStoredEntryJson(
+  entry: Record<string, unknown>,
+  json: string,
+  knownHasStoredBlob?: boolean,
+): string {
+  if (
+    !isCompressibleEntry(entry) ||
+    json.length < COMPRESS_ENTRY_MIN_CHARS ||
+    (knownHasStoredBlob ?? hasStoredBlobRef(entry))
+  ) {
     return json
   }
   const raw = Buffer.from(json, 'utf8')
@@ -123,6 +159,45 @@ function decodeStoredEntryJson(value: SQLOutputValue | undefined): string | null
   } catch {
     return null
   }
+}
+
+function entryMentionsText(value: unknown, text: string): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const entry = value as Record<string, unknown>
+  if (entry.kind === 'agent') {
+    return typeof entry.markdown === 'string' && entry.markdown.includes(text)
+  }
+  if (entry.kind !== 'tool' || entry.toolKind === 'delete') return false
+  const content = Array.isArray(entry.content) ? entry.content : []
+  for (const item of content) {
+    if (typeof item !== 'object' || item === null) continue
+    const part = item as { type?: unknown; ref?: unknown }
+    if (
+      part.type === 'ref' &&
+      typeof part.ref === 'object' &&
+      part.ref !== null &&
+      (part.ref as { kind?: unknown }).kind === 'image'
+    ) {
+      return false
+    }
+  }
+  const locations = Array.isArray(entry.locations) ? entry.locations : []
+  for (const loc of locations) {
+    if (typeof loc === 'object' && loc !== null && (loc as { path?: unknown }).path === text) {
+      return true
+    }
+  }
+  for (const item of content) {
+    if (
+      typeof item === 'object' &&
+      item !== null &&
+      (item as { type?: unknown }).type === 'diff' &&
+      (item as { path?: unknown }).path === text
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 // `turn` is the position of the entry that opened the entry's turn, so a page that starts at a
@@ -817,15 +892,37 @@ function prepareAll(db: DatabaseSync) {
         json_extract(json, '$.action') AS action
       FROM entries WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
     linkingReplies: sql(`
-      SELECT json_extract(json, '$.markdown') AS markdown FROM entries
-      WHERE session_id = ? AND kind = 'agent' AND instr(json, 'github.com/') > 0
+      SELECT
+        CASE
+          WHEN substr(json, 1, 5) = 'KTGZ:' THEN NULL
+          ELSE json_extract(json, '$.markdown')
+        END AS markdown,
+        CASE
+          WHEN substr(json, 1, 5) = 'KTGZ:' THEN json
+          ELSE NULL
+        END AS compressed
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'agent'
+        AND (substr(json, 1, 5) = 'KTGZ:' OR instr(json, 'github.com/') > 0)
       ORDER BY pos DESC`),
     // Sidebar card preview keeps the session's most recent non-blank reply across turns.
     lastReply: sql(`
-      SELECT substr(json_extract(json, '$.markdown'), 1, ?) AS markdown FROM entries
+      SELECT
+        CASE
+          WHEN substr(json, 1, 5) = 'KTGZ:' THEN NULL
+          ELSE substr(json_extract(json, '$.markdown'), 1, ?)
+        END AS markdown,
+        CASE
+          WHEN substr(json, 1, 5) = 'KTGZ:' THEN json
+          ELSE NULL
+        END AS compressed
+      FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'agent'
-        AND trim(json_extract(json, '$.markdown'), char(9, 10, 13, 32)) <> ''
-      ORDER BY pos DESC LIMIT 1`),
+        AND (
+          substr(json, 1, 5) = 'KTGZ:'
+          OR trim(json_extract(json, '$.markdown'), char(9, 10, 13, 32)) <> ''
+        )
+      ORDER BY pos DESC`),
     lastTurnMs: sql(`
       SELECT json_extract(json, '$.durationMs') AS ms FROM entries
       WHERE session_id = ? AND kind = 'turn_end' ORDER BY pos DESC LIMIT 1`),
@@ -879,9 +976,9 @@ function prepareAll(db: DatabaseSync) {
     blob: sql('SELECT mime, data FROM blobs WHERE session_id = ? AND hash = ?'),
     hasBlob: sql('SELECT 1 AS found FROM blobs WHERE session_id = ? AND hash = ?'),
     // `entries.json`, since json_each has a hidden column of that name.
-    // 倒序扫描（最新消息优先命中），对不含 JSON 转义字符的查询先用 instr(entries.json, ?) 短路，跳过海量不匹配行的 JSON 解析。
+    // Scan newest first and skip KTGZ-compressed rows (handled in JS via compressedMentionCandidates).
     mentionsFast:
-      sql(`SELECT 1 FROM entries WHERE session_id = ? AND instr(entries.json, ?) > 0 AND (
+      sql(`SELECT 1 FROM entries WHERE session_id = ? AND substr(entries.json, 1, 5) <> 'KTGZ:' AND instr(entries.json, ?) > 0 AND (
       (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
       OR (kind = 'user' AND EXISTS (
         SELECT 1 FROM json_each(entries.json, '$.content') AS part
@@ -908,7 +1005,8 @@ function prepareAll(db: DatabaseSync) {
         )
       )
     ) ORDER BY pos DESC LIMIT 1`),
-    mentions: sql(`SELECT 1 FROM entries WHERE session_id = ? AND (
+    mentions:
+      sql(`SELECT 1 FROM entries WHERE session_id = ? AND substr(entries.json, 1, 5) <> 'KTGZ:' AND (
       (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
       OR (kind = 'user' AND EXISTS (
         SELECT 1 FROM json_each(entries.json, '$.content') AS part
@@ -935,6 +1033,10 @@ function prepareAll(db: DatabaseSync) {
         )
       )
     ) ORDER BY pos DESC LIMIT 1`),
+    compressedMentionCandidates: sql(`
+      SELECT json FROM entries
+      WHERE session_id = ? AND kind IN ('agent', 'tool') AND substr(json, 1, 5) = 'KTGZ:'
+      ORDER BY pos DESC`),
     artifact: sql(
       'SELECT id, project, title, head, session_id, created_at, updated_at, deleted_at, seen, owner_account_id FROM artifacts WHERE id = ?',
     ),
@@ -1704,11 +1806,13 @@ export class ThreadDb {
         this.outputsRefCache.set(sessionId, cached)
         references = [...cached.references]
       } else {
-        // 使用游标迭代边扫边收，集满上限（50 条）立即终止扫描，避免将整段会话回复全部拉入内存。
+        // Stream rows via cursor and stop once 50 unique references are collected.
         references = []
         const seenRefs = new Set<string>()
         for (const row of sql.linkingReplies.iterate(sessionId)) {
-          const links = githubLinks(optionalText(row.markdown) ?? '')
+          const markdown = this.replyMarkdownOf(row, 'github.com/')
+          if (!markdown) continue
+          const links = githubLinks(markdown)
           for (let i = links.length - 1; i >= 0; i--) {
             const link = links[i]!
             if (seenRefs.has(link)) continue
@@ -1728,7 +1832,18 @@ export class ThreadDb {
           if (oldest !== undefined) this.outputsRefCache.delete(oldest)
         }
       }
-      const reply = optionalText(sql.lastReply.get(OUTPUT_REPLY, sessionId)?.markdown)
+      let reply: string | null = null
+      for (const row of sql.lastReply.iterate(OUTPUT_REPLY, sessionId)) {
+        if (row.compressed === null || row.compressed === undefined) {
+          reply = optionalText(row.markdown)
+          break
+        }
+        const markdown = this.replyMarkdownOf(row)
+        if (markdown !== null && markdown.trim() !== '') {
+          reply = markdown.slice(0, OUTPUT_REPLY)
+          break
+        }
+      }
       const ms = sql.lastTurnMs.get(sessionId)?.ms
       const latest = sql.latestPlan.get(sessionId)
       const planEntry = latest ? this.entryOf(sql, sessionId, latest, 'refs') : null
@@ -2047,14 +2162,16 @@ export class ThreadDb {
     }
 
     for (const row of rows) {
+      const isCompressed = typeof row.json === 'string' && row.json.startsWith(ENTRY_GZIP_PREFIX)
       const raw = decodeStoredEntryJson(row.json)
       if (raw === null) {
         this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
         return null
       }
       let entryJson = raw
-      // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
-      if (raw.includes('"blob"')) {
+      // Uncompressed entries mentioning `"blob"` may carry blob refs that need existence checks
+      // or audio/video inlining; KTGZ-compressed entries never hold stored blob references.
+      if (!isCompressed && raw.includes('"blob"')) {
         const entry = this.entryOf(sql, sessionId, row, 'refs')
         if (!entry) return null
         entryJson = JSON.stringify(entry)
@@ -2154,22 +2271,40 @@ export class ThreadDb {
 
   /** The entry's JSON, with large images, sounds and clips moved into the session's blobs. */
   private storedJson(sql: Statements, sessionId: string, entry: ThreadEntry): string {
+    let hasBlob = false
     const stored = mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
       if (
-        !CARRIED_KINDS.has(String(ref.kind)) ||
-        typeof ref.data !== 'string' ||
-        ref.data.length <= INLINE_MEDIA_LIMIT
+        CARRIED_KINDS.has(String(ref.kind)) &&
+        typeof ref.data === 'string' &&
+        ref.data.length > INLINE_MEDIA_LIMIT
       ) {
-        return ref
+        const bytes = Buffer.from(ref.data, 'base64')
+        const hash = createHash('sha256').update(bytes).digest('hex')
+        sql.insertBlob.run(sessionId, hash, String(ref.mimeType), bytes)
+        hasBlob = true
+        const moved: Record<string, unknown> = { ...ref, blob: hash }
+        delete moved.data
+        return moved
       }
-      const bytes = Buffer.from(ref.data, 'base64')
-      const hash = createHash('sha256').update(bytes).digest('hex')
-      sql.insertBlob.run(sessionId, hash, String(ref.mimeType), bytes)
-      const moved: Record<string, unknown> = { ...ref, blob: hash }
-      delete moved.data
-      return moved
+      if (!hasBlob && isRefWithStoredBlob(ref)) hasBlob = true
+      return ref
     })
-    return encodeStoredEntryJson(entry, JSON.stringify(stored))
+    return encodeStoredEntryJson(stored, JSON.stringify(stored), hasBlob)
+  }
+
+  /** Extracts an agent entry's markdown from a query row that may hold either plaintext or KTGZ. */
+  private replyMarkdownOf(row: Row, rawFilter?: string): string | null {
+    if (row.compressed === null || row.compressed === undefined) {
+      return optionalText(row.markdown)
+    }
+    const raw = decodeStoredEntryJson(row.compressed)
+    if (!raw || (rawFilter !== undefined && !raw.includes(rawFilter))) return null
+    try {
+      const parsed = JSON.parse(raw) as { markdown?: unknown } | null
+      return typeof parsed?.markdown === 'string' ? parsed.markdown : null
+    } catch {
+      return null
+    }
   }
 
   /**
@@ -2181,6 +2316,8 @@ export class ThreadDb {
     this.outputsRefCache.delete(sessionId)
     this.guard((sql, db) => {
       this.transaction(db, () => {
+        const prior = sql.thread.get(sessionId)
+        const priorUpdatedAt = prior ? Number(prior.updated_at) : null
         // Writing whole drops the session's bytes with its rows; those its entries name stay.
         const kept: StoredBlob[] = []
         // So do the outline's titles, whose positions keep their messages.
@@ -2193,13 +2330,11 @@ export class ThreadDb {
           const sideChat =
             change.session !== undefined
               ? change.session.sideChat
-              : (() => {
-                  const row = sql.thread.get(sessionId)
-                  return row?.session_json
-                    ? (parseStoredSession(String(row.session_json))?.sideChat ?? null)
-                    : null
-                })()
+              : prior?.session_json
+                ? (parseStoredSession(String(prior.session_json))?.sideChat ?? null)
+                : null
           for (const hash of sideChatBlobs(sideChat)) hashes.add(hash)
+          for (const hash of change.keepBlobs ?? []) hashes.add(hash)
           for (const hash of hashes) {
             const row = sql.blob.get(sessionId, hash)
             if (row) kept.push({ hash, mime: String(row.mime), data: row.data as Uint8Array })
@@ -2207,7 +2342,7 @@ export class ThreadDb {
           titles = sql.titles.all(sessionId)
           sql.deleteThread.run(sessionId)
         }
-        const stored = sql.thread.get(sessionId)
+        const stored = change.replace ? undefined : prior
         let nextPos = Number(stored?.next_pos ?? 0)
         for (const { pos } of change.entries) nextPos = Math.max(nextPos, pos + 1)
         const session = change.session
@@ -2215,13 +2350,17 @@ export class ThreadDb {
           : stored
             ? String(stored.session_json)
             : JSON.stringify(EMPTY_SESSION)
+        // Keep threads.updated_at strictly monotonic per session even on same-millisecond writes
+        // so search marks and read caches always observe every committed change.
+        const updatedAt =
+          priorUpdatedAt !== null ? Math.max(this.now(), priorUpdatedAt + 1) : this.now()
         sql.upsertThread.run(
           sessionId,
           change.head.agentId,
           change.head.acpSessionId,
           session,
           nextPos,
-          this.now(),
+          updatedAt,
         )
         for (const blob of [...kept, ...(change.blobs ?? [])]) {
           sql.insertBlob.run(sessionId, blob.hash, blob.mime, blob.data)
@@ -2276,13 +2415,27 @@ export class ThreadDb {
    */
   mentions(sessionId: string, text: string): boolean {
     if (text === '') return false
-    return this.guard(
-      (sql) =>
-        (isJsonLiteralSafe(text)
+    const safe = isJsonLiteralSafe(text)
+    return this.guard((sql) => {
+      const matchedPlain =
+        (safe
           ? sql.mentionsFast.get(sessionId, text, text, text, text, text)
-          : sql.mentions.get(sessionId, text, text, text, text)) !== undefined,
-      false,
-    )
+          : sql.mentions.get(sessionId, text, text, text, text)) !== undefined
+      if (matchedPlain) return true
+      for (const row of sql.compressedMentionCandidates.iterate(sessionId)) {
+        const raw = decodeStoredEntryJson(row.json)
+        if (!raw) continue
+        if (safe && !raw.includes(text)) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          continue
+        }
+        if (entryMentionsText(parsed, text)) return true
+      }
+      return false
+    }, false)
   }
 
   /** Drops the threads of these sessions, with their images, and returns the space. */
@@ -3393,7 +3546,23 @@ export class ThreadDb {
             if (decodedBefore === null) continue
             const decodedAfter = transform(decodedBefore)
             if (decodedAfter === null) continue
-            const storedAfter = encodeStoredEntryJson({ kind: 'tool' }, decodedAfter)
+            let parsedAfter: unknown
+            try {
+              parsedAfter = JSON.parse(decodedAfter)
+            } catch {
+              continue
+            }
+            if (
+              typeof parsedAfter !== 'object' ||
+              parsedAfter === null ||
+              Array.isArray(parsedAfter)
+            ) {
+              continue
+            }
+            const storedAfter = encodeStoredEntryJson(
+              parsedAfter as Record<string, unknown>,
+              decodedAfter,
+            )
             if (
               storedAfter.length >= storedBefore.length &&
               decodedAfter.length >= decodedBefore.length

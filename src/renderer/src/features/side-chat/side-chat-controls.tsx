@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { AiBrain01Icon, ArrowDown01Icon, FlashIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SideChatAgent } from '@shared/agent-host'
@@ -25,10 +25,10 @@ import {
   type SelectOption,
 } from '@renderer/features/session/composer/levels'
 import {
-  MAIN_MODELS,
   modelLists,
   moreInOrder,
   splitQualifier,
+  visibleMainModels,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -79,6 +79,7 @@ export function SideChatControls({
   onOpenModels,
 }: SideChatControlsProps) {
   const { t } = useTranslation('session')
+  const { t: tc } = useTranslation('composer')
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
 
   const isOwnAgent =
@@ -297,9 +298,7 @@ export function SideChatControls({
     })
   }
 
-  const ownMainModels = ownMenuLists.extra
-    ? [...ownMenuLists.main.slice(0, MAIN_MODELS - 1), ownMenuLists.extra]
-    : ownMenuLists.main
+  const { models: ownMainModels, extra: ownExtraModel } = visibleMainModels(ownMenuLists)
   const ownMoreModels = moreInOrder(ownMenuLists.all.filter((r) => !ownMainModels.includes(r)))
   const ownMoreGroups = groupByProvider(ownMoreModels)
 
@@ -358,31 +357,39 @@ export function SideChatControls({
                     <DropdownMenuSeparator />
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>{agentName(sessionAgentId, hostId)}</DropdownMenuLabel>
-                      {ownMainModels.map((read) => {
+                      {ownMainModels.map((read, index) => {
                         const selected = isOwnAgent && override.model === read.value
+                        const isExtra = ownExtraModel === read
                         const [short, qualifier] = read.isDefault
                           ? [read.name, '']
                           : splitQualifier(read.name)
                         return (
-                          <DropdownMenuItem
-                            key={read.value}
-                            onClick={() => pickOwnModel(read.value)}
-                          >
-                            <span className="kc-menu-check">
-                              {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                            </span>
-                            <ModelMark read={read} agentId={sessionAgentId} size={14} />
-                            <span className="kc-menu-text">
-                              <span className="truncate">{short}</span>
-                              {(qualifier || (ownMenuLists.several && read.provider)) && (
-                                <span className="kc-menu-sub">
-                                  {[qualifier, ownMenuLists.several ? read.provider : '']
-                                    .filter(Boolean)
-                                    .join(' · ')}
+                          <Fragment key={read.value}>
+                            {isExtra && index > 0 && <DropdownMenuSeparator />}
+                            <DropdownMenuItem onClick={() => pickOwnModel(read.value)}>
+                              <span className="kc-menu-check">
+                                {selected && <PaneIcon icon={Tick02Icon} size={13} />}
+                              </span>
+                              <ModelMark read={read} agentId={sessionAgentId} size={14} />
+                              <span className="kc-menu-text">
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate">{short}</span>
+                                  {isExtra && (
+                                    <span className="kettu-model-tag">
+                                      {tc('controls.currentTag')}
+                                    </span>
+                                  )}
                                 </span>
-                              )}
-                            </span>
-                          </DropdownMenuItem>
+                                {(qualifier || (ownMenuLists.several && read.provider)) && (
+                                  <span className="kc-menu-sub">
+                                    {[qualifier, ownMenuLists.several ? read.provider : '']
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                )}
+                              </span>
+                            </DropdownMenuItem>
+                          </Fragment>
                         )
                       })}
                       {ownMoreModels.length > 0 && (

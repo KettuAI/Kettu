@@ -22,6 +22,7 @@ import {
 } from '@shared/bots'
 import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
+import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -33,6 +34,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
@@ -72,13 +74,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import {
-  artifactShown,
-  isBotBoardPanel,
-  openBotManage,
-  toggleSidePane,
-  useViewStore,
-} from '@renderer/stores/view'
+import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { askSide, openSideChat, sideOverride, sideQuestionOf } from '@renderer/stores/side-chat'
@@ -140,11 +136,13 @@ import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
   CacheNotice,
+  GeminiFolderTrustNotice,
   ProviderDownNotice,
   ProviderSwitchNotice,
 } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
 import { SessionPlace } from './session-place'
+import { useTrayFold } from './tray-fold'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -201,6 +199,7 @@ export function Composer({
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
+  const trayRef = useTrayFold()
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const botsById = useBotsStore((s) => s.byId)
@@ -287,6 +286,11 @@ export function Composer({
     )
   }, [modelMenuOpen, sessionId])
   const [configError, setConfigError] = useState<string | null>(null)
+  const [geminiTrustPrompt, setGeminiTrustPrompt] = useState<{
+    optionId: string
+    value: string | boolean
+  } | null>(null)
+  const [trustingGeminiFolder, setTrustingGeminiFolder] = useState(false)
   const { providers: hostProviders } = useAgentProviderConfig(hostId, session.agentId)
   const hasTurns = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) > 0)
   const [providerSessionKey, setProviderSessionKey] = useState(sessionId)
@@ -310,6 +314,9 @@ export function Composer({
     setDismissedPendingNoticeKey(null)
     setProviderDown(null)
     setDownDismissedKey(null)
+    setConfigError(null)
+    setGeminiTrustPrompt(null)
+    setTrustingGeminiFolder(false)
   }
   const providerNameOf = (providerId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.name ?? providerId
@@ -510,21 +517,23 @@ export function Composer({
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
-  // `/btw` and Swarm side panels only exist where SidePanelArea is mounted (not Bot chats).
+  // `/btw` side chat only exists where SidePanelArea is mounted (not Bot chats), while Swarm
+  // mounts in both SidePanelArea and BotWorkbench's Swarm drawer.
   const sidePanelAvailable = useViewStore(
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
+  const swarmPaneAvailable = sidePanelAvailable || isBotMain
   const sideOn = sidePanelAvailable && session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: sidePanelAvailable && swarm.hasSwarm }),
-    [sideOn, t, sidePanelAvailable, swarm.hasSwarm],
+    () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
+    [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
-  // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
+  // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
-    if (!sidePanelAvailable) return false
+    if (!swarmPaneAvailable) return false
     const raw = box.editor.current?.text() ?? box.source.text
     if (!isSwarmBoardCommand(raw)) return false
     if (!swarm.hasSwarm) {
@@ -532,7 +541,7 @@ export function Composer({
       return true
     }
     box.take()
-    toggleSidePane(sessionId, 'swarm', true)
+    swarm.openSwarmPane('board')
     toast(t('slash.swarmBoardOpened'), undefined, { tone: 'info' })
     return true
   }
@@ -613,13 +622,49 @@ export function Composer({
 
   const setLiveOption: Select = (optionId, value) => {
     setConfigError(null)
+    setGeminiTrustPrompt(null)
     return host('sessions.setConfigOption', { sessionId, optionId, value }).then(
       () => true,
       (e: unknown) => {
-        setConfigError(errorMessage(e))
+        const message = errorMessage(e)
+        if (harnessOf(session.agentId) === 'gemini' && isGeminiUntrustedFolderError(message)) {
+          setGeminiTrustPrompt({ optionId, value })
+          return false
+        }
+        setConfigError(message)
         return false
       },
     )
+  }
+
+  const handleTrustGeminiFolder = async (): Promise<void> => {
+    const prompt = geminiTrustPrompt
+    if (!prompt || trustingGeminiFolder) return
+    setTrustingGeminiFolder(true)
+    setConfigError(null)
+    const targetModeName =
+      mode?.choices.find((choice) => choice.value === String(prompt.value))?.name ??
+      String(prompt.value)
+    try {
+      const result = await host('sessions.trustGeminiFolder', {
+        sessionId,
+        optionId: prompt.optionId,
+        value: prompt.value,
+      })
+      setGeminiTrustPrompt(null)
+      if (result.pending) {
+        toast(t('geminiTrust.trustedPending'))
+      } else if (result.modeApplied) {
+        toast(t('geminiTrust.trustedSwitched', { mode: targetModeName }))
+      } else {
+        toast(t('geminiTrust.trusted'))
+      }
+    } catch (e: unknown) {
+      setGeminiTrustPrompt(null)
+      setConfigError(errorMessage(e))
+    } finally {
+      setTrustingGeminiFolder(false)
+    }
   }
 
   const set: Select = (optionId, value) => {
@@ -1727,6 +1772,7 @@ export function Composer({
   return (
     <div
       ref={root}
+      data-kettu-region="composer"
       data-composer=""
       data-composer-session={sessionId}
       className="kettu-composer"
@@ -1745,8 +1791,21 @@ export function Composer({
       }}
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
+      <ThemeRegionBackground region="composer" />
       <AnimatePresence initial={false}>
-        {activeProviderDown ? (
+        {geminiTrustPrompt && harnessOf(session.agentId) === 'gemini' ? (
+          <GeminiFolderTrustNotice
+            key={`gemini-trust:${sessionId}:${folder}`}
+            folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
+            modeName={
+              mode?.choices.find((choice) => choice.value === String(geminiTrustPrompt.value))
+                ?.name ?? String(geminiTrustPrompt.value)
+            }
+            busy={trustingGeminiFolder}
+            onTrust={() => void handleTrustGeminiFolder()}
+            onDismiss={() => setGeminiTrustPrompt(null)}
+          />
+        ) : activeProviderDown ? (
           <ProviderDownNotice
             key={`provider-down:${activeProviderDown.kind}:${activeProviderDown.providerId}`}
             down={activeProviderDown}
@@ -1990,7 +2049,7 @@ export function Composer({
         }}
         top={top}
         foot={
-          <div className="ui-as-composer__tray kettu-tray">
+          <div ref={trayRef} className="ui-as-composer__tray kettu-tray kettu-tray--fold">
             <TrayStyles />
             <span className="kettu-tray__group">
               <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
@@ -2002,7 +2061,7 @@ export function Composer({
               </p>
             )}
             <span className="kettu-tray__group kettu-tray__group--end">
-              <SpeedButton speed={session.speed} />
+              <SpeedButton speed={session.speed} running={activeRunning} />
               <CacheButton
                 cache={timed}
                 lastRequest={session.lastRequest}

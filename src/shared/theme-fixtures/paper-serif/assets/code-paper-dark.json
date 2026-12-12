@@ -1,0 +1,34 @@
+{
+  "name": "Paper Serif Dark",
+  "type": "dark",
+  "colors": {
+    "editor.foreground": "#f5ead8",
+    "editorLineNumber.foreground": "#a68f77"
+  },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment"],
+      "settings": { "foreground": "#ab947c" }
+    },
+    {
+      "scope": ["keyword", "storage.type", "storage.modifier"],
+      "settings": { "foreground": "#f0a663" }
+    },
+    {
+      "scope": ["string", "string.quoted"],
+      "settings": { "foreground": "#8fd69f" }
+    },
+    {
+      "scope": ["constant.numeric", "constant.language"],
+      "settings": { "foreground": "#dfa4f0" }
+    },
+    {
+      "scope": ["entity.name.function", "support.function"],
+      "settings": { "foreground": "#8dc5f2" }
+    },
+    {
+      "scope": ["entity.name.type", "entity.name.class"],
+      "settings": { "foreground": "#f0c975" }
+    }
+  ]
+}

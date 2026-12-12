@@ -16,6 +16,8 @@ import { CATALOG, parseToolId, sameValue } from '@shared/settings-catalog'
 import type { SettingChangeItem, SettingsChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
@@ -120,7 +122,7 @@ function SettingsCard({
 
   const answer = async (decision: 'change' | 'keep'): Promise<void> => {
     if (away || answering !== null || changing) return
-    const focused = !!card.current?.contains(document.activeElement)
+    const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('settings.answerChange', { sessionId, entryId: entry.id, decision }),
     )
@@ -139,55 +141,57 @@ function SettingsCard({
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <PermissionRequest
-        className="ks-permission ks-settings-card"
-        agent={{ name: agentName, avatar: <Icon icon={Settings02Icon} size={16} /> }}
-        action={t('settingsChange.title', { count })}
-        target={who}
-        risk="risky"
-        scopes={['once']}
-        decision={null}
-        onDecisionChange={(next) => {
-          if (next) void answer(next.allow ? 'change' : 'keep')
-        }}
-        revocable={false}
-        disabled={answering !== null || changing || away}
-        actions={
-          first && (
-            <button
-              type="button"
-              className="ui-prc__btn ks-permission__other ks-settings-card__view"
-              onClick={() => viewInSettings(hostId, first)}
-            >
-              {t('settingsChange.view')}
-              <Icon icon={ArrowRight01Icon} size={12} />
-            </button>
-          )
-        }
-        labels={{
-          title: () => <b>{t('settingsChange.title', { count })}</b>,
-          risk: () => t('status.needsApproval'),
-          allow: () => (
-            <>
-              <Icon icon={Tick02Icon} size={14} />
-              {changing ? t('settingsChange.changing') : t('settingsChange.change')}
-            </>
-          ),
-          deny: (
-            <>
-              <Icon icon={Cancel01Icon} size={14} />
-              {t('settingsChange.keep')}
-            </>
-          ),
-        }}
-      >
-        <SettingsRows items={entry.items} />
-      </PermissionRequest>
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <PermissionRequest
+          className="ks-permission ks-settings-card"
+          agent={{ name: agentName, avatar: <Icon icon={Settings02Icon} size={16} /> }}
+          action={t('settingsChange.title', { count })}
+          target={who}
+          risk="risky"
+          scopes={['once']}
+          decision={null}
+          onDecisionChange={(next) => {
+            if (next) void answer(next.allow ? 'change' : 'keep')
+          }}
+          revocable={false}
+          disabled={answering !== null || changing || away}
+          actions={
+            first && (
+              <button
+                type="button"
+                className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                onClick={() => viewInSettings(hostId, first)}
+              >
+                {t('settingsChange.view')}
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </button>
+            )
+          }
+          labels={{
+            title: () => <b>{t('settingsChange.title', { count })}</b>,
+            risk: () => t('status.needsApproval'),
+            allow: () => (
+              <>
+                <Icon icon={Tick02Icon} size={14} />
+                {changing ? t('settingsChange.changing') : t('settingsChange.change')}
+              </>
+            ),
+            deny: (
+              <>
+                <Icon icon={Cancel01Icon} size={14} />
+                {t('settingsChange.keep')}
+              </>
+            ),
+          }}
+        >
+          <SettingsRows items={entry.items} />
+        </PermissionRequest>
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
+        )}
+      </ProtectedSurface>
     </div>
   )
 }

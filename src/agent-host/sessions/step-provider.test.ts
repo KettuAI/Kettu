@@ -1,0 +1,486 @@
+// 回归测试：验证工作流步骤会话（createStep）、PR AutoFix（runAutoFixTurn）、定时任务（createRun）
+// 以及 Bot 主/工作会话均通过 resolveInitialProvider 正确继承智能体默认模型服务商（defaultSelection）
+// 并尊重显式覆盖。
+
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import { DEFAULT_BOT_LIMITS } from '@shared/bots'
+import type { ModelProvider } from '@shared/providers'
+import type { AgentId, ConfigOption } from '@shared/thread'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
+import type { AgentManager } from '../agents'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import type { AgentConnection, SessionOptions } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { Projects } from '../projects'
+import { AgentProviderManager } from '../providers/manager'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager, type SessionEvents } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+
+const tempDirs: string[] = []
+const managers: SessionManager[] = []
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const mgr of managers.splice(0)) {
+    mgr.shutdown()
+    await mgr.flush()
+  }
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'custom-codex',
+    name: 'Custom Codex Gateway',
+    icon: 'openai',
+    kind: 'custom',
+    presetId: null,
+    followPresetUpdates: false,
+    endpoints: {
+      responses: 'https://gateway.example.com/v1',
+      anthropic: 'https://gateway.example.com/anthropic',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: false,
+    key: { set: true, last4: '9999' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'custom-gpt-5',
+        name: 'Custom GPT-5',
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+      {
+        id: 'custom-gpt-5-mini',
+        name: 'Custom GPT-5 Mini',
+        contextWindow: 128_000,
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 12, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+async function createTestHarness(params: {
+  agentId: 'codex' | 'claude-code'
+  agentProvidersConfig: Partial<Record<AgentId, AgentProvidersConfig>>
+  providers?: ModelProvider[]
+  rememberedModel?: string
+}) {
+  const { agentId } = params
+  const dir = await makeTempDir('kettu-step-provider-')
+  const repoDir = path.join(dir, 'repo')
+  await writeFile(path.join(dir, 'dummy'), '')
+  const providers = params.providers ?? [makeProvider()]
+  const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+    ...params.agentProvidersConfig,
+  }
+  const key = randomBytes(32)
+  const agentProviders = new AgentProviderManager({
+    agents: {
+      harnessOf: (id) => (id === agentId ? agentId : null),
+      nameOf: () => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+      envOf: () => ({}),
+      configDirOf: () => null,
+      listAgentIds: () => [agentId],
+    },
+    persistence: {
+      read: (id) => persisted[id] ?? { bindings: [] },
+      write: async (id, cfg) => {
+        persisted[id] = cfg
+      },
+      readAll: () => ({ ...persisted }),
+    },
+    platform: 'darwin',
+    home: dir,
+    port: {
+      listProviders: async () => providers,
+      getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
+      listPresets: async () => [],
+      readProviderKey: async () => 'sk-custom-secret',
+      importProvider: async () => providers[0]!,
+    },
+    backups: new SealedConfigBackups({
+      folder: path.join(dir, 'backups'),
+      ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
+      log: () => {},
+      key: () => key,
+    }),
+  })
+
+  const launches: SessionOptions[] = []
+  const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+  const modeOption: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: agentId === 'codex' ? 'agent' : 'default',
+    choices:
+      agentId === 'codex'
+        ? [
+            { value: 'read-only', name: 'Read only' },
+            { value: 'workspace-write', name: 'Workspace write' },
+            { value: 'agent', name: 'Agent' },
+            { value: 'agent-full-access', name: 'Full access' },
+          ]
+        : [
+            { value: 'default', name: 'Default' },
+            { value: 'acceptEdits', name: 'Accept edits' },
+          ],
+  }
+  const modelOption: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'custom-gpt-5',
+    choices: [
+      { value: 'custom-gpt-5', name: 'Custom GPT-5' },
+      { value: 'custom-gpt-5-mini', name: 'Custom GPT-5 Mini' },
+      { value: 'gpt-5.4', name: 'GPT-5.4' },
+    ],
+  }
+  const configState: ConfigOption[] = [modeOption, modelOption]
+
+  const fakeConnection: Partial<AgentConnection> = {
+    isClosed: false,
+    newSession: async (_cwd, opts) => {
+      launches.push(opts ?? {})
+      return { sessionId: `acp-${launches.length}`, config: configState.map((o) => ({ ...o })) }
+    },
+    setConfigOption: async (_sid, optionId, value) => {
+      setConfigCalls.push({ optionId, value })
+      return configState.map((o) => (o.id === optionId ? { ...o, value: String(value) } : { ...o }))
+    },
+    prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+    cancel: async () => {},
+    register: () => {},
+    unregister: () => {},
+    closeSession: async () => {},
+  }
+
+  const optionsStore = new AgentOptionsStore({
+    file: agentOptionsFile(dir, () => {}),
+    changed: () => {},
+  })
+  await optionsStore.load()
+  if (params.rememberedModel) {
+    optionsStore.started(agentId, [modelOption], repoDir)
+    optionsStore.chose(agentId, modelOption, params.rememberedModel, [modelOption])
+  }
+
+  const fakeRuntime = {
+    init: {
+      capabilities: {
+        loadSession: true,
+        closeSession: true,
+        prompt: { image: false, audio: false, embeddedContext: false },
+      },
+    },
+    connection: fakeConnection,
+  }
+  const store = sessionsFile(dir, () => {})
+  const sessions = new SessionManager({
+    platform: 'darwin',
+    agents: {
+      has: () => true,
+      name: () => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({
+        capabilities: fakeRuntime.init.capabilities,
+        limits: [],
+        signIn: 'signed-in',
+        account: null,
+      }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => fakeRuntime,
+      ensureReady: async () => fakeRuntime,
+      authRequired: () => {},
+      signedIn: () => {},
+      refreshLimits: async () => {},
+    } as unknown as AgentManager,
+    agentProviders,
+    options: optionsStore,
+    projects: {
+      list: () => [],
+      find: () => null,
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+    file: store,
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => true,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+    settings: () => ({ startModes: {} }) as never,
+  })
+  managers.push(sessions)
+  return { sessions, store, dir, repoDir, launches, setConfigCalls }
+}
+
+describe('Internal session creation resolves agent defaultSelection provider', () => {
+  it('createStep inherits Codex defaultSelection provider, persists record.provider, and threads providerLaunch', async () => {
+    const { sessions, store, repoDir, launches } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'custom-codex',
+            model: 'custom-gpt-5',
+          },
+        },
+      },
+    })
+
+    const summary = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repoDir,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'Run step 1',
+      title: 'Task · Step 1',
+      task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+    })
+
+    expect(summary.provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+      protocol: 'responses',
+    })
+    expect(launches).toHaveLength(1)
+    expect(launches[0].providerLaunch?.codexThreadConfig).toMatchObject({
+      model: 'custom-gpt-5',
+      modelProvider: 'kettu_custom-codex',
+    })
+
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === summary.id)?.provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+    })
+  })
+
+  it('createStep respects explicit provider override, explicit null official override, and encoded model choice', async () => {
+    const secondProvider = makeProvider({
+      id: 'second-provider',
+      name: 'Second Gateway',
+      endpoints: { responses: 'https://second.example.com/v1' },
+      models: [
+        {
+          id: 'second-model',
+          name: 'Second Model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const { sessions, repoDir, launches } = await createTestHarness({
+      agentId: 'codex',
+      providers: [makeProvider(), secondProvider],
+      agentProvidersConfig: {
+        codex: {
+          bindings: [
+            { providerId: 'custom-codex', mainModel: 'custom-gpt-5' },
+            { providerId: 'second-provider', mainModel: 'second-model' },
+          ],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'custom-codex',
+            model: 'custom-gpt-5',
+          },
+        },
+      },
+    })
+
+    // 1) Explicit provider override
+    const explicitStep = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repoDir,
+      worktree: null,
+      prepare: false,
+      options: {},
+      provider: { providerId: 'second-provider', model: 'second-model' },
+      prompt: 'Run explicit',
+      title: 'Task · Explicit',
+      task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+    })
+    expect(explicitStep.provider).toMatchObject({
+      providerId: 'second-provider',
+      model: 'second-model',
+    })
+    expect(launches[0].providerLaunch?.codexThreadConfig?.model).toBe('second-model')
+
+    // 2) Explicit null override (official)
+    const officialStep = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repoDir,
+      worktree: null,
+      prepare: false,
+      options: {},
+      provider: null,
+      prompt: 'Run official',
+      title: 'Task · Official',
+      task: { taskId: 'task-1', stepId: 'step-2', roundId: 'round-2' },
+    })
+    expect(officialStep.provider).toBeNull()
+    expect(launches[1].providerLaunch).toBeUndefined()
+
+    // 3) Encoded model option decodes provider + clean model ID
+    const encodedStep = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repoDir,
+      worktree: null,
+      prepare: false,
+      options: { model: encodeProviderModelChoice('second-provider', 'second-model') },
+      prompt: 'Run encoded',
+      title: 'Task · Encoded',
+      task: { taskId: 'task-1', stepId: 'step-3', roundId: 'round-3' },
+    })
+    expect(encodedStep.provider).toMatchObject({
+      providerId: 'second-provider',
+      model: 'second-model',
+    })
+    expect(launches[2].providerLaunch?.codexThreadConfig?.model).toBe('second-model')
+  })
+
+  it('runAutoFixTurn inherits defaultSelection provider and launches with providerLaunch', async () => {
+    const { sessions, repoDir, launches } = await createTestHarness({
+      agentId: 'codex',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'custom-codex',
+            model: 'custom-gpt-5',
+          },
+        },
+      },
+    })
+
+    const result = await sessions.runAutoFixTurn({
+      agentId: 'codex',
+      projectPath: repoDir,
+      title: 'AutoFix · PR #1',
+      prompt: 'Fix failing CI check',
+    })
+
+    expect(result).toMatchObject({ ok: true, error: null })
+    expect(launches).toHaveLength(1)
+    expect(launches[0].providerLaunch?.codexThreadConfig).toMatchObject({
+      model: 'custom-gpt-5',
+      modelProvider: 'kettu_custom-codex',
+    })
+  })
+
+  it('createRun, createBotMainSession, and createBotWorkSession inherit defaultSelection provider without remembered-model clobbering', async () => {
+    const { sessions, repoDir, launches, setConfigCalls } = await createTestHarness({
+      agentId: 'codex',
+      rememberedModel: 'gpt-5.4',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'custom-codex',
+            model: 'custom-gpt-5',
+          },
+        },
+      },
+    })
+
+    const routineSummary = await sessions.createRun({
+      agentId: 'codex',
+      projectPath: repoDir,
+      options: {},
+      prompt: 'Scheduled routine',
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      scope: { level: 'edit', web: false },
+      mode: null,
+    })
+    expect(routineSummary.provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+    })
+    expect(launches[0].providerLaunch?.codexThreadConfig?.model).toBe('custom-gpt-5')
+
+    await sessions.createBotMainSession({
+      workspaceDir: repoDir,
+      workspaceScoped: false,
+      title: 'Bot Main',
+      bot: {
+        id: 'bot-1',
+        name: 'Helper',
+        handle: 'helper',
+        description: 'Test helper',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: DEFAULT_BOT_LIMITS,
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    })
+    expect(launches[1].providerLaunch?.codexThreadConfig?.model).toBe('custom-gpt-5')
+
+    await sessions.createBotWorkSession({
+      projectPath: repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Do bot work',
+      title: 'Bot Work',
+      level: 'write',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Helper',
+        botHandle: 'helper',
+      },
+    })
+    expect(launches[2].providerLaunch?.codexThreadConfig?.model).toBe('custom-gpt-5')
+    expect(setConfigCalls.some((c) => c.optionId === 'model' && c.value === 'gpt-5.4')).toBe(false)
+  })
+})

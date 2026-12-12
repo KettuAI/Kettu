@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import type { IconSvgElement } from '@hugeicons/react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -17,6 +18,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { GitStatus, PullRequest } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
@@ -44,6 +46,14 @@ import {
   useGitStore,
 } from '@renderer/stores/git'
 import { isNewSessionPanel } from '@renderer/stores/view'
+
+function GitTransferIcon({ icon, busy }: { icon: IconSvgElement; busy: boolean }) {
+  return busy ? (
+    <Spinner aria-hidden className="size-3 shrink-0" />
+  ) : (
+    <PaneIcon icon={icon} size={12} />
+  )
+}
 
 /**
  * Compact Git status and quick-action block rendered inside the Board's `git` section:
@@ -293,10 +303,11 @@ export function BoardGitSectionContent({
           className="kb-git-btn"
           data-highlight={sync.pull.next ? 'true' : undefined}
           disabled={!sync.pull.enabled || busy}
+          aria-busy={pulling || undefined}
           title={reasonText(sync.pull.reason) ?? pullLabel}
           onClick={() => void runStep(repoKey, { kind: 'pull' })}
         >
-          <PaneIcon icon={Download04Icon} size={12} spin={pulling ? 'kb-icon-spin' : undefined} />
+          <GitTransferIcon icon={Download04Icon} busy={pulling} />
           <span>{pullLabel}</span>
         </button>
 
@@ -305,17 +316,17 @@ export function BoardGitSectionContent({
           className="kb-git-btn"
           data-highlight={sync.push.next ? 'true' : undefined}
           disabled={!sync.push.enabled || busy}
+          aria-busy={pushing || undefined}
           title={reasonText(sync.push.reason) ?? pushLabel}
           onClick={() => void pushNow(repoKey)}
         >
-          <PaneIcon
+          <GitTransferIcon
             icon={
               sync.push.kind === 'publishBranch' || sync.push.kind === 'publishRepo'
                 ? CloudUploadIcon
                 : Upload04Icon
             }
-            size={12}
-            spin={pushing ? 'kb-icon-spin' : undefined}
+            busy={pushing}
           />
           <span>{pushLabel}</span>
         </button>

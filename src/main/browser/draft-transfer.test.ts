@@ -412,4 +412,51 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     expect(hostWindow.childViews.has(keepView)).toBe(false)
     expect(removed).toContain(draftKeep)
   })
+
+  it('routes navigateFocusedHistory to a focused built-in browser tab and falls through when unfocused (#5164)', async () => {
+    const { views, hostWindow } = await setup()
+    const session = 'sess-nav-1'
+    const bounds = { x: 0, y: 0, width: 640, height: 720, radius: 0 }
+
+    views.show(session, null, false)
+    views.setBounds(session, bounds)
+    views.newTab(session)
+    views.navigate(session, 'https://example.com/a')
+
+    const tabView = createdViews[0]!
+    let backCalls = 0
+    let forwardCalls = 0
+    const canBack = true
+    let canForward = false
+    tabView.webContents.navigationHistory.canGoBack = () => canBack
+    tabView.webContents.navigationHistory.canGoForward = () => canForward
+    tabView.webContents.navigationHistory.goBack = () => {
+      backCalls += 1
+    }
+    tabView.webContents.navigationHistory.goForward = () => {
+      forwardCalls += 1
+    }
+
+    const win = hostWindow as unknown as BrowserWindow
+    const tabContents = tabView.webContents as unknown as Electron.WebContents
+
+    // Main renderer (null or non-tab contents) is NOT handled by BrowserViews.
+    expect(views.navigateFocusedHistory(win, null, 'back')).toBe(false)
+
+    // Focused browser tab navigates back.
+    expect(views.navigateFocusedHistory(win, tabContents, 'back')).toBe(true)
+    expect(backCalls).toBe(1)
+
+    // Focused browser tab with !canGoForward still consumes the gesture so app history does not step.
+    expect(views.navigateFocusedHistory(win, tabContents, 'forward')).toBe(true)
+    expect(forwardCalls).toBe(0)
+
+    canForward = true
+    expect(views.navigateFocusedHistory(win, tabContents, 'forward')).toBe(true)
+    expect(forwardCalls).toBe(1)
+
+    // A different window does not match this tab.
+    const otherWin = {} as BrowserWindow
+    expect(views.navigateFocusedHistory(otherWin, tabContents, 'back')).toBe(false)
+  })
 })

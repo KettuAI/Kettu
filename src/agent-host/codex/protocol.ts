@@ -80,6 +80,35 @@ export type ThreadStatus =
   | { type: 'systemError' }
   | { type: 'active'; activeFlags: string[] }
 
+export interface SubAgentThreadSpawnSource {
+  parent_thread_id?: string | null
+  parentThreadId?: string | null
+  depth?: number
+  agent_path?: string | null
+  agentPath?: string | null
+  agent_nickname?: string | null
+  agentNickname?: string | null
+  agent_role?: string | null
+  agentRole?: string | null
+}
+
+export type SubAgentSource =
+  | string
+  | {
+      thread_spawn?: SubAgentThreadSpawnSource | null
+      threadSpawn?: SubAgentThreadSpawnSource | null
+      other?: string | null
+    }
+
+export type ThreadSessionSource =
+  | ThreadSourceKind
+  | {
+      custom?: string
+      subAgent?: SubAgentSource | null
+      sub_agent?: SubAgentSource | null
+      [key: string]: unknown
+    }
+
 export interface Thread {
   id: string
   /** Set for a subagent's thread. */
@@ -100,6 +129,8 @@ export interface Thread {
   agentNickname: string | null
   agentRole: string | null
   name: string | null
+  title?: string | null
+  source?: ThreadSessionSource | null
   turns: Turn[]
 }
 
@@ -156,6 +187,7 @@ export type ThreadSourceKind = 'cli' | 'vscode' | 'exec' | 'appServer' | 'unknow
 export interface ThreadListParams {
   cursor?: string | null
   limit?: number | null
+  modelProviders?: string[] | null
   sourceKinds?: ThreadSourceKind[] | null
   cwd?: string | string[] | null
 }
@@ -509,6 +541,10 @@ export interface RateLimitSnapshot {
   spendControlReached?: boolean | null
   /** 后端上报的限额触达类型（如 `workspace_member_usage_limit_reached`）。 */
   rateLimitReachedType?: string | null
+  /** `/backend-api/wham/usage` 返回的速率限额是否允许继续请求（可选）。 */
+  allowed?: boolean | null
+  /** `/backend-api/wham/usage` 返回的速率限额是否已触达（可选）。 */
+  limitReached?: boolean | null
 }
 
 export interface GetAccountRateLimitsResponse {

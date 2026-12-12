@@ -1,6 +1,7 @@
 // Codex 账号与套餐限额到 Kettu 领域模型的映射，套餐显示名与官方 Codex CLI / ChatGPT 保持同步。
 
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { windowParts } from '@shared/plan-limits'
 import { t } from '../i18n'
 import type {
   GetAccountRateLimitsResponse,
@@ -93,6 +94,10 @@ export interface MappedRateLimits {
   balances: ProviderBalance[]
   /** 快照中是否显式携带了非空的 `credits` 对象，用于区分权威空余额与稀疏推送。 */
   hasCreditsField: boolean
+  /** 快照是否显式表明计划已被速率限制阻断（如 wham/usage `allowed === false` 或 `limit_reached === true`）。 */
+  planBlocked?: boolean
+  /** 快照是否来自权威的完整 usage 响应（如 `/backend-api/wham/usage`），缺失消费上限时可清理旧的月限残留。 */
+  authoritativeSpendControl?: boolean
 }
 
 interface ParsedAmount {
@@ -207,6 +212,53 @@ function mapWindow(
   }
 }
 
+const INCLUDED_PLAN_WINDOW_KINDS = new Set([
+  'five_hour',
+  'seven_day',
+  'daily',
+  'minutes',
+  'hours',
+  'days',
+])
+
+function isIncludedPlanLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
+  const kind = windowParts(limit).kind
+  return kind !== null && INCLUDED_PLAN_WINDOW_KINDS.has(kind)
+}
+
+function isSpendControlLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
+  const kind = windowParts(limit).kind
+  return kind === 'monthly' || kind === 'budget'
+}
+
+function isExhaustedPlanLimit(limit: Pick<PlanLimit, 'state' | 'usedPercent'>): boolean {
+  return limit.state === 'reached' || (limit.usedPercent !== null && limit.usedPercent >= 100)
+}
+
+function poolScopeKey(limit: Pick<PlanLimit, 'window' | 'label'>): string {
+  return windowParts(limit).scope?.trim().toLowerCase() ?? ''
+}
+
+function hasIncludedWindowInPool(limits: readonly PlanLimit[], pool: string | null): boolean {
+  const targetScope = pool?.trim().toLowerCase() ?? ''
+  return limits.some((item) => poolScopeKey(item) === targetScope && isIncludedPlanLimit(item))
+}
+
+function hasAvailableIncludedWindowInPool(
+  limits: readonly PlanLimit[],
+  pool: string | null,
+): boolean {
+  const targetScope = pool?.trim().toLowerCase() ?? ''
+  const included = limits.filter(
+    (item) => poolScopeKey(item) === targetScope && isIncludedPlanLimit(item),
+  )
+  return included.length > 0 && included.every((item) => !isExhaustedPlanLimit(item))
+}
+
+function isPlanExplicitlyBlocked(snapshot: RateLimitSnapshot): boolean {
+  return snapshot.allowed === false || snapshot.limitReached === true
+}
+
 function isSpendControlReached(snapshot: RateLimitSnapshot): boolean {
   return (
     snapshot.spendControlReached === true ||
@@ -223,7 +275,7 @@ function isCreditsDepleted(snapshot: RateLimitSnapshot): boolean {
   )
 }
 
-/** 将企业版 `individualLimit` 合并或追加到限额列表中，避免与同周期月限重复。 */
+/** 将企业版 `individualLimit` 合并或追加到限额列表中，避免与同周期月限重复或误报超额上限为套餐耗尽。 */
 function applyIndividualLimit(
   snapshot: RateLimitSnapshot,
   pool: string | null,
@@ -244,6 +296,30 @@ function applyIndividualLimit(
       : null
   if (usedPercent === null) return
 
+  const planExplicitlyBlocked = isPlanExplicitlyBlocked(snapshot)
+  const planExplicitlyAllowed = snapshot.allowed === true && snapshot.limitReached !== true
+  const hasIncluded = hasIncludedWindowInPool(limits, pool)
+  const hasAvailableIncluded = hasAvailableIncludedWindowInPool(limits, pool)
+  const zeroLimit = limitParsed !== null && limitParsed.value <= 0
+  const reached = usedPercent >= 100 || isSpendControlReached(snapshot)
+
+  // Workspace extra-credit / overage spend controls must never misreport active included 5h/7d
+  // quota as "monthly limit reached":
+  // - A $0 / 0-credit spend cap alongside included plan windows (or with `allowed: true`) simply
+  //   means extra credits are disabled, not that monthly plan quota is exhausted.
+  // - When included 5h/7d windows still have remaining capacity and the backend has not explicitly
+  //   blocked requests (`allowed === false` / `limit_reached === true`), a reached spend control or
+  //   overage credit cap applies only to extra credits, not the active included quota.
+  // - Even when an included 5h/7d window is exhausted, depleted overage credits must not overshadow
+  //   the shorter 5h/7d reset with a later monthly reset timestamp.
+  if (zeroLimit && (hasIncluded || planExplicitlyAllowed)) return
+  if (hasAvailableIncluded && !planExplicitlyBlocked && (reached || isCreditsDepleted(snapshot))) {
+    return
+  }
+  if (hasIncluded && !planExplicitlyBlocked && isCreditsDepleted(snapshot) && reached) {
+    return
+  }
+
   const resetsAt = toResetsAtMs(individual.resetsAt)
   const amount =
     usedParsed && limitParsed && limitParsed.value > 0
@@ -257,7 +333,6 @@ function applyIndividualLimit(
           ),
         }
       : undefined
-  const reached = usedPercent >= 100 || isSpendControlReached(snapshot)
   const monthlyId = scopedWindowId('monthly', pool)
   const usageId = scopedWindowId('usage', pool)
   const monthlyLabel = scopedWindowLabel(t('planWindow.monthly'), pool)
@@ -364,6 +439,7 @@ export function mapRateLimitsSnapshot(
     limits,
     balances: mappedCredits.balance ? [mappedCredits.balance] : [],
     hasCreditsField: snapshot.credits !== undefined && snapshot.credits !== null,
+    ...(isPlanExplicitlyBlocked(snapshot) ? { planBlocked: true } : {}),
   }
 }
 
@@ -418,17 +494,20 @@ export function mapRateLimitsResponse(
   const limits: PlanLimit[] = []
   const balances: ProviderBalance[] = []
   let hasCreditsField = false
+  let planBlocked = false
 
   for (const snapshot of snapshots) {
     const mapped = mapRateLimitsSnapshot(snapshot, now, options)
     mergeLimitList(limits, mapped.limits)
     mergeBalanceList(balances, mapped.balances)
     if (mapped.hasCreditsField) hasCreditsField = true
+    if (mapped.planBlocked) planBlocked = true
   }
 
   // 多桶响应中部分后端仅在顶层 `rateLimits` 携带账号级 `individualLimit` 或 `credits`，需补齐避免遗漏。
   if (byId.length > 0 && response.rateLimits) {
     const top = response.rateLimits
+    if (isPlanExplicitlyBlocked(top)) planBlocked = true
     const hasTopPoolIndividual = byId.some((s) => s.individualLimit != null)
     const hasTopPoolCredits = byId.some((s) => s.credits != null)
     const topId = top.limitId ?? DEFAULT_POOL
@@ -444,20 +523,84 @@ export function mapRateLimitsResponse(
     }
   }
 
-  return { limits, balances, hasCreditsField }
+  return {
+    limits,
+    balances,
+    hasCreditsField,
+    ...(planBlocked ? { planBlocked: true } : {}),
+  }
+}
+
+export interface PruneCodexSpendLimitsOptions {
+  /** When set, only drop stale exhausted spend-control windows strictly older than this timestamp. */
+  olderThanObservedAt?: number
+  /** When true, keep exhausted spend-control windows because the plan was explicitly blocked. */
+  planBlocked?: boolean
+}
+
+/**
+ * Drops stale exhausted spend-control (`monthly` / `budget`) windows in any pool where included
+ * plan windows (`five_hour`, `seven_day`, etc.) still have remaining capacity, preventing cached
+ * or extra-credit spend caps from falsely showing the active plan as exhausted.
+ */
+export function pruneStaleCodexSpendLimits(
+  limits: readonly PlanLimit[],
+  options?: PruneCodexSpendLimitsOptions,
+): PlanLimit[] {
+  if (options?.planBlocked || limits.length === 0) return [...limits]
+  const poolsIncluded = new Map<string, PlanLimit[]>()
+  for (const limit of limits) {
+    if (!isIncludedPlanLimit(limit)) continue
+    const scope = poolScopeKey(limit)
+    const list = poolsIncluded.get(scope) ?? []
+    list.push(limit)
+    poolsIncluded.set(scope, list)
+  }
+  const poolsWithCapacity = new Set<string>()
+  for (const [scope, included] of poolsIncluded) {
+    if (included.length > 0 && included.every((item) => !isExhaustedPlanLimit(item))) {
+      poolsWithCapacity.add(scope)
+    }
+  }
+  if (poolsWithCapacity.size === 0) return [...limits]
+  return limits.filter((limit) => {
+    if (!isSpendControlLimit(limit)) return true
+    if (!isExhaustedPlanLimit(limit)) return true
+    if (!poolsWithCapacity.has(poolScopeKey(limit))) return true
+    if (
+      options?.olderThanObservedAt !== undefined &&
+      limit.observedAt >= options.olderThanObservedAt
+    ) {
+      return true
+    }
+    return false
+  })
 }
 
 /**
  * 将 `/backend-api/wham/usage` 解析出的企业版限额/余额无损补充到 `account/rateLimits/read` 结果上：
  * - 当 app-server 返回空列表时直接采用 wham 限额；
- * - 当 app-server 已有窗口时保留原有窗口，仅补齐缺失的消费上限、升级缺失单位的 `amount` 或余额。
+ * - 当 app-server 已有窗口时保留原有窗口，仅补齐缺失的消费上限、升级缺失单位的 `amount` 或余额；
+ * - 绝不将非阻断的超额消费上限注入到仍有余量的 5h/7d 套餐窗口旁，并清理过期的已耗尽月限残留。
  */
 export function mergeCodexWhamSupplement(
   currentLimits: readonly PlanLimit[],
   currentBalances: readonly ProviderBalance[],
   supplement: MappedRateLimits,
 ): { limits: PlanLimit[]; balances: ProviderBalance[] } {
-  const limits: PlanLimit[] = currentLimits.map((item) => ({ ...item }))
+  let limits: PlanLimit[] = currentLimits.map((item) => ({ ...item }))
+  const planBlocked = supplement.planBlocked === true
+
+  if (supplement.authoritativeSpendControl && !planBlocked) {
+    const incomingWindows = new Set(supplement.limits.map((item) => item.window))
+    limits = limits.filter(
+      (item) =>
+        !isSpendControlLimit(item) ||
+        incomingWindows.has(item.window) ||
+        !isExhaustedPlanLimit(item),
+    )
+  }
+
   if (supplement.limits.length > 0) {
     if (limits.length === 0) {
       limits.push(...supplement.limits)
@@ -471,10 +614,44 @@ export function mergeCodexWhamSupplement(
         ) {
           continue
         }
+        if (
+          !planBlocked &&
+          isSpendControlLimit(incoming) &&
+          isExhaustedPlanLimit(incoming) &&
+          hasAvailableIncludedWindowInPool(limits, windowParts(incoming).scope)
+        ) {
+          continue
+        }
         const exactIdx = limits.findIndex((item) => item.window === incoming.window)
         if (exactIdx >= 0) {
           const existing = limits[exactIdx]!
-          if (
+          const isSpend = isSpendControlLimit(incoming)
+          if (isSpend && incoming.observedAt >= existing.observedAt) {
+            const recovered = isExhaustedPlanLimit(existing) && !isExhaustedPlanLimit(incoming)
+            const upgradesAmount =
+              Boolean(incoming.amount) &&
+              (!existing.amount || (!existing.amount.unit && Boolean(incoming.amount?.unit)))
+            if (recovered) {
+              limits[exactIdx] = {
+                ...existing,
+                usedPercent: incoming.usedPercent,
+                resetsAt: incoming.resetsAt ?? existing.resetsAt,
+                state: incoming.state,
+                observedAt: incoming.observedAt,
+                ...(incoming.amount ? { amount: incoming.amount } : {}),
+              }
+            } else if (upgradesAmount) {
+              limits[exactIdx] = {
+                ...existing,
+                amount: incoming.amount,
+                resetsAt: existing.resetsAt ?? incoming.resetsAt,
+                state:
+                  existing.state === 'reached' || incoming.state === 'reached'
+                    ? 'reached'
+                    : existing.state,
+              }
+            }
+          } else if (
             incoming.amount &&
             (!existing.amount || (!existing.amount.unit && incoming.amount.unit))
           ) {
@@ -510,6 +687,8 @@ export function mergeCodexWhamSupplement(
       }
     }
   }
+
+  limits = pruneStaleCodexSpendLimits(limits, { planBlocked })
 
   let balances: ProviderBalance[] = [...currentBalances]
   if (supplement.balances.length > 0) {

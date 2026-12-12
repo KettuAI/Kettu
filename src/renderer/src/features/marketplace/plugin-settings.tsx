@@ -6,6 +6,7 @@ import { useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PLUGIN_NOTICE_KINDS, type PluginNoticeKind } from '@shared/plugin-channels'
 import type { InstalledKettuPlugin, PluginSetting, PluginSettingValue } from '@shared/plugins'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import {
   ControlError,
   Pill,
@@ -106,9 +107,11 @@ export function PluginSettingRow({
       )
     case 'secret':
       return (
-        <RowFrame id={id} text={text}>
-          <SecretField plugin={plugin} setting={setting} focus={focus} />
-        </RowFrame>
+        <ProtectedSurface surface="secret-entry" scope="settings">
+          <RowFrame id={id} text={text}>
+            <SecretField plugin={plugin} setting={setting} focus={focus} />
+          </RowFrame>
+        </ProtectedSurface>
       )
   }
 }

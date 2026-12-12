@@ -13,6 +13,9 @@ import { createLogger } from './log'
 import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
 
 const log = createLogger('terminal-host')
+const TERMINAL_HOST_IDLE_MS = 5 * 60 * 1000
+const TERMINAL_HOST_EXEC_ARGV = ['--max-old-space-size=256']
+const IDLE_PROBE_TIMEOUT_MS = 2_000
 
 export interface TerminalHostDeps {
   settings(): TerminalSettings
@@ -44,6 +47,8 @@ export class TerminalHost {
   private nextBusyId = 1
   private readonly calls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly pending: { callId: number; call: TerminalCall }[] = []
+  private readonly pendingDevicePorts: { device: PortDevice; port: MessagePortMain }[] = []
+  private devicePortOpened = false
   private nextCall = 1
 
   constructor(deps: TerminalHostDeps) {
@@ -52,6 +57,9 @@ export class TerminalHost {
       channel: 'terminal-host',
       modulePath: terminalHostPath,
       serviceName: 'Kettu Terminal Host',
+      execArgv: TERMINAL_HOST_EXEC_ARGV,
+      idleTimeoutMs: TERMINAL_HOST_IDLE_MS,
+      isIdle: () => this.canIdleStop(),
       initMessage: () => ({
         type: 'terminal-host:init',
         platform: process.platform,
@@ -71,14 +79,25 @@ export class TerminalHost {
         this.flushPending()
         deps.onReady?.()
       },
-      onExit: () => {
+      onExit: (_clean, reason) => {
+        this.devicePortOpened = false
         for (const resolve of this.busyRequests.values()) resolve([])
         this.busyRequests.clear()
+        if (reason === 'idle') {
+          const queuedIds = new Set(this.pending.map((item) => item.callId))
+          for (const [callId, resolve] of [...this.calls]) {
+            if (queuedIds.has(callId)) continue
+            this.calls.delete(callId)
+            resolve({ error: { code: 'unavailable', message: t('terminalHost.stopped') } })
+          }
+          return
+        }
         for (const resolve of this.calls.values()) {
           resolve({ error: { code: 'unavailable', message: t('terminalHost.stopped') } })
         }
         this.calls.clear()
         this.pending.length = 0
+        for (const entry of this.pendingDevicePorts.splice(0)) entry.port.close()
       },
     })
   }
@@ -109,9 +128,16 @@ export class TerminalHost {
    * cannot run.
    */
   connectDevice(device: PortDevice): MessagePortMain | null {
+    this.host.touch()
     this.host.start()
     const { port1, port2 } = new MessageChannelMain()
     if (this.host.post({ type: 'terminal-host:connect', windowId: -1, device }, [port1])) {
+      this.devicePortOpened = true
+      return port2
+    }
+    if (this.host.state === 'stopping') {
+      this.devicePortOpened = true
+      this.pendingDevicePorts.push({ device, port: port1 })
       return port2
     }
     port1.close()
@@ -158,15 +184,18 @@ export class TerminalHost {
 
   /** Runs an agent's terminal call, starting the host when it is not running. */
   call(call: TerminalCall): Promise<TerminalCallAnswer> {
+    this.host.touch()
     this.host.start()
     const callId = this.nextCall++
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.calls.delete(callId)
+        this.host.touch()
         resolve({ error: { code: 'failed', message: t('terminalHost.silent') } })
       }, TERMINAL_CALL_TIMEOUT_MS)
       this.calls.set(callId, (answer) => {
         clearTimeout(timer)
+        this.host.touch()
         resolve(answer)
       })
       // While the host still starts, the call waits for it to report ready.
@@ -177,11 +206,64 @@ export class TerminalHost {
   }
 
   private flushPending(): void {
+    for (const entry of this.pendingDevicePorts.splice(0)) {
+      if (
+        this.host.post({ type: 'terminal-host:connect', windowId: -1, device: entry.device }, [
+          entry.port,
+        ])
+      ) {
+        this.devicePortOpened = true
+      } else {
+        entry.port.close()
+      }
+    }
     for (const { callId, call } of this.pending.splice(0)) {
       if (!this.host.post({ type: 'terminal-host:call', callId, call })) {
         this.pending.push({ callId, call })
       }
     }
+  }
+
+  /** Checks that zero live terminals (busy or idle) remain before allowing idle shutdown. */
+  private canIdleStop(): Promise<boolean> {
+    if (
+      this.calls.size > 0 ||
+      this.pending.length > 0 ||
+      this.busyRequests.size > 0 ||
+      this.devicePortOpened ||
+      this.host.state !== 'ready'
+    ) {
+      return Promise.resolve(false)
+    }
+    const { port1, port2 } = new MessageChannelMain()
+    if (!this.host.postSilent({ type: 'terminal-host:connect', windowId: -1 }, [port1])) {
+      port1.close()
+      port2.close()
+      return Promise.resolve(false)
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (idle: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        port2.close()
+        resolve(idle)
+      }
+      const timer = setTimeout(() => finish(false), IDLE_PROBE_TIMEOUT_MS)
+      timer.unref?.()
+      port2.on('message', ({ data }) => {
+        const msg = data as { type?: unknown; id?: unknown; result?: unknown } | null
+        if (msg?.type === 'response' && msg.id === 1) {
+          finish(Array.isArray(msg.result) && msg.result.length === 0)
+        } else if (msg?.type === 'error' && msg.id === 1) {
+          finish(false)
+        }
+      })
+      port2.on('close', () => finish(false))
+      port2.start()
+      port2.postMessage({ type: 'request', id: 1, method: 'terminals.list', params: {} })
+    })
   }
 
   /** Terminals running a command, or none when the host is not running or does not answer. */

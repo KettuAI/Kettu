@@ -369,4 +369,98 @@ describe('ZCodeConnection', () => {
     })
     isolatedConn.close()
   })
+
+  it('将未选模型与系统凭据存储不可用错误映射为 auth_required 并输出可执行引导', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+
+    const authStates: string[] = []
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: (state) => authStates.push(state),
+      ignored: () => {},
+      log: () => {},
+    }
+
+    let mode: 'select-model-turn-failed' | 'credential-storage-stderr' | 'select-model-stdout' =
+      'select-model-turn-failed'
+    const spawn: HostedSpawn = (opts) =>
+      mockChild(({ stdout, stderr, close }) => {
+        if (mode === 'select-model-turn-failed') {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'turn.failed',
+              payload: {
+                error: 'Select a model before sending a message (traceId: tr-001)',
+              },
+            })}\n`,
+          )
+          close(1)
+          return
+        }
+        if (mode === 'credential-storage-stderr') {
+          stderr.write(
+            'Error: System credential storage is unavailable. Unlock the OS credential store and restart to retry; headless servers require Secret Service, ZCODE_CREDENTIAL_SECRET, or a readable ZCODE_CREDENTIAL_SECRET_FILE of 32–4096 bytes.\n',
+          )
+          close(1)
+          return
+        }
+        stdout.write('Error: Select a model before sending a message (traceId: tr-002)\n')
+        close(1)
+      }, opts.signal)
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec: {
+        command: '/usr/local/bin/zcode',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+      },
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '4.0.0',
+      spawn,
+    })
+
+    await conn.initialize()
+    const session = await conn.newSession('/repo')
+    const { target } = createTarget()
+    conn.register(session.sessionId, target)
+
+    // 1. turn.failed with plain string error "Select a model before sending a message"
+    await expect(
+      conn.prompt(session.sessionId, [{ type: 'text', text: 'hello' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: expect.stringMatching(/default model|默认模型/i),
+    })
+    expect(authStates.at(-1)).toBe('unauthenticated')
+
+    // 2. stderr "System credential storage is unavailable"
+    mode = 'credential-storage-stderr'
+    await expect(
+      conn.prompt(session.sessionId, [{ type: 'text', text: 'hello again' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: expect.stringContaining('CREDENTIAL_SECURE_STORAGE_UNAVAILABLE'),
+    })
+    expect(authStates.at(-1)).toBe('unauthenticated')
+
+    // 3. Non-JSON stdout error on non-zero exit is captured instead of silently succeeding
+    mode = 'select-model-stdout'
+    await expect(
+      conn.prompt(session.sessionId, [{ type: 'text', text: 'hello third' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: expect.stringMatching(/default model|默认模型/i),
+    })
+
+    conn.close()
+  })
 })

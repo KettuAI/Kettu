@@ -21,11 +21,17 @@ import { t } from '../i18n'
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findMessageEntryId,
+  findToolEntryId,
   firstUserMessage,
+  messageEntryId,
   repeatsFirstMessage,
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperOutput,
@@ -99,8 +105,8 @@ export function textEntryId(messageId: string, ordinal: number): string {
   return ordinal === 0 ? `m:${messageId}` : `m:${messageId}.${ordinal}`
 }
 
-function thoughtEntryId(messageId: string, ordinal: number): string {
-  return ordinal === 0 ? `m:${messageId}#thought` : `m:${messageId}#thought.${ordinal}`
+function partMessageKey(messageId: string, ordinal: number): string {
+  return ordinal === 0 ? messageId : `${messageId}.${ordinal}`
 }
 
 /** The assistant message a reply's entry is part of, from the message id its entry id holds. */
@@ -397,22 +403,22 @@ export class SessionMapper {
         break
       case 'session.text.delta': {
         const { assistantMessageID, ordinal, delta } = data<'session.text.delta'>()
-        this.appendText(ctx, out, textEntryId(assistantMessageID, ordinal), delta)
+        this.appendText(ctx, out, assistantMessageID, ordinal, delta)
         break
       }
       case 'session.text.ended': {
         const { assistantMessageID, ordinal, text } = data<'session.text.ended'>()
-        this.text(ctx, out, textEntryId(assistantMessageID, ordinal), text, false)
+        this.text(ctx, out, assistantMessageID, ordinal, text, false)
         break
       }
       case 'session.reasoning.delta': {
         const { assistantMessageID, ordinal, delta } = data<'session.reasoning.delta'>()
-        this.appendThought(ctx, out, thoughtEntryId(assistantMessageID, ordinal), delta)
+        this.appendThought(ctx, out, assistantMessageID, ordinal, delta)
         break
       }
       case 'session.reasoning.ended': {
         const { assistantMessageID, ordinal, text } = data<'session.reasoning.ended'>()
-        this.thought(ctx, out, thoughtEntryId(assistantMessageID, ordinal), text, false)
+        this.thought(ctx, out, assistantMessageID, ordinal, text, false)
         break
       }
       case 'session.tool.input.started': {
@@ -448,7 +454,7 @@ export class SessionMapper {
       }
       case 'session.compaction.started': {
         const { inputID } = data<'session.compaction.started'>()
-        this.compactionId = `c:${inputID ?? event.id ?? ctx.nextId()}`
+        this.compactionId = compactionEntryId(ctx, inputID ?? event.id ?? ctx.nextId())
         this.compaction(ctx, out, this.compactionId, 'in_progress', null)
         break
       }
@@ -518,7 +524,7 @@ export class SessionMapper {
           this.compaction(
             ctx,
             out,
-            `c:${message.id}`,
+            compactionEntryId(ctx, message.id),
             message.status === 'failed'
               ? 'failed'
               : message.status === 'running'
@@ -546,7 +552,7 @@ export class SessionMapper {
     const callId = request.source?.type === 'tool' ? request.source.id : request.id
     const call = this.calls.get(callId)
     if (call) call.held = false
-    if (ctx.thread.byId[`t:${callId}`]) return { callId, output: out }
+    if (findActiveToolEntryId(ctx, callId)) return { callId, output: out }
     if (call) {
       this.row(ctx, out, callId, {
         ...toolFacts(call.name, call.input, this.cwd),
@@ -566,7 +572,7 @@ export class SessionMapper {
   /** The row of a form no call of the thread asked for, as the form titles it. */
   formRow(formId: string, title: string, ctx: MapperContext): MapperOutput {
     const out = output()
-    if (!ctx.thread.byId[`t:${formId}`]) {
+    if (!findActiveToolEntryId(ctx, formId)) {
       this.row(ctx, out, formId, { title, toolKind: 'other', status: 'in_progress' })
     }
     return out
@@ -576,7 +582,8 @@ export class SessionMapper {
   settle(callId: string, allowed: boolean, ctx: MapperContext): MapperOutput {
     const out = output()
     if (this.calls.has(callId)) return out
-    const entry = ctx.thread.byId[`t:${callId}`]
+    const entryId = findActiveToolEntryId(ctx, callId)
+    const entry = entryId ? ctx.thread.byId[entryId] : undefined
     if (entry?.kind === 'tool' && (entry.status === 'in_progress' || entry.status === 'pending')) {
       this.row(ctx, out, callId, { status: allowed ? 'completed' : 'failed' })
     }
@@ -592,33 +599,47 @@ export class SessionMapper {
     out.patches.push({ op: 'session.update', changes: { subagent: { ...info, model: name } } })
   }
 
-  private appendText(ctx: MapperContext, out: MapperOutput, id: string, delta: string): void {
+  private appendText(
+    ctx: MapperContext,
+    out: MapperOutput,
+    messageId: string,
+    ordinal: number,
+    delta: string,
+  ): void {
     if (!delta) return
-    if (ctx.thread.byId[id]?.kind === 'agent') {
-      out.patches.push({ op: 'entry.appendText', id, text: delta })
+    const key = partMessageKey(messageId, ordinal)
+    const existingId = findMessageEntryId(ctx, 'agent', key)
+    if (existingId && ctx.thread.byId[existingId]?.kind === 'agent') {
+      out.patches.push({ op: 'entry.appendText', id: existingId, text: delta })
       return
     }
-    this.text(ctx, out, id, delta, true)
+    this.text(ctx, out, messageId, ordinal, delta, true)
   }
 
   private text(
     ctx: MapperContext,
     out: MapperOutput,
-    id: string,
+    messageId: string,
+    ordinal: number,
     text: string,
     streaming: boolean,
   ): void {
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind === 'agent') {
+    const key = partMessageKey(messageId, ordinal)
+    const existingId = findMessageEntryId(ctx, 'agent', key)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (existingId && existing?.kind === 'agent') {
       const changes: EntryChanges = {}
       if (existing.streaming !== streaming) Object.assign(changes, { streaming })
       if (!streaming && text !== '' && existing.markdown !== text) {
         Object.assign(changes, { markdown: text })
       }
-      if (Object.keys(changes).length > 0) out.patches.push({ op: 'entry.update', id, changes })
+      if (Object.keys(changes).length > 0) {
+        out.patches.push({ op: 'entry.update', id: existingId, changes })
+      }
       return
     }
     if (text === '') return
+    const id = messageEntryId(ctx, 'agent', key)!
     addEntry(ctx, out, {
       kind: 'agent',
       id,
@@ -629,37 +650,51 @@ export class SessionMapper {
     })
   }
 
-  private appendThought(ctx: MapperContext, out: MapperOutput, id: string, delta: string): void {
+  private appendThought(
+    ctx: MapperContext,
+    out: MapperOutput,
+    messageId: string,
+    ordinal: number,
+    delta: string,
+  ): void {
     if (!delta) return
-    if (ctx.thread.byId[id]?.kind === 'thought') {
-      out.patches.push({ op: 'entry.appendText', id, text: delta })
+    const key = partMessageKey(messageId, ordinal)
+    const existingId = findMessageEntryId(ctx, 'thought', key)
+    if (existingId && ctx.thread.byId[existingId]?.kind === 'thought') {
+      out.patches.push({ op: 'entry.appendText', id: existingId, text: delta })
       return
     }
-    this.thought(ctx, out, id, delta, true)
+    this.thought(ctx, out, messageId, ordinal, delta, true)
   }
 
   private thought(
     ctx: MapperContext,
     out: MapperOutput,
-    id: string,
+    messageId: string,
+    ordinal: number,
     text: string,
     streaming: boolean,
   ): void {
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind === 'thought') {
+    const key = partMessageKey(messageId, ordinal)
+    const existingId = findMessageEntryId(ctx, 'thought', key)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (existingId && existing?.kind === 'thought') {
       if (streaming) return
-      const startedAt = ctx.scope.thoughts.get(id)
-      ctx.scope.thoughts.delete(id)
+      const startedAt = ctx.scope.thoughts.get(existingId)
+      ctx.scope.thoughts.delete(existingId)
       const changes: EntryChanges = {}
       if (existing.streaming) Object.assign(changes, { streaming: false })
       if (startedAt !== undefined) {
         Object.assign(changes, { durationMs: Math.max(0, ctx.now - startedAt) })
       }
       if (text !== '' && existing.markdown !== text) Object.assign(changes, { markdown: text })
-      if (Object.keys(changes).length > 0) out.patches.push({ op: 'entry.update', id, changes })
+      if (Object.keys(changes).length > 0) {
+        out.patches.push({ op: 'entry.update', id: existingId, changes })
+      }
       return
     }
     if (text.trim() === '') return
+    const id = messageEntryId(ctx, 'thought', key, { preferSuffix: true })!
     const live = streaming && !ctx.replaying
     addEntry(ctx, out, { kind: 'thought', id, markdown: text, streaming: live })
     if (live) ctx.scope.thoughts.set(id, ctx.now)
@@ -705,7 +740,7 @@ export class SessionMapper {
     if (TODO_TOOLS.has(call.name)) {
       const items = planItems(input.todos)
       if (items) this.plan(ctx, out, items)
-    } else if (call.name === EXECUTE && !ctx.thread.byId[`t:${callId}`]) {
+    } else if (call.name === EXECUTE && !findActiveToolEntryId(ctx, callId)) {
       const code = str(input.code)
       call.held = code !== null && callsOnlyRowless(code)
     }
@@ -722,14 +757,14 @@ export class SessionMapper {
   ): void {
     const call = this.calls.get(callId)
     if (!call) return
-    const id = `t:${callId}`
+    const existingId = findActiveToolEntryId(ctx, callId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     // A script that threw ends as a success whose metadata says so.
     const failed = error !== null || (call.name === EXECUTE && metadata.error === true)
     if (TODO_TOOLS.has(call.name) && !failed) return
     if (call.held && !failed && listsOnlyRowless(metadata)) return
     // A subagent that started shows as its session; one that did not, as a row with the reason.
-    if (call.name === SUBAGENT && !failed && !this.listing && !ctx.thread.byId[id]) return
-    const existing = ctx.thread.byId[id]
+    if (call.name === SUBAGENT && !failed && !this.listing && !existing) return
     const facts = toolFacts(call.name, call.input, this.cwd)
     let result: ToolContent[]
     if (failed) {
@@ -758,7 +793,7 @@ export class SessionMapper {
 
   /** Adds the call's row, or changes the one the thread has. */
   private row(ctx: MapperContext, out: MapperOutput, callId: string, changes: ToolChanges): void {
-    const id = `t:${callId}`
+    const id = toolEntryId(ctx, callId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'tool') {
       const after: ToolEntry = { ...existing, ...changes }
@@ -891,7 +926,7 @@ export class SessionMapper {
     text: string,
     files: readonly MessageFile[],
   ): void {
-    const id = `m:${messageId}#user`
+    const id = messageEntryId(ctx, 'user', messageId, { preferSuffix: true })!
     if (ctx.thread.byId[id]) return
     let content: UserContent[] = []
     const said = withoutAhead(text)
@@ -923,13 +958,14 @@ export class SessionMapper {
     let thoughts = 0
     for (const part of parts) {
       if (part.type === 'text') {
-        this.text(ctx, out, textEntryId(messageId, texts++), part.text, false)
+        this.text(ctx, out, messageId, texts++, part.text, false)
       } else if (part.type === 'reasoning') {
-        this.thought(ctx, out, thoughtEntryId(messageId, thoughts++), part.text, false)
+        this.thought(ctx, out, messageId, thoughts++, part.text, false)
       } else if (part.type === 'tool') {
         const { state } = part
         if (state.status === 'streaming') continue
-        const entry = ctx.thread.byId[`t:${part.id}`]
+        const entryId = findToolEntryId(ctx, part.id)
+        const entry = entryId ? ctx.thread.byId[entryId] : undefined
         if (
           entry?.kind === 'tool' &&
           entry.status !== 'pending' &&

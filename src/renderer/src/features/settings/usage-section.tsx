@@ -273,6 +273,9 @@ export function TokenUnitChoice() {
   )
 }
 
+/** The tray shows a plan's reset time only once it is used up, so `reset` is no longer a choice. */
+const TRAY_INDICATORS = USAGE_INDICATORS.filter((item) => item !== 'reset')
+
 export function UsageIndicatorsChoice() {
   const { useSettingsStore } = useHostScope()
   const { t } = useTranslation('usage')
@@ -289,7 +292,7 @@ export function UsageIndicatorsChoice() {
     <>
       <ControlError error={error} />
       <div className="k-multi-pills" role="group" aria-label={t('settings.indicators.name')}>
-        {USAGE_INDICATORS.map((item) => {
+        {TRAY_INDICATORS.map((item) => {
           const on = selected.includes(item)
           return (
             <button

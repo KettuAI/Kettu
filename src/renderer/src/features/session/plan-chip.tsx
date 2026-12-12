@@ -123,7 +123,7 @@ export function PlanChip({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: reduceMotion ? 0 : 0.2, ease: EASE_OUT_QUART }}
-          className="app-region-no-drag flex min-w-0 shrink-0 items-center"
+          className="app-region-no-drag flex min-w-0 shrink items-center"
         >
           <Chip
             key={sessionId}
@@ -340,6 +340,8 @@ function Chip({
   // Which step it is on: the one in progress, else the next one to do, else the last.
   const index = doing >= 0 ? doing : next >= 0 ? next : total - 1
   const step = index + 1
+  // The count is what is done, as the popover's header counts it.
+  const done = items.filter((item) => item.status === 'completed').length
   const text = doing >= 0 || next >= 0 ? items[index]!.content : null
   const label = text
     ? t('planChip.label', { step, total, content: text })
@@ -366,7 +368,7 @@ function Chip({
         </span>
       )}
       <span aria-hidden className="ks-chip__dim ks-plan-chip__count tabular">
-        {t('planChip.count', { step, total })}
+        {t('planChip.count', { step: done, total })}
       </span>
     </>
   )
@@ -407,7 +409,7 @@ function Chip({
           {triggerBody}
         </PopoverTrigger>
         <PopoverContent
-          align="start"
+          align="end"
           alignOffset={0}
           sideOffset={8}
           collisionPadding={8}
@@ -439,7 +441,7 @@ function Chip({
         {triggerBody}
       </HoverCardTrigger>
       <HoverCardContent
-        align="start"
+        align="end"
         alignOffset={0}
         sideOffset={8}
         collisionPadding={8}

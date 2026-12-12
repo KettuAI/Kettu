@@ -51,7 +51,7 @@ export function KeysDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="secret-entry" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         {open && <KeysForm server={server} onDone={() => onOpenChange(false)} />}
       </SettingsDialogContent>
@@ -419,7 +419,7 @@ export function AddSkillDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         {open && <AddSkillForm onDone={() => onOpenChange(false)} />}
       </SettingsDialogContent>

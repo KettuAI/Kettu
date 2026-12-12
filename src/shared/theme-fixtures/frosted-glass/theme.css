@@ -1,0 +1,12 @@
+[data-kettu-slot='composer'] {
+  border-color: var(--composer-border);
+  backdrop-filter: blur(var(--blur-surface));
+}
+
+[data-kettu-slot='code-block'] {
+  border: 1px solid var(--border-default);
+}
+
+[data-kettu-region='sidebar'] {
+  border-right: 1px solid var(--border-subtle);
+}

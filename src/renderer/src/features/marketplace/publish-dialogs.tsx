@@ -126,7 +126,7 @@ export function PublishWizardDialog({
     onOpenChange(false)
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+    <Dialog protected surface="publish" open={open} onOpenChange={(next) => !next && close()}>
       <SettingsDialogContent className="k-pub-dialog">
         {open &&
           (choice ? (
@@ -296,7 +296,12 @@ export function PublishFolderDialog({
   onClose: () => void
 }) {
   return (
-    <Dialog open={choice !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      protected
+      surface="publish"
+      open={choice !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <SettingsDialogContent className="k-pub-dialog">
         {choice && (
           <PublishFolderForm
@@ -648,17 +653,17 @@ export function ListingDialogs({
   const listing = dialog && 'listing' in dialog ? dialog.listing : null
   return (
     <>
-      <Dialog open={dialog?.kind === 'profile'} onOpenChange={close}>
+      <Dialog protected surface="publish" open={dialog?.kind === 'profile'} onOpenChange={close}>
         <SettingsDialogContent>
           {dialog?.kind === 'profile' && <ProfileForm handle={dialog.handle} onDone={onClose} />}
         </SettingsDialogContent>
       </Dialog>
-      <Dialog open={dialog?.kind === 'details'} onOpenChange={close}>
+      <Dialog protected surface="publish" open={dialog?.kind === 'details'} onOpenChange={close}>
         <SettingsDialogContent>
           {dialog?.kind === 'details' && <DetailsForm listing={dialog.listing} onDone={onClose} />}
         </SettingsDialogContent>
       </Dialog>
-      <Dialog open={dialog?.kind === 'files'} onOpenChange={close}>
+      <Dialog protected surface="publish" open={dialog?.kind === 'files'} onOpenChange={close}>
         <SettingsDialogContent>
           {dialog?.kind === 'files' && (
             <FilesView listing={dialog.listing} version={dialog.version} />

@@ -101,12 +101,12 @@ export const ConfigWarningEntry = memo(function ConfigWarningEntry({
         )}
       </AlertTitle>
       {impact && (
-        <p className="col-start-2 mt-0.5 text-small text-secondary">
+        <p className="col-start-2 mt-0.5 min-w-0 text-small wrap-anywhere text-secondary">
           {t(`thread.configWarning.impact.${impact}.note`)}
         </p>
       )}
       {resolved.length > 0 && (
-        <div className="col-start-2 mt-1.5 flex flex-col gap-1" data-config-sources="">
+        <div className="col-start-2 mt-1.5 flex min-w-0 flex-col gap-1" data-config-sources="">
           {resolved.map(({ source, action }) => (
             <div
               key={`${source.layer ?? ''}:${action.location}`}
@@ -138,16 +138,13 @@ export const ConfigWarningEntry = memo(function ConfigWarningEntry({
         </div>
       )}
       {description && (
-        <AlertDescription
-          className="col-start-2 mt-1.5 break-words whitespace-pre-wrap"
-          data-selectable=""
-        >
+        <AlertDescription className="col-start-2 mt-1.5 whitespace-pre-wrap" data-selectable="">
           {splitLinks(description).map((part, i) =>
             part.type === 'link' ? <ConfirmedLink key={i} url={part.url} /> : part.text,
           )}
         </AlertDescription>
       )}
-      <div className="col-start-2 mt-2 flex flex-wrap items-center gap-1.5">
+      <div className="col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
         {singleSource && singleSource.action.primary !== null && (
           <Button
             variant="outline"

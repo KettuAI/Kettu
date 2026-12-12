@@ -147,6 +147,8 @@ interface Endpoint {
   parse(body: unknown, now: number): ProviderUsage | null
 }
 
+const GO_USER_AGENT = 'opencode/2.5.1'
+
 function bearer(key: string): Record<string, string> {
   return { authorization: `Bearer ${key}` }
 }
@@ -154,7 +156,7 @@ function bearer(key: string): Record<string, string> {
 function goEndpoint(): Endpoint {
   return {
     url: 'https://opencode.ai/zen/go/v1/usage',
-    headers: bearer,
+    headers: (key) => ({ ...bearer(key), 'user-agent': GO_USER_AGENT }),
     parse(body, now) {
       const root = record(body)
       if (!root) return null

@@ -9,6 +9,7 @@ import {
   Folder01Icon,
   GithubIcon,
   PackageIcon,
+  PaintBoardIcon,
   PuzzleIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -54,7 +55,7 @@ export function AddFromGithubChooserDialog({
     },
   ]
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader title={t('marketplace:redesign.add.github')}>
           {t('marketplace:redesign.add.githubDesc')}
@@ -103,6 +104,7 @@ export function AddFromLocalChooserDialog({
   onPickPluginFolder,
   onPickWorkflowFile,
   onPickMcpbFile,
+  onPickTheme,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -113,6 +115,7 @@ export function AddFromLocalChooserDialog({
   onPickPluginFolder: () => void
   onPickWorkflowFile: () => void
   onPickMcpbFile: () => void
+  onPickTheme?: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const choices = [
@@ -152,9 +155,20 @@ export function AddFromLocalChooserDialog({
           },
         ]
       : []),
+    ...(onPickTheme
+      ? [
+          {
+            id: 'theme',
+            icon: PaintBoardIcon,
+            title: t('marketplace:add.themeFile'),
+            desc: t('marketplace:add.themeFileLine'),
+            run: onPickTheme,
+          },
+        ]
+      : []),
   ]
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader
           title={t('marketplace:redesign.add.folder', { computer: computerName })}

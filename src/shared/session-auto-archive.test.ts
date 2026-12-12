@@ -26,9 +26,9 @@ function summary(overrides: Partial<FinishedCandidateSummary> = {}): FinishedCan
 }
 
 describe('session auto-archive policy & in-view guard (#4923)', () => {
-  it('defaults both auto-archive toggles to off', () => {
+  it('defaults finishedSessions to on and finishedBotWork to off', () => {
     expect(DEFAULT_AUTO_ARCHIVE_SETTINGS).toEqual({
-      finishedSessions: false,
+      finishedSessions: true,
       finishedBotWork: false,
     })
   })
@@ -69,7 +69,7 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
   })
 
   it('gates bot_work and top-level user sessions independently while keeping delegated child cleanup working', () => {
-    // Default settings (both off): blocks bot_work and top-level user sessions
+    // Default settings (finishedSessions on, finishedBotWork off): blocks bot_work and allows top-level user sessions when not in view
     expect(
       checkAutoArchivePolicy({
         origin: 'bot_work',
@@ -87,6 +87,17 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
         startedBy: null,
         inView: false,
         settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
+      }),
+    ).toEqual({ allowed: true })
+
+    // Explicitly turning off finishedSessions blocks top-level user sessions
+    expect(
+      checkAutoArchivePolicy({
+        origin: 'user',
+        parentId: null,
+        startedBy: null,
+        inView: false,
+        settings: { finishedSessions: false, finishedBotWork: false },
       }),
     ).toEqual({ allowed: false, reason: 'user_session_disabled' })
 

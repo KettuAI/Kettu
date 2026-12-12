@@ -68,7 +68,22 @@ import type {
   SharingResult,
   SharingStatus,
 } from '@shared/sharing'
-import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@shared/themes'
+import type { ThemePackageResult } from '@shared/theme-package'
+import type {
+  ThemePackageExportMetadata,
+  ThemeTweak,
+  ThemeTweakAssetCategory,
+  ThemeTweakAssetResult,
+  ThemeTweakSaveInput,
+  ThemeTweakSaveResult,
+} from '@shared/theme-tweaks'
+import {
+  THEME_ID,
+  THEME_PACKAGE_MAX_BYTES,
+  themeSlug,
+  type ThemeInstallResult,
+  type ThemeMarketplaceInstallResult,
+} from '@shared/themes'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -80,8 +95,11 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
+  isReleaseHighlightLang,
+  isReleaseHighlightTheme,
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
+  type ReleaseHighlightRequestOptions,
   type ReleaseNotes,
   type ReleaseNotesRange,
   type ReleaseNotesRangeRequestOptions,
@@ -104,7 +122,13 @@ import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
-import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
+import {
+  checkThemeText,
+  checkThemeZipBytes,
+  zipThemePackageFiles,
+  type ThemeReadResult,
+  type ThemeSelect,
+} from './themes'
 
 const log = createLogger('host-admin')
 
@@ -233,8 +257,30 @@ export interface AdminThemes {
   replace(token: unknown): Promise<ThemeInstallResult>
   remove(id: unknown): Promise<void>
   fileOf(id: unknown): string
-  catalog(refresh: unknown): Promise<CatalogState>
-  installCatalog(id: unknown, select: ThemeSelect): Promise<CatalogInstallResult>
+  installMarketplace(
+    listingId: unknown,
+    options: { update?: boolean; use?: boolean } | undefined,
+    select: ThemeSelect,
+  ): Promise<ThemeMarketplaceInstallResult>
+  readPackageCss?(id: string): Promise<string | null>
+  readTweakCss?(id: string): Promise<string>
+  readPackageAssetBytes?(
+    id: string,
+    assetPath: string,
+  ): Promise<{ bytes: Buffer; mimeType: string } | null>
+  setTweak?(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult>
+  clearTweak?(id: unknown): Promise<unknown>
+  addTweakAssetBytes?(
+    id: unknown,
+    category: ThemeTweakAssetCategory,
+    fileName: string,
+    data: Uint8Array,
+  ): Promise<ThemeTweakAssetResult>
+  removeTweakAsset?(id: unknown, assetPath: unknown): Promise<unknown>
+  buildMergedPackage?(
+    id: unknown,
+    metadata: ThemePackageExportMetadata,
+  ): Promise<ThemePackageResult>
 }
 
 export interface AdminUpdates {
@@ -257,6 +303,10 @@ export interface AdminUpdates {
     version: unknown,
     options?: ReleaseNotesRangeRequestOptions,
   ): Promise<ReleaseNotesRange>
+  releaseNotesHighlight?(
+    version: unknown,
+    options: ReleaseHighlightRequestOptions,
+  ): Promise<string | null>
 }
 
 /**
@@ -1032,6 +1082,27 @@ export class HostAdmin {
           ...(fromVersion ? { partial: true } : {}),
         }
       }
+      case 'updates.releaseNotesHighlight': {
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        if (!isReleaseHighlightLang(record.lang)) {
+          throw invalid('"lang" must be "zh" or "en"')
+        }
+        if (!isReleaseHighlightTheme(record.theme)) {
+          throw invalid('"theme" must be "light" or "dark"')
+        }
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
+        const updates = this.updates()
+        if (!updates.releaseNotesHighlight) return null
+        return updates.releaseNotesHighlight(version, {
+          lang: record.lang,
+          theme: record.theme,
+          ...(record.revalidate ? { revalidate: true } : {}),
+        })
+      }
       case 'computer.status': {
         if (!this.deps.computerStatus) {
           throw new AdminError('unavailable', t('hostAdmin.noComputerUse'))
@@ -1081,7 +1152,7 @@ export class HostAdmin {
         await this.deps.themes.refresh()
         return this.deps.themes.hostThemes()
       case 'themes.add': {
-        const { file, text } = fields(params)
+        const { file, text, zipBase64 } = fields(params)
         if (
           typeof file !== 'string' ||
           file.length === 0 ||
@@ -1090,10 +1161,20 @@ export class HostAdmin {
         ) {
           throw invalid(`"file" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
         }
-        if (typeof text !== 'string') throw invalid('"text" must be a theme file\'s text')
-        return this.answered(
-          await this.deps.themes.add(file, checkThemeText(text), this.showOnDevice),
-        )
+        let read: ThemeReadResult
+        if (typeof zipBase64 === 'string') {
+          const estimated = Math.floor((zipBase64.length * 3) / 4)
+          if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+            read = { ok: false, error: { code: 'too-large', file, line: 1 } }
+          } else {
+            read = await checkThemeZipBytes(Buffer.from(zipBase64, 'base64'))
+          }
+        } else if (typeof text === 'string') {
+          read = checkThemeText(text, file)
+        } else {
+          throw invalid('"text" or "zipBase64" must be provided')
+        }
+        return this.answered(await this.deps.themes.add(file, read, this.showOnDevice))
       }
       case 'themes.replace':
         return this.answered(await this.deps.themes.replace(fields(params).token))
@@ -1102,12 +1183,151 @@ export class HostAdmin {
         return null
       case 'themes.path':
         return this.deps.themes.fileOf(fields(params).id)
-      case 'themes.catalog':
-        return this.deps.themes.catalog(fields(params).refresh === true)
-      case 'themes.installCatalog':
+      case 'themes.installMarketplace': {
+        const { listingId, update, use } = fields(params)
         return this.answered(
-          await this.deps.themes.installCatalog(fields(params).id, this.showOnDevice),
+          await this.deps.themes.installMarketplace(
+            listingId,
+            { update: update === true, use: use === true },
+            this.showOnDevice,
+          ),
         )
+      }
+      case 'themes.css': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readPackageCss?.(id)) ?? null
+      }
+      case 'themes.readTweakCss': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readTweakCss?.(id)) ?? ''
+      }
+      case 'themes.asset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a theme asset path')
+        }
+        const loaded = (await this.deps.themes.readPackageAssetBytes?.(id, asset)) ?? null
+        if (!loaded) return null
+        return {
+          mimeType: loaded.mimeType,
+          dataBase64: loaded.bytes.toString('base64'),
+        }
+      }
+      case 'themes.setTweak': {
+        const { id, tweak, cssText } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!tweak || typeof tweak !== 'object' || Array.isArray(tweak)) {
+          throw invalid('"tweak" must be an object')
+        }
+        if (cssText !== undefined && cssText !== null && typeof cssText !== 'string') {
+          throw invalid('"cssText" must be a string or null')
+        }
+        if (!this.deps.themes.setTweak) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+          }
+        }
+        const res = await this.deps.themes.setTweak(id, {
+          tweak: tweak as ThemeTweak,
+          ...(cssText !== undefined ? { cssText: cssText as string | null } : {}),
+        })
+        if (!res.ok) return res
+        return { ok: true, themes: this.deps.themes.hostThemes() }
+      }
+      case 'themes.clearTweak': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        await this.deps.themes.clearTweak?.(id)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.addTweakAsset': {
+        const { id, category, fileName, dataBase64 } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        const allowedCategories: readonly ThemeTweakAssetCategory[] = [
+          'background',
+          'font',
+          'icon',
+          'sound',
+          'code',
+          'cssImage',
+        ]
+        if (
+          typeof category !== 'string' ||
+          !allowedCategories.includes(category as ThemeTweakAssetCategory)
+        ) {
+          throw invalid('Invalid tweak asset category')
+        }
+        if (
+          typeof fileName !== 'string' ||
+          fileName.length === 0 ||
+          fileName.length > FILE_NAME_CHARS ||
+          fileName.includes('\0')
+        ) {
+          throw invalid(`"fileName" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
+        }
+        if (typeof dataBase64 !== 'string') throw invalid('"dataBase64" must be a string')
+        const estimated = Math.floor((dataBase64.length * 3) / 4)
+        if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+          return {
+            status: 'failed',
+            file: fileName,
+            error: { code: 'too-large', file: fileName, line: 1 },
+          }
+        }
+        if (!this.deps.themes.addTweakAssetBytes) {
+          return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+        }
+        const added = await this.deps.themes.addTweakAssetBytes(
+          id,
+          category as ThemeTweakAssetCategory,
+          fileName,
+          Buffer.from(dataBase64, 'base64'),
+        )
+        if (added.status === 'added') {
+          return { status: 'added', asset: added.asset, themes: this.deps.themes.hostThemes() }
+        }
+        if (added.status === 'failed') return added
+        return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+      }
+      case 'themes.removeTweakAsset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a tweak asset path')
+        }
+        await this.deps.themes.removeTweakAsset?.(id, asset)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.exportPackage': {
+        const { id, metadata } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+          throw invalid('"metadata" must be an object')
+        }
+        if (!this.deps.themes.buildMergedPackage) {
+          return {
+            status: 'failed',
+            error: { code: 'invalid-field', path: 'id', file: 'theme.json', line: 1 },
+          }
+        }
+        const built = await this.deps.themes.buildMergedPackage(
+          id,
+          metadata as ThemePackageExportMetadata,
+        )
+        if (!built.ok) return { status: 'failed', error: built.error }
+        const zipBytes = await zipThemePackageFiles(built.pkg.files)
+        const slug = themeSlug(built.pkg.theme.name) || 'theme'
+        return {
+          status: 'exported',
+          fileName: `${slug}.zip`,
+          zipBase64: zipBytes.toString('base64'),
+          fileCount: built.pkg.files.length,
+        }
+      }
       case 'artifacts.thumbnail': {
         if (!this.deps.thumbnail) {
           throw new AdminError('unavailable', t('hostAdmin.noPreviews'))

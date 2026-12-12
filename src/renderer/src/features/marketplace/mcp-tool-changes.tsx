@@ -75,7 +75,7 @@ export function McpToolChangesDialog({
   onOpenChange(open: boolean): void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="sm:max-w-180">
         {open && (
           <ChangesForm server={server} changes={changes} onDone={() => onOpenChange(false)} />

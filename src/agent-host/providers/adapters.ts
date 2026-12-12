@@ -3,6 +3,7 @@
 // 2) “同时写入终端配置”直写与精准清理（写入前强制通过 SealedConfigBackups 加密备份）；
 // 3) 只读扫描既有配置文件中的第三方服务商或本机反代（绝不因环回地址丢弃令牌）。
 
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,7 +18,11 @@ import type {
   DiscoveredConfigProvider,
   ProviderRoute,
 } from '@shared/agent-providers'
-import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared/agent-providers'
+import {
+  checkHarnessProviderCompatibility,
+  providerModelEffortLevels,
+  resolveProviderRoute,
+} from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
@@ -28,6 +33,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { hasCustomClaudeBaseUrl, mergeClaudeSettings } from '../claude/reports'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
@@ -67,6 +73,7 @@ export const CLAUDE_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
 ] as const
 
 /** Pi 扩展读取单会话模型服务商注册信息的环境变量（扩展加载后立即删除）。 */
@@ -136,6 +143,8 @@ export interface SessionBridgeLease {
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
   env: Record<string, string>
+  /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
+  args?: string[]
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -154,6 +163,8 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
+  effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
   bridgeLease?: SessionBridgeLease
 }
@@ -386,6 +397,8 @@ export function buildSessionProviderLaunch(
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
   const baseUrl = validateBaseUrl(input.baseUrl)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
+  const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
+  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
   const providerKey = managedProviderKey(input.provider.id)
   const customHeaders = sanitizeCustomHeaders(input.provider.headers)
 
@@ -419,11 +432,17 @@ export function buildSessionProviderLaunch(
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        ...(contextWindow ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow) } : {}),
+        ...(contextWindow
+          ? {
+              CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
+              CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
+            }
+          : {}),
       }
       return {
         env: claudeEnv,
         claudeFlagEnv: claudeEnv,
+        effortLevels,
       }
     }
 
@@ -463,6 +482,7 @@ export function buildSessionProviderLaunch(
           model,
           config,
         },
+        effortLevels,
       }
     }
 
@@ -652,16 +672,18 @@ export function buildSessionProviderLaunch(
       const headers = Object.entries(customHeaders)
         .map(([name, value]) => `${name}: ${value}`)
         .join(', ')
+      const trimmedModel = model.trim()
       return {
         env: {
           GOOGLE_GEMINI_BASE_URL: base,
           GOOGLE_GENAI_API_VERSION: version,
           // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
           GEMINI_API_KEY: token ?? '',
-          GEMINI_MODEL: model,
-          // Gateway auth comes from the settings of the home Kettu gives the process (gemini-home.ts).
+          GEMINI_MODEL: trimmedModel,
+          // Gateway auth and model.name come from the settings of the home Kettu gives the process (gemini-home.ts).
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
+        ...(trimmedModel ? { args: ['--model', trimmedModel] } : {}),
       }
     }
 
@@ -670,28 +692,65 @@ export function buildSessionProviderLaunch(
   }
 }
 
+/** Claude Code 用户原生配置端点特征：是否指向非官方 `ANTHROPIC_BASE_URL` 以及是否配置了 `apiKeyHelper`。 */
+export interface ClaudeNativeEndpointInfo {
+  customBaseUrl: boolean
+  hasApiKeyHelper: boolean
+}
+
+function readJsoncFileSyncOrEmpty(file: string): Record<string, unknown> {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return {}
+  }
+  if (text.trim() === '') return {}
+  const errors: ParseError[] = []
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true })
+  return errors.length === 0 && isObject(parsed) ? parsed : {}
+}
+
+/**
+ * 同步检查 Claude Code 用户原生 `settings.json` + `settings.local.json` 与进程环境：
+ * 识别是否正在通过非官方 `ANTHROPIC_BASE_URL`（尤其是配合 `apiKeyHelper`）直接访问第三方端点。
+ */
+export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeNativeEndpointInfo {
+  if (ctx.harnessId !== 'claude-code') {
+    return { customBaseUrl: false, hasApiKeyHelper: false }
+  }
+  const settingsFile = terminalConfigPath(ctx)
+  let merged: Record<string, unknown> = {}
+  if (settingsFile) {
+    const p = pathMod(ctx.platform)
+    const localFile = p.join(p.dirname(settingsFile), 'settings.local.json')
+    merged = mergeClaudeSettings(
+      readJsoncFileSyncOrEmpty(settingsFile),
+      readJsoncFileSyncOrEmpty(localFile),
+    )
+  }
+  return {
+    customBaseUrl: hasCustomClaudeBaseUrl(ctx.env, merged, ctx.platform),
+    hasApiKeyHelper: typeof merged.apiKeyHelper === 'string' && merged.apiKeyHelper.trim() !== '',
+  }
+}
+
 /**
  * 仅当用户显式从第三方服务商切回官方订阅时调用，用于屏蔽用户终端 `settings.json` 或 shell 中
  * 残留的第三方 `ANTHROPIC_*` 环境变量。未显式切换的默认会话严禁调用本函数。
+ * 若用户配置依赖 `apiKeyHelper` 配合非官方端点，清空 `ANTHROPIC_BASE_URL` 会导致把第三方
+ * helper 产出的密钥发往 `api.anthropic.com`（永久 401），此时返回空对象保持零侵入透传。
  */
 export function buildOfficialClaudeIsolationEnv(
   userSettings: Record<string, unknown>,
   shellEnv: Readonly<Env>,
   platform: Platform,
 ): Record<string, string> {
-  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
-  const rawBaseUrl =
-    (typeof settingsEnv.ANTHROPIC_BASE_URL === 'string'
-      ? settingsEnv.ANTHROPIC_BASE_URL
-      : getEnv(shellEnv, 'ANTHROPIC_BASE_URL', platform)) ?? ''
-  const trimmed = rawBaseUrl.trim()
-  if (!trimmed) return {}
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.hostname.toLowerCase() === 'api.anthropic.com') return {}
-  } catch {
+  if (!hasCustomClaudeBaseUrl(shellEnv, userSettings, platform)) return {}
+  if (typeof userSettings.apiKeyHelper === 'string' && userSettings.apiKeyHelper.trim() !== '') {
     return {}
   }
+  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
   const clear: Record<string, string> = {}
   for (const key of CLAUDE_PROVIDER_ENV_KEYS) {
     if (typeof settingsEnv[key] === 'string' || getEnv(shellEnv, key, platform) !== undefined) {
@@ -805,6 +864,10 @@ export async function writeTerminalProviderConfig(
             { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
             {
               path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
+              value: contextWindow ? String(contextWindow) : undefined,
+            },
+            {
+              path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
               value: contextWindow ? String(contextWindow) : undefined,
             },
           ]
@@ -953,6 +1016,7 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             'ANTHROPIC_SMALL_FAST_MODEL',
             'CLAUDE_CODE_SUBAGENT_MODEL',
             'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+            'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
           ]
           if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
           const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
@@ -1124,7 +1188,9 @@ export async function scanDiscoveredProvidersWithSecrets(
           nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ??
           nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(settings.env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow = positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)
+        const contextWindow =
+          positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
+          positiveInt(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
         results.push({
           discovered: {
             id: `claude:${name}`,

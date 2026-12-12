@@ -31,10 +31,32 @@ export interface TurnScope {
   thoughts: Map<string, number>
   /** First-chunk timestamps for thoughts started in this turn, kept so interleaved tail chunks update durationMs. */
   thoughtStarts: Map<string, number>
+  /** External message keys (`${kind}:${messageId}`) bound to entry IDs in this turn. */
+  messages: Map<string, string>
+  /** External tool call IDs bound to entry IDs in this turn. */
+  tools: Map<string, string>
+  /** External compaction IDs bound to entry IDs in this turn. */
+  compactions: Map<string, string>
+  /** External session message IDs bound to entry IDs in this turn. */
+  sessionMessages: Map<string, string>
+  /** External plan IDs bound to entry IDs in this turn. */
+  plans: Map<string, string>
+  /** Entry IDs claimed in this turn, including entries not yet applied to `thread.byId`. */
+  claimed: Set<string>
 }
 
 export function newTurnScope(): TurnScope {
-  return { planId: null, thoughts: new Map(), thoughtStarts: new Map() }
+  return {
+    planId: null,
+    thoughts: new Map(),
+    thoughtStarts: new Map(),
+    messages: new Map(),
+    tools: new Map(),
+    compactions: new Map(),
+    sessionMessages: new Map(),
+    plans: new Map(),
+    claimed: new Set(),
+  }
 }
 
 export interface MapperContext {
@@ -49,6 +71,8 @@ export interface MapperContext {
   nextId(): string
   /** The Kettu id of a session of the same agent, by the agent's own id for it. */
   sessionIdFor(sessionId: string): string | null
+  /** Whether the session already holds `id` in memory or in an earlier trimmed window. */
+  readonly hasEntry?: (id: string) => boolean
 }
 
 export type SubagentState =
@@ -506,17 +530,203 @@ export function addEntry(ctx: MapperContext, out: MapperOutput, entry: ThreadEnt
   out.patches.push({ op: 'entry.add', entry })
 }
 
+/** Whether `id` is occupied in memory, in an earlier trimmed window, or earlier in this turn. */
+export function isEntryOccupied(ctx: MapperContext, id: string): boolean {
+  return (
+    id in ctx.thread.byId || (ctx.hasEntry?.(id) ?? false) || (ctx.scope?.claimed?.has(id) ?? false)
+  )
+}
+
+function allocateUnique(ctx: MapperContext, base: string): string {
+  if (!isEntryOccupied(ctx, base)) return base
+  for (let n = 2; ; n++) {
+    const candidate = `${base}#${n}`
+    if (!isEntryOccupied(ctx, candidate)) return candidate
+  }
+}
+
+function isSuffixed(id: string, base: string): boolean {
+  const prefix = `${base}#`
+  return id.startsWith(prefix) && /^\d+$/.test(id.slice(prefix.length))
+}
+
+function isOpenTool(entry: ThreadEntry | undefined): entry is ToolEntry {
+  return entry?.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')
+}
+
 export function messageEntryId(
+  ctx: MapperContext,
+  kind: 'agent' | 'thought' | 'user',
+  messageId: string | null | undefined,
+  options?: { preferSuffix?: boolean },
+): string | null {
+  if (!messageId) return null
+  const key = `${kind}:${messageId}`
+  const bound = ctx.scope?.messages?.get(key)
+  if (bound !== undefined) return bound
+
+  const base = `m:${messageId}`
+  const typed = `${base}#${kind}`
+
+  // Continue an actively streaming entry even when a caller creates a fresh turn scope.
+  if (!ctx.replaying && (kind === 'agent' || kind === 'thought')) {
+    if (!options?.preferSuffix) {
+      const baseEntry = ctx.thread.byId[base]
+      if (baseEntry && baseEntry.kind === kind && baseEntry.streaming) {
+        ctx.scope?.messages?.set(key, base)
+        ctx.scope?.claimed?.add(base)
+        return base
+      }
+    }
+    const typedEntry = ctx.thread.byId[typed]
+    if (typedEntry && typedEntry.kind === kind && typedEntry.streaming) {
+      ctx.scope?.messages?.set(key, typed)
+      ctx.scope?.claimed?.add(typed)
+      return typed
+    }
+    for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+      const candidate = ctx.thread.order[i]!
+      if (!isSuffixed(candidate, typed)) continue
+      const entry = ctx.thread.byId[candidate]
+      if (entry && entry.kind === kind && entry.streaming) {
+        ctx.scope?.messages?.set(key, candidate)
+        ctx.scope?.claimed?.add(candidate)
+        return candidate
+      }
+    }
+  }
+
+  const id =
+    !options?.preferSuffix && !isEntryOccupied(ctx, base) ? base : allocateUnique(ctx, typed)
+  ctx.scope?.messages?.set(key, id)
+  ctx.scope?.claimed?.add(id)
+  return id
+}
+
+/** Finds an entry ID bound to `messageId` in this turn without allocating a new binding. */
+export function findMessageEntryId(
   ctx: MapperContext,
   kind: 'agent' | 'thought' | 'user',
   messageId: string | null | undefined,
 ): string | null {
   if (!messageId) return null
-  const id = `m:${messageId}`
-  const existing = ctx.thread.byId[id]
-  // An agent may reuse one message id for a message's thought and its text.
-  if (existing && existing.kind !== kind) return `m:${messageId}#${kind}`
+  const bound = ctx.scope?.messages?.get(`${kind}:${messageId}`)
+  if (bound !== undefined && ctx.thread.byId[bound]?.kind === kind) return bound
+  if (!ctx.replaying && (kind === 'agent' || kind === 'thought')) {
+    const base = `m:${messageId}`
+    const baseEntry = ctx.thread.byId[base]
+    if (baseEntry && baseEntry.kind === kind && baseEntry.streaming) return base
+    const typed = `${base}#${kind}`
+    const typedEntry = ctx.thread.byId[typed]
+    if (typedEntry && typedEntry.kind === kind && typedEntry.streaming) return typed
+    for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+      const candidate = ctx.thread.order[i]!
+      if (!isSuffixed(candidate, typed)) continue
+      const entry = ctx.thread.byId[candidate]
+      if (entry && entry.kind === kind && entry.streaming) return candidate
+    }
+  }
+  return null
+}
+
+/** Finds the bound or newest open (pending/in_progress) tool entry matching `toolCallId`. */
+export function findActiveToolEntryId(ctx: MapperContext, toolCallId: string): string | null {
+  const bound = ctx.scope?.tools?.get(toolCallId)
+  if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
+  const base = `t:${toolCallId}`
+  if (isOpenTool(ctx.thread.byId[base])) return base
+  for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+    const id = ctx.thread.order[i]!
+    if (isSuffixed(id, base) && isOpenTool(ctx.thread.byId[id])) return id
+  }
+  return null
+}
+
+/** Finds the bound or newest tool entry matching `toolCallId`, including terminal entries. */
+export function findToolEntryId(ctx: MapperContext, toolCallId: string): string | null {
+  const bound = ctx.scope?.tools?.get(toolCallId)
+  if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
+  const base = `t:${toolCallId}`
+  for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+    const id = ctx.thread.order[i]!
+    if ((id === base || isSuffixed(id, base)) && ctx.thread.byId[id]?.kind === 'tool') return id
+  }
+  return null
+}
+
+/** Resolves a tool call's entry ID, disambiguating collisions with settled or trimmed entries. */
+export function toolEntryId(ctx: MapperContext, toolCallId: string): string {
+  const bound = ctx.scope?.tools?.get(toolCallId)
+  if (bound !== undefined) return bound
+  const open = findActiveToolEntryId(ctx, toolCallId)
+  if (open !== null) {
+    ctx.scope?.tools?.set(toolCallId, open)
+    ctx.scope?.claimed?.add(open)
+    return open
+  }
+  const id = allocateUnique(ctx, `t:${toolCallId}`)
+  ctx.scope?.tools?.set(toolCallId, id)
+  ctx.scope?.claimed?.add(id)
   return id
+}
+
+/** Resolves a compaction's entry ID, continuing an in-progress one or disambiguating collisions. */
+export function compactionEntryId(ctx: MapperContext, compactionId: string): string {
+  const bound = ctx.scope?.compactions?.get(compactionId)
+  if (bound !== undefined) return bound
+  const base = `c:${compactionId}`
+  const baseEntry = ctx.thread.byId[base]
+  if (baseEntry?.kind === 'compaction' && baseEntry.status === 'in_progress') {
+    ctx.scope?.compactions?.set(compactionId, base)
+    ctx.scope?.claimed?.add(base)
+    return base
+  }
+  for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+    const id = ctx.thread.order[i]!
+    if (!isSuffixed(id, base)) continue
+    const entry = ctx.thread.byId[id]
+    if (entry?.kind === 'compaction' && entry.status === 'in_progress') {
+      ctx.scope?.compactions?.set(compactionId, id)
+      ctx.scope?.claimed?.add(id)
+      return id
+    }
+  }
+  const id = allocateUnique(ctx, base)
+  ctx.scope?.compactions?.set(compactionId, id)
+  ctx.scope?.claimed?.add(id)
+  return id
+}
+
+/** Resolves the entry ID for an inter-session message, disambiguating collisions across turns. */
+export function sessionMessageEntryId(ctx: MapperContext, messageId: string): string {
+  const bound = ctx.scope?.sessionMessages?.get(messageId)
+  if (bound !== undefined) return bound
+  const id = allocateUnique(ctx, `sm:${messageId}`)
+  ctx.scope?.sessionMessages?.set(messageId, id)
+  ctx.scope?.claimed?.add(id)
+  return id
+}
+
+/** Resolves the entry ID for an external plan, disambiguating collisions across turns. */
+export function planEntryId(ctx: MapperContext, planId: string): string {
+  const bound = ctx.scope?.plans?.get(planId)
+  if (bound !== undefined) return bound
+  const id = allocateUnique(ctx, `p:${planId}`)
+  ctx.scope?.plans?.set(planId, id)
+  ctx.scope?.claimed?.add(id)
+  return id
+}
+
+/** Finds the bound or newest plan entry matching `planId`, without creating a new binding. */
+export function findPlanEntryId(ctx: MapperContext, planId: string): string | null {
+  const bound = ctx.scope?.plans?.get(planId)
+  if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'plan' ? bound : null
+  const base = `p:${planId}`
+  for (let i = ctx.thread.order.length - 1; i >= 0; i--) {
+    const id = ctx.thread.order[i]!
+    if ((id === base || isSuffixed(id, base)) && ctx.thread.byId[id]?.kind === 'plan') return id
+  }
+  return null
 }
 
 export function toolEffects(

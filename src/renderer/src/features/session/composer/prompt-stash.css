@@ -26,13 +26,13 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   width: 28px;
   min-height: 44px;
   padding: 8px 4px 8px 6px;
   border: var(--hairline) solid var(--border-default);
   border-right: 0;
-  border-radius: 10px 0 0 10px;
+  border-radius: calc(var(--radius) * 5 / 3) 0 0 calc(var(--radius) * 5 / 3);
   background: var(--bg-raised);
   color: var(--text-secondary);
   box-shadow: var(--elevation-sm);
@@ -85,7 +85,7 @@
   border-radius: 999px;
   background: var(--bg-selected);
   color: var(--text-primary);
-  font-size: 10px;
+  font-size: calc(10px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -147,7 +147,7 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: 44px;
   padding: 8px 10px 8px 14px;
   border-bottom: var(--hairline) solid var(--border-subtle);
@@ -156,7 +156,7 @@
 .kps-drawer__title-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 0;
 }
 
@@ -178,7 +178,7 @@
   border-radius: 999px;
   background: var(--bg-selected);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
 }
@@ -187,7 +187,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .kps-drawer__search-wrap {
@@ -198,11 +198,11 @@
 .kps-drawer__search {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   height: 30px;
   padding: 0 8px;
   border: var(--hairline) solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-subtle);
   color: var(--text-tertiary);
 }
@@ -231,7 +231,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: 0;
   padding: 8px 12px 12px;
   overflow-y: auto;
@@ -241,10 +241,10 @@
 .kps-editor {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px;
   border: var(--hairline) solid var(--border-default);
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-subtle);
 }
 
@@ -254,7 +254,7 @@
   max-height: 220px;
   padding: 8px 10px;
   border: var(--hairline) solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-app);
   color: var(--text-primary);
   font: inherit;
@@ -277,16 +277,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .kps-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px 10px 8px;
   border: var(--hairline) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-app);
   transition:
     border-color var(--duration-fast) var(--ease-standard),
@@ -329,19 +329,19 @@
 .kps-card__chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .kps-card__chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 1.4;
 }
 
@@ -349,16 +349,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
 }
 
 .kps-card__meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -367,7 +367,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
 }
 
 .kps-drawer__foot {
@@ -375,10 +375,10 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 8px 12px;
   border-top: var(--hairline) solid var(--border-subtle);
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
 

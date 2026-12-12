@@ -168,6 +168,57 @@ describe('a plugin package', () => {
     expect(contents.warnings).toEqual([])
   })
 
+  it('extracts template artifactType, title, and summary fallbacks and accepts sh.kettu/native.json', () => {
+    const { contents } = read([
+      manifest({
+        category: 'productivity',
+        i18n: { 'zh-CN': { title: 'Top Title', description: 'Top Desc' } },
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            tags: ['reports', 'docs'],
+            locales: { 'zh-CN': { name: 'Kettu Title', summary: 'Kettu Summary' } },
+            native: { platforms: ['darwin'] },
+          },
+        },
+      }),
+      file('sh.kettu/native.json', { id: 'sh.kettu.sample', platforms: ['darwin'] }),
+      file('sh.kettu/templates/weekly/template.json', {
+        title: 'Weekly Report',
+        type: 'document',
+        summary: 'Weekly status update.',
+      }),
+      file('sh.kettu/templates/weekly/document.md', '# Weekly\n'),
+      file('sh.kettu/templates/deck.json', {
+        name: 'Pitch Deck',
+        type: 'slides',
+        description: 'Executive pitch slides.',
+      }),
+    ])
+    expect(contents.warnings).toEqual([])
+    expect(contents.category).toBe('productivity')
+    expect(contents.tags).toEqual(['reports', 'docs'])
+    expect(contents.native).toBe(true)
+    expect(contents.titles['zh-CN']).toBe('Kettu Title')
+    expect(contents.descriptions['zh-CN']).toBe('Kettu Summary')
+    expect(contents.templates).toEqual([
+      {
+        name: 'deck',
+        title: 'Pitch Deck',
+        description: 'Executive pitch slides.',
+        artifactType: 'slides',
+        path: 'sh.kettu/templates/deck.json',
+      },
+      {
+        name: 'weekly',
+        title: 'Weekly Report',
+        description: 'Weekly status update.',
+        artifactType: 'document',
+        path: 'sh.kettu/templates/weekly/template.json',
+      },
+    ])
+  })
+
   it('leaves out what it cannot list in the sh.kettu folder, with a warning each', () => {
     const { contents } = read([
       manifest(),

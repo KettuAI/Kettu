@@ -19,6 +19,7 @@ import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/ale
 import { Button } from '@renderer/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
@@ -554,29 +555,31 @@ function OwnRelayKeyCard({
 }) {
   const { t } = useTranslation('web')
   return (
-    <form className="flex flex-col gap-3 rounded-xl bg-card p-4 shadow-card" onSubmit={onSubmit}>
-      <Field data-invalid={error !== null || undefined}>
-        <FieldLabel htmlFor="own-relay-key">{t('pair.ownRelay.keyLabel')}</FieldLabel>
-        <Input
-          id="own-relay-key"
-          type="password"
-          value={draft}
-          onChange={(event) => onDraft(event.target.value)}
-          placeholder={t('pair.ownRelay.keyPlaceholder')}
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          aria-invalid={error !== null || undefined}
-        />
-        {error && <FieldError>{t(`pair.ownRelay.error.${error}`)}</FieldError>}
-      </Field>
-      <p className="text-xs text-secondary">{t('pair.ownRelay.keyHint')}</p>
-      <div>
-        <Button type="submit" size="sm" disabled={draft.trim() === ''}>
-          {t('pair.ownRelay.find')}
-        </Button>
-      </div>
-    </form>
+    <ProtectedSurface surface="secret-entry" elevated>
+      <form className="flex flex-col gap-3 rounded-xl bg-card p-4 shadow-card" onSubmit={onSubmit}>
+        <Field data-invalid={error !== null || undefined}>
+          <FieldLabel htmlFor="own-relay-key">{t('pair.ownRelay.keyLabel')}</FieldLabel>
+          <Input
+            id="own-relay-key"
+            type="password"
+            value={draft}
+            onChange={(event) => onDraft(event.target.value)}
+            placeholder={t('pair.ownRelay.keyPlaceholder')}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            aria-invalid={error !== null || undefined}
+          />
+          {error && <FieldError>{t(`pair.ownRelay.error.${error}`)}</FieldError>}
+        </Field>
+        <p className="text-xs text-secondary">{t('pair.ownRelay.keyHint')}</p>
+        <div>
+          <Button type="submit" size="sm" disabled={draft.trim() === ''}>
+            {t('pair.ownRelay.find')}
+          </Button>
+        </div>
+      </form>
+    </ProtectedSurface>
   )
 }
 

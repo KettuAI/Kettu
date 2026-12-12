@@ -32,7 +32,12 @@ export function LocalSkillPreviewDialog({
   onAdded?: () => void
 }) {
   return (
-    <Dialog open={folder !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      protected
+      surface="install"
+      open={folder !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <SettingsDialogContent>
         {folder && (
           <LocalSkillPreviewBody key={folder} folder={folder} onClose={onClose} onAdded={onAdded} />
@@ -248,7 +253,12 @@ export function SkillConflictDialog({
     }
   }
   return (
-    <Dialog open={conflict !== null} onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog
+      protected
+      surface="install"
+      open={conflict !== null}
+      onOpenChange={(open) => !open && !busy && onClose()}
+    >
       <SettingsDialogContent>
         {conflict && (
           <>

@@ -11,6 +11,7 @@ import {
   fleetHarnessHostKey,
   type FleetCombinedView,
   type FleetHarnessHostInput,
+  type FleetHarnessItem,
   type FleetHarnessSummary,
 } from '@shared/fleet-harness-updates'
 import {
@@ -57,8 +58,6 @@ import {
 import {
   endFleetHarnessBatch,
   fleetHarnessHostClosed,
-  requestFleetHarnessUpdates,
-  retryFleetHarnessUpdate,
   stopFleetHarnessBatch,
   updateFleetHarnesses,
 } from '@renderer/features/updates/harness-updates'
@@ -115,6 +114,10 @@ interface FleetUpdatesStore {
   localErrors: Record<string, string>
   /** Action-in-flight flags per host key to prevent duplicate rapid clicks. */
   pendingActions: Record<string, string>
+  /** Self-managed CLI harness keys awaiting per-host command confirmation during a batch. */
+  pendingConfirmHarnesses: Record<string, true>
+  /** Timestamp of the most recent fleet-wide update check initiated from this client. */
+  lastCheckedAt: number | null
   /** Dismissed fleet banner version in the sidebar until a newer target version appears. */
   dismissedVersion: string | null
 }
@@ -183,6 +186,8 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   completed: {},
   localErrors: {},
   pendingActions: {},
+  pendingConfirmHarnesses: {},
+  lastCheckedAt: null,
   dismissedVersion: null,
 }))
 
@@ -1291,11 +1296,6 @@ export function initFleetUpdates(): () => void {
   return fleetCleanup
 }
 
-export function setFleetStrategy(strategy: FleetUpdateStrategy): void {
-  immediateRestartHosts.clear()
-  useFleetUpdatesStore.setState({ strategy })
-}
-
 export function dismissFleetBanner(key: string | null, markDot = false): void {
   useFleetUpdatesStore.setState({ dismissedVersion: key })
   if (markDot) setSettingsDot(true)
@@ -1316,6 +1316,7 @@ export function resetFleetCompleted(): void {
     autoSyncMembers: {},
     completed: {},
     localErrors: {},
+    pendingConfirmHarnesses: {},
   })
 }
 
@@ -1364,7 +1365,7 @@ export async function checkAllFleetUpdates(): Promise<void> {
     ]
     await Promise.allSettled(tasks)
   } finally {
-    useFleetUpdatesStore.setState({ checkingAll: false })
+    useFleetUpdatesStore.setState({ checkingAll: false, lastCheckedAt: Date.now() })
   }
 }
 
@@ -1517,43 +1518,62 @@ export async function startFleetUpdateAll(): Promise<void> {
 
 /**
  * Starts a coordinated fleet update covering every triggerable Kettu client AND every triggerable
- * harness across this computer and all online remote hosts. Prompts once for any self-managed CLI
- * update commands before launching.
+ * harness across this computer and all online remote hosts. Auto-managed items start immediately;
+ * self-managed CLIs that require command confirmation queue as per-host confirmation tasks unless
+ * they are the only updates available.
  */
 export async function startFleetUpdateAllWithHarnesses(): Promise<void> {
   if (isWeb) return
   const clientSummary = computeFleetSummary(Date.now())
   const harnessSummary = computeFleetHarnessSummary()
   const clientTargets = clientSummary.primaryNodes.filter((n) => n.canTrigger)
-  const harnessTargets = harnessSummary.triggerableItems.map(({ hostId, agentId }) => ({
-    hostId,
-    agentId,
-  }))
-  if (clientTargets.length === 0 && harnessTargets.length === 0) return
-
-  if (harnessTargets.length > 0) {
-    const confirmed = await confirmCommands(programCommandsForTargets(harnessTargets))
-    if (!confirmed) return
+  const autoHarnesses = harnessSummary.triggerableItems.filter((item) => !item.requiresConfirm)
+  const confirmHarnesses = harnessSummary.triggerableItems.filter((item) => item.requiresConfirm)
+  if (clientTargets.length === 0 && autoHarnesses.length === 0 && confirmHarnesses.length === 0) {
+    return
   }
 
-  useFleetUpdatesStore.setState({ dismissedVersion: null })
-  if (harnessTargets.length > 0) {
-    updateFleetHarnesses(harnessTargets)
+  if (clientTargets.length === 0 && autoHarnesses.length === 0) {
+    const confirmTargets = confirmHarnesses.map(({ hostId, agentId }) => ({ hostId, agentId }))
+    const confirmed = await confirmCommands(programCommandsForTargets(confirmTargets))
+    if (!confirmed) return
+    useFleetUpdatesStore.setState({ dismissedVersion: null, pendingConfirmHarnesses: {} })
+    updateFleetHarnesses(confirmTargets)
+    return
+  }
+
+  const pendingConfirmHarnesses: Record<string, true> = {}
+  for (const item of confirmHarnesses) pendingConfirmHarnesses[item.key] = true
+
+  useFleetUpdatesStore.setState((s) => ({
+    dismissedVersion: null,
+    pendingConfirmHarnesses,
+    batchActive: s.batchActive || confirmHarnesses.length > 0,
+  }))
+
+  if (autoHarnesses.length > 0) {
+    updateFleetHarnesses(autoHarnesses.map(({ hostId, agentId }) => ({ hostId, agentId })))
   }
   if (clientTargets.length > 0) {
     await startFleetUpdateAll()
   }
 }
 
-/** Updates all triggerable harnesses on one host (or across all online hosts when omitted). */
-export async function updateFleetHarnessesForHost(hostId?: string | null): Promise<boolean> {
-  if (isWeb && hostId !== null && hostId !== undefined) return false
-  const harnessSummary = computeFleetHarnessSummary()
-  const targets = harnessSummary.triggerableItems
-    .filter((item) => hostId === undefined || item.hostId === hostId)
-    .map((item) => ({ hostId: item.hostId, agentId: item.agentId }))
+/** Confirms and runs pending self-managed CLI updates grouped for a single host. */
+export async function confirmPendingHostCommands(
+  items: readonly FleetHarnessItem[],
+): Promise<boolean> {
+  const targets = items.map(({ hostId, agentId }) => ({ hostId, agentId }))
   if (targets.length === 0) return false
-  return requestFleetHarnessUpdates(targets)
+  const confirmed = await confirmCommands(programCommandsForTargets(targets))
+  if (!confirmed) return false
+  useFleetUpdatesStore.setState((s) => {
+    const next = { ...s.pendingConfirmHarnesses }
+    for (const item of items) delete next[item.key]
+    return { pendingConfirmHarnesses: next }
+  })
+  updateFleetHarnesses(targets)
+  return true
 }
 
 /** Answers a remote host's `awaiting_confirmation` prompt in place. */
@@ -1718,25 +1738,12 @@ export async function cancelFleetBatch(): Promise<void> {
   deferredRemoteRestarts.clear()
   stopFleetHarnessBatch()
   await Promise.allSettled(cancellable.map((n) => cancelFleetNode(n.id)))
-  useFleetUpdatesStore.setState({ batchActive: false })
+  useFleetUpdatesStore.setState({ batchActive: false, pendingConfirmHarnesses: {} })
 }
 
 /** Retries one failed host without touching hosts that already succeeded. */
 export async function retryFleetNode(hostId: string | null): Promise<void> {
   await updateFleetNode(hostId, { joinBatch: true })
-}
-
-/** Retries every failed client host and failed harness update in the current fleet summary. */
-export async function retryAllFailedFleetNodes(): Promise<void> {
-  const summary = computeFleetSummary(Date.now())
-  const harnesses = computeFleetHarnessSummary()
-  const failedNodes = summary.primaryNodes.filter((n) => n.phase === 'failed')
-  for (const item of harnesses.items) {
-    if (item.phase === 'failed' && item.failure) {
-      retryFleetHarnessUpdate(item.hostId, item.agentId, item.failure.retry)
-    }
-  }
-  await Promise.allSettled(failedNodes.map((n) => retryFleetNode(n.id)))
 }
 
 /** Nudges immediate reconnection for a host whose restart took longer than expected. */
@@ -1980,6 +1987,9 @@ export interface FleetSidebarState {
   summary: FleetSummary
   harnesses: FleetHarnessSummary
   combined: FleetCombinedView
+  batchActive: boolean
+  pendingConfirmHarnesses: Record<string, true>
+  lastCheckedAt: number | null
 }
 
 /** Combined reactive view across Kettu client updates and cross-host harness updates. */
@@ -1988,13 +1998,40 @@ export function useFleetCombinedView(): FleetSidebarState {
   const harnesses = useFleetHarnessSummary()
   const dismissedKey = useFleetUpdatesStore((s) => s.dismissedVersion)
   const batchActive = useFleetUpdatesStore((s) => s.batchActive)
+  const pendingConfirmHarnesses = useFleetUpdatesStore((s) => s.pendingConfirmHarnesses)
+  const storeLastCheckedAt = useFleetUpdatesStore((s) => s.lastCheckedAt)
+  const remoteStatuses = useFleetUpdatesStore((s) => s.remoteStatuses)
+  const localStatus = useUpdatesStore((s) => s.status)
 
   const combined = useMemo(
     () => deriveFleetCombinedView(summary, harnesses, { dismissedKey, batchActive }),
     [summary, harnesses, dismissedKey, batchActive],
   )
 
-  return { summary, harnesses, combined }
+  const lastCheckedAt = useMemo(() => {
+    let latest = storeLastCheckedAt
+    if (localStatus?.state.kind === 'idle' && localStatus.state.checkedAt !== null) {
+      latest =
+        latest === null
+          ? localStatus.state.checkedAt
+          : Math.max(latest, localStatus.state.checkedAt)
+    }
+    for (const status of Object.values(remoteStatuses)) {
+      if (status.state.kind === 'idle' && status.state.checkedAt !== null) {
+        latest = latest === null ? status.state.checkedAt : Math.max(latest, status.state.checkedAt)
+      }
+    }
+    return latest
+  }, [storeLastCheckedAt, localStatus, remoteStatuses])
+
+  return {
+    summary,
+    harnesses,
+    combined,
+    batchActive,
+    pendingConfirmHarnesses,
+    lastCheckedAt,
+  }
 }
 
 /**

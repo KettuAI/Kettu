@@ -62,7 +62,6 @@ import {
   isBotBoardPanel,
   shownPanel,
   toggleBoard,
-  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
@@ -874,7 +873,9 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   )
   const browserOpen = useViewStore((s) => s.sidePane[sessionId] === 'browser')
   const swarmPaneOpen = useViewStore(
-    (s) => shownPanel(s, projects) === sessionId && s.sidePane[sessionId] === 'swarm',
+    (s) =>
+      (s.main.kind === 'bot' || shownPanel(s, projects) === sessionId) &&
+      s.sidePane[sessionId] === 'swarm',
   )
 
   const browser = useBrowserStore((s) =>
@@ -944,7 +945,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   )
 
   const dockSwarm = useMemo<DockSwarmInput | null>(() => {
-    if (!sidePanelAvailable || !swarm.hasSwarm || swarmPaneOpen) return null
+    if (!swarm.hasSwarm || swarmPaneOpen) return null
     const snapshot = swarm.snapshot
     const badge = swarm.badge
     const latest = snapshot?.posts.at(-1)
@@ -974,7 +975,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
           }
         : null,
     }
-  }, [sidePanelAvailable, swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
+  }, [swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
 
   const entries = useMemo(
     () =>
@@ -1020,11 +1021,12 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     else toggleBoard(sessionId, true)
   }, [close, pane, sessionId])
 
+  const { openSwarmPane } = swarm
   const openSwarm = useCallback(() => {
     close()
     if (pane && !pane.focused) focusPane(pane.paneId)
-    toggleSidePane(sessionId, 'swarm', true)
-  }, [close, pane, sessionId])
+    openSwarmPane()
+  }, [close, pane, openSwarmPane])
 
   const stopTitle =
     hostId === null

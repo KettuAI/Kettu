@@ -6,6 +6,7 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
+import type { FolderStatus } from './folder-status'
 import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
 
 /**
@@ -38,9 +39,11 @@ export function SessionIndicator({
     mark = (
       <span
         role="img"
+        data-kettu-slot="status-dot"
+        data-status="waiting"
         aria-label={text}
         title={label}
-        className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
+        className="size-[calc(var(--status-dot-size)+2px)] rounded-(--status-dot-radius) bg-(--status-dot-waiting) shadow-[0_0_0_var(--status-dot-halo)_var(--attention-halo)]"
       />
     )
   } else if (status.failed) {
@@ -89,9 +92,11 @@ export function SessionIndicator({
     mark = (
       <span
         role="img"
+        data-kettu-slot="status-dot"
+        data-status="unread"
         aria-label={text}
         title={label}
-        className="size-1.5 rounded-full bg-(--accent)"
+        className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
       />
     )
   }
@@ -108,6 +113,67 @@ export function SessionIndicator({
     >
       {mark}
     </span>
+  )
+}
+
+/**
+ * Aggregated trailing indicator for a collapsed project folder: prioritizes the nine-dot running
+ * effect whenever any session, sub-agent, or workflow task inside is running, starting, or running
+ * in the background, and renders the waiting-approval dot beside it when both are active.
+ */
+export function CollapsedFolderIndicator({
+  folder,
+  label,
+  collapseEmpty = false,
+  className,
+}: {
+  folder: FolderStatus
+  label?: string
+  collapseEmpty?: boolean
+  className?: string
+}) {
+  const { t } = useTranslation('sidebar')
+
+  if (folder.hasWaiting && folder.hasRunning) {
+    const text = label ?? t('indicator.waiting', { count: folder.counts.waiting })
+    const dots = folder.row.running ? (
+      <TurnDots phase="working" />
+    ) : folder.counts.starting > 0 ? (
+      <TurnDots phase="thinking" />
+    ) : (
+      <BackgroundDots />
+    )
+    return (
+      <span
+        role="img"
+        aria-label={text}
+        title={label}
+        className={cn(
+          'ml-auto inline-flex shrink-0 items-center gap-1.5 transition-opacity duration-(--duration-fast)',
+          className,
+        )}
+      >
+        <span
+          aria-hidden
+          data-kettu-slot="status-dot"
+          data-status="waiting"
+          className="size-[calc(var(--status-dot-size)+2px)] rounded-(--status-dot-radius) bg-(--status-dot-waiting) shadow-[0_0_0_var(--status-dot-halo)_var(--attention-halo)]"
+        />
+        <span aria-hidden className="grid size-4 shrink-0 place-items-center">
+          {dots}
+        </span>
+      </span>
+    )
+  }
+
+  return (
+    <SessionIndicator
+      status={folder.row}
+      expiring={null}
+      label={label}
+      collapseEmpty={collapseEmpty}
+      className={className}
+    />
   )
 }
 

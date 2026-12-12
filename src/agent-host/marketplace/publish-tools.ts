@@ -33,6 +33,7 @@ import {
   type PublishOrigin,
   type PublishResult,
   type PublishVisibility,
+  type PublishableKind,
   type VersionFinding,
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
@@ -533,13 +534,13 @@ function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
   return `@${listing.handle}/${listing.slug}`
 }
 
-const KIND_NAMES = {
+const KIND_NAMES: Record<PublishableKind, string> = {
   skill: 'skill',
   workflow: 'workflow',
-  plugin: 'plugin',
   'mcp-server': 'MCP server',
   'agent-plugin': 'plugin',
-} as const
+  theme: 'theme',
+}
 
 /** A skill and a workflow have no version of their own: Kettu numbers them. */
 function numbered(kind: PublishKind | null | undefined): boolean {
@@ -849,7 +850,7 @@ export class MarketTools {
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
-    if (numbered(check.kind)) {
+    if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
       version = wanted ?? (listing ? nextPatch(taken) : '1.0.0')
     } else if (wanted !== null && check.version !== null && wanted !== check.version) {
       const passed = { version: check.version, wanted }

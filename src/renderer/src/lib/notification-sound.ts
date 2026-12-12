@@ -96,3 +96,48 @@ export async function playWebNotificationSound(preset: NotificationSoundPreset):
     }
   })
 }
+
+/**
+ * Decodes and plays a short theme package audio clip via Web Audio API.
+ * Resolves false when decoding or playback fails so callers can fall back to the built-in chime.
+ */
+export async function playWebAudioBytes(bytes: Uint8Array): Promise<boolean> {
+  const context = getAudioContext()
+  if (!context) return false
+  try {
+    if (context.state === 'suspended') await context.resume()
+  } catch {
+    return false
+  }
+  let decoded: AudioBuffer
+  try {
+    decoded = await context.decodeAudioData(bytes.slice().buffer)
+  } catch {
+    return false
+  }
+  stopWebNotificationSound()
+
+  const source = context.createBufferSource()
+  source.buffer = decoded
+  source.connect(context.destination)
+  activeSource = source
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      if (activeSource === source) activeSource = null
+      source.disconnect()
+      resolve(true)
+    }
+    source.onended = done
+    try {
+      source.start()
+    } catch {
+      if (activeSource === source) activeSource = null
+      source.disconnect()
+      resolve(false)
+    }
+  })
+}

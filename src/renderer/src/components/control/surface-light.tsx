@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import { motion } from 'motion/react'
 import type { ControlPoint } from '@shared/control'
-import { prefersReducedMotion } from '@renderer/stores/settings'
+import { prefersReducedMotionDom } from './motion'
 
 /** One part of the light: a ring along the edge, its colors turning on a layer of their own. */
 function Ring({ part, ref }: { part: string; ref?: Ref<HTMLSpanElement> }) {
@@ -57,7 +57,7 @@ export function SurfaceLight({
 
   // Each action swells the light for a moment, from where it rests and back.
   useEffect(() => {
-    if (!act || blurred || prefersReducedMotion()) return
+    if (!act || blurred || prefersReducedMotionDom()) return
     for (const part of [glow.current, core.current]) {
       part?.animate([{ opacity: 1, offset: 0.16 }], {
         duration: 1100,

@@ -160,9 +160,11 @@ import type { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
 import {
   INSTALL_TIMEOUT_MS,
+  isRemoteDownloadFailure,
   lastLines,
   parseSetupReport,
   parseUninstallReport,
+  relayInstallOverSsh,
   runSsh,
   SETUP_TIMEOUT_MS,
   setupScript,
@@ -171,7 +173,7 @@ import {
   SYSTEM_SSH,
   uninstallRun,
   unsupportedSystem,
-  verifiedInstallRun,
+  verifiedInstallPlan,
   type SshDevice,
   type SshHostInfo,
   type SshProblem,
@@ -395,6 +397,17 @@ export interface HostClientOptions {
    * the checksums of its packages as verified against the release key. Rejects when none could be.
    */
   installScript?: (version: string, signal: AbortSignal) => Promise<string>
+  /**
+   * Optional override for the local-download + SSH-pipe fallback used when remote `install.sh`
+   * cannot reach download sources directly.
+   */
+  relayInstall?: (params: {
+    address: SshAddress
+    version: string
+    system: SshSetupReport['system']
+    checksums?: string
+    signal: AbortSignal
+  }) => Promise<SshRun | null>
   retryDelay?: (failures: number) => number
   now?: () => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
@@ -1536,8 +1549,15 @@ class HostLink {
       hostRenamed: (name) => {
         if (!mine()) return
         const previous = this.host
-        const aliases = mergeHostAliases(name, previous?.aliases, [previous?.name])
-        this.client.options.hosts.update(this.id, { name, aliases })
+        const aliases = mergeHostAliases(name, previous?.aliases, [
+          previous?.name,
+          previous?.displayName,
+        ])
+        this.client.options.hosts.update(this.id, {
+          name,
+          displayName: undefined,
+          aliases,
+        })
         this.client.options.changed()
       },
       message: (message) => {
@@ -1564,8 +1584,14 @@ class HostLink {
     const previous = this.host
     const ssh = previous?.ssh !== undefined
     const identity = welcomeIdentity(welcome, previous)
+    const systemName = welcome.host.systemName ?? previous?.systemName
+    const clearDisplayName =
+      previous?.displayName !== undefined &&
+      (welcome.host.name !== previous.name || welcome.host.name === previous.displayName)
     hosts.update(this.id, {
       name: welcome.host.name,
+      ...(systemName !== undefined ? { systemName } : {}),
+      ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       deviceName: welcome.device.name,
@@ -2308,7 +2334,7 @@ class Pairing {
 /** Account client id and prior-name aliases derived from a host's welcome and previous record. */
 function welcomeIdentity(
   welcome: Welcome,
-  previous?: Pick<KnownHost, 'name' | 'account' | 'clientId' | 'aliases'> | null,
+  previous?: Pick<KnownHost, 'name' | 'displayName' | 'account' | 'clientId' | 'aliases'> | null,
 ): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
   const account = welcome.account ?? null
   const sameAccount = account !== null && previous?.account === account
@@ -2319,6 +2345,7 @@ function welcomeIdentity(
   const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
     welcome.host.systemName,
     previous?.name,
+    welcome.host.name !== previous?.name ? previous?.displayName : undefined,
   ])
   return { account, clientId, aliases }
 }
@@ -2348,8 +2375,14 @@ async function keepHost(
   let host: KnownHost | null
   if (updating) {
     const identity = welcomeIdentity(welcome, existing)
+    const systemName = welcome.host.systemName ?? existing.systemName
+    const clearDisplayName =
+      existing.displayName !== undefined &&
+      (welcome.host.name !== existing.name || welcome.host.name === existing.displayName)
     host = client.options.hosts.update(existing.id, {
       name: welcome.host.name,
+      ...(systemName !== undefined ? { systemName } : {}),
+      ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -2368,6 +2401,7 @@ async function keepHost(
     host = await client.options.hosts.add({
       publicKey,
       name: welcome.host.name,
+      ...(welcome.host.systemName ? { systemName: welcome.host.systemName } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -2635,15 +2669,36 @@ class SshAdding {
           ? { state: 'ssh', step: 'installing', version: wanted }
           : { state: 'ssh', step: 'updating', from: running ?? installed, to: wanted },
       )
-      let script: string
+      let plan: { script: string; checksums?: string }
       try {
-        script = await this.client.installScript(wanted, this.aborting.signal)
+        plan = await this.client.installPlan(wanted, this.aborting.signal)
       } catch (error) {
         if (this.done) return
         return this.fail('ssh_install', lastLines((error as Error).message))
       }
-      const install = await this.ssh(address, script, INSTALL_TIMEOUT_MS)
+      let install = await this.ssh(address, plan.script, INSTALL_TIMEOUT_MS)
       if (!install) return
+      if (install.code !== 0 && isRemoteDownloadFailure(install)) {
+        this.client.options.log(
+          'info',
+          `Remote daemon download failed on ${address.target}; retrying via local download and SSH pipe transfer`,
+        )
+        const relayed = await this.client.relayInstall({
+          address,
+          version: wanted,
+          system: setup.report.system,
+          checksums: plan.checksums,
+          signal: this.aborting.signal,
+        })
+        if (!relayed || this.done) return
+        if (relayed.problem) {
+          return this.fail(SSH_FAILURES[relayed.problem], lastLines(relayed.stderr))
+        }
+        if (relayed.code === 255 || relayed.code === null) {
+          return this.fail('ssh_failed', lastLines(relayed.stderr))
+        }
+        install = relayed
+      }
       if (install.code !== 0) {
         return this.fail('ssh_install', lastLines(`${install.stdout}\n${install.stderr}`))
       }
@@ -2808,6 +2863,7 @@ class SshAdding {
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
+      ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
@@ -2910,21 +2966,38 @@ class SshManaging {
     if (needsInstall) {
       // Aligned with DaemonUpdater: a foreground daemon without a service cannot be restarted over SSH.
       if (report.service === false) return failure('update_foreground')
-      let script: string
+      let plan: { script: string; checksums?: string }
       try {
-        script = await this.client.installScript(wanted, this.signal)
+        plan = await this.client.installPlan(wanted, this.signal)
       } catch (error) {
         return this.signal.aborted
           ? STOPPED
           : failure('ssh_install', lastLines((error as Error).message))
       }
-      const install = await runSsh(this.client.ssh, this.route, script, {
+      let install = await runSsh(this.client.ssh, this.route, plan.script, {
         timeoutMs: INSTALL_TIMEOUT_MS,
         signal: this.signal,
       })
       if (!install) return STOPPED
       const failed = sshFailure(install)
       if (failed) return failed
+      if (install.code !== 0 && isRemoteDownloadFailure(install)) {
+        this.client.options.log(
+          'info',
+          `Remote daemon download failed on ${this.route.target}; retrying via local download and SSH pipe transfer`,
+        )
+        const relayed = await this.client.relayInstall({
+          address: this.route,
+          version: wanted,
+          system: report.system,
+          checksums: plan.checksums,
+          signal: this.signal,
+        })
+        if (!relayed) return STOPPED
+        const relayFailed = sshFailure(relayed)
+        if (relayFailed) return relayFailed
+        install = relayed
+      }
       if (install.code !== 0) {
         return failure('ssh_install', lastLines(`${install.stdout}\n${install.stderr}`))
       }
@@ -3004,6 +3077,17 @@ export class HostClient {
   readonly sshTimeoutMs: number
   readonly ssh: SshProgram
   readonly installScript: (version: string, signal: AbortSignal) => Promise<string>
+  readonly installPlan: (
+    version: string,
+    signal: AbortSignal,
+  ) => Promise<{ script: string; checksums?: string }>
+  readonly relayInstall: (params: {
+    address: SshAddress
+    version: string
+    system: SshSetupReport['system']
+    checksums?: string
+    signal: AbortSignal
+  }) => Promise<SshRun | null>
   readonly retryDelay: (failures: number) => number
   private readonly links = new Map<string, HostLink>()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
@@ -3030,17 +3114,29 @@ export class HostClient {
     this.timeoutMs = options.timeoutMs ?? PAIR_HOST_TIMEOUT_MS
     this.sshTimeoutMs = options.sshTimeoutMs ?? SSH_TIMEOUT_MS
     this.ssh = options.ssh ?? SYSTEM_SSH
+    const signedRequests = (signal: AbortSignal) => ({
+      fetch,
+      userAgent: updaterUserAgent(options.client.version, options.client.platform, process.arch),
+      signal,
+    })
+    this.installPlan = options.installScript
+      ? async (version, signal) => ({ script: await options.installScript!(version, signal) })
+      : (version, signal) => verifiedInstallPlan(version, signedRequests(signal))
     this.installScript =
       options.installScript ??
-      ((version, signal) =>
-        verifiedInstallRun(version, {
-          fetch,
-          userAgent: updaterUserAgent(
-            options.client.version,
-            options.client.platform,
-            process.arch,
-          ),
+      (async (version, signal) => (await this.installPlan(version, signal)).script)
+    this.relayInstall =
+      options.relayInstall ??
+      (({ address, version, system, checksums, signal }) =>
+        relayInstallOverSsh({
+          program: this.ssh,
+          address,
+          version,
+          system,
+          requests: signedRequests(signal),
+          ...(checksums ? { checksums } : {}),
           signal,
+          log: (level, message) => options.log(level, message),
         }))
     this.retryDelay = options.retryDelay ?? retryDelay
     this.relayPreference =

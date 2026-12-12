@@ -15,10 +15,10 @@
 .k-native-tile[data-size='row'] {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: calc(var(--radius) * 11 / 6);
 }
 .k-native-tile[data-size='small'] {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
 }

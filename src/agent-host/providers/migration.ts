@@ -227,7 +227,9 @@ export async function migrateLegacyAgentApiKeys(params: {
         const fastModel =
           nonEmpty(env.ANTHROPIC_SMALL_FAST_MODEL) ?? nonEmpty(env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow = positiveInt(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)
+        const contextWindow =
+          positiveInt(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
+          positiveInt(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
 
         const endpoints: ProviderEndpoints = { anthropic: baseUrl }
         const existing = knownProviders.find((item) => matchesEndpointMap(baseUrl, item.endpoints))

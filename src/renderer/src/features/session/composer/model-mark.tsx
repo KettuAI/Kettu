@@ -1,8 +1,10 @@
-import { resolveModelMark } from '@shared/model-vendor'
+import { harnessOf } from '@shared/agents'
+import { matchModelVendor, resolveModelMark } from '@shared/model-vendor'
 import type { AgentColor } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { cn } from '@renderer/lib/utils'
 import type { ModelRead } from './model-list'
 import { MODEL_VENDOR_MARKS, NEUTRAL_MODEL_MARK } from './vendor-marks'
@@ -88,4 +90,75 @@ export function ModelMark({
   const mark =
     resolution.kind === 'vendor' ? MODEL_VENDOR_MARKS[resolution.vendor] : NEUTRAL_MODEL_MARK
   return renderStandaloneMark({ mark, size, mono, dot, className })
+}
+
+/**
+ * Unified mark for a model provided by a third-party Model API provider: matches the model's
+ * upstream vendor to the exact same harness/vendor mark as official models (e.g. OpenAI / GPT
+ * models use the Codex mark), falling back to the provider mark only for unrecognized custom models.
+ */
+export function ProviderModelMark({
+  modelId,
+  modelName,
+  providerName,
+  providerIcon,
+  presetId,
+  isLocal,
+  agentId,
+  size = 16,
+  mono = false,
+  dot = null,
+  className,
+}: {
+  modelId: string
+  modelName?: string
+  providerName: string
+  providerIcon?: string | null
+  presetId?: string | null
+  isLocal?: boolean
+  agentId: AgentId
+  size?: number
+  mono?: boolean
+  dot?: AgentColor | null
+  className?: string
+}) {
+  const matched = matchModelVendor(
+    {
+      value: modelId,
+      name: modelName ?? modelId,
+      provider: presetId ?? providerName,
+      modelId,
+    },
+    harnessOf(agentId),
+  )
+  if (matched) {
+    if (matched.kind === 'harness') {
+      return (
+        <AgentMark
+          agent={matched.harness}
+          size={size}
+          mono={mono}
+          dot={dot}
+          className={className}
+        />
+      )
+    }
+    return renderStandaloneMark({
+      mark: MODEL_VENDOR_MARKS[matched.vendor],
+      size,
+      mono,
+      dot,
+      className,
+    })
+  }
+  return (
+    <ProviderMark
+      name={providerName}
+      icon={providerIcon}
+      presetId={presetId}
+      local={isLocal}
+      size={size}
+      boxSize={size}
+    />
+  )
 }

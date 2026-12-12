@@ -608,7 +608,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
     ).toBe(true)
   })
 
-  it('ends the turn with a protocol_conversion_failed notice carrying status and detail when conversion fails', async () => {
+  it('ends the turn with a provider error title when the upstream rejects a converted request', async () => {
     let bridgeHelperRef: FakeBridgeHelper | null = null
     const h = await createSessionHarness({
       agentId: 'codex',
@@ -646,10 +646,57 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       )
       expect(notice).toMatchObject({
         cause: 'protocol_conversion_failed',
-        title: 'Protocol conversion failed',
+        title: 'Provider returned an error',
       })
       expect(notice!.description).toContain('422')
       expect(notice!.description).toContain('Unsupported tool schema')
+    })
+
+    expect(h.authRequired).not.toHaveBeenCalled()
+  })
+
+  it('ends the turn with a protocol conversion title when request/response translation fails', async () => {
+    let bridgeHelperRef: FakeBridgeHelper | null = null
+    const h = await createSessionHarness({
+      agentId: 'codex',
+      promptImpl: async (_acpId, launch) => {
+        const token = launch?.providerLaunch?.bridgeLease?.token
+        expect(token).toBeTruthy()
+        bridgeHelperRef?.emit({
+          type: 'conversion_error',
+          token,
+          status: 502,
+          stage: 'request',
+          detail: 'Could not convert openai-response request to openai',
+        })
+        throw new AgentRequestError('agent_error', 'HTTP 502 from local bridge')
+      },
+    })
+
+    const prepared = await h.sessions.prepare(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: 'deepseek-chat', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    bridgeHelperRef = h.helpers[0]!
+    const sessionId = prepared.id
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'run converted turn' }], 'win-1')
+
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.open(sessionId)
+      const notice = snap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice',
+      )
+      expect(notice).toMatchObject({
+        cause: 'protocol_conversion_failed',
+        title: 'Protocol conversion failed',
+      })
+      expect(notice!.description).toContain('502')
+      expect(notice!.description).toContain('Could not convert')
     })
 
     expect(h.authRequired).not.toHaveBeenCalled()

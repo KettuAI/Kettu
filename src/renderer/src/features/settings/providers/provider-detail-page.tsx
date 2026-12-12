@@ -47,6 +47,7 @@ import { ControlError, IconAction, SetButton } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
   enabledModelsCount,
+  filterProviderModels,
   formatCurrencyAmount,
   hostOfEndpoints,
   openExternalUrl,
@@ -55,6 +56,7 @@ import {
   protocolShortName,
   providerErrorKindOf,
   shortEndpointUrl,
+  type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
 import { ProviderErrorAlert } from './provider-alert'
@@ -104,7 +106,9 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
     )
   }
 
-  return <ProviderDetailBody provider={provider} preset={preset} actions={actions} />
+  return (
+    <ProviderDetailBody key={provider.id} provider={provider} preset={preset} actions={actions} />
+  )
 }
 
 function ProviderDetailBody({
@@ -133,6 +137,8 @@ function ProviderDetailBody({
   const [syncPreview, setSyncPreview] = useState<ProviderSyncModelsResult | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
+  const [modelQuery, setModelQuery] = useState('')
+  const [modelTab, setModelTab] = useState<ModelPickerFilterTab>('all')
 
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
@@ -232,11 +238,27 @@ function ProviderDetailBody({
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
+  const batchInvertModels = (modelIds: readonly string[]) => {
+    setActionError(null)
+    const target = new Set(modelIds)
+    const nextModels = provider.models.map((m) =>
+      target.has(m.id) ? { ...m, enabled: !m.enabled, isNew: undefined, userModified: true } : m,
+    )
+    void actions
+      .updateProvider(provider.id, { models: nextModels })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
   const upsertModel = async (nextModel: ProviderModel) => {
     const exists = provider.models.some((m) => m.id === nextModel.id)
     const nextModels = exists
       ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
       : [...provider.models, nextModel]
+    await actions.updateProvider(provider.id, { models: nextModels })
+  }
+
+  const deleteModel = async (modelId: string) => {
+    const nextModels = provider.models.filter((m) => m.id !== modelId)
     await actions.updateProvider(provider.id, { models: nextModels })
   }
 
@@ -256,6 +278,17 @@ function ProviderDetailBody({
   const isTesting = testRefresh.phase === 'turning'
 
   const allSelected = totalCount > 0 && enabledCount === totalCount
+  const newModelsCount = useMemo(
+    () => provider.models.filter((m) => m.isNew).length,
+    [provider.models],
+  )
+  const effectiveModelTab: ModelPickerFilterTab =
+    modelTab === 'new' && newModelsCount === 0 ? 'all' : modelTab
+  const targetModels = useMemo(
+    () => filterProviderModels(provider.models, modelQuery, effectiveModelTab),
+    [provider.models, modelQuery, effectiveModelTab],
+  )
+  const allTargetSelected = targetModels.length > 0 && targetModels.every((m) => m.enabled)
 
   return (
     <div className="kmp-detail">
@@ -326,17 +359,7 @@ function ProviderDetailBody({
                       : t('providers.models.selectAll')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={() => {
-                      const nextModels = provider.models.map((m) => ({
-                        ...m,
-                        enabled: !m.enabled,
-                        isNew: undefined,
-                        userModified: true,
-                      }))
-                      void actions
-                        .updateProvider(provider.id, { models: nextModels })
-                        .catch((e: unknown) => setActionError(errorMessage(e)))
-                    }}
+                    onClick={() => batchInvertModels(provider.models.map((m) => m.id))}
                   >
                     {t('providers.models.invertSelection')}
                   </DropdownMenuItem>
@@ -374,6 +397,34 @@ function ProviderDetailBody({
             </small>
           </h2>
           <span className="kmp-sec__act">
+            {totalCount > 0 && (
+              <>
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={targetModels.length === 0}
+                  onClick={() =>
+                    batchSetModelsEnabled(
+                      targetModels.map((m) => m.id),
+                      !allTargetSelected,
+                    )
+                  }
+                >
+                  {allTargetSelected
+                    ? t('providers.models.deselectAllShort')
+                    : t('providers.models.selectAllShort')}
+                </SetButton>
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={targetModels.length === 0}
+                  onClick={() => batchInvertModels(targetModels.map((m) => m.id))}
+                >
+                  {t('providers.models.invertShort')}
+                </SetButton>
+                <span className="kmp-sec__sep" aria-hidden="true" />
+              </>
+            )}
             <SetButton
               variant="ghost"
               size="sm"
@@ -397,8 +448,13 @@ function ProviderDetailBody({
             models={provider.models}
             defaultBrandKey={provider.icon || provider.presetId || null}
             showLegend={totalCount > 0}
+            query={modelQuery}
+            onQueryChange={setModelQuery}
+            tab={effectiveModelTab}
+            onTabChange={setModelTab}
             onToggleModel={toggleModelEnabled}
             onBatchSetEnabled={batchSetModelsEnabled}
+            onBatchInvert={batchInvertModels}
             onEditModel={(model) => setModelDialogTarget({ open: true, model })}
           />
         </div>
@@ -411,6 +467,11 @@ function ProviderDetailBody({
             {t('providers.detail.connection.group')}
             {testedAgoLabel && <small>{testedAgoLabel}</small>}
           </h2>
+          <span className="kmp-sec__act">
+            <SetButton variant="ghost" size="sm" onClick={() => setEndpointsDialogOpen(true)}>
+              {t('providers.detail.connection.editEndpoints')}
+            </SetButton>
+          </span>
         </div>
 
         {errorKind && (
@@ -605,6 +666,7 @@ function ProviderDetailBody({
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
           await actions.updateProvider(provider.id, patch)
+          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
         }}
       />
 
@@ -614,6 +676,7 @@ function ProviderDetailBody({
         defaultCurrency={currency}
         onOpenChange={(next) => setModelDialogTarget((prev) => ({ ...prev, open: next }))}
         onSave={upsertModel}
+        onDelete={deleteModel}
       />
 
       <RemoveProviderConfirmDialog

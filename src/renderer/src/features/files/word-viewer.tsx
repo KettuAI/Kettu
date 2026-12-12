@@ -20,6 +20,8 @@ const FIT_MARGIN = 24
 const SNAP = 0.05
 /** A wheel or pinch of this many pixels doubles the zoom by `e`. */
 const WHEEL_ZOOM = 0.01
+/** Ignore sub-pixel width changes when checking whether the viewport resized. */
+const WIDTH_EPSILON = 1
 
 /** Where each document was left, at a zoom of 1, so another tab and back finds the place. */
 const positions = new BoundedMap<string, { top: number; left: number }>(100)
@@ -88,6 +90,7 @@ export default function WordStage({
   onPicture: (path: string, picture: Picture | null) => void
   onFailed: (failure: DocumentFailure) => void
 }) {
+  const stage = useRef<HTMLDivElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
@@ -100,9 +103,10 @@ export default function WordStage({
   })
 
   useEffect(() => {
+    const viewport = stage.current
     const container = scroll.current
     const element = host.current
-    if (!container || !element) return
+    if (!viewport || !container || !element) return
     const reading = new AbortController()
     let disposed = false
     let teardown = () => {}
@@ -142,7 +146,14 @@ export default function WordStage({
 
       // The widest page at a zoom of 1, plus the room the wrapper leaves around it.
       const pages = [...shadow.querySelectorAll<HTMLElement>('section.docx')]
-      const widest = pages.length > 0 ? Math.max(...pages.map((page) => page.offsetWidth)) : 794
+      const widest =
+        pages.length > 0
+          ? Math.max(
+              ...pages.map((page) =>
+                Math.max(page.offsetWidth, Math.ceil(page.getBoundingClientRect().width)),
+              ),
+            ) || 794
+          : 794
       const natural = widest + 2 * FIT_MARGIN
       let fit = 1
       let zoom = 1
@@ -151,7 +162,7 @@ export default function WordStage({
       const report = () => {
         latest.current.onPicture(path, { controls, zoom: { z: zoom, fit } })
       }
-      const widthFit = () => Math.max(0.1, Math.min(1, container.clientWidth / natural))
+      const widthFit = (width: number) => Math.max(0.1, Math.min(1, width / natural))
       // The point at the pane's centre stays there while the zoom changes.
       const apply = (next: number) => {
         const x = (container.scrollLeft + container.clientWidth / 2) / zoom
@@ -174,7 +185,8 @@ export default function WordStage({
         toggle: () => zoomTo(zoom > fit ? fit : 1),
       }
 
-      fit = widthFit()
+      let lastWidth = container.clientWidth
+      fit = widthFit(lastWidth)
       zoom = fit
       element.style.zoom = String(fit)
       const saved = positions.get(viewKey)
@@ -184,16 +196,23 @@ export default function WordStage({
       report()
 
       const syncFit = () => {
-        fit = widthFit()
+        const width = container.clientWidth
+        if (width <= 0 || Math.abs(width - lastWidth) < WIDTH_EPSILON) return
+        lastWidth = width
+        const nextFit = widthFit(width)
+        if (nextFit === fit) return
+        fit = nextFit
         if (atFit || zoom < fit) zoomTo(fit)
         else report()
       }
-      const resizeDefer = createShellResizeDeferrer(container, syncFit)
+      // Observe the outer stage instead of the scroll container so scrollbar toggles cannot feed
+      // back into the fit scale.
+      const resizeDefer = createShellResizeDeferrer(viewport, syncFit)
       const resized = new ResizeObserver(() => {
         if (resizeDefer.defer()) return
         syncFit()
       })
-      resized.observe(container)
+      resized.observe(viewport)
 
       const onScroll = () => {
         positions.set(viewKey, {
@@ -252,7 +271,7 @@ export default function WordStage({
   }, [path, url, viewKey])
 
   return (
-    <div className="kp-word absolute inset-0" data-selectable="">
+    <div ref={stage} className="kp-word absolute inset-0" data-selectable="">
       <div ref={scroll} tabIndex={0} role="group" aria-label={name} className="kp-word__scroll">
         <div ref={host} />
       </div>

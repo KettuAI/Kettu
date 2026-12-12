@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react'
-import type { MemoryEntry, MemoryImportScan, MemoryOverview, MemoryScope } from '@shared/memory'
+import type {
+  MemoryEntry,
+  MemoryImportScan,
+  MemoryOverview,
+  MemoryProject,
+  MemoryScope,
+} from '@shared/memory'
 import { basename } from '@renderer/lib/format'
 import { onHost } from '@renderer/lib/host-paths'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
@@ -65,6 +71,12 @@ export function useMemoryOverview(enabled = true): MemoryRead<MemoryOverview> {
   return useMemoryRead(enabled ? 'overview' : null, () => request('memory.overview', undefined))
 }
 
+/** A project memory entry paired with the project it belongs to. */
+export interface ProjectMemoryItem {
+  project: MemoryProject
+  entry: MemoryEntry
+}
+
 /** The entries of a layer, newest first; null scope reads nothing. */
 export function useMemoryEntries(scope: MemoryScope | null): MemoryRead<MemoryEntry[]> {
   const { request } = useHostScope()
@@ -77,6 +89,51 @@ export function useMemoryEntries(scope: MemoryScope | null): MemoryRead<MemoryEn
           ? `bot\n${scope.botId}`
           : `project\n${scope.project}`,
     scope === null ? null : () => request('memory.list', { scope }),
+  )
+}
+
+/**
+ * Entries across the given non-empty projects, newest updated first; pass null to read nothing.
+ */
+export function useAllProjectMemories(
+  projects: readonly MemoryProject[] | null,
+): MemoryRead<ProjectMemoryItem[]> {
+  const { request } = useHostScope()
+  const key =
+    projects === null ? null : `all-projects\n${projects.map((project) => project.path).join('\n')}`
+  return useMemoryRead(
+    key,
+    projects === null
+      ? null
+      : async () => {
+          if (projects.length === 0) return []
+          const settled = await Promise.allSettled(
+            projects.map(async (project) => {
+              const entries = await request('memory.list', {
+                scope: { layer: 'project', project: project.path },
+              })
+              return entries.map((entry): ProjectMemoryItem => ({ project, entry }))
+            }),
+          )
+          const items: ProjectMemoryItem[] = []
+          let firstError: unknown = null
+          let succeeded = 0
+          for (const result of settled) {
+            if (result.status === 'fulfilled') {
+              succeeded += 1
+              items.push(...result.value)
+            } else if (firstError === null) {
+              firstError = result.reason
+            }
+          }
+          if (succeeded === 0 && firstError !== null) throw firstError
+          return items.sort(
+            (a, b) =>
+              b.entry.updatedAt - a.entry.updatedAt ||
+              a.entry.id.localeCompare(b.entry.id) ||
+              a.project.path.localeCompare(b.project.path),
+          )
+        },
   )
 }
 

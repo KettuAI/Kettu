@@ -6,14 +6,14 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 20px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--tone-amber-fill);
   box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--tone-amber);
   white-space: nowrap;
@@ -23,7 +23,7 @@
 .k-native-official {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: calc(3px * var(--spacing-scale));
   color: var(--accent);
 }
 
@@ -32,8 +32,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
 }
 .k-native-meta__sep {
@@ -42,8 +42,8 @@
 .k-native-run {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-weight: 500;
+  gap: calc(5px * var(--spacing-scale));
+  font-weight: var(--weight-medium);
   color: var(--muted);
 }
 .k-native-run[data-state='running'] {
@@ -67,22 +67,22 @@
 .k-native-progress {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 18px;
   padding: 12px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--card);
   box-shadow: var(--card-shadow);
 }
 .k-native-progress__text {
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
   flex: 1;
   min-width: 0;
 }
 .k-native-progress__text b {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--ink);
 }
 
@@ -90,10 +90,10 @@
 .k-native-alert {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: 18px;
   padding: 11px 12px 11px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--danger-tint);
   box-shadow: inset 0 0 0 0.5px var(--danger-border);
   color: var(--danger);
@@ -103,17 +103,17 @@
 }
 .k-native-alert__body {
   display: grid;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   flex: 1;
   min-width: 0;
 }
 .k-native-alert__body b {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--danger);
 }
 .k-native-alert__body small {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -124,7 +124,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: calc(14px * var(--spacing-scale));
   min-height: 54px;
   padding: 11px 14px;
 }
@@ -134,7 +134,7 @@
 .k-native-row__lead {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   min-width: 0;
   flex: 1;
 }
@@ -144,16 +144,16 @@
 }
 .k-native-row__text {
   display: grid;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   min-width: 0;
 }
 .k-native-row__text b {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--ink);
 }
 .k-native-row__text small {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--muted);
 }
@@ -161,20 +161,20 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
 }
 
 /* 状态胶囊标签 */
 .k-native-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 22px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--chip);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -188,12 +188,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   padding-top: 18px;
   box-shadow: inset 0 0.5px 0 var(--line);
 }
 .k-native-foot__hint {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--faint);
 }
