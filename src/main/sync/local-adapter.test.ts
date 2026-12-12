@@ -54,7 +54,6 @@ import { SettingsStore } from '../settings'
 import { Sharing } from '../sharing'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
-import { ThemeCatalog } from '../theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../themes'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
@@ -1902,7 +1901,6 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
         dir,
         sourcesFile,
         pluginFile,
-        catalog: new ThemeCatalog(async () => new Response('', { status: 404 })),
         select: () => {},
         changed: () => {},
       },
@@ -2566,35 +2564,44 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       'utf8',
     )
     const { createHash } = await import('node:crypto')
-    const catalogSha = createHash('sha256').update(catalogJson).digest('hex')
-    const catalogFetch = async (url: string): Promise<Response> => {
-      if (url.endsWith('/index.json')) {
-        return new Response(
-          JSON.stringify({
-            kettuCatalog: 1,
-            themes: [
-              {
-                id: 'nord',
-                name: 'Nord',
-                author: 'Arctic',
-                version: '1.4.0',
-                license: 'MIT',
-                file: 'themes/nord.json',
-                sha256: catalogSha,
-                preview: {
-                  light: { 'bg-app': '#eceff4', 'bg-sidebar': '#e5e9f0', 'primary-to': '#2e3440' },
-                  dark: { 'bg-app': '#2e3440', 'bg-sidebar': '#242933', 'primary-to': '#eceff4' },
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.endsWith('/themes/nord.json')) {
-        return new Response(new Uint8Array(catalogJson), { status: 200 })
-      }
-      return new Response('', { status: 404 })
+    const marketSha = createHash('sha256').update(catalogJson).digest('hex')
+    const themeMarket = {
+      cloudEnabled: () => true,
+      call: async (call: { kind: string; path?: string }) => {
+        if (call.kind === 'listing') {
+          return {
+            result: {
+              id: 'nordaaaa23',
+              handle: 'kettu-labs',
+              slug: 'nord',
+              name: 'Nord',
+              kind: 'theme' as const,
+              description: 'Nord palette.',
+              visibility: 'public' as const,
+              official: true,
+              version: '1.4.0',
+              versions: ['1.4.0'],
+              installs: 5,
+              updatedAt: '2026-12-12T00:00:00Z',
+              mine: false,
+            },
+          }
+        }
+        if (call.kind === 'version') {
+          return {
+            result: {
+              files: [{ path: 'theme.json', size: catalogJson.byteLength, sha256: marketSha }],
+            },
+          }
+        }
+        if (call.kind === 'file' && call.path === 'theme.json') {
+          return {
+            result: { data: catalogJson.toString('base64'), sha256: marketSha },
+          }
+        }
+        if (call.kind === 'install') return { result: null }
+        return { error: { code: 'not_found' as const, status: 404, message: 'not found' } }
+      },
     }
 
     const makeWiredStore = async (userDataPath: string, settings: SettingsStore) => {
@@ -2610,7 +2617,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
           dir,
           sourcesFile,
           pluginFile,
-          catalog: new ThemeCatalog(catalogFetch),
+          market: themeMarket,
           select: (id) => {
             settings.update({ appearance: { colorTheme: id } })
           },
@@ -2626,9 +2633,9 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     const themesA = await makeWiredStore(dirA, settingsA)
     const themesB = await makeWiredStore(dirB, settingsB)
 
-    // Install Nord from catalog on A, plus a format 2 custom package with CSS and an asset.
-    expect((await themesA.catalog(true)).status).toBe('ok')
-    expect((await themesA.installCatalog('nord')).status).toBe('installed')
+    // Install Nord from Marketplace on A, plus a format 2 custom package with CSS and an asset.
+    expect((await themesA.installMarketplace('nordaaaa23', { use: true })).status).toBe('installed')
+    settingsA.update({ appearance: { themeMix: { backgrounds: 'glass-pack' } } })
 
     const pkgDir = path.join(dirA, 'themes', 'glass-pack')
     const pngBytes = Buffer.from([
@@ -2698,18 +2705,19 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
       expect(stateB.error).toBeNull()
 
-      // Device B receives Nord with catalog source and version intact, plus Glass Pack with assets.
+      // Device B receives Nord with Marketplace source intact, Glass Pack with assets, and themeMix.
       const nordB = themesB.state().installed.find((t) => t.id === 'nord')
-      expect(nordB?.catalog).toBe('1.4.0')
+      expect(nordB?.marketplace).toEqual({
+        listingId: 'nordaaaa23',
+        version: '1.4.0',
+        handle: 'kettu-labs',
+        official: true,
+      })
       const sourcesB = JSON.parse(
         await readFile(path.join(dirB, 'theme-sources.json'), 'utf8'),
-      ) as { catalog: Record<string, string> }
-      expect(sourcesB.catalog).toEqual({ nord: '1.4.0' })
-      const catalogOnB = await themesB.catalog(true)
-      expect(catalogOnB.status).toBe('ok')
-      if (catalogOnB.status === 'ok') {
-        expect(catalogOnB.themes[0]?.action).toBe('installed')
-      }
+      ) as { marketplace: Record<string, { listingId: string; version: string }> }
+      expect(sourcesB.marketplace.nord).toMatchObject({ listingId: 'nordaaaa23', version: '1.4.0' })
+      expect(settingsB.get().appearance.themeMix).toEqual({ backgrounds: 'glass-pack' })
 
       const glassB = themesB.state().installed.find((t) => t.id === 'glass-pack')
       expect(glassB?.hasCss).toBe(true)

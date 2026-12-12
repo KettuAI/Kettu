@@ -384,6 +384,9 @@ function PluginBody({
       }
       return () => setMarketplaceTab('installed', 'workflows')
     }
+    if (row.kind === 'theme') {
+      return () => setMarketplaceTab('installed', 'themes')
+    }
     return null
   }
   const allItemRows = contentsRows(contents)

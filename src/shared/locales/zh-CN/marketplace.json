@@ -15,7 +15,8 @@
       "skills": "技能",
       "workflow": "工作流",
       "published": "已发布",
-      "plugins": "插件"
+      "plugins": "插件",
+      "themes": "主题"
     },
     "searchPublished": "搜索你发布的"
   },
@@ -37,7 +38,9 @@
     "pluginGithub": "来自 GitHub 的插件…",
     "pluginGithubLine": "一个仓库，或仓库中的一个文件夹",
     "pluginFolder": "来自文件夹的插件…",
-    "pluginFolderLine": "含有 plugin.json 的文件夹，用来开发插件"
+    "pluginFolderLine": "含有 plugin.json 的文件夹，用来开发插件",
+    "themeFile": "从文件或文件夹安装主题",
+    "themeFileLine": "安装主题包文件夹、.zip 压缩包或格式 1 JSON 文件。"
   },
   "sections": {
     "featured": "精选",
@@ -322,7 +325,8 @@
     "mcp": "MCP",
     "plugin": "插件",
     "skill": "技能",
-    "workflow": "工作流"
+    "workflow": "工作流",
+    "theme": "主题"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -342,7 +346,9 @@
     "skills": "技能目录是空的。可以用“添加”从 GitHub 或文件夹加入技能。",
     "pluginsTitle": "没有可显示的插件",
     "plugins": "Kettu 插件在你用的每个智能体上都能用。可以用“添加”从 GitHub 或文件夹加入插件。",
-    "pluginsWeb": "Kettu 插件在你用的每个智能体上都能用。可以用“添加”从 GitHub 加入插件。"
+    "pluginsWeb": "Kettu 插件在你用的每个智能体上都能用。可以用“添加”从 GitHub 加入插件。",
+    "themesTitle": "暂无可显示的主题",
+    "themes": "市场里还没有上架主题。你仍可以在“已安装 > 主题”中从文件或文件夹安装主题。"
   },
   "plugin": {
     "installs_one": "{{value}} 次安装",
@@ -2292,5 +2298,134 @@
       "publishingSince": "发布始于",
       "empty": "这位发布者还没有公开作品。"
     }
+  },
+  "themes": {
+    "inUse": "使用中",
+    "use": "使用",
+    "installAndUse": "安装并使用",
+    "reinstall": "重新安装",
+    "openThemes": "打开主题",
+    "manageInstalled": "管理已安装主题",
+    "customizeMix": "混搭与管理",
+    "viewListing": "查看详情",
+    "openPlugin": "打开插件",
+    "installFromFile": "从文件安装…",
+    "installFileOption": "主题文件（.zip、.json）…",
+    "installFolderOption": "主题文件夹…",
+    "fromMarketplace": "市场",
+    "fromMarketplaceBy": "市场 · {{publisher}}",
+    "modesBoth": "浅色与深色",
+    "modeOnly": {
+      "light": "仅浅色",
+      "dark": "仅深色"
+    },
+    "whatItIncludes": "包含内容",
+    "cloudOffNote": "已关闭 Kettu 云服务。已安装的主题仍可正常使用，你也可以从本地文件或文件夹安装主题。",
+    "loadFailedMarker": "主题加载失败",
+    "loadFailedAttentionNote": "已回退到 Kettu 内置主题。请打开“主题”恢复或重新安装。",
+    "installFailed": "无法安装 {{name}}：{{reason}}。",
+    "contrastWarningTitle": "对比度不足提醒",
+    "contrastCountMode": "{{mode}}：有 {{count}} 组配色低于建议对比度",
+    "contrastBeforeDetail": "部分文字或控件配色低于建议对比度，可能不够清晰。",
+    "contrastWarningInstalled": "共有 {{count}} 组配色低于建议对比度，部分界面文字或控件可能较难看清。",
+    "contrastWarningSummary": "该主题有 {{count}} 组配色低于建议对比度，部分界面文字或控件可能较难看清。",
+    "facts": {
+      "modes": "外观模式",
+      "includes": "包含"
+    },
+    "parts": {
+      "colors": "配色",
+      "fonts": "字体",
+      "shape": "造型",
+      "type": "排版",
+      "density": "间距",
+      "components": "组件",
+      "background": "背景",
+      "icons": "文件图标",
+      "sounds": "提示音",
+      "code": "代码配色",
+      "css": "自定义 CSS"
+    },
+    "partDetails": {
+      "colors": "界面背景、文字、边框与强调色板。",
+      "fonts": "内置或打包的界面、正文、标题与代码字体。",
+      "shape": "圆角、边框、阴影与窗口样式。",
+      "type": "字号阶梯、行高与标题样式。",
+      "density": "面板与列表的留白与紧凑度。",
+      "components": "组件级视觉令牌。",
+      "background": "窗口、侧边栏、会话或输入框背景图。",
+      "icons": "文件树与标签页的自定义文件类型图标。",
+      "sounds": "自定义通知提示音效。",
+      "code": "代码块与差异视图的语法高亮配色。",
+      "css": "通过 Kettu 规则校验的附加样式表。"
+    },
+    "cssNote": {
+      "title": "包含自定义 CSS",
+      "description": "Kettu 会在安装前校验 theme.css，且自定义主题样式绝不会作用于权限确认框或恢复提示。"
+    },
+    "before": {
+      "checkedTitle": "写入前整包校验",
+      "checkedDetail": "安装前会逐一检查包内所有文件、资源与样式表。",
+      "protectedTitle": "恢复入口始终清晰可读",
+      "protectedDetail": "权限弹窗与恢复提示始终保留 Kettu 内置高对比度样式。",
+      "cssTitle": "包含自定义 CSS",
+      "cssDetail": "会在工作区中应用通过校验的 theme.css 规则。"
+    },
+    "toast": {
+      "installed": "已安装主题“{{name}}”",
+      "updated": "已更新主题“{{name}}”",
+      "reinstalled": "已重新安装主题"
+    },
+    "preview": {
+      "screenLabel": "预览界面",
+      "screens": {
+        "session": "会话",
+        "files": "文件与代码",
+        "settings": "设置",
+        "image": "预览图"
+      },
+      "mock": {
+        "explorer": "文件",
+        "settings": "设置",
+        "general": "通用",
+        "appearance": "外观",
+        "appearanceSub": "配色、表面与文字对比度",
+        "shortcuts": "快捷键",
+        "accent": "主要操作",
+        "accentSub": "按钮与选中高亮",
+        "apply": "应用",
+        "sessions": "会话",
+        "sessionOne": "设计评审",
+        "sessionTwo": "修复单元测试",
+        "sessionThree": "发布检查单",
+        "userMsg": "运行主题包校验的单元测试。",
+        "assistantMsg": "所有主题包校验均已通过，无错误。",
+        "askPlaceholder": "输入你的问题…"
+      }
+    },
+    "mix": {
+      "title": "混搭",
+      "description": "保留当前选用的主题，同时从其他已安装主题单独借用某个部分。",
+      "followTheme": "跟随主题",
+      "parts": {
+        "backgrounds": {
+          "title": "背景",
+          "description": "窗口、侧边栏、会话与输入框背景。"
+        },
+        "fileIcons": {
+          "title": "文件图标",
+          "description": "文件浏览器与标签页中的文件类型图标。"
+        },
+        "sounds": {
+          "title": "提示音",
+          "description": "通知提示音效。"
+        },
+        "code": {
+          "title": "代码配色",
+          "description": "代码块与文件预览中的语法高亮。"
+        }
+      }
+    },
+    "update": "更新"
   }
 }

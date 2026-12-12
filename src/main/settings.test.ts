@@ -28,6 +28,7 @@ import {
   TOKEN_UNITS,
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
+import { readThemeMix } from '@shared/theme-mix'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
 import { extractPortableSettings } from './sync/provider'
@@ -4859,5 +4860,47 @@ describe('model menu count removed (#5311)', () => {
     expect(loaded.appearance.theme).toBe('dark')
     expect('modelMenu' in loaded).toBe(false)
     expect(() => validateSettingsPatch({ modelMenu: { visibleCount: 6 } })).toThrow()
+  })
+
+  it('persists and validates appearance.themeMix choices', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-mix-'))
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.themeMix).toEqual({})
+
+    store.update({
+      appearance: {
+        themeMix: { backgrounds: 'aurora', fileIcons: 'builtin', code: 'theme', appIcon: true },
+      },
+    })
+    expect(store.get().appearance.themeMix).toEqual({
+      backgrounds: 'aurora',
+      fileIcons: 'builtin',
+      code: 'theme',
+      appIcon: true,
+    })
+    expect(readThemeMix(store.get().appearance)).toEqual({
+      backgrounds: 'aurora',
+      fileIcons: 'builtin',
+      sounds: 'theme',
+      code: 'theme',
+      appIcon: true,
+      trayIcon: false,
+    })
+
+    // Updating themeMix replaces the whole map so clearing a part removes its key.
+    store.update({ appearance: { themeMix: { sounds: 'p0123456789ab--chime' } } })
+    expect(store.get().appearance.themeMix).toEqual({ sounds: 'p0123456789ab--chime' })
+
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get()
+    expect(reloaded.appearance.themeMix).toEqual({ sounds: 'p0123456789ab--chime' })
+
+    expect(() =>
+      validateSettingsPatch({ appearance: { themeMix: { invalid: 'aurora' } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ appearance: { themeMix: { backgrounds: '../escape' } } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { themeMix: { appIcon: 'yes' } } })).toThrow()
   })
 })

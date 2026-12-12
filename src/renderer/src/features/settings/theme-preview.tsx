@@ -1,29 +1,51 @@
 import { useMemo, type CSSProperties } from 'react'
 import type { ThemeColors, ThemeMode } from '@shared/themes'
 import { useDark } from '@renderer/hooks/use-dark'
+import { cn } from '@renderer/lib/utils'
 import { BUILTIN_COLORS, previewColors } from './theme-colors'
 
 /**
  * A theme as a small window: the desk with the sidebar's rows, and a sheet with a title, two lines
- * of text and a button. It draws only the tokens a catalog entry carries, so a theme looks the
- * same in the catalog as once installed. It shows the mode the app shows, System resolved.
+ * of text and a button. It draws only the preview tokens a Marketplace listing carries, so a theme
+ * looks the same in Discover as once installed. Falls back to the single variant for single-mode themes.
  */
-export function ThemePreview({ light, dark }: { light?: ThemeColors; dark?: ThemeColors }) {
-  const mode: ThemeMode = useDark() ? 'dark' : 'light'
+export function ThemePreview({
+  light,
+  dark,
+  mode: explicitMode,
+  className,
+}: {
+  light?: ThemeColors
+  dark?: ThemeColors
+  mode?: ThemeMode
+  className?: string
+}) {
+  const appDark = useDark()
+  const wanted: ThemeMode = explicitMode ?? (appDark ? 'dark' : 'light')
+  const hasLight = light !== undefined
+  const hasDark = dark !== undefined
+  const mode: ThemeMode =
+    wanted === 'dark'
+      ? hasDark || !hasLight
+        ? 'dark'
+        : 'light'
+      : hasLight || !hasDark
+        ? 'light'
+        : 'dark'
   const colors = mode === 'dark' ? dark : light
   const style = useMemo(
     () =>
       Object.fromEntries(
         Object.entries({
           ...previewColors(colors, mode),
-          // The button in its accent, which an installed theme has and a catalog entry does not.
+          // The button in its accent, which an installed theme has and a summary may omit.
           'control-on': colors?.['control-on'] ?? BUILTIN_COLORS[mode]['control-on'],
         }).map(([token, color]) => [`--${token}`, color]),
       ) as CSSProperties,
     [colors, mode],
   )
   return (
-    <span aria-hidden className="k-theme__swatch">
+    <span aria-hidden className={cn('k-theme__swatch', className)}>
       <span
         data-theme={mode}
         style={style}

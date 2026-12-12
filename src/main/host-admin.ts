@@ -71,9 +71,8 @@ import type {
 import {
   THEME_ID,
   THEME_PACKAGE_MAX_BYTES,
-  type CatalogInstallResult,
-  type CatalogState,
   type ThemeInstallResult,
+  type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
 import { isHarnessId } from '@shared/thread'
 import type {
@@ -244,8 +243,11 @@ export interface AdminThemes {
   replace(token: unknown): Promise<ThemeInstallResult>
   remove(id: unknown): Promise<void>
   fileOf(id: unknown): string
-  catalog(refresh: unknown): Promise<CatalogState>
-  installCatalog(id: unknown, select: ThemeSelect): Promise<CatalogInstallResult>
+  installMarketplace(
+    listingId: unknown,
+    options: { update?: boolean; use?: boolean } | undefined,
+    select: ThemeSelect,
+  ): Promise<ThemeMarketplaceInstallResult>
   readPackageCss?(id: string): Promise<string | null>
   readPackageAssetBytes?(
     id: string,
@@ -1128,12 +1130,16 @@ export class HostAdmin {
         return null
       case 'themes.path':
         return this.deps.themes.fileOf(fields(params).id)
-      case 'themes.catalog':
-        return this.deps.themes.catalog(fields(params).refresh === true)
-      case 'themes.installCatalog':
+      case 'themes.installMarketplace': {
+        const { listingId, update, use } = fields(params)
         return this.answered(
-          await this.deps.themes.installCatalog(fields(params).id, this.showOnDevice),
+          await this.deps.themes.installMarketplace(
+            listingId,
+            { update: update === true, use: use === true },
+            this.showOnDevice,
+          ),
         )
+      }
       case 'themes.css': {
         const { id } = fields(params)
         if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')

@@ -22,6 +22,7 @@ import {
 } from '@shared/market-publish'
 import type { ConvertFrom } from '@shared/plugin-convert'
 import type { PluginContents } from '@shared/plugins'
+import { validateThemePackage } from '@shared/theme-package'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
@@ -92,6 +93,7 @@ const HARNESS_NAMES: Record<ConvertFrom, string> = { 'claude-code': 'Claude Code
 const SKILL_FILE = 'SKILL.md'
 const SERVER_FILE = 'server.json'
 export const WORKFLOW_FILE = 'workflow.yaml'
+const THEME_FILE = 'theme.json'
 const README = 'README.md'
 
 /**
@@ -561,6 +563,43 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
   check.icon = iconNote(check.files)
 }
 
+/** A Kettu theme package: checked by the theme validator, so it publishes as it installs. */
+function readTheme(check: FolderCheck): void {
+  const checked = validateThemePackage(
+    check.files.map((file) => ({ path: file.path, data: file.data })),
+  )
+  if (!checked.ok) {
+    const file = checked.error.file ?? THEME_FILE
+    const reason =
+      'path' in checked.error
+        ? `${checked.error.code} (${checked.error.path})`
+        : 'asset' in checked.error
+          ? `${checked.error.code} (${checked.error.asset})`
+          : checked.error.code
+    check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
+    return
+  }
+  const { theme } = checked.pkg
+  check.slug = toHandle(theme.name)
+  check.name = theme.name
+  if (check.name.length > LISTING_NAME_CHARS) {
+    check.problems.push(
+      problem(THEME_FILE, 'marketPublish.check.pluginTitle', { count: LISTING_NAME_CHARS }),
+    )
+  }
+  if (theme.description) Object.assign(check, describe(theme.description))
+  else check.problems.push(missing(THEME_FILE, 'description'))
+  if (theme.version) {
+    if (!VERSION.test(theme.version)) {
+      check.problems.push(
+        problem(THEME_FILE, 'marketPublish.check.badVersion', { version: theme.version }),
+      )
+    } else {
+      check.version = theme.version
+    }
+  }
+}
+
 async function exists(file: string): Promise<boolean> {
   try {
     return (await lstat(file)).isFile()
@@ -642,8 +681,10 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE].map((file) => exists(at(file))),
+  const [kettuPlugin, skill, server, workflow, theme] = await Promise.all(
+    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE].map((file) =>
+      exists(at(file)),
+    ),
   )
   if (kettuPlugin) {
     check.files = await walk(target, check.problems)
@@ -707,6 +748,14 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     check.manifest = WORKFLOW_FILE
     const file = check.files.find((item) => item.path === WORKFLOW_FILE)
     if (file) readWorkflow(check, file)
+    return finish(check)
+  }
+  if (theme) {
+    check.files = await walk(target, check.problems)
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'theme'
+    check.manifest = THEME_FILE
+    readTheme(check)
     return finish(check)
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))

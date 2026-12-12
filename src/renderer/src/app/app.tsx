@@ -13,6 +13,7 @@ import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
 import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
+import { ThemeFailureNotice } from '@renderer/features/marketplace/theme-failure-notice'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { HostBanner } from '@renderer/features/shell/host-banner'
@@ -184,6 +185,7 @@ export function App() {
         <BoardDragOverlay />
         <FileDragOverlay />
         <TransferTray />
+        <ThemeFailureNotice />
         <Toaster />
         <QuitHint />
       </div>

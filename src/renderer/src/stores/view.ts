@@ -149,11 +149,11 @@ export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routin
 
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'installed' | 'published'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'published'
 
 /** Installed 空间下的二级子页签。 */
 export type MarketplaceInstalledTab =
-  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'commands' | 'builtin'
+  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'themes' | 'commands' | 'builtin'
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.

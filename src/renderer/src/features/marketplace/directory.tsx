@@ -109,7 +109,14 @@ const AddFromLocalChooserDialog = lazy(() =>
   import('./add-dialogs').then((module) => ({ default: module.AddFromLocalChooserDialog })),
 )
 
-const DISCOVER_KINDS: readonly DiscoverKind[] = ['all', 'plugins', 'skills', 'mcp', 'workflow']
+const DISCOVER_KINDS: readonly DiscoverKind[] = [
+  'all',
+  'plugins',
+  'skills',
+  'mcp',
+  'workflow',
+  'themes',
+]
 const SEARCH_DELAY_MS = 260
 
 const tabToPublishKind = (tab: MarketplaceTab): PublishKind | null =>
@@ -121,7 +128,9 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishKind | null =>
         ? 'mcp-server'
         : tab === 'workflow'
           ? 'workflow'
-          : null
+          : tab === 'themes'
+            ? 'theme'
+            : null
 
 function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   const kind = tabToPublishKind(tab)
@@ -264,7 +273,9 @@ export function Directory({
   const space: MarketSpace =
     tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
   const discoverKind: DiscoverKind =
-    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' ? tab : 'all'
+    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
+      ? tab
+      : 'all'
 
   const prefetchInstalled = useCallback(() => {
     void loadInstalledView()
@@ -522,6 +533,7 @@ export function Directory({
               onPickPluginFolder={() => void addPluginFolder()}
               onPickWorkflowFile={() => addWorkflowFromFile(scope)}
               onPickMcpbFile={() => void pickLocalMcpbFile()}
+              onPickTheme={() => setMarketplaceTab('installed', 'themes')}
             />
           </Suspense>
         )}
@@ -719,7 +731,9 @@ function DiscoverBody({
                       ? t('empty.pluginsTitle')
                       : kind === 'workflow'
                         ? t('page.tabs.workflow')
-                        : t('catalog.emptyTitle')
+                        : kind === 'themes'
+                          ? t('empty.themesTitle')
+                          : t('catalog.emptyTitle')
                 }
                 text={
                   kind === 'skills'
@@ -728,7 +742,20 @@ function DiscoverBody({
                       ? t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')
                       : kind === 'workflow'
                         ? t('workflow.communityEmpty')
-                        : t('catalog.emptyText')
+                        : kind === 'themes'
+                          ? t('empty.themes')
+                          : t('catalog.emptyText')
+                }
+                action={
+                  kind === 'themes' ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setMarketplaceTab('installed', 'themes')}
+                    >
+                      {t('themes.manageInstalled')}
+                    </Button>
+                  ) : undefined
                 }
               />
             </div>

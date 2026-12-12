@@ -24,7 +24,7 @@ import {
 } from '@shared/log/process-log'
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
-import type { MarketAccount } from '@shared/market-publish'
+import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
@@ -63,7 +63,6 @@ import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
-import { ThemeCatalog } from '../main/theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
@@ -801,6 +800,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return undefined
     }
   })()
+  const daemonMarketCall = (call: MarketCall) => {
+    const signed = account
+    if (!accountBase) {
+      return Promise.resolve({
+        error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
+      })
+    }
+    return runMarketCall(call, {
+      base: accountBase,
+      fetch: proxiedFetch(
+        () => settings.get().proxy,
+        options.env,
+        () => ownRelayBypassUrl(settings.get()),
+      ),
+      withToken: (run) =>
+        signed
+          ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
+          : Promise.reject(new NotSignedIn()),
+      signedOut: (error) => error instanceof NotSignedIn,
+      allowAnonymous: () => settings.get().cloud.enabled,
+    })
+  }
   const running = new Hosts({
     bundleDir: options.bundleDir,
     dataPath: options.dataPath,
@@ -875,28 +896,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           'advanced.data-folder': options.dataPath,
         }),
       }),
-    marketCall: (call) => {
-      const signed = account
-      if (!accountBase) {
-        return Promise.resolve({
-          error: { code: 'signed_out', status: null, message: t('daemon.noAccount') },
-        })
-      }
-      return runMarketCall(call, {
-        base: accountBase,
-        fetch: proxiedFetch(
-          () => settings.get().proxy,
-          options.env,
-          () => ownRelayBypassUrl(settings.get()),
-        ),
-        withToken: (run) =>
-          signed
-            ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
-            : Promise.reject(new NotSignedIn()),
-        signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => settings.get().cloud.enabled,
-      })
-    },
+    marketCall: daemonMarketCall,
     hostName: os.hostname(),
     env: hostEnv,
     inspector: (name, url) => debugPorts?.setInspector(name, url),
@@ -974,7 +974,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       dir: themesDir,
       sourcesFile,
       pluginFile: pluginThemesFile,
-      catalog: new ThemeCatalog(updaterFetch),
+      market: { call: daemonMarketCall, cloudEnabled: () => settings.get().cloud.enabled },
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},
       changed: () => admin?.themesChanged(themes.hostThemes()),

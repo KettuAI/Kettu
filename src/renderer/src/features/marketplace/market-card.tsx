@@ -42,6 +42,7 @@ import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
+import { ThemeDiscoverCard } from './theme-cards'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
 import {
@@ -353,15 +354,31 @@ function WorkflowDiscoverCard({
   )
 }
 
-const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp'> = {
+const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme'> = {
   skill: 'skill',
   workflow: 'workflow',
   plugin: 'plugin',
   'agent-plugin': 'plugin',
   'mcp-server': 'mcp',
+  theme: 'theme',
 }
 
 export function CommunityDiscoverCard({
+  item,
+  tab,
+  hideKind = false,
+}: {
+  item: CommunityItem
+  tab: MarketplaceTab
+  hideKind?: boolean
+}) {
+  if (item.kind === 'theme') {
+    return <ThemeDiscoverCard item={item} tab={tab} hideKind={hideKind} />
+  }
+  return <CommunityItemCard item={item} tab={tab} hideKind={hideKind} />
+}
+
+function CommunityItemCard({
   item,
   tab,
   hideKind = false,

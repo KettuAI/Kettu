@@ -1,5 +1,5 @@
 // The themes folder in the data folder: every format 1 file and format 2 package checked in full
-// before anything is written, installing from a file, zip, folder or the catalog, replacing and
+// before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
 import { createHash, randomUUID } from 'node:crypto'
@@ -8,6 +8,18 @@ import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
 import JSZip from 'jszip'
+import {
+  HANDLE,
+  LISTING_ID,
+  VERSION,
+  type MarketCall,
+  type MarketCallAnswer,
+  type MarketFailure,
+  type MarketListing,
+  type MarketResults,
+  type MarketVersionFiles,
+  type VersionFile,
+} from '@shared/market-publish'
 import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
@@ -34,9 +46,6 @@ import {
   themeField,
   themeSlug,
   toHex,
-  type CatalogInstallResult,
-  type CatalogState,
-  type CatalogTheme,
   type FailedPluginTheme,
   type InstalledTheme,
   type Rgba,
@@ -45,14 +54,15 @@ import {
   type ThemeFileError,
   type ThemeInstallResult,
   type ThemeLoadFailure,
+  type ThemeMarketplaceInstallError,
+  type ThemeMarketplaceInstallResult,
+  type ThemeMarketplaceSource,
   type ThemeMode,
   type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError } from './log'
-import type { ThemeCatalog } from './theme-catalog'
-import { compareVersions } from './update-state'
 
 const log = createLogger('themes')
 
@@ -100,14 +110,20 @@ export interface SyncThemePackageFile {
 
 export interface SyncThemeExport {
   id: string
-  catalogVersion?: string
   theme?: Theme
   packageFiles?: SyncThemePackageFile[]
+  marketplace?: ThemeMarketplaceSource
 }
 
 export type SyncThemeApplyItem =
   | { kind: 'catalog'; id: string; catalogVersion: string }
-  | { kind: 'custom'; id: string; theme: Theme; packageFiles?: SyncThemePackageFile[] }
+  | {
+      kind: 'custom'
+      id: string
+      theme: Theme
+      packageFiles?: SyncThemePackageFile[]
+      marketplace?: ThemeMarketplaceSource
+    }
 
 /** The file's bytes, or null when it holds more than `max`. */
 async function readCapped(path: string, max: number): Promise<Buffer | null> {
@@ -522,15 +538,71 @@ export function checkThemeText(text: string, file = 'theme.json'): ThemeReadResu
   return checkThemeJsonBytes(data, file)
 }
 
-/** Checks bytes downloaded from the catalog (`.json` or `.zip`). */
-async function checkCatalogBytes(
-  file: string,
-  data: Buffer,
+const SHA256 = /^[0-9a-f]{64}$/
+const DOWNLOAD_PARALLEL = 4
+
+/** Checks files downloaded from a Marketplace theme listing as a package, zip, or single JSON. */
+async function checkMarketplaceThemeFiles(
+  files: readonly ThemePackageFile[],
 ): Promise<Exclude<ThemeReadResult, { ok: false }> | { ok: false; error: ThemeFileError }> {
-  if (file.toLowerCase().endsWith('.zip') || isZipBytes(data)) {
-    return checkThemeZipBytes(data)
+  if (files.length === 0) {
+    return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
   }
-  return checkThemeJsonBytes(data, basename(file))
+  if (files.some((file) => file.path === 'theme.json')) {
+    const checked = validateThemePackage(files)
+    if (!checked.ok) return checked
+    return {
+      ok: true,
+      theme: checked.pkg.theme,
+      ignored: checked.pkg.ignored,
+      hasCss: checked.pkg.cssText !== null,
+      assets: [...checked.pkg.assets.keys()].sort(),
+      payload: { kind: 'package', files: checked.pkg.files },
+    }
+  }
+  if (files.length === 1) {
+    const only = files[0]!
+    const data = Buffer.from(only.data)
+    if (only.path.toLowerCase().endsWith('.zip') || isZipBytes(data)) {
+      return checkThemeZipBytes(data)
+    }
+    if (only.path.toLowerCase().endsWith('.json')) {
+      return checkThemeJsonBytes(data, basename(only.path))
+    }
+  }
+  return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
+}
+
+function mapMarketFailure(failure: MarketFailure): ThemeMarketplaceInstallError {
+  if (failure.code === 'taken_down') return { code: 'taken-down' }
+  if (failure.code === 'not_found' || failure.status === 404) return { code: 'not-found' }
+  if (failure.code === 'signed_out') return { code: 'signed-out' }
+  return { code: 'unreachable' }
+}
+
+function validateVersionFileList(files: readonly VersionFile[]): ThemeFileError | null {
+  if (files.length === 0) return { code: 'not-package', file: 'theme.json', line: 1 }
+  if (files.length > THEME_PACKAGE_MAX_FILES) {
+    return { code: 'too-large', file: files[0]!.path, line: 1 }
+  }
+  let total = 0
+  const seen = new Set<string>()
+  for (const file of files) {
+    if (!safeThemePackagePath(file.path)) {
+      return { code: 'unsafe-path', file: file.path.slice(0, 200), line: 1 }
+    }
+    const key = file.path.normalize('NFC').toLowerCase()
+    if (seen.has(key)) return { code: 'unsafe-path', file: file.path, line: 1 }
+    seen.add(key)
+    if (file.size < 0 || total + file.size > THEME_PACKAGE_MAX_BYTES) {
+      return { code: 'too-large', file: file.path, line: 1 }
+    }
+    if (!SHA256.test(file.sha256.toLowerCase())) {
+      return { code: 'not-package', file: file.path, line: 1 }
+    }
+    total += file.size
+  }
+  return null
 }
 
 function describeFailure(failure: ThemeLoadFailure): string {
@@ -746,23 +818,60 @@ export async function readPluginThemes(
   return folder
 }
 
-/** Which installed themes came from the catalog, by id, and the version each was installed at. */
-export type ThemeSources = Map<string, string>
+/** Where installed themes came from: Marketplace origins plus any legacy catalog records. */
+export interface ThemeSources {
+  catalog: Map<string, string>
+  marketplace: Map<string, ThemeMarketplaceSource>
+}
+
+export function emptyThemeSources(): ThemeSources {
+  return { catalog: new Map(), marketplace: new Map() }
+}
+
+function parseMarketplaceSource(value: unknown): ThemeMarketplaceSource | null {
+  if (!isRecord(value)) return null
+  const listingId = value['listingId']
+  const version = value['version']
+  if (
+    typeof listingId !== 'string' ||
+    !LISTING_ID.test(listingId) ||
+    typeof version !== 'string' ||
+    !VERSION.test(version)
+  ) {
+    return null
+  }
+  const rawHandle = value['handle']
+  const handle = typeof rawHandle === 'string' && HANDLE.test(rawHandle) ? rawHandle : undefined
+  return {
+    listingId,
+    version,
+    ...(handle ? { handle } : {}),
+    ...(value['official'] === true ? { official: true } : {}),
+  }
+}
 
 /** Reads `theme-sources.json`; a missing or unreadable file counts every theme as a file theme. */
 export async function readThemeSources(path: string): Promise<ThemeSources> {
-  const sources: ThemeSources = new Map()
+  const sources = emptyThemeSources()
   const read = await readJsonFile(path)
   if (read.kind === 'unreadable') log.warn(`theme-sources.json is unreadable: ${read.reason}`)
   if (read.kind !== 'ok') return sources
   const { value } = read
-  if (!isRecord(value) || value['version'] !== 1 || !isRecord(value['catalog'])) {
+  if (!isRecord(value) || value['version'] !== 1) {
     log.warn('theme-sources.json is invalid; every theme counts as installed from a file')
     return sources
   }
-  for (const [id, version] of Object.entries(value['catalog'])) {
-    const checked = themeField('version', version)
-    if (THEME_ID.test(id) && checked !== null) sources.set(id, checked)
+  if (isRecord(value['catalog'])) {
+    for (const [id, version] of Object.entries(value['catalog'])) {
+      const checked = themeField('version', version)
+      if (THEME_ID.test(id) && checked !== null) sources.catalog.set(id, checked)
+    }
+  }
+  if (isRecord(value['marketplace'])) {
+    for (const [id, raw] of Object.entries(value['marketplace'])) {
+      const parsed = parseMarketplaceSource(raw)
+      if (THEME_ID.test(id) && parsed !== null) sources.marketplace.set(id, parsed)
+    }
   }
   return sources
 }
@@ -805,6 +914,13 @@ async function writeThemePayload(dir: string, id: string, payload: ThemePayload)
   }
 }
 
+export interface ThemeMarketClient {
+  call<K extends MarketCall['kind']>(
+    call: Extract<MarketCall, { kind: K }>,
+  ): Promise<MarketCallAnswer>
+  cloudEnabled(): boolean
+}
+
 export interface ThemeStoreDeps {
   /** `themes/` in the data folder. */
   dir: string
@@ -812,7 +928,8 @@ export interface ThemeStoreDeps {
   sourcesFile: string
   /** `plugin-themes.json` in the data folder, the index of the themes plugins bring. */
   pluginFile: string
-  catalog: ThemeCatalog
+  /** Kettu Marketplace API bridge for downloading and installing theme listings. */
+  market?: ThemeMarketClient
   /** Makes `id` the setting; the change comes back through `choose`. */
   select(id: string): void
   /** After an install, a removal, a change found on disk or another theme chosen. */
@@ -824,14 +941,14 @@ export type ThemeSelect = (id: string) => void
 
 /** Owns the themes folder; the setting, `appearance.colorTheme`, says which theme shows. */
 export class ThemeStore {
-  // A checked package that an install answer offered to put in place of an installed theme, with
-  // the catalog version it comes at, if it comes from the catalog.
+  // A checked package that an install answer offered to put in place of an installed theme.
   private pending: {
     token: string
     id: string
     payload: ThemePayload
     ignored: string[]
-    catalog?: string
+    marketplace?: ThemeMarketplaceSource
+    choose: boolean
     select: ThemeSelect
   } | null = null
   // Changes to the folder, one at a time, so two installs never write the same file at once.
@@ -856,17 +973,28 @@ export class ThemeStore {
         ? null
         : (folder.failed.get(chosen) ?? plugin.failed.get(chosen) ?? { code: 'missing' })
     const files = folder.installed.map((theme) => {
-      const catalog = sources.get(theme.id)
-      return catalog === undefined ? theme : { ...theme, catalog }
+      const catalog = sources.catalog.get(theme.id)
+      const marketplace = sources.marketplace.get(theme.id)
+      if (catalog === undefined && marketplace === undefined) return theme
+      return {
+        ...theme,
+        ...(catalog !== undefined ? { catalog } : {}),
+        ...(marketplace !== undefined ? { marketplace } : {}),
+      }
     })
     const installed = [...files, ...plugin.installed].sort(
       (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
     )
     const failedPlugins = plugin.failedPlugins ? [...plugin.failedPlugins] : []
+    const failedMarketplace = failure ? sources.marketplace.get(chosen) : undefined
     return {
       installed,
       chosen,
-      failed: failure && { id: chosen, failure },
+      failed: failure && {
+        id: chosen,
+        failure,
+        ...(failedMarketplace ? { marketplace: failedMarketplace } : {}),
+      },
       ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
       ...(safeModeState ? { safeMode: safeModeState } : {}),
     }
@@ -966,10 +1094,10 @@ export class ThemeStore {
 
   /** What a device lists: every theme the host holds, whichever one this host shows. */
   hostThemes(): HostThemes {
-    const failed = [...this.folder.failed, ...this.plugin.failed].map(([id, failure]) => ({
-      id,
-      failure,
-    }))
+    const failed = [...this.folder.failed, ...this.plugin.failed].map(([id, failure]) => {
+      const marketplace = this.sources.marketplace.get(id)
+      return { id, failure, ...(marketplace ? { marketplace } : {}) }
+    })
     const failedPlugins = this.plugin.failedPlugins ? [...this.plugin.failedPlugins] : []
     return {
       installed: this.state().installed,
@@ -1040,7 +1168,14 @@ export class ThemeStore {
     const installed = this.find(id)
     if (installed || this.folder.failed.has(id)) {
       const token = randomUUID()
-      this.pending = { token, id, payload: read.payload, ignored: read.ignored, select }
+      this.pending = {
+        token,
+        id,
+        payload: read.payload,
+        ignored: read.ignored,
+        choose: true,
+        select,
+      }
       return {
         status: 'conflict',
         token,
@@ -1060,71 +1195,155 @@ export class ThemeStore {
       pending.id,
       pending.payload,
       pending.ignored,
-      pending.catalog,
-      true,
+      pending.marketplace,
+      pending.choose,
       pending.select,
     )
   }
 
   /**
-   * `themes:catalog`: the catalog's themes and what installing each does, from the index read when
-   * `refresh` is set or the first time, otherwise from the one read last.
+   * `themes:install-marketplace`: downloads a Marketplace theme package, checks all files and
+   * SHA-256 hashes in memory before writing anything, and installs or updates it. Updates never
+   * switch the chosen theme.
    */
-  async catalog(refresh: unknown): Promise<CatalogState> {
-    const index = await this.deps.catalog.index(refresh === true)
-    if (!index.ok) return { status: index.error }
-    const themes = index.entries.map(({ id, name, author, version, license, preview }) => {
-      const installedAt = this.find(id) && this.sources.get(id)
-      const action: CatalogTheme['action'] = !installedAt
-        ? 'install'
-        : compareVersions(version, installedAt) > 0
-          ? 'update'
-          : 'installed'
-      return { id, name, author, version, license, preview, action }
-    })
-    themes.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-    return { status: 'ok', themes }
-  }
-
-  /**
-   * `themes:install-catalog`: downloads a theme the last index lists and installs it. A theme
-   * installed from the catalog is replaced without asking, and an update keeps the chosen theme;
-   * one installed from a file is named for `themes:replace` first.
-   */
-  async installCatalog(
-    id: unknown,
+  async installMarketplace(
+    listingId: unknown,
+    options?: { update?: boolean; use?: boolean },
     select: ThemeSelect = this.deps.select,
-  ): Promise<CatalogInstallResult> {
+  ): Promise<ThemeMarketplaceInstallResult> {
     this.pending = null
-    const entry = typeof id === 'string' ? this.deps.catalog.find(id) : undefined
-    if (!entry) throw new Error('Not a theme in the catalog')
-    const data = await this.deps.catalog.download(entry)
-    if (!Buffer.isBuffer(data)) return { status: 'failed', error: data }
-    const read = await checkCatalogBytes(entry.file, data)
+    if (typeof listingId !== 'string' || !LISTING_ID.test(listingId)) {
+      throw new Error('Not a theme listing id')
+    }
+    const market = this.deps.market
+    if (!market || !market.cloudEnabled()) {
+      return { status: 'failed', error: { code: 'cloud-off' } }
+    }
+
+    const ask = async <K extends MarketCall['kind']>(
+      call: Extract<MarketCall, { kind: K }>,
+    ): Promise<
+      { ok: true; value: MarketResults[K] } | { ok: false; error: ThemeMarketplaceInstallError }
+    > => {
+      try {
+        const answer = await market.call(call)
+        if ('error' in answer) return { ok: false, error: mapMarketFailure(answer.error) }
+        return { ok: true, value: answer.result as MarketResults[K] }
+      } catch {
+        return { ok: false, error: { code: 'unreachable' } }
+      }
+    }
+
+    const listingRes = await ask({ kind: 'listing', id: listingId })
+    if (!listingRes.ok) return { status: 'failed', error: listingRes.error }
+    const listing: MarketListing = listingRes.value
+    if (
+      listing.id !== listingId ||
+      listing.kind !== 'theme' ||
+      (listing.visibility === 'private' && !listing.mine) ||
+      !VERSION.test(listing.version)
+    ) {
+      return { status: 'failed', error: { code: 'not-found' } }
+    }
+
+    const versionRes = await ask({ kind: 'version', id: listing.id, version: listing.version })
+    if (!versionRes.ok) return { status: 'failed', error: versionRes.error }
+    const versionFiles: MarketVersionFiles = versionRes.value
+    const listError = validateVersionFileList(versionFiles.files)
+    if (listError) return { status: 'failed', error: listError }
+
+    const downloaded: ThemePackageFile[] = new Array<ThemePackageFile>(versionFiles.files.length)
+    let next = 0
+    let downloadError: ThemeMarketplaceInstallError | null = null
+    const worker = async (): Promise<void> => {
+      while (next < versionFiles.files.length && downloadError === null) {
+        const index = next++
+        const file = versionFiles.files[index]!
+        const res = await ask({
+          kind: 'file',
+          id: listing.id,
+          version: listing.version,
+          path: file.path,
+        })
+        if (!res.ok) {
+          downloadError ??= res.error
+          return
+        }
+        const data = Buffer.from(res.value.data, 'base64')
+        const actual = createHash('sha256').update(data).digest('hex')
+        const sent = res.value.sha256?.toLowerCase() ?? null
+        if (
+          data.byteLength !== file.size ||
+          actual !== file.sha256.toLowerCase() ||
+          (sent !== null && sent !== actual)
+        ) {
+          downloadError ??= { code: 'mismatch' }
+          return
+        }
+        downloaded[index] = { path: file.path, data }
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(DOWNLOAD_PARALLEL, versionFiles.files.length) }, worker),
+    )
+    if (downloadError) return { status: 'failed', error: downloadError }
+
+    const read = await checkMarketplaceThemeFiles(downloaded)
     if (!read.ok) return { status: 'failed', error: read.error }
-    if (themeId(read.theme.name) !== entry.id)
-      return { status: 'failed', error: { code: 'mismatch' } }
+
     this.folder = await readThemeFolder(this.deps.dir)
-    const installed = this.find(entry.id)
-    const fromCatalog = installed && this.sources.has(entry.id)
-    if ((installed || this.folder.failed.has(entry.id)) && !fromCatalog) {
+    const existingForListing = [...this.sources.marketplace.entries()].find(
+      ([, src]) => src.listingId === listing.id,
+    )
+    const id = existingForListing ? existingForListing[0] : themeId(read.theme.name)
+    const installed = this.find(id)
+    const sameListing = this.sources.marketplace.get(id)?.listingId === listing.id
+    const marketplace: ThemeMarketplaceSource = {
+      listingId: listing.id,
+      version: listing.version,
+      ...(HANDLE.test(listing.handle) ? { handle: listing.handle } : {}),
+      ...(listing.official ? { official: true } : {}),
+    }
+    const isUpdate = options?.update === true || (sameListing && Boolean(installed))
+    // Updates never switch the chosen theme; fresh installs switch only when explicitly requested.
+    const shouldChoose = options?.update === true ? false : options?.use === true
+
+    if ((installed || this.folder.failed.has(id)) && !sameListing) {
       const token = randomUUID()
       this.pending = {
         token,
-        id: entry.id,
+        id,
         payload: read.payload,
         ignored: read.ignored,
-        catalog: entry.version,
+        marketplace,
+        choose: shouldChoose,
         select,
       }
       return {
         status: 'conflict',
         token,
         name: read.theme.name,
-        installedName: installed?.theme.name ?? entry.id,
+        installedName: installed?.theme.name ?? id,
       }
     }
-    return this.write(entry.id, read.payload, read.ignored, entry.version, !fromCatalog, select)
+
+    const result = await this.write(
+      id,
+      read.payload,
+      read.ignored,
+      marketplace,
+      shouldChoose,
+      select,
+    )
+    void market
+      .call({
+        kind: 'install',
+        id: listing.id,
+        version: listing.version,
+        reason: isUpdate ? 'update' : 'install',
+      })
+      .catch(() => {})
+    return result
   }
 
   /** `themes:remove`: deletes the file/package; removing the chosen theme brings back Kettu. */
@@ -1136,18 +1355,14 @@ export class ThemeStore {
   }
 
   /**
-   * Reads installed non-plugin themes for config sync, keeping catalog source versions and format 2
+   * Reads installed non-plugin themes for config sync, keeping Marketplace metadata and format 2
    * package files intact.
    */
   async syncInputs(): Promise<SyncThemeExport[]> {
     const out: SyncThemeExport[] = []
     for (const entry of this.folder.installed) {
       if (entry.plugin) continue
-      const catalogVersion = this.sources.get(entry.id)
-      if (catalogVersion !== undefined) {
-        out.push({ id: entry.id, catalogVersion })
-        continue
-      }
+      const marketplace = this.sources.marketplace.get(entry.id)
       const layout = this.folder.layouts?.get(entry.id)
       if (layout === 'package' && (entry.hasCss || (entry.assets && entry.assets.length > 0))) {
         const read = await readThemePackageFolder(join(this.deps.dir, entry.id))
@@ -1162,10 +1377,15 @@ export class ThemeStore {
             path: f.path,
             dataBase64: Buffer.from(f.data).toString('base64'),
           })),
+          ...(marketplace ? { marketplace } : {}),
         })
         continue
       }
-      out.push({ id: entry.id, theme: entry.theme })
+      out.push({
+        id: entry.id,
+        theme: entry.theme,
+        ...(marketplace ? { marketplace } : {}),
+      })
     }
     return out
   }
@@ -1183,29 +1403,12 @@ export class ThemeStore {
       return { applied: false, reason: 'invalid-id' }
     }
     if (item.kind === 'catalog') {
-      const version = themeField('version', item.catalogVersion)
-      if (version === null) return { applied: false, reason: 'invalid-version' }
-      if (this.find(item.id) && this.sources.get(item.id) === version) {
-        return { applied: false }
-      }
-      let entry = this.deps.catalog.find(item.id)
-      if (!entry) {
-        const idx = await this.deps.catalog.index(false)
-        if (idx.ok) entry = this.deps.catalog.find(item.id)
-      }
-      if (!entry) {
-        const idx = await this.deps.catalog.index(true)
-        if (idx.ok) entry = this.deps.catalog.find(item.id)
-      }
-      if (!entry) return { applied: false, reason: 'catalog-not-found' }
-      const data = await this.deps.catalog.download(entry)
-      if (!Buffer.isBuffer(data)) return { applied: false, reason: data.code }
-      const read = await checkCatalogBytes(entry.file, data)
-      if (!read.ok) return { applied: false, reason: read.error.code }
-      if (themeId(read.theme.name) !== entry.id) return { applied: false, reason: 'mismatch' }
-      await this.write(entry.id, read.payload, read.ignored, entry.version, false)
-      return { applied: true }
+      return { applied: false, reason: 'catalog-removed' }
     }
+
+    const marketplace = item.marketplace
+      ? (parseMarketplaceSource(item.marketplace) ?? undefined)
+      : undefined
 
     if (item.packageFiles && item.packageFiles.length > 0) {
       if (item.packageFiles.length > THEME_PACKAGE_MAX_FILES) {
@@ -1234,7 +1437,7 @@ export class ThemeStore {
         item.id,
         { kind: 'package', files: checked.pkg.files },
         checked.pkg.ignored,
-        undefined,
+        marketplace,
         false,
       )
       return { applied: true }
@@ -1243,7 +1446,7 @@ export class ThemeStore {
     const text = serializeThemeManifest(item.theme)
     const read = checkThemeText(text)
     if (!read.ok) return { applied: false, reason: read.error.code }
-    await this.write(item.id, read.payload, read.ignored, undefined, false)
+    await this.write(item.id, read.payload, read.ignored, marketplace, false)
     return { applied: true }
   }
 
@@ -1256,7 +1459,8 @@ export class ThemeStore {
     if (
       !this.find(id) &&
       !this.folder.failed.has(id) &&
-      !this.sources.has(id) &&
+      !this.sources.catalog.has(id) &&
+      !this.sources.marketplace.has(id) &&
       id !== this.chosen
     ) {
       return
@@ -1314,21 +1518,21 @@ export class ThemeStore {
   }
 
   /**
-   * Installs a checked file/package and records where it came from: the catalog at `catalog`, or a
-   * file. Installing applies the theme unless `choose` is false, as for an update or config sync.
+   * Installs a checked file/package and records where it came from: the Marketplace, or a file.
+   * Installing applies the theme unless `choose` is false, as for an update or config sync.
    */
   private async write(
     id: string,
     payload: ThemePayload,
     ignored: string[],
-    catalog?: string,
+    marketplace?: ThemeMarketplaceSource,
     choose = true,
     select: ThemeSelect = this.deps.select,
   ): Promise<{ status: 'installed'; id: string; ignored: string[] }> {
     await this.serial(async () => {
       await writeThemePayload(this.deps.dir, id, payload)
       this.folder = await readThemeFolder(this.deps.dir)
-      await this.record(id, catalog)
+      await this.record(id, marketplace)
     })
     if (choose && select !== this.deps.select) {
       select(id)
@@ -1340,15 +1544,24 @@ export class ThemeStore {
     return { status: 'installed', id, ignored }
   }
 
-  /** Records the catalog version a theme was installed at, or drops its record when undefined. */
-  private async record(id: string, catalog: string | undefined): Promise<void> {
-    if (catalog === this.sources.get(id)) return
-    if (catalog === undefined) this.sources.delete(id)
-    else this.sources.set(id, catalog)
+  /** Records the Marketplace origin a theme was installed from, or drops its record when undefined. */
+  private async record(id: string, marketplace: ThemeMarketplaceSource | undefined): Promise<void> {
+    const prev = this.sources.marketplace.get(id)
+    const hadCatalog = this.sources.catalog.has(id)
+    if (!hadCatalog && JSON.stringify(prev) === JSON.stringify(marketplace)) return
+    this.sources.catalog.delete(id)
+    if (marketplace === undefined) this.sources.marketplace.delete(id)
+    else this.sources.marketplace.set(id, marketplace)
     // Records of themes no longer installed go with this write.
-    const kept = [...this.sources].filter(([key]) => this.find(key) || this.folder.failed.has(key))
-    this.sources = new Map(kept)
-    const data = { version: 1, catalog: Object.fromEntries(kept) }
+    const keepKey = (key: string) => this.find(key) || this.folder.failed.has(key)
+    const keptCatalog = [...this.sources.catalog].filter(([key]) => keepKey(key))
+    const keptMarket = [...this.sources.marketplace].filter(([key]) => keepKey(key))
+    this.sources = { catalog: new Map(keptCatalog), marketplace: new Map(keptMarket) }
+    const data = {
+      version: 1,
+      catalog: Object.fromEntries(keptCatalog),
+      marketplace: Object.fromEntries(keptMarket),
+    }
     await writeFileAtomic(this.deps.sourcesFile, `${JSON.stringify(data, null, 2)}\n`)
   }
 

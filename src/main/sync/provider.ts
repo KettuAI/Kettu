@@ -22,6 +22,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
@@ -59,6 +60,7 @@ import {
   THEME_PACKAGE_MAX_FILES,
   themeField,
   type Theme,
+  type ThemeMarketplaceSource,
 } from '@shared/themes'
 import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
@@ -96,6 +98,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.thinkingTranslationModel',
   'appearance.theme',
   'appearance.colorTheme',
+  'appearance.themeMix',
   'appearance.appIcon',
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
@@ -292,6 +295,8 @@ export interface LocalThemeInput {
   rawJson?: string
   theme?: Theme
   packageFiles?: PortableThemePackageFile[]
+  /** Marketplace origin when installed from the Kettu Marketplace. */
+  marketplace?: ThemeMarketplaceSource
 }
 
 export type PortableThemeItem =
@@ -301,6 +306,7 @@ export type PortableThemeItem =
       id: string
       theme: Theme
       packageFiles?: PortableThemePackageFile[]
+      marketplace?: ThemeMarketplaceSource
     }
 
 export interface LocalSkillFileInput {
@@ -515,6 +521,7 @@ export const CLIENT_PREFS_KEYS = [
   'general.sendKey',
   'appearance.theme',
   'appearance.colorTheme',
+  'appearance.themeMix',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',
@@ -1001,6 +1008,27 @@ export function sanitizeMcpServer(
   }
 }
 
+function sanitizeMarketplaceSource(
+  raw: ThemeMarketplaceSource | undefined,
+): ThemeMarketplaceSource | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  if (
+    typeof raw.listingId !== 'string' ||
+    !LISTING_ID.test(raw.listingId) ||
+    typeof raw.version !== 'string' ||
+    !VERSION.test(raw.version)
+  ) {
+    return undefined
+  }
+  const handle = typeof raw.handle === 'string' && HANDLE.test(raw.handle) ? raw.handle : undefined
+  return {
+    listingId: raw.listingId,
+    version: raw.version,
+    ...(handle ? { handle } : {}),
+    ...(raw.official === true ? { official: true } : {}),
+  }
+}
+
 /** Validates and exports a portable theme entry (catalog reference, format 1 file, or format 2 package). */
 export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | null {
   if (input.pluginId) return null
@@ -1010,6 +1038,7 @@ export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | n
     if (version === null) return null
     return { kind: 'catalog', id: input.id, catalogVersion: version }
   }
+  const marketplace = sanitizeMarketplaceSource(input.marketplace)
   if (input.packageFiles && input.packageFiles.length > 0) {
     if (input.packageFiles.length > THEME_PACKAGE_MAX_FILES) return null
     let totalBytes = 0
@@ -1033,13 +1062,19 @@ export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | n
         path: f.path,
         dataBase64: Buffer.from(f.data).toString('base64'),
       })),
+      ...(marketplace ? { marketplace } : {}),
     }
   }
   const rawSource = input.rawJson ?? (input.theme ? serializeThemeManifest(input.theme) : null)
   if (!rawSource) return null
   const parsed = parseThemeFile(rawSource)
   if (!parsed.ok || parsed.assetRefs.length > 0) return null
-  return { kind: 'custom', id: input.id, theme: parsed.theme }
+  return {
+    kind: 'custom',
+    id: input.id,
+    theme: parsed.theme,
+    ...(marketplace ? { marketplace } : {}),
+  }
 }
 
 function normalizeSafeRelativePath(rawPath: string): string | null {

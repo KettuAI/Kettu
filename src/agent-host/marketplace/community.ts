@@ -5,7 +5,7 @@
 // Kettu no longer installs the harnesses' plugins.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   BundleRef,
@@ -185,7 +185,35 @@ export interface CommunityDeps {
   approveWorkflow?(id: string, hash: string): Promise<WorkflowEntry>
   /** A plugin version's icon as a data URL, checked; without it plugins show no icon. */
   icon?(icon: MarketIcon | null | undefined): Promise<string | null>
+  /** A theme listing's preview image as a data URL, checked; rectangular dimensions allowed. */
+  themeImage?(image: MarketIcon | null | undefined): Promise<string | null>
   now?: () => number
+}
+
+async function readThemeMarketplaceIds(userDataPath: string): Promise<string[]> {
+  try {
+    const raw = JSON.parse(
+      await readFile(path.join(userDataPath, 'theme-sources.json'), 'utf8'),
+    ) as { marketplace?: unknown } | null
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      !raw.marketplace ||
+      typeof raw.marketplace !== 'object'
+    ) {
+      return []
+    }
+    const ids: string[] = []
+    for (const entry of Object.values(raw.marketplace as Record<string, unknown>)) {
+      if (entry && typeof entry === 'object') {
+        const listingId = (entry as { listingId?: unknown }).listingId
+        if (typeof listingId === 'string' && LISTING_ID.test(listingId)) ids.push(listingId)
+      }
+    }
+    return ids
+  } catch {
+    return []
+  }
 }
 
 /** A workflow listing's step names and those that wait for the user, when its version lists them. */
@@ -216,6 +244,7 @@ function itemOf(listing: MarketListing): CommunityItem {
     updatedAt: listing.updatedAt,
     ...(listing.kind === 'workflow' ? flowOf(listing) : {}),
     ...(listing.kind === 'agent-plugin' && listing.adds ? { adds: listing.adds } : {}),
+    ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
   }
 }
 
@@ -370,13 +399,18 @@ export class MarketCommunityService {
     ) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
     }
-    const reason = pageFailure ?? mineFailure
+    // Services that have not added kind=theme yet answer 400; show the normal empty state.
+    const unsupportedThemeKind =
+      query.kind === 'theme' &&
+      pageFailure instanceof MarketCallError &&
+      (pageFailure.failure.status === 400 || pageFailure.failure.code === 'invalid')
+    const reason = unsupportedThemeKind ? mineFailure : (pageFailure ?? mineFailure)
     const items =
       page.status === 'fulfilled'
         ? await this.withIcons(
             page.value.items
               .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
-              .map((listing) => [itemOf(listing), listing.icon] as const),
+              .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
           )
         : []
     const yours =
@@ -390,7 +424,7 @@ export class MarketCommunityService {
                   listing.current !== null &&
                   listing.takenDown === null,
               )
-              .map((listing) => [mineItem(listing), listing.icon] as const)
+              .map((listing) => [mineItem(listing), listing.icon, null] as const)
               .filter(([item]) => (query.kind ? item.kind === query.kind : true))
               .filter(([item]) => matchesQuery(item, query.q ?? '')),
           )
@@ -412,19 +446,32 @@ export class MarketCommunityService {
     return result
   }
 
-  /** The rows, a plugin's with its icon as a data URL; an icon that does not come is left out. */
+  /** The rows, a plugin's with its icon and a theme's with its preview image as data URLs. */
   private withIcons(
-    rows: readonly (readonly [CommunityItem, MarketIcon | null | undefined])[],
+    rows: readonly (readonly [
+      CommunityItem,
+      MarketIcon | null | undefined,
+      MarketIcon | null | undefined,
+    ])[],
   ): Promise<CommunityItem[]> {
     return Promise.all(
-      rows.map(async ([item, icon]) =>
-        item.kind === 'agent-plugin' ? { ...item, icon: await this.iconOf(icon) } : item,
-      ),
+      rows.map(async ([item, icon, themeImg]) => {
+        if (item.kind === 'agent-plugin') return { ...item, icon: await this.iconOf(icon) }
+        if (item.kind === 'theme') {
+          const themeImage = await this.themeImageOf(themeImg)
+          return themeImage !== null ? { ...item, themeImage } : item
+        }
+        return item
+      }),
     )
   }
 
   private async iconOf(icon: MarketIcon | null | undefined): Promise<string | null> {
     return icon && this.deps.icon ? this.deps.icon(icon) : null
+  }
+
+  private async themeImageOf(image: MarketIcon | null | undefined): Promise<string | null> {
+    return image && this.deps.themeImage ? this.deps.themeImage(image) : null
   }
 
   /** The whole public workflow catalog, with no search text or private listings. */
@@ -540,7 +587,16 @@ export class MarketCommunityService {
       bundle = uploadedBundle(version.files) ?? urlBundle(listing.server)
     }
     const icon = listing.kind === 'agent-plugin' ? await this.iconOf(listing.icon) : null
-    return { state: 'listed', listing, server, bundle, icon }
+    const themeImage =
+      listing.kind === 'theme' ? await this.themeImageOf(listing.theme?.image) : null
+    return {
+      state: 'listed',
+      listing,
+      server,
+      bundle,
+      icon,
+      ...(themeImage !== null ? { themeImage } : {}),
+    }
   }
 
   /**
@@ -670,7 +726,8 @@ export class MarketCommunityService {
   /** Where each item installed from the Kettu Marketplace stands with its listing. */
   async installed(refresh = false): Promise<CommunityInstalled> {
     const standings: Record<string, CommunityStanding> = {}
-    const ids = [...new Set(this.deps.kept())]
+    const themeIds = await readThemeMarketplaceIds(this.deps.userDataPath)
+    const ids = [...new Set([...this.deps.kept(), ...themeIds])]
     if (ids.length === 0) return { plugins: [], standings }
     const pending: string[] = []
     for (const id of ids) {

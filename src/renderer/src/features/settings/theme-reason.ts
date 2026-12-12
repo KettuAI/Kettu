@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
-import type { CatalogInstallError, ThemeFileError } from '@shared/themes'
+import type { ThemeFileError, ThemeMarketplaceInstallError } from '@shared/themes'
 
-type Failure = ThemeFileError | CatalogInstallError | { code: 'unreadable' } | { code: 'missing' }
+type Failure =
+  ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' } | { code: 'missing' }
 
-/** Why a file, a catalog theme or the chosen theme failed, as the end of a sentence. */
+/** Why a theme file, Marketplace package or chosen theme failed, as the end of a sentence. */
 export function useReason(): (error: Failure) => string {
   const { t } = useTranslation('settings')
   return (error) => {

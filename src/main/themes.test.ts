@@ -5,8 +5,8 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
+import type { MarketCall, MarketListing } from '@shared/market-publish'
 import { BUILTIN_THEME_ID } from '@shared/themes'
-import { ThemeCatalog } from './theme-catalog'
 import {
   checkThemeZipBytes,
   readPluginThemes,
@@ -15,6 +15,7 @@ import {
   readThemePackageFolder,
   readThemeSources,
   ThemeStore,
+  type ThemeMarketClient,
 } from './themes'
 
 const PNG_BYTES = Buffer.from([
@@ -85,16 +86,13 @@ describe('ThemeStore and theme package installation', () => {
     }
   })
 
-  async function makeEnv(catalogFetch?: (url: string) => Promise<Response>) {
+  async function makeEnv(market?: ThemeMarketClient) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-test-'))
     roots.push(root)
     const dir = path.join(root, 'themes')
     const sourcesFile = path.join(root, 'theme-sources.json')
     const pluginFile = path.join(root, 'plugin-themes.json')
     const selected: string[] = []
-    const catalog = new ThemeCatalog(
-      catalogFetch ?? (async () => new Response('', { status: 404 })),
-    )
     const store = new ThemeStore(
       await readThemeFolder(dir),
       await readThemeSources(sourcesFile),
@@ -104,7 +102,7 @@ describe('ThemeStore and theme package installation', () => {
         dir,
         sourcesFile,
         pluginFile,
-        catalog,
+        ...(market ? { market } : {}),
         select: (id) => {
           selected.push(id)
           store.choose(id)
@@ -272,80 +270,133 @@ describe('ThemeStore and theme package installation', () => {
     expect(env.store.hostThemes().failedPlugins).toEqual(state.failedPlugins)
   })
 
-  it('tracks catalog source versions across zip installs and updates without disturbing file themes', async () => {
-    const zipV1 = await makeZip([
-      { name: 'theme.json', content: V2_MANIFEST('Nordic Pack') },
-      { name: 'theme.css', content: V2_CSS },
-      { name: 'assets/bg.png', content: PNG_BYTES },
-      { name: 'assets/font.woff2', content: WOFF2_BYTES },
-    ])
-    const zipV2 = await makeZip([
-      {
-        name: 'theme.json',
-        content: V2_MANIFEST('Nordic Pack').replace('"2.0.0"', '"2.1.0"'),
-      },
-      { name: 'theme.css', content: V2_CSS },
-      { name: 'assets/bg.png', content: PNG_BYTES },
-      { name: 'assets/font.woff2', content: WOFF2_BYTES },
-    ])
-    let activeZip = zipV1
+  it('installs and updates Marketplace theme packages with full checks without switching on update', async () => {
+    const listingId = 'themeaaa23'
     let activeVersion = '2.0.0'
+    let activeFiles: Record<string, Buffer> = {
+      'theme.json': Buffer.from(V2_MANIFEST('Nordic Pack'), 'utf8'),
+      'theme.css': Buffer.from(V2_CSS, 'utf8'),
+      'assets/bg.png': PNG_BYTES,
+      'assets/font.woff2': WOFF2_BYTES,
+    }
+    let cloudEnabled = true
+    let corruptSha = false
+    const calls: MarketCall[] = []
 
-    const env = await makeEnv(async (url) => {
-      if (url.endsWith('/index.json')) {
-        return new Response(
-          JSON.stringify({
-            kettuCatalog: 1,
-            themes: [
-              {
-                id: 'nordic-pack',
-                name: 'Nordic Pack',
-                author: 'Kettu',
-                version: activeVersion,
-                license: 'MIT',
-                file: 'themes/nordic-pack.zip',
-                sha256: sha256(activeZip),
-                preview: {
-                  light: { 'bg-app': '#ffffff', 'bg-sidebar': '#f6f6f6', 'primary-to': '#111111' },
-                  dark: { 'bg-app': '#101218', 'bg-sidebar': '#0c0e12', 'primary-to': '#eef2f6' },
-                },
-              },
-            ],
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.endsWith('/themes/nordic-pack.zip')) {
-        return new Response(new Uint8Array(activeZip), { status: 200 })
-      }
-      return new Response('', { status: 404 })
+    const market: ThemeMarketClient = {
+      cloudEnabled: () => cloudEnabled,
+      call: async (rawCall) => {
+        const call = rawCall as MarketCall
+        calls.push(call)
+        if (call.kind === 'listing') {
+          const listing: MarketListing = {
+            id: listingId,
+            handle: 'kettu-labs',
+            slug: 'nordic-pack',
+            name: 'Nordic Pack',
+            kind: 'theme',
+            description: 'Calm dark palette.',
+            visibility: 'public',
+            official: true,
+            version: activeVersion,
+            versions: ['2.0.0', '2.1.0'],
+            installs: 10,
+            updatedAt: '2026-12-12T00:00:00Z',
+            mine: false,
+          }
+          return { result: listing } as never
+        }
+        if (call.kind === 'version') {
+          return {
+            result: {
+              files: Object.entries(activeFiles).map(([p, buf]) => ({
+                path: p,
+                size: buf.byteLength,
+                sha256: corruptSha && p === 'theme.css' ? '0'.repeat(64) : sha256(buf),
+              })),
+            },
+          } as never
+        }
+        if (call.kind === 'file') {
+          const buf = activeFiles[call.path]!
+          return {
+            result: { data: buf.toString('base64'), sha256: sha256(buf) },
+          } as never
+        }
+        if (call.kind === 'install') return { result: null } as never
+        return { error: { code: 'not_found', status: 404, message: 'not found' } }
+      },
+    }
+
+    const env = await makeEnv(market)
+
+    // 1. Corrupt hash refuses install and writes nothing.
+    corruptSha = true
+    expect(await env.store.installMarketplace(listingId, { use: true })).toEqual({
+      status: 'failed',
+      error: { code: 'mismatch' },
+    })
+    expect(env.store.state().installed).toEqual([])
+    corruptSha = false
+
+    // 2. Cloud off refuses Marketplace install without hitting the network.
+    cloudEnabled = false
+    const beforeCalls = calls.length
+    expect(await env.store.installMarketplace(listingId, { use: true })).toEqual({
+      status: 'failed',
+      error: { code: 'cloud-off' },
+    })
+    expect(calls.length).toBe(beforeCalls)
+    cloudEnabled = true
+
+    // 3. Valid Marketplace install writes package, persists marketplace metadata, and selects when use=true.
+    const installed = await env.store.installMarketplace(listingId, { use: true })
+    expect(installed).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
+    expect(env.store.state().chosen).toBe('nordic-pack')
+    expect(env.store.state().installed[0]?.marketplace).toEqual({
+      listingId,
+      version: '2.0.0',
+      handle: 'kettu-labs',
+      official: true,
+    })
+    const savedSources = JSON.parse(await readFile(env.sourcesFile, 'utf8')) as {
+      marketplace: Record<string, { listingId: string; version: string }>
+    }
+    expect(savedSources.marketplace['nordic-pack']).toMatchObject({
+      listingId,
+      version: '2.0.0',
     })
 
-    const cat1 = await env.store.catalog(true)
-    expect(cat1.status).toBe('ok')
-    if (cat1.status !== 'ok') return
-    expect(cat1.themes[0]?.action).toBe('install')
-
-    const installed = await env.store.installCatalog('nordic-pack')
-    expect(installed).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
-    expect(env.store.state().installed[0]?.catalog).toBe('2.0.0')
-    const savedSources = JSON.parse(await readFile(env.sourcesFile, 'utf8')) as {
-      catalog: Record<string, string>
-    }
-    expect(savedSources.catalog).toEqual({ 'nordic-pack': '2.0.0' })
-
-    // Newer version in catalog offers update and updates without conflict or changing active theme.
+    // 4. Updating from Marketplace never switches the chosen theme.
     env.store.choose(BUILTIN_THEME_ID)
-    activeZip = zipV2
     activeVersion = '2.1.0'
-    const cat2 = await env.store.catalog(true)
-    expect(cat2.status).toBe('ok')
-    if (cat2.status !== 'ok') return
-    expect(cat2.themes[0]?.action).toBe('update')
-
-    const updated = await env.store.installCatalog('nordic-pack')
+    activeFiles = {
+      ...activeFiles,
+      'theme.json': Buffer.from(V2_MANIFEST('Nordic Pack').replace('"2.0.0"', '"2.1.0"'), 'utf8'),
+    }
+    const updated = await env.store.installMarketplace(listingId, { update: true, use: true })
     expect(updated).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
     expect(env.store.state().chosen).toBe(BUILTIN_THEME_ID)
-    expect(env.store.state().installed[0]?.catalog).toBe('2.1.0')
+    expect(env.store.state().installed[0]?.marketplace?.version).toBe('2.1.0')
+
+    // 5. Failed chosen Marketplace theme keeps its marketplace metadata so Reinstall can recover it.
+    env.store.choose('nordic-pack')
+    await writeFile(path.join(env.dir, 'nordic-pack', 'theme.json'), '{not-json', 'utf8')
+    const broken = await env.store.refresh()
+    expect(broken.failed?.id).toBe('nordic-pack')
+    expect(broken.failed?.marketplace?.listingId).toBe(listingId)
+
+    // 6. Conflict against an existing file-installed theme prompts replace.
+    await env.store.remove('nordic-pack')
+    const filePath = path.join(env.root, 'nordic-pack.json')
+    await writeFile(filePath, V1_MANIFEST('Nordic Pack'), 'utf8')
+    await env.store.add('nordic-pack.json', await readThemeFile(filePath))
+    const conflict = await env.store.installMarketplace(listingId, { use: true })
+    expect(conflict.status).toBe('conflict')
+    if (conflict.status === 'conflict') {
+      const replaced = await env.store.replace(conflict.token)
+      expect(replaced).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
+      expect(env.store.state().installed[0]?.marketplace?.listingId).toBe(listingId)
+    }
   })
 })

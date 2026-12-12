@@ -28,6 +28,7 @@ import {
   type ItemKind,
 } from './rows'
 import { communitySubject } from './tile-art'
+import { ThemeRowAction } from './theme-cards'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
 
 const KIND = {
@@ -36,6 +37,7 @@ const KIND = {
   plugin: 'plugin',
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
+  theme: 'theme',
 } as const satisfies Record<PublishKind, ItemKind>
 
 export function CommunityRow({
@@ -89,6 +91,7 @@ function CommunityAction({
   if (item.kind === 'workflow')
     return <WorkflowAction item={item} name={name} tab={tab} onOpen={onOpen} />
   if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
+  if (item.kind === 'theme') return <ThemeRowAction item={item} name={name} />
   return <ServerAction item={item} name={name} onOpen={onOpen} />
 }
 

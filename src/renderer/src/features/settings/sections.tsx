@@ -125,16 +125,7 @@ import {
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
-import {
-  BlockLine,
-  FlashMark,
-  GroupNote,
-  ItemLine,
-  Notice,
-  PendingItemRow,
-  RowLine,
-  Thing,
-} from './rows'
+import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
@@ -906,14 +897,13 @@ type ColorMode = SettingsFile['appearance']['theme']
 
 const COLOR_MODES: readonly ColorMode[] = ['system', 'light', 'dark']
 
-/** The color mode, at the end of the Theme group's label, where search finds it as its own row. */
+/** The color mode selector in Settings > Appearance. */
 export function ColorMode() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.theme
   const [apply, error] = useApply()
   return (
-    <span data-setting-row="color-mode" className="k-row k-end">
-      <FlashMark id="color-mode" />
+    <span className="k-end">
       <ControlError error={error} />
       <Segmented
         label={t('appearance.colorMode.name')}

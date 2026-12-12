@@ -704,7 +704,8 @@ describe('createValidators', () => {
     expect(
       posix['market.community']({ q: ' notes ', kind: 'skill', cursor: 'c1', refresh: true }),
     ).toEqual({ q: 'notes', kind: 'skill', cursor: 'c1', refresh: true })
-    rejects(() => posix['market.community']({ kind: 'theme' }))
+    expect(posix['market.community']({ kind: 'theme' })).toEqual({ kind: 'theme' })
+    rejects(() => posix['market.community']({ kind: 'widget' }))
     rejects(() => posix['market.community']({ q: 'a\nb' }))
     rejects(() => posix['market.community']({ q: 'x'.repeat(101) }))
     expect(posix['market.community']({ cursor: 'MTIuYWJjZGVmZ2gyMw' })).toEqual({

@@ -69,7 +69,9 @@ function PublishTile({ item }: { item: Ask['item'] }) {
             }
           : item.kind === 'agent-plugin'
             ? kettuPluginSubject({ name: item.slug })
-            : { kind: 'mcp', id: item.slug, brand: null },
+            : item.kind === 'theme'
+              ? { kind: 'theme', name: item.slug }
+              : { kind: 'mcp', id: item.slug, brand: null },
   )
   const glyph = art.type === 'glyph' ? art : null
   return (

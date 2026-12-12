@@ -857,8 +857,16 @@ export function registerIpcHandlers({
   handle('themes:remove', 1, (_, id) => themes.remove(id))
   handle('themes:export', 1, ({ window }, text) => exportThemeFile(themes, window, text))
   handle('themes:reveal', 1, (_, id) => revealThemeFile(themes, id))
-  handle('themes:catalog', 1, (_, refresh) => themes.catalog(refresh))
-  handle('themes:install-catalog', 1, (_, id) => themes.installCatalog(id))
+  handle('themes:install-marketplace', 2, (_, listingId, options) => {
+    const parsed =
+      options && typeof options === 'object'
+        ? {
+            update: (options as { update?: unknown }).update === true,
+            use: (options as { use?: unknown }).use === true,
+          }
+        : undefined
+    return themes.installMarketplace(listingId, parsed)
+  })
   handle('themes:read-css', 1, async (_, id) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return null
     if (!allowedThemeIds().has(id)) return null

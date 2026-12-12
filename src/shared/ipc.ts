@@ -124,7 +124,7 @@ import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
-import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
+import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { AgentId, HarnessId } from './thread'
@@ -392,9 +392,11 @@ export interface IpcInvokeContract {
   // when cancelled.
   'themes:export': { args: [text: string]; result: string | null }
   'themes:reveal': { args: [id: string]; result: void }
-  // `refresh`: read the index from GitHub again rather than the copy main kept.
-  'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
-  'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
+  // Downloads and validates a theme package from the Kettu Marketplace before writing anything.
+  'themes:install-marketplace': {
+    args: [listingId: string, options?: { update?: boolean; use?: boolean }]
+    result: ThemeMarketplaceInstallResult
+  }
   'themes:read-css': { args: [id: string]; result: string | null }
   'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
   'themes:enter-safe-mode': { args: []; result: ThemesState }
@@ -1504,10 +1506,11 @@ export interface KettuApi {
     export(text: string): Promise<string | null>
     /** Shows an installed theme's file in the file manager. */
     reveal(id: string): Promise<void>
-    /** The online catalog's themes, read from GitHub when `refresh` is set or the first time. */
-    catalog(refresh: boolean): Promise<CatalogState>
-    /** Downloads a catalog theme and installs it, or names the file theme it would replace. */
-    installCatalog(id: string): Promise<CatalogInstallResult>
+    /** Downloads a theme package from the Marketplace, checks it in full, and installs it. */
+    installMarketplace(
+      listingId: string,
+      options?: { update?: boolean; use?: boolean },
+    ): Promise<ThemeMarketplaceInstallResult>
     /** Validated `theme.css` text for an active theme package, or null when absent. */
     readCss(id: string): Promise<string | null>
     /** Validated package TextMate code theme JSON text for an active theme, or null. */

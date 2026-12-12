@@ -395,31 +395,15 @@
         "unreadable": "无法读取文件",
         "missing": "文件已不存在",
         "unreachable": "无法下载",
-        "mismatch": "下载的文件与主题库不一致"
-      }
-    },
-    "catalog": {
-      "browse": "浏览",
-      "title": "浏览主题",
-      "description": "来自 GitHub 上的 Kettu 主题库。安装后立即应用。",
-      "search": "搜索主题",
-      "byline": "{{author}} · {{license}}",
-      "install": "安装",
-      "installLabel": "安装 {{name}}",
-      "update": "更新到 {{version}}",
-      "updateLabel": "将 {{name}} 更新到 {{version}}",
-      "installed": "已安装",
-      "loading": "正在加载主题…",
-      "none": "主题库里还没有主题。",
-      "noMatch": "没有与“{{query}}”匹配的主题。",
-      "tryAgain": "重试",
-      "installFailed": "无法安装 {{name}}：{{reason}}。",
-      "errors": {
-        "unreachable": "无法连接主题库。请检查网络或代理后重试。",
-        "invalid": "无法读取主题库。",
-        "newer-format": "主题库需要更新版本的 Kettu。"
+        "mismatch": "下载的文件与市场列表不一致",
+        "cloud-off": "已关闭 Kettu 云服务",
+        "not-found": "找不到该主题列表",
+        "taken-down": "该主题已下架",
+        "signed-out": "需要登录才能访问该主题"
       },
-      "done": "完成"
+      "manageInMarketplace": "在市场中选择、安装或混搭主题",
+      "loadFailedShort": "无法加载“{{id}}”，已改用 Kettu",
+      "installErrorTitle": "无法安装主题"
     },
     "colorMode": {
       "name": "颜色模式",

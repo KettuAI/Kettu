@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,7 +12,9 @@ import type {
   VersionFile,
 } from '@shared/market-publish'
 import { setLocale } from '../i18n'
+import { checkPreviewImage } from '../plugins/icon'
 import { MarketCommunityService, safeFilePath, writeFolder } from './community'
+import { MarketIcons } from './icons'
 import { WorkflowLibrary, workflowsFile } from '../workflow/library'
 import { WorkflowTools } from '../workflow/tools'
 import { MarketCallError } from './publish-tools'
@@ -798,6 +800,168 @@ steps:
       await expect(service(f, { workflows: lib }).installWorkflow('abcdefgh23')).rejects.toThrow()
       expect(f.calls.some((call) => call.kind === 'file')).toBe(false)
       expect(await written()).toEqual([])
+    })
+  })
+
+  describe('themes', () => {
+    it('passes MarketThemeSummary and themeImage through directory and listing, and checks theme standings', async () => {
+      const themeImg: MarketIcon = {
+        url: '/api/v1/marketplace/icons/a.png',
+        type: 'image/png',
+        sha256: 'a'.repeat(64),
+      }
+      const themeListing = listing({
+        id: 'themeaaa23',
+        handle: 'kettu-labs',
+        slug: 'aurora',
+        name: 'Aurora',
+        kind: 'theme',
+        official: true,
+        version: '1.2.0',
+        versions: ['1.0.0', '1.2.0'],
+        theme: {
+          modes: ['light', 'dark'],
+          preview: {
+            light: { 'bg-app': '#ffffff' },
+            dark: { 'bg-app': '#101218' },
+          },
+          image: themeImg,
+          parts: ['colors', 'fonts'],
+          contrast: { light: 0, dark: 1 },
+          css: false,
+        },
+      })
+      const f = fake({
+        directory: [themeListing],
+        listings: { themeaaa23: themeListing },
+      })
+
+      await writeFile(
+        path.join(root, 'theme-sources.json'),
+        JSON.stringify({
+          version: 1,
+          catalog: {},
+          marketplace: {
+            aurora: {
+              listingId: 'themeaaa23',
+              version: '1.0.0',
+              handle: 'kettu-labs',
+              official: true,
+            },
+          },
+        }),
+        'utf8',
+      )
+
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => ACCOUNT,
+        kept: () => [],
+        themeImage: async (img) =>
+          img?.sha256 === themeImg.sha256 ? 'data:image/png;base64,AA==' : null,
+        call: (async (call: MarketCall) => {
+          f.calls.push(call)
+          if (call.kind === 'directory') return { items: [themeListing], next: null }
+          if (call.kind === 'mine') return { publisher: null, listings: [] }
+          if (call.kind === 'listing') return themeListing
+          if (call.kind === 'standings') {
+            return {
+              themeaaa23: { state: 'listed', current: '1.2.0', versions: ['1.0.0', '1.2.0'] },
+            }
+          }
+          throw new Error(`unexpected ${call.kind}`)
+        }) as never,
+        installWorkflow: () => Promise.reject(new Error('not used')),
+      })
+
+      const dir = await community.directory({ kind: 'theme' }, true)
+      expect(dir.items[0]?.kind).toBe('theme')
+      expect(dir.items[0]?.theme).toEqual(themeListing.theme)
+      expect(dir.items[0]?.themeImage).toBe('data:image/png;base64,AA==')
+
+      const page = await community.listing('themeaaa23')
+      expect(page.state).toBe('listed')
+      if (page.state === 'listed') {
+        expect(page.listing.theme).toEqual(themeListing.theme)
+        expect(page.themeImage).toBe('data:image/png;base64,AA==')
+      }
+
+      const standings = await community.installed(true)
+      expect(standings.standings.themeaaa23).toEqual({
+        state: 'listed',
+        current: '1.2.0',
+        versions: ['1.0.0', '1.2.0'],
+      })
+    })
+
+    it('returns an empty directory without error when an older service rejects kind=theme with 400', async () => {
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => null,
+        kept: () => [],
+        call: (async (call: MarketCall) => {
+          if (call.kind === 'directory' && call.listingKind === 'theme') {
+            throw new MarketCallError({
+              code: 'invalid',
+              status: 400,
+              message: '`kind` must be skill, workflow, plugin, mcp-server or agent-plugin.',
+            })
+          }
+          throw new Error(`unexpected ${call.kind}`)
+        }) as never,
+        installWorkflow: () => Promise.reject(new Error('not used')),
+      })
+
+      const dir = await community.directory({ kind: 'theme' }, true)
+      expect(dir).toEqual({ signedIn: false, items: [], next: null, yours: [], error: null })
+    })
+
+    it('accepts rectangular theme preview images up to 5 MiB and 4096 px via MarketIcons.waitedPreview', async () => {
+      const makePng = (width: number, height: number, extraBytes = 0) => {
+        const buf = Buffer.alloc(24 + extraBytes)
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0)
+        buf.writeUInt32BE(13, 8)
+        buf.write('IHDR', 12, 'ascii')
+        buf.writeUInt32BE(width, 16)
+        buf.writeUInt32BE(height, 20)
+        return buf
+      }
+
+      const wide = makePng(1600, 900, 600 * 1024)
+      expect(checkPreviewImage(wide, 'image/png')).toEqual({
+        ok: true,
+        type: 'image/png',
+        width: 1600,
+        height: 900,
+      })
+      expect(checkPreviewImage(makePng(4097, 900), 'image/png').ok).toBe(false)
+      expect(checkPreviewImage(Buffer.from('<svg></svg>'), 'image/png').ok).toBe(false)
+
+      const sentCalls: MarketCall[] = []
+      const icons = new MarketIcons({
+        dir: path.join(root, 'icons'),
+        log,
+        call: async (call) => {
+          sentCalls.push(call)
+          return { data: wide.toString('base64'), sha256: sha(wide) }
+        },
+      })
+      const previewIcon: MarketIcon = {
+        url: '/api/v1/marketplace/listings/themeaaa23/versions/1.0.0/preview',
+        type: 'image/png',
+        sha256: sha(wide),
+      }
+      const url = await icons.waitedPreview(previewIcon)
+      expect(url?.startsWith('data:image/png;base64,')).toBe(true)
+      expect(sentCalls).toEqual([
+        {
+          kind: 'icon',
+          url: '/api/v1/marketplace/listings/themeaaa23/versions/1.0.0/preview',
+          preview: true,
+        },
+      ])
     })
   })
 })

@@ -48,7 +48,7 @@ import {
   type CachedReleaseNotesEntry,
 } from './release-notes-cache'
 import type { SettingsSection } from './settings-schema'
-import { readBody } from './theme-catalog'
+import { readBody } from './read-body'
 import { cleanupStaleUpdateCache } from './update-cache'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'

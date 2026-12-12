@@ -22,7 +22,6 @@ import {
 import { t } from '../main/i18n'
 import type { SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
-import { ThemeCatalog } from '../main/theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
@@ -152,7 +151,6 @@ export async function startDaemonAdmin({
         dir: themesDir,
         sourcesFile,
         pluginFile,
-        catalog: new ThemeCatalog(avatarFetch),
         // The daemon has no window to show a theme in; each device shows the one it chose.
         select: () => {},
         changed: () => admin?.themesChanged(themes.hostThemes()),
