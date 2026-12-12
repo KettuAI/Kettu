@@ -944,11 +944,11 @@ function SessionBody({
             {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
             <div
               ref={composerGutterRef}
-              className="ks-composer-gutter"
+              className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >
-              <div className="ks-composer-gutter__inner px-8 pb-6">
-                <div className="ks-composer-column mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
+              <div className="ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6">
+                <div className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2">
                   {!takesMessages &&
                     (stateRow || hasSessionSshForwards || hasPendingInterSession) && (
                       <ComposerTray
@@ -965,7 +965,7 @@ function SessionBody({
                     placement="aboveEditor"
                     enabled={!!session && !archived && !away}
                   />
-                  <div className="flex flex-col">
+                  <div className="flex min-h-0 flex-col">
                     {away ? (
                       (awayBar ?? (session && <HostAway host={away} inline />))
                     ) : lockedBar ? (
@@ -997,7 +997,7 @@ function SessionBody({
                       <WorktreeGoneComposer />
                     ) : session ? (
                       // Its menus and its tray, grown upward, open over the thread above it.
-                      <div className="relative z-10 has-aria-expanded:z-20">
+                      <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
                         <Composer
                           key={sessionId}
