@@ -14,6 +14,8 @@ import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
+  buildProviderEffortOption,
+  providerEffortOptionId,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
@@ -725,9 +727,39 @@ function DraftComposer({
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
   const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const effort = agentId
+  const activePicks = useAgentOptionsStore((s) =>
+    agentId ? picksOf(s, hostId, agentId) : undefined,
+  )
+  const rawEffort = agentId
     ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
     : undefined
+  const effort = useMemo<SelectOption | undefined>(() => {
+    if (!agentId) return undefined
+    if (!displayProvider) return rawEffort
+    const harnessId = harnessOf(agentId)
+    const providerRecord = hostProviders.find((p) => p.id === displayProvider.providerId)
+    const modelMeta = providerRecord?.models.find((m) => m.id === displayProvider.model) ?? null
+    if (modelMeta?.reasoning === false) return undefined
+    const effortOptId = providerEffortOptionId(harnessId)
+    const picked =
+      effortOptId && typeof activePicks?.[effortOptId] === 'string'
+        ? (activePicks[effortOptId] as string)
+        : rawEffort?.value !== undefined
+          ? String(rawEffort.value)
+          : undefined
+    if (!modelMeta?.reasoningLevels?.length) {
+      const known = cachedEntry?.levels?.[displayProvider.model]
+      if (known && isSelect(known) && known.choices.length > 0) {
+        return {
+          ...known,
+          value:
+            picked && known.choices.some((c) => c.value === picked) ? picked : String(known.value),
+        }
+      }
+    }
+    const built = buildProviderEffortOption(harnessId, modelMeta, picked)
+    return built && isSelect(built) ? built : undefined
+  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -893,7 +925,7 @@ function DraftComposer({
       const picks = picksOf(optionsState, hostId, activeAgentId)
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
-      const options =
+      const baseOptions =
         entry || preparedList
           ? startValues(entry, picks, {
               startMode: true,
@@ -901,6 +933,12 @@ function DraftComposer({
               prepared: preparedList,
             })
           : null
+      const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
+      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
+      const options =
+        providerEffortId && typeof providerEffortPick === 'string'
+          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
+          : baseOptions
       if (startingTask && (workflow || marketTarget)) {
         const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
         const settledConfig = sourceConfig

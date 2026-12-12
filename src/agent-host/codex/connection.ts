@@ -4,6 +4,7 @@
 
 import os from 'node:os'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
@@ -665,6 +666,8 @@ interface ThreadRecord {
   lastCompletedTurnId: string | null
   /** True when the thread runs on a custom/third-party model provider rather than official OpenAI. */
   customProvider: boolean
+  /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
+  customEffortLevels?: readonly string[]
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -1269,21 +1272,33 @@ export class CodexConnection implements AgentConnection {
     base?: Settings,
     additionalDirectories?: readonly string[],
     customProvider?: boolean,
+    customEffortLevels?: readonly string[],
   ): Promise<ThreadRecord> {
     const models = await this.listModels()
     this.rereadModels()
     const modelId = base?.model ?? response.model
     const model = findModel(models, modelId)
+    const seen = this.threads.get(id)
+    const isCustom =
+      customProvider ??
+      (isCustomModelProvider(response.modelProvider) || (seen?.customProvider ?? false))
+    const resolvedCustomEffortLevels =
+      customEffortLevels !== undefined
+        ? customEffortLevels
+        : seen?.customEffortLevels !== undefined
+          ? seen.customEffortLevels
+          : isCustom
+            ? providerModelEffortLevels('codex', null)
+            : undefined
     const settings: Settings = base
-      ? { ...base, effort: effortFor(model, base.effort) }
+      ? { ...base, effort: effortFor(model, base.effort, resolvedCustomEffortLevels) }
       : {
           mode: modeFromPolicy(response),
           collaboration: response.collaborationMode?.mode ?? 'default',
           model: modelId,
-          effort: effortFor(model, response.reasoningEffort),
+          effort: effortFor(model, response.reasoningEffort, resolvedCustomEffortLevels),
           serviceTier: initialServiceTier(response.serviceTier, model),
         }
-    const seen = this.threads.get(id)
     const configContext = { codexHome: this.codexHome, cwd }
     const mapper =
       seen?.mapper ?? new ThreadMapper(configContext, (childId) => this.subagentTitles.has(childId))
@@ -1302,9 +1317,8 @@ export class CodexConnection implements AgentConnection {
     record.historyMode = response.thread.historyMode ?? seen?.historyMode
     record.usage = seen?.usage ?? null
     record.rolloutPath = response.thread.path ?? seen?.rolloutPath ?? null
-    record.customProvider =
-      customProvider ??
-      (isCustomModelProvider(response.modelProvider) || (seen?.customProvider ?? false))
+    record.customProvider = isCustom
+    record.customEffortLevels = resolvedCustomEffortLevels
     if (seen) {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
@@ -1316,7 +1330,7 @@ export class CodexConnection implements AgentConnection {
 
   private async setup(record: ThreadRecord): Promise<SessionSetup> {
     const models = await this.listModels()
-    const config = buildConfig(record.settings, models)
+    const config = buildConfig(record.settings, models, record.customEffortLevels)
     record.configKey = JSON.stringify(config)
     return {
       config,
@@ -1370,6 +1384,7 @@ export class CodexConnection implements AgentConnection {
       undefined,
       options.additionalDirectories ?? [],
       Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
+      options.providerLaunch?.effortLevels,
     )
     record.settings = { ...record.settings, mode: initialMode }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
@@ -1423,6 +1438,7 @@ export class CodexConnection implements AgentConnection {
       known,
       options.additionalDirectories ?? [],
       Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
+      options.providerLaunch?.effortLevels,
     )
     if (initialFullAccess) {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
@@ -3248,7 +3264,13 @@ export class CodexConnection implements AgentConnection {
     const models = await this.listModels()
     const previousModel = record.settings.model
     try {
-      record.settings = applyOption(record.settings, models, optionId, value)
+      record.settings = applyOption(
+        record.settings,
+        models,
+        optionId,
+        value,
+        record.customEffortLevels,
+      )
     } catch (error) {
       if (error instanceof ConfigValueError) {
         throw new AgentRequestError('agent_error', error.message, -32602)
@@ -3276,7 +3298,7 @@ export class CodexConnection implements AgentConnection {
         await syncing
       }
     }
-    const config = buildConfig(record.settings, models)
+    const config = buildConfig(record.settings, models, record.customEffortLevels)
     record.configKey = JSON.stringify(config)
     return config
   }
@@ -3557,7 +3579,7 @@ export class CodexConnection implements AgentConnection {
   private publishConfig(record: ThreadRecord, models: readonly Model[]): void {
     const target = this.targets.get(record.id)
     if (!target) return
-    const config = buildConfig(record.settings, models)
+    const config = buildConfig(record.settings, models, record.customEffortLevels)
     const key = JSON.stringify(config)
     if (record.configKey === key) return
     record.configKey = key

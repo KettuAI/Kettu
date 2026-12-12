@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import {
+  buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   sameSessionProvider,
@@ -21461,9 +21462,44 @@ export class SessionManager {
       delete live.record.cache
       live.lastCacheSample = null
     }
+    let nextConfig: ConfigOption[] | undefined
+    if (provider) {
+      const providerRecord = await this.deps.agentProviders?.getProvider(provider.providerId)
+      const modelMeta = providerRecord?.models.find((m) => m.id === provider.model) ?? null
+      const curConfig = live.thread.session.config
+      const prevEffort = curConfig.find((o) => o.category === 'thought_level')
+      const prevEffortVal = typeof prevEffort?.value === 'string' ? prevEffort.value : null
+      const cachedKnownLevel =
+        modelMeta?.reasoning !== false && !modelMeta?.reasoningLevels?.length
+          ? this.deps.options?.get(live.record.agentId)?.levels?.[provider.model]
+          : undefined
+      const nextEffort =
+        cachedKnownLevel && cachedKnownLevel.type === 'select' && cachedKnownLevel.choices?.length
+          ? {
+              ...cachedKnownLevel,
+              value:
+                (prevEffortVal && cachedKnownLevel.choices.some((c) => c.value === prevEffortVal)
+                  ? prevEffortVal
+                  : cachedKnownLevel.value) ?? cachedKnownLevel.choices[0]!.value,
+            }
+          : buildProviderEffortOption(harnessOf(live.record.agentId), modelMeta, prevEffortVal)
+      if (nextEffort) {
+        const idx = curConfig.findIndex((o) => o.category === 'thought_level')
+        if (idx >= 0) {
+          nextConfig = curConfig.map((o, i) => (i === idx ? nextEffort : o))
+        } else {
+          const modelIdx = curConfig.findIndex((o) => o.category === 'model')
+          const insertAt = modelIdx >= 0 ? modelIdx + 1 : curConfig.length
+          nextConfig = [...curConfig.slice(0, insertAt), nextEffort, ...curConfig.slice(insertAt)]
+        }
+      } else if (modelMeta?.reasoning === false && prevEffort) {
+        nextConfig = curConfig.filter((o) => o.category !== 'thought_level')
+      }
+    }
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
       pendingProvider: null,
+      ...(nextConfig ? { config: nextConfig } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
     })
     this.save(live)

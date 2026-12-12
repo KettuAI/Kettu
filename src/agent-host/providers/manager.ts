@@ -154,6 +154,10 @@ export class AgentProviderManager {
     return inspectClaudeNativeEndpoint(this.terminalContext(agentId))
   }
 
+  getProvider(providerId: string): Promise<ModelProvider | null> {
+    return this.port.getProvider(providerId).catch(() => null)
+  }
+
   private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {

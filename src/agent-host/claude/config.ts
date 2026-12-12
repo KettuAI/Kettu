@@ -454,6 +454,7 @@ export function buildConfig(
   modes: readonly string[],
   ultracodeDefault: boolean | null = null,
   inherited: InheritedEffort = {},
+  customEffortLevels?: readonly string[],
 ): ConfigOption[] {
   const options: ConfigOption[] = [
     {
@@ -514,7 +515,10 @@ export function buildConfig(
     })
   }
   const current = modelInfo(models, choices.model)
-  const levels = effortLevelsForModel(models, choices.model)
+  const levels =
+    customEffortLevels !== undefined
+      ? [...customEffortLevels]
+      : effortLevelsForModel(models, choices.model)
   if (levels.length > 0) {
     // A session at its default shows the level that default runs at; there is no Default level.
     const activeModel: ModelInfo = current ?? {

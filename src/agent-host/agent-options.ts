@@ -561,12 +561,24 @@ export class AgentOptionsStore {
    * agent has no options kept, or when they are more than `MAX_PINNED_MODELS`.
    */
   setPinned(agentId: AgentId, models: readonly string[]): void {
-    const current = this.byAgent.get(agentId)
-    if (!current) throw notFound(t('agent.noModelsKept', { agent: agentId }))
     if (models.length > MAX_PINNED_MODELS) {
       throw new HostError('conflict', t('agent.pinsFull', { count: MAX_PINNED_MODELS }))
     }
-    this.put(withList(current, 'pinned', [...new Set(models)]))
+    const unique = [...new Set(models)]
+    const current = this.byAgent.get(agentId)
+    if (!current) {
+      if (unique.length === 0) return
+      this.put({
+        agentId,
+        config: [],
+        remembered: {},
+        levels: {},
+        pinned: unique,
+        observedAt: this.now(),
+      })
+      return
+    }
+    this.put(withList(current, 'pinned', unique))
   }
 
   /** A session of the agent with these options is used, so its model leads the recent ones. */

@@ -428,4 +428,29 @@ describe('codex speed tiers config', () => {
     )
     expect('error' in noSpeedStart).toBe(true)
   })
+
+  it('exposes and applies custom effort levels for third-party provider models absent from Codex catalog', () => {
+    const customLevels = ['low', 'medium', 'high', 'xhigh', 'max']
+    const settings: Settings = {
+      mode: 'agent',
+      collaboration: 'default',
+      model: 'gpt-6.2-custom-provider',
+      effort: 'high',
+      serviceTier: null,
+    }
+    const config = buildConfig(settings, MODELS, customLevels)
+    const effortOpt = config.find((o) => o.category === 'thought_level')
+    expect(effortOpt?.id).toBe('reasoning_effort')
+    expect(effortOpt?.value).toBe('high')
+    expect(effortOpt?.choices?.map((c) => c.value)).toEqual(customLevels)
+
+    const updated = applyOption(settings, MODELS, 'reasoning_effort', 'max', customLevels)
+    expect(updated.effort).toBe('max')
+
+    expect(() => applyOption(settings, MODELS, 'reasoning_effort', 'ultra', customLevels)).toThrow()
+
+    // Explicit empty custom levels (e.g. non-reasoning provider model) omits thought_level.
+    const noEffortConfig = buildConfig(settings, MODELS, [])
+    expect(noEffortConfig.find((o) => o.category === 'thought_level')).toBeUndefined()
+  })
 })

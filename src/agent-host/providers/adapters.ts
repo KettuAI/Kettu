@@ -18,7 +18,11 @@ import type {
   DiscoveredConfigProvider,
   ProviderRoute,
 } from '@shared/agent-providers'
-import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared/agent-providers'
+import {
+  checkHarnessProviderCompatibility,
+  providerModelEffortLevels,
+  resolveProviderRoute,
+} from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
@@ -159,6 +163,8 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
+  effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
   bridgeLease?: SessionBridgeLease
 }
@@ -391,6 +397,8 @@ export function buildSessionProviderLaunch(
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
   const baseUrl = validateBaseUrl(input.baseUrl)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
+  const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
+  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
   const providerKey = managedProviderKey(input.provider.id)
   const customHeaders = sanitizeCustomHeaders(input.provider.headers)
 
@@ -434,6 +442,7 @@ export function buildSessionProviderLaunch(
       return {
         env: claudeEnv,
         claudeFlagEnv: claudeEnv,
+        effortLevels,
       }
     }
 
@@ -473,6 +482,7 @@ export function buildSessionProviderLaunch(
           model,
           config,
         },
+        effortLevels,
       }
     }
 
