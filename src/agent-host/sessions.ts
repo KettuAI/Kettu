@@ -31627,6 +31627,7 @@ export class SessionManager {
     const error = this.sessionErrorForTool(record, live)
     return {
       id: record.id,
+      ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
       title: record.customTitle ?? sanitizedTitle(live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',

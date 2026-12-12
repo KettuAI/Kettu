@@ -112,6 +112,8 @@ export type ToolSessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_
 /** What the tools show of a session; the manager's record and live view, narrowed. */
 export interface ToolSession {
   id: string
+  /** Underlying harness native session ID (e.g. copied from the sidebar), when known. */
+  acpSessionId?: string | null
   title: string | null
   agentId: AgentId
   status: SessionStatus
@@ -1289,6 +1291,20 @@ function notFound(sessionId: string): SessionToolError {
   )
 }
 
+function ambiguousAcpSession(
+  acpSessionId: string,
+  matches: readonly ToolSession[],
+): SessionToolError {
+  const sorted = [...matches].sort(
+    (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+  )
+  const items = sorted.map((item) => `- ${item.id} "${titleOf(item)}" (agent: ${item.agentId})`)
+  return new SessionToolError(
+    'invalid',
+    `Multiple sessions share agent session ID ${acpSessionId}. Pass the exact Kettu session id instead:\n${items.join('\n')}`,
+  )
+}
+
 function notAllowed(message = 'You cannot perform this action on that session.'): SessionToolError {
   return new SessionToolError('not_allowed', message)
 }
@@ -1737,6 +1753,7 @@ function summaryToToolSession(
       : null)
   return {
     id: summary.id,
+    ...(summary.acpSessionId ? { acpSessionId: summary.acpSessionId } : {}),
     title: summary.title,
     agentId: summary.agentId,
     status: summary.status,
@@ -1892,10 +1909,126 @@ export class SessionTools {
     if (sessionId === undefined && caller.external) {
       throw invalid('id is required when calling from external MCP.')
     }
-    const id = sessionId ?? caller.sessionId
-    const session = this.deps.info(id)
-    if (!session) throw notFound(id)
-    return session
+    const targetId = sessionId ?? caller.sessionId
+    const direct = this.deps.info(targetId)
+    if (direct) return direct
+    if (sessionId !== undefined) {
+      const fallback = this.resolveLocalByAcpSessionId(caller, targetId)
+      if (fallback) return fallback
+    }
+    throw notFound(targetId)
+  }
+
+  /**
+   * Resolves a local session by its underlying harness `acpSessionId` when no Kettu `session.id`
+   * matched directly, restricted strictly to sessions visible to `caller`.
+   */
+  private resolveLocalByAcpSessionId(caller: Caller, acpSessionId: string): ToolSession | null {
+    const rawCandidates = this.deps.listAll
+      ? this.deps.listAll()
+      : this.deps.list
+        ? this.deps.list(caller.project)
+        : []
+    if (rawCandidates.length === 0) return null
+    const botId = this.callerBot(caller)
+    const seen = new Set<string>()
+    const matches: ToolSession[] = []
+    for (const candidate of rawCandidates) {
+      if (seen.has(candidate.id)) continue
+      seen.add(candidate.id)
+      if (candidate.origin === 'subagent') continue
+      if (!candidate.acpSessionId || candidate.acpSessionId !== acpSessionId) continue
+      const live = this.deps.info(candidate.id)
+      if (!live || live.origin === 'subagent') continue
+      if (botId && !this.listedForBot(caller, botId, live, null)) continue
+      matches.push(live)
+    }
+    if (matches.length === 0) return null
+    if (matches.length > 1) throw ambiguousAcpSession(acpSessionId, matches)
+    return matches[0]!
+  }
+
+  /**
+   * Resolves a remote session by its underlying harness `acpSessionId` when no direct Kettu
+   * `session.id` matched on `remoteHost`, restricted strictly to sessions visible to `caller`.
+   */
+  private async resolveRemoteByAcpSessionId(
+    caller: Caller,
+    remoteHost: HostBridgeTarget,
+    acpSessionId: string,
+  ): Promise<string | null> {
+    if (!remoteHost.hostId || !this.deps.dispatcher?.listRemoteSessions) return null
+    let summaries: SessionSummary[]
+    try {
+      summaries = await this.deps.dispatcher.listRemoteSessions(remoteHost.hostId)
+    } catch (error) {
+      mapHostError(error)
+    }
+    const visibleSummaries = summaries.filter((s) => s.origin !== 'subagent')
+    if (visibleSummaries.some((s) => s.id === acpSessionId)) return null
+    const ownerId = this.ownerId(caller)
+    const botId = this.callerBot(caller)
+    const matches: ToolSession[] = []
+    for (const summary of visibleSummaries) {
+      if (!summary.acpSessionId || summary.acpSessionId !== acpSessionId) continue
+      const session = summaryToToolSession(
+        summary,
+        this.deps.dispatcher.isRemoteStartedBy(ownerId, remoteHost.hostId, summary.id),
+        ownerId,
+      )
+      if (botId && !this.listedForBot(caller, botId, session, remoteHost)) continue
+      matches.push(session)
+    }
+    if (matches.length === 0) return null
+    if (matches.length > 1) throw ambiguousAcpSession(acpSessionId, matches)
+    return matches[0]!.id
+  }
+
+  /** Resolves an external MCP remote target (including `acpSessionId` fallback) and enforces ownership. */
+  private async resolveRemoteExternalTarget(
+    caller: Caller,
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    action: string,
+  ): Promise<string> {
+    let resolvedId = targetId
+    if (
+      caller.external &&
+      remoteHost.hostId &&
+      !this.deps.dispatcher?.isRemoteStartedBy(
+        caller.external.starterId,
+        remoteHost.hostId,
+        targetId,
+      )
+    ) {
+      const fallback = await this.resolveRemoteByAcpSessionId(caller, remoteHost, targetId)
+      if (fallback) resolvedId = fallback
+    }
+    this.ensureExternalRemoteOwnership(caller, remoteHost.hostId!, resolvedId, action)
+    return resolvedId
+  }
+
+  /**
+   * Runs a remote session operation against `targetId`, falling back once to a unique visible
+   * `acpSessionId` match on `remoteHost` if the direct Kettu `session.id` lookup returned not_found.
+   */
+  private async withRemoteNotFoundFallback<T>(
+    caller: Caller,
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    fn: (resolvedId: string) => Promise<T>,
+  ): Promise<{ id: string; value: T }> {
+    try {
+      return { id: targetId, value: await fn(targetId) }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') {
+        const fallback = await this.resolveRemoteByAcpSessionId(caller, remoteHost, targetId)
+        if (fallback && fallback !== targetId) {
+          return { id: fallback, value: await fn(fallback) }
+        }
+      }
+      throw error
+    }
   }
 
   /** The Bot the caller belongs to, whose reach the tools limit; null for any other session. */
@@ -1910,14 +2043,16 @@ export class SessionTools {
     caller: Caller,
   ): Promise<{ session: ToolSession; mode: ToolMode | null }> {
     try {
-      const inspected = await this.deps.dispatcher!.inspectRemoteSession(
-        remoteHost.hostId!,
+      const { id: resolvedId, value: inspected } = await this.withRemoteNotFoundFallback(
+        caller,
+        remoteHost,
         targetId,
+        (sid) => this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId!, sid),
       )
       return {
         session: summaryToToolSession(
           inspected.summary,
-          this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId!, targetId),
+          this.deps.dispatcher!.isRemoteStartedBy(caller.sessionId, remoteHost.hostId!, resolvedId),
           caller.sessionId,
         ),
         mode: inspected.mode,
@@ -2632,10 +2767,15 @@ export class SessionTools {
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
 
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
+      const rawTargetId = id(o, true)!
+      let targetId = rawTargetId
       let inspected: Awaited<ReturnType<SessionDispatcher['inspectRemoteSession']>>
       try {
-        inspected = await this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId, targetId)
+        const res = await this.withRemoteNotFoundFallback(caller, remoteHost, rawTargetId, (sid) =>
+          this.deps.dispatcher!.inspectRemoteSession(remoteHost.hostId!, sid),
+        )
+        targetId = res.id
+        inspected = res.value
       } catch (error) {
         mapHostError(error)
       }
@@ -2721,14 +2861,22 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'rename')
+      let targetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        id(o, true)!,
+        'rename',
+      )
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
       try {
-        await this.deps.dispatcher!.renameRemoteSession(remoteHost.hostId, targetId, value)
+        const renamed = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
+          this.deps.dispatcher!.renameRemoteSession(remoteHost.hostId!, sid, value),
+        )
+        targetId = renamed.id
         const inspected = await this.deps.dispatcher!.inspectRemoteSession(
           remoteHost.hostId,
           targetId,
@@ -2770,10 +2918,15 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'archive')
+      let targetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        id(o, true)!,
+        'archive',
+      )
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
         const remotePolicy = this.checkAutoArchiveAllowed(session, false)
         if (!remotePolicy.allowed) {
@@ -2781,12 +2934,14 @@ export class SessionTools {
         }
       }
       try {
-        await this.deps.dispatcher!.archiveRemoteSession(
-          ownerId,
-          remoteHost.hostId,
+        const archived = await this.withRemoteNotFoundFallback(
+          caller,
+          remoteHost,
           targetId,
-          agentName,
+          (sid) =>
+            this.deps.dispatcher!.archiveRemoteSession(ownerId, remoteHost.hostId!, sid, agentName),
         )
+        targetId = archived.id
       } catch (error) {
         mapHostError(error)
       }
@@ -2917,10 +3072,16 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'unarchive')
+      let resolvedTargetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        targetId,
+        'unarchive',
+      )
       let inspectedSession: ToolSession | null = null
       if (botId) {
-        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        const { session } = await this.inspectForBot(remoteHost, resolvedTargetId, caller)
+        resolvedTargetId = session.id
         inspectedSession = session
         if (session.origin === 'bot_main') {
           throw notAllowed('You cannot unarchive a Bot main conversation.')
@@ -2928,38 +3089,57 @@ export class SessionTools {
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
       const unarchivedLimit = this.deps.limits().unarchived
-      if (
-        unarchivedLimit !== null &&
-        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)
-      ) {
+      if (unarchivedLimit !== null) {
         const localStarted = this.localStartedChildren(ownerId)
         const unarchivedCount = localStarted.filter((item) => !item.archived).length
         if (unarchivedCount >= unarchivedLimit) {
-          const remoteSession =
-            inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
-          if (remoteSession.archived) {
-            throw await this.unarchivedLimitError(
-              localStarted,
-              {
-                kind: 'unarchived',
-                limit: unarchivedLimit,
-                count: unarchivedCount,
-              },
-              { action: 'unarchive', ownerIsSelf: true },
+          if (
+            !this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, resolvedTargetId)
+          ) {
+            const fallback = await this.resolveRemoteByAcpSessionId(
+              caller,
+              remoteHost,
+              resolvedTargetId,
             )
+            if (fallback) resolvedTargetId = fallback
+          }
+          if (
+            this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, resolvedTargetId)
+          ) {
+            const remoteSession =
+              inspectedSession ??
+              (await this.inspectRemoteSessionInfo(remoteHost, resolvedTargetId, ownerId))
+            if (remoteSession.archived) {
+              throw await this.unarchivedLimitError(
+                localStarted,
+                {
+                  kind: 'unarchived',
+                  limit: unarchivedLimit,
+                  count: unarchivedCount,
+                },
+                { action: 'unarchive', ownerIsSelf: true },
+              )
+            }
           }
         }
       }
       let outcome: RemoteToolUnarchiveResult
       try {
-        outcome = await this.deps.dispatcher!.unarchiveRemoteSession(remoteHost.hostId, targetId)
+        const res = await this.withRemoteNotFoundFallback(
+          caller,
+          remoteHost,
+          resolvedTargetId,
+          (sid) => this.deps.dispatcher!.unarchiveRemoteSession(remoteHost.hostId!, sid),
+        )
+        resolvedTargetId = res.id
+        outcome = res.value
       } catch (error) {
         mapHostError(error)
       }
       const message = outcome.unarchived
-        ? `Unarchived session ${targetId} on "${remoteHost.name}".`
-        : `Session ${targetId} on "${remoteHost.name}" is already unarchived.`
-      return result(message, { id: targetId, unarchived: outcome.unarchived })
+        ? `Unarchived session ${resolvedTargetId} on "${remoteHost.name}".`
+        : `Session ${resolvedTargetId} on "${remoteHost.name}" is already unarchived.`
+      return result(message, { id: resolvedTargetId, unarchived: outcome.unarchived })
     }
 
     const session = this.localTarget(caller, targetId)
@@ -3021,15 +3201,24 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'mark as read')
+      let targetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        id(o, true)!,
+        'mark as read',
+      )
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
       let outcome: ToolMarkReadResult
       try {
-        outcome = await this.deps.dispatcher!.markRemoteSessionRead(remoteHost.hostId, targetId)
+        const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
+          this.deps.dispatcher!.markRemoteSessionRead(remoteHost.hostId!, sid),
+        )
+        targetId = res.id
+        outcome = res.value
       } catch (error) {
         mapHostError(error)
       }
@@ -3858,14 +4047,19 @@ export class SessionTools {
 
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
+      let targetId = id(o, true)!
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'read')
       }
       let remoteTurns: RemoteHistoryTurn[]
       try {
-        remoteTurns = await this.deps.dispatcher!.readRemoteHistory(remoteHost.hostId, targetId)
+        const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
+          this.deps.dispatcher!.readRemoteHistory(remoteHost.hostId!, sid),
+        )
+        targetId = res.id
+        remoteTurns = res.value
       } catch (error) {
         mapHostError(error)
       }
@@ -3946,14 +4140,19 @@ export class SessionTools {
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'send messages to')
+      let targetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        id(o, true)!,
+        'send messages to',
+      )
       let bot: FromBot | undefined
       let remoteOrigin: ToolSessionOrigin | undefined
       let remoteSessionError: string | null = null
       let remoteWorktreeGone = false
       if (botId) {
         const { session, mode } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         remoteOrigin = session.origin
         remoteSessionError = session.error ?? null
         remoteWorktreeGone = session.worktreeGone === true
@@ -3972,22 +4171,29 @@ export class SessionTools {
       // 鉴权通过后、实际跨主机投递前，若目标可能是本机 Bot 派发的远端工作会话，显式重新武装任务状态。
       const shouldRearm =
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
-      const rearmed = shouldRearm
-        ? await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)
-        : null
+      const sendTo = async (sid: string): Promise<ToolDelivery> => {
+        const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
+        try {
+          return await this.deps.dispatcher!.sendRemoteFromTool({
+            originSessionId: ownerId,
+            targetHost: remoteHost,
+            targetSessionId: sid,
+            text: value,
+            now: urgent && !bot,
+            report: reported,
+            ...(bot ? { bot } : {}),
+          })
+        } catch (error) {
+          await rearmed?.rollback().catch(() => {})
+          throw error
+        }
+      }
       let delivery: ToolDelivery
       try {
-        delivery = await this.deps.dispatcher!.sendRemoteFromTool({
-          originSessionId: ownerId,
-          targetHost: remoteHost,
-          targetSessionId: targetId,
-          text: value,
-          now: urgent && !bot,
-          report: reported,
-          ...(bot ? { bot } : {}),
-        })
+        const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, sendTo)
+        targetId = res.id
+        delivery = res.value
       } catch (error) {
-        await rearmed?.rollback().catch(() => {})
         mapHostError(error, {
           worktreeGone: remoteWorktreeGone,
           sessionError: remoteSessionError,
@@ -4150,30 +4356,50 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(hostArg(o))
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
-      const targetId = id(o, true)!
-      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'stop')
+      let targetId = await this.resolveRemoteExternalTarget(
+        caller,
+        remoteHost,
+        id(o, true)!,
+        'stop',
+      )
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
       let outcome: ToolStopResult
+      let stopId: string | undefined
       let updatedTitle = targetId
       let updatedStatus: ToolSessionStatus = 'ready'
-      const stopId = this.deps.beginStop?.({
-        callerSessionId: ownerId,
-        targetHostId: remoteHost.hostId,
-        sessionId: targetId,
-        cascade,
-      })
-      try {
-        outcome = await this.deps.dispatcher!.stopRemoteSession(
-          remoteHost.hostId,
-          targetId,
+      const stopTarget = async (
+        sid: string,
+      ): Promise<{ outcome: ToolStopResult; stopId: string | undefined }> => {
+        const guardId = this.deps.beginStop?.({
+          callerSessionId: ownerId,
+          targetHostId: remoteHost.hostId,
+          sessionId: sid,
           cascade,
-          ownerId,
-        )
+        })
+        try {
+          const stopped = await this.deps.dispatcher!.stopRemoteSession(
+            remoteHost.hostId!,
+            sid,
+            cascade,
+            ownerId,
+          )
+          return { outcome: stopped, stopId: guardId }
+        } catch (error) {
+          if (guardId !== undefined) this.deps.cancelStop?.(guardId)
+          throw error
+        }
+      }
+      try {
+        const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, stopTarget)
+        targetId = res.id
+        updatedTitle = targetId
+        outcome = res.value.outcome
+        stopId = res.value.stopId
       } catch (error) {
-        if (stopId !== undefined) this.deps.cancelStop?.(stopId)
         mapHostError(error)
       }
       const stoppedIds = [targetId, ...outcome.stoppedSessions.map((item) => item.id)]
