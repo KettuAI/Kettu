@@ -1027,8 +1027,8 @@
     transition: none;
   }
   /* Badged rows stay flush right while idle, then swap the end slot to 42 px (+ 8 px gap + 6 px
-     padding = 56 px) without animating layout properties so badges clear More and Pin without
-     triggering per-frame reflows. */
+     padding = 56 px) for two tools or 16 px (+ 8 px + 6 px = 30 px) for a single More button
+     without animating layout properties so badges clear the tools without per-frame reflows. */
   .ui-as-chat-row[data-has-badges] {
     .kettu-row-end {
       min-width: 16px;
@@ -1050,13 +1050,22 @@
         margin-left: 0;
       }
     }
+    &[data-has-tools='1']:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+      .kettu-row-end {
+        min-width: 16px;
+      }
+      .kettu-row-end[data-empty] {
+        width: 16px;
+        margin-left: 0;
+      }
+    }
     &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-row-end {
       opacity: 0;
       transition: none;
     }
   }
   /* Plain rows mask their trailing end under the hover tools statically without per-frame
-     custom-property gradient interpolation. */
+     custom-property gradient interpolation. Single-action rows narrow the fade by 26 px. */
   .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
       :has(:focus-visible),
@@ -1064,6 +1073,14 @@
     )
     .kettu-row-body {
     mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
+  }
+  .ui-as-chat-row[data-has-tools='1']:not([data-has-badges]):is(
+      :hover,
+      :has(:focus-visible),
+      [data-menu]
+    )
+    .kettu-row-body {
+    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
   }
   /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
@@ -1188,6 +1205,7 @@ li[data-row-exit='dust'] > * {
   color: var(--ink);
 }
 .kettu-side-list {
+  --kettu-side-row-gap: calc(2px * var(--spacing-scale));
   display: flex;
   flex-direction: column;
 }
@@ -1202,6 +1220,33 @@ li[data-row-exit='dust'] > * {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+/* Keep a 2 px vertical gap between adjacent sidebar session rows (matching the top nav rhythm) so
+   translucent active and hovered fills never share a boundary pixel under fractional DPI scaling. */
+.kettu-side-list ul,
+.kettu-side-list .kettu-bot-subchats {
+  gap: var(--kettu-side-row-gap);
+}
+.kettu-side-list li > .ui-as-chat-row + ul,
+.kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
+.kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
+.kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
+.kettu-side-list .kettu-pg-project-slot + .kettu-pg-project-slot {
+  margin-top: var(--kettu-side-row-gap);
+}
+/* Bridge the 2 px inter-row gap from above so nested tree connectors stay continuous without
+   double-blending on sibling boundaries. */
+.kettu-tree-line {
+  top: calc(-1 * var(--kettu-side-row-gap, 0px));
+}
+.kettu-tree-line[data-last] {
+  height: calc(15px + var(--kettu-side-row-gap, 0px));
+}
+.kettu-tree-line:not([data-last]) {
+  bottom: 0;
+}
+.kettu-tree-line:not([data-last])::before {
+  top: calc(15px + var(--kettu-side-row-gap, 0px));
 }
 /* 侧边栏跨主机列表行尾的远端主机轻胶囊（方案 A：本机免标，仅远端展示 OS 图标 + 机器名）。 */
 .kettu-host-pill {
