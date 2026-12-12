@@ -54,10 +54,7 @@ export function UpdateResumeBlockedNotice({
       <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
       <AlertTitle>{title}</AlertTitle>
       {description && (
-        <AlertDescription
-          className="col-start-2 text-small break-words whitespace-pre-wrap"
-          data-selectable=""
-        >
+        <AlertDescription className="col-start-2 text-small whitespace-pre-wrap" data-selectable="">
           {description}
         </AlertDescription>
       )}
