@@ -107,6 +107,12 @@ import {
   prepareRelaunch,
   startDebugMode,
 } from './debug-mode'
+import {
+  createDeepLinkDispatcher,
+  registerDeepLinkArgvSecrets,
+  registerKettuProtocolClient,
+} from './deep-link'
+import { findKettuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
@@ -236,7 +242,7 @@ import {
   watchProcesses,
 } from './app-log'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
-import { flushLogSync, redactLogText } from '@shared/log/process-log'
+import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
@@ -310,16 +316,37 @@ async function start(): Promise<void> {
   let ready = false
   // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
   let isAppQuitting = (): boolean => false
-  app.on('second-instance', (_event, _argv, _cwd, data) => {
+  const deepLinks = createDeepLinkDispatcher({
+    isQuitting: () => isAppQuitting(),
+    registerSecret: addLogSecret,
+    sendCommand,
+    log,
+  })
+  const initialDeepLink = findKettuDeepLinkInArgv(process.argv)
+  if (initialDeepLink) deepLinks.handle(initialDeepLink)
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
     cancelPendingSessionEnd()
+    if (isAppQuitting()) return
+    deepLinks.handle(url)
+  })
+  app.on('second-instance', (_event, argv, _cwd, data) => {
+    cancelPendingSessionEnd()
+    registerDeepLinkArgvSecrets(argv, addLogSecret)
+    const deepLinkUrl = findKettuDeepLinkInArgv(argv)
     log.info('Second instance activated existing app')
-    if (!ready || isAppQuitting()) return
+    if (isAppQuitting()) return
     // One Kettu per data folder, so debugging this one takes a restart, which the window asks.
-    if (asksForDebug(data) && !isDebugRun()) sendCommand({ kind: 'confirm-debug-restart' })
-    else showMainWindow()
+    if (ready && asksForDebug(data) && !isDebugRun()) {
+      sendCommand({ kind: 'confirm-debug-restart' })
+      return
+    }
+    if (deepLinkUrl && deepLinks.handle(deepLinkUrl)) return
+    if (ready) showMainWindow()
   })
 
   await app.whenReady()
+  registerKettuProtocolClient(app, log)
   watchProcesses()
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
@@ -2871,6 +2898,7 @@ async function start(): Promise<void> {
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true
+  deepLinks.markReady()
 
   app.on('activate', () => {
     if (!quitFlow.quitting) showMainWindow()
@@ -2904,6 +2932,8 @@ function watchDevToolsKeys(window: Electron.BrowserWindow): void {
 if (!app.requestSingleInstanceLock(lockData())) {
   app.quit()
 } else {
+  // Register any embedded deep-link secrets before opening the log so argv keys never leak.
+  registerDeepLinkArgvSecrets(process.argv, addLogSecret)
   // Open logs only after acquiring the single-instance lock so secondary launches do not write
   // misleading startup headers or race on log file rotation and pruning with the primary process.
   openAppLog(devUserData ?? (userDataSwitch.trim() ? app.getPath('userData') : null), isDebugRun())

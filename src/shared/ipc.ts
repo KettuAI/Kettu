@@ -1,5 +1,6 @@
 import type { AccountStatus } from './account'
 import type { AgentsApi, HostMethod } from './agent-host'
+import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
   ArtifactImportKind,
   ArtifactImportResult,
@@ -275,6 +276,10 @@ export type AppCommand =
   | { kind: 'window-hidden' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
+  /** External `kettu://provider/import` link opened the app to prefill a model provider. */
+  | { kind: 'import-provider'; draft: ProviderImportLink }
+  /** External `kettu://provider/import` link was malformed and could not be imported. */
+  | { kind: 'import-provider-invalid'; reason: ProviderImportLinkErrorReason }
 
 /**
  * `artifact:open`: the artifact's origin URL, without a query, or why it cannot be shown:
