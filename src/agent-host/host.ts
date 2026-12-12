@@ -2359,7 +2359,12 @@ export class AgentHost {
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
-        rename: (sessionId, title) => this.sessions.renameByAgent(sessionId, title),
+        rename: (sessionId, title, options) => {
+          this.sessions.renameByAgent(sessionId, title, options)
+          if (options?.ownSession) {
+            void this.bots.syncChatRenamedFromSession(sessionId, title)
+          }
+        },
         work: (sessionId) => this.sessions.runningWork([sessionId]),
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
@@ -3027,6 +3032,9 @@ export class AgentHost {
           this.computer?.forget(sessionId)
           this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
+        },
+        toolsChanged: (sessionId) => {
+          void this.artifactService.notifySessionToolsChanged(sessionId)
         },
         guide: (agentId, suggests, plan = true, record) => {
           const listing =

@@ -170,8 +170,11 @@ export interface SessionToolsDeps {
   lastReply(sessionId: string): Promise<string | null>
   /** `limit` of the session's turns ending before turn `before`, numbered from its first. */
   history(sessionId: string, before: number | undefined, limit: number): Promise<HistoryPage>
-  /** Sets the agent's title; a user's title still wins. */
-  rename(sessionId: string, title: string): void
+  /**
+   * Sets the session's title; when `ownSession` is true (caller renaming itself), updates
+   * `customTitle` directly, whereas for another session a user's title still wins.
+   */
+  rename(sessionId: string, title: string, options?: { ownSession?: boolean }): void
   /** What ending the session and its sub-sessions would stop, for the ones with any. */
   work(sessionId: string): RunningWork[]
   /** Archives the caller once its running turn ends, unless that turn left work running. */
@@ -1023,7 +1026,7 @@ export const SESSION_TOOLS: Tool[] = [
     title: 'Rename session',
     description:
       'Sets the title of your session or another session (local or on a paired remote host). ' +
-      'A title the user gave still wins.',
+      'On another session, a title the user gave still wins.',
     inputSchema: object({ title: TITLE, id: ID, host: HOST }, ['title']),
     outputSchema: output(INFO, INFO_REQUIRED),
     annotations: { destructiveHint: false, openWorldHint: false },
@@ -1265,6 +1268,34 @@ export function sessionToolsForRole(params: {
     return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool))
   }
   return SESSION_TOOLS
+}
+
+/**
+ * Explains why some session tools are omitted for a restricted session role, or returns null
+ * when the session has access to the full session toolset.
+ */
+export function sessionRoleRestrictionNote(params: {
+  origin: ToolSessionOrigin | null
+  isDerived: boolean
+  routineAllowSubsessions?: boolean
+}): string | null {
+  const { origin, isDerived, routineAllowSubsessions } = params
+  if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
+    return (
+      'Session scope: this session was started by another session (max nesting depth is 1), so ' +
+      'dispatch tools (`start_session`, `list_targets`, `list_agents`, `send_message`, ' +
+      '`stop_session`, `unarchive_session`, `mark_session_read`) are intentionally unavailable ' +
+      'here; only self-management session tools (`get_session`, `read_session_history`, ' +
+      '`list_sessions`, `rename_session`, `archive_session`) are exposed.'
+    )
+  }
+  if (origin === 'routine' && routineAllowSubsessions !== true) {
+    return (
+      'Session scope: this Routine does not have "Allow sub-sessions" enabled, so ' +
+      '`start_session` is intentionally unavailable here.'
+    )
+  }
+  return null
 }
 
 // Arguments, checked as the schemas say.
@@ -2906,9 +2937,19 @@ export class SessionTools {
     if (botId && session.id !== caller.sessionId) {
       await this.guardBot(caller, botId, session, null, 'manage')
     }
-    this.deps.rename(session.id, value)
+    const ownSession = !caller.external && session.id === caller.sessionId
+    const normalized = value.trim().replace(/\s+/g, ' ')
+    if (ownSession) this.deps.rename(session.id, normalized, { ownSession: true })
+    else this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
-    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, ownerId))
+    const actual = titleOf(updated)
+    if (!ownSession && actual !== normalized && updated.title !== null) {
+      return result(
+        `Kept the user's title "${actual}" for session ${updated.id} (user titles take precedence over agent renames of other sessions).`,
+        infoOf(updated, ownerId),
+      )
+    }
+    return result(`Renamed session ${updated.id} to "${actual}".`, infoOf(updated, ownerId))
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
