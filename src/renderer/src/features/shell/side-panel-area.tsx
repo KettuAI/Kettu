@@ -446,8 +446,9 @@ export function SidePanelArea({
   }
 
   // rAF-coalesced direct DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
-  // marks `.ui-as-app[data-resizing]` synchronously so ResizeObservers, xterm refits, and native
-  // BrowserView bounds defer until release, and commits to react-resizable-panels + storage once.
+  // marks `.ui-as-app[data-resizing]` synchronously so layout ResizeObservers and xterm refits
+  // defer until release while active native browser views keep syncing bounds per frame, and
+  // commits to react-resizable-panels + storage once.
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized) return
     if (glide) cancelGlide()
