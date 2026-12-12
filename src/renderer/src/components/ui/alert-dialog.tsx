@@ -5,6 +5,13 @@ import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog
 import { cn } from 'cn'
 
 import { Button } from '@renderer/components/ui/button'
+import {
+  ProtectedDialogContext,
+  ProtectedPortalContext,
+  useProtectedDialogState,
+  useProtectedOverlayContainer,
+} from '@renderer/components/ui/protected-surface'
+import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
@@ -12,17 +19,27 @@ function AlertDialog({
   open,
   defaultOpen,
   onOpenChange,
+  surface = 'confirm',
   ...props
-}: AlertDialogPrimitive.Root.Props) {
+}: AlertDialogPrimitive.Root.Props & {
+  /** Trust category reported on the isolated shadow host. */
+  surface?: ProtectedSurfaceKind
+}) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: true })
+  const state = React.useMemo(
+    () => ({ open: ctrl.open, protected: true, surface }),
+    [ctrl.open, surface],
+  )
   return (
-    <AlertDialogPrimitive.Root
-      data-slot="alert-dialog"
-      open={ctrl.open}
-      onOpenChange={change}
-      {...props}
-    />
+    <ProtectedDialogContext value={state}>
+      <AlertDialogPrimitive.Root
+        data-slot="alert-dialog"
+        open={ctrl.open}
+        onOpenChange={change}
+        {...props}
+      />
+    </ProtectedDialogContext>
   )
 }
 
@@ -30,8 +47,32 @@ function AlertDialogTrigger({ ...props }: AlertDialogPrimitive.Trigger.Props) {
   return <AlertDialogPrimitive.Trigger data-slot="alert-dialog-trigger" {...props} />
 }
 
-function AlertDialogPortal({ ...props }: AlertDialogPrimitive.Portal.Props) {
-  return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />
+function AlertDialogPortal({ container, children, ...props }: AlertDialogPrimitive.Portal.Props) {
+  const dialogState = useProtectedDialogState()
+  const useProtected = container === undefined
+  const overlay = useProtectedOverlayContainer(
+    useProtected,
+    dialogState?.open ?? true,
+    dialogState?.surface ?? 'confirm',
+  )
+  if (useProtected) {
+    if (!overlay.container) return null
+    return (
+      <AlertDialogPrimitive.Portal
+        data-slot="alert-dialog-portal"
+        container={overlay.container}
+        {...props}
+      >
+        {overlay.portalProbe}
+        <ProtectedPortalContext value={overlay.container}>{children}</ProtectedPortalContext>
+      </AlertDialogPrimitive.Portal>
+    )
+  }
+  return (
+    <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" container={container} {...props}>
+      {children}
+    </AlertDialogPrimitive.Portal>
+  )
 }
 
 // No drag region: the desk under it would take the click that closes the overlay.

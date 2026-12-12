@@ -965,7 +965,12 @@ export function WebhookSecretDialog({
         ? t('manage.webhookSigningNone')
         : t('manage.webhookSigning')
   return (
-    <Dialog open={made !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      protected
+      surface="secret-entry"
+      open={made !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       {made && (
         <SettingsDialogContent>
           <SettingsDialogHeader

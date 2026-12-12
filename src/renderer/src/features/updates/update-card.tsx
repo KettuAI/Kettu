@@ -20,6 +20,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { i18n } from '@renderer/lib/i18n'
@@ -345,26 +346,40 @@ export function UpdateCardView({
     const timer = setTimeout(endHarnessBatch, SETTLED_MS)
     return () => clearTimeout(timer)
   }, [settled])
+  let content: ReactNode
   switch (card.kind) {
     case 'installing':
-      return <InstallingCard card={card} items={items} batch={batch} label={label} />
+      content = <InstallingCard card={card} items={items} batch={batch} label={label} />
+      break
     case 'batch':
-      return <BatchCard card={card} items={items} batch={batch} label={label} />
+      content = <BatchCard card={card} items={items} batch={batch} label={label} />
+      break
     case 'failed':
-      return <FailedCard failure={card.failure} updated={card.updated} label={label} />
+      content = <FailedCard failure={card.failure} updated={card.updated} label={label} />
+      break
     case 'waiting':
-      return <WaitingCard item={card.item} batch={card.batch} label={label} />
+      content = <WaitingCard item={card.item} batch={card.batch} label={label} />
+      break
     case 'one':
-      return card.item.kind === 'app' ? (
-        <AppCard notice={card.item.notice} updated={card.updated} label={label} />
-      ) : (
-        <HarnessCard item={card.item} label={label} />
-      )
+      content =
+        card.item.kind === 'app' ? (
+          <AppCard notice={card.item.notice} updated={card.updated} label={label} />
+        ) : (
+          <HarnessCard item={card.item} label={label} />
+        )
+      break
     case 'several':
-      return <SeveralCard shown={card.items} items={items} batch={batch} label={label} />
+      content = <SeveralCard shown={card.items} items={items} batch={batch} label={label} />
+      break
     case 'done':
-      return <DoneCard items={card.items} label={label} />
+      content = <DoneCard items={card.items} label={label} />
+      break
   }
+  return (
+    <ProtectedSurface surface="update" elevated={card.kind !== 'done'}>
+      {content}
+    </ProtectedSurface>
+  )
 }
 
 /** "2 harnesses updated" under the card that follows a batch. */

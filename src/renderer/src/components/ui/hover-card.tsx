@@ -1,4 +1,5 @@
 import { PreviewCard as PreviewCardPrimitive } from '@base-ui/react/preview-card'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { cn } from 'cn'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
@@ -42,8 +43,12 @@ function HoverCardContent({
     | 'collisionPadding'
     | 'collisionAvoidance'
   >) {
+  const protectedContainer = useProtectedContainer()
   return (
-    <PreviewCardPrimitive.Portal data-slot="hover-card-portal">
+    <PreviewCardPrimitive.Portal
+      data-slot="hover-card-portal"
+      container={protectedContainer ?? undefined}
+    >
       <PreviewCardPrimitive.Positioner
         anchor={anchor}
         align={align}

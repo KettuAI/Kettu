@@ -65,7 +65,7 @@ export function AntigravityLoginDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="sign-in" open={open} onOpenChange={onOpenChange}>
       {open && (
         <AntigravityLoginDialogBody
           key={status.id}

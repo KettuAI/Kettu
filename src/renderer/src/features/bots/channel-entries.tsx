@@ -750,7 +750,12 @@ export function ChannelEntryPage({
         )}
       </div>
 
-      <Dialog open={editing} onOpenChange={(next) => !next && setEditing(false)}>
+      <Dialog
+        protected
+        surface="secret-entry"
+        open={editing}
+        onOpenChange={(next) => !next && setEditing(false)}
+      >
         {editing && (
           <CredentialsDialog
             bot={bot}

@@ -29,6 +29,8 @@ import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shar
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -611,7 +613,7 @@ function PublishCard({
 
   const answer = async (decision: 'confirm' | 'later'): Promise<boolean> => {
     if (away || answering !== null) return false
-    const focused = !!root.current?.contains(document.activeElement)
+    const focused = containsActiveElement(root.current)
     const sent = await send(decision, () =>
       host('market.answerPublish', {
         sessionId,
@@ -656,50 +658,52 @@ function PublishCard({
 
   return (
     <div ref={root} className="min-w-0">
-      <ApprovalCard
-        className="ks-pub"
-        title={title}
-        description={description}
-        icon={<Icon icon={Store01Icon} size={15} />}
-        label={`${agentName} · ${unlist ? 'marketplace_unlist' : remove ? 'marketplace_delete' : 'marketplace_publish'}`}
-        approveLabel={
-          unlist
-            ? t('marketPublish.unlist')
-            : remove
-              ? t('marketPublish.delete')
-              : newVersion && entry.version
-                ? t('marketPublish.publishVersion', { version: entry.version })
-                : t('marketPublish.publish')
-        }
-        denyLabel={t('marketPublish.notNow')}
-        allowAlways={false}
-        shortcuts
-        status="pending"
-        onApprove={publish}
-        onDeny={() => void answer('later')}
-        preview={
-          <PublishForm
-            ask={entry}
-            fieldId={entry.id}
-            agentName={agentName}
-            visibility={visibility}
-            onVisibility={setVisibility}
-            notes={notes}
-            onNotes={setNotes}
-            handle={handle}
-            onHandle={(next) => {
-              setHandle(next)
-              setProblem(null)
-            }}
-            handleInvalid={problem !== null}
-          />
-        }
-      />
-      {(problem ?? error) && (
-        <p role="alert" className="ks-card-error">
-          {problem ?? error}
-        </p>
-      )}
+      <ProtectedSurface surface="publish" scope="thread" elevated>
+        <ApprovalCard
+          className="ks-pub"
+          title={title}
+          description={description}
+          icon={<Icon icon={Store01Icon} size={15} />}
+          label={`${agentName} · ${unlist ? 'marketplace_unlist' : remove ? 'marketplace_delete' : 'marketplace_publish'}`}
+          approveLabel={
+            unlist
+              ? t('marketPublish.unlist')
+              : remove
+                ? t('marketPublish.delete')
+                : newVersion && entry.version
+                  ? t('marketPublish.publishVersion', { version: entry.version })
+                  : t('marketPublish.publish')
+          }
+          denyLabel={t('marketPublish.notNow')}
+          allowAlways={false}
+          shortcuts
+          status="pending"
+          onApprove={publish}
+          onDeny={() => void answer('later')}
+          preview={
+            <PublishForm
+              ask={entry}
+              fieldId={entry.id}
+              agentName={agentName}
+              visibility={visibility}
+              onVisibility={setVisibility}
+              notes={notes}
+              onNotes={setNotes}
+              handle={handle}
+              onHandle={(next) => {
+                setHandle(next)
+                setProblem(null)
+              }}
+              handleInvalid={problem !== null}
+            />
+          }
+        />
+        {(problem ?? error) && (
+          <p role="alert" className="ks-card-error">
+            {problem ?? error}
+          </p>
+        )}
+      </ProtectedSurface>
     </div>
   )
 }

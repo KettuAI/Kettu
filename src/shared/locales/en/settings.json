@@ -368,6 +368,9 @@
       "pluginLoadFailed": "The plugin theme \"{{id}}\" from {{plugin}} could not load",
       "pluginLoadFailedDescription": "It was skipped: {{reason}}.",
       "useBuiltIn": "Use Kettu",
+      "restoreDefaultTitle": "Custom theme active",
+      "restoreDefaultDescription": "Switch back to Kettu's built-in theme at any time.",
+      "restoreDefault": "Restore default appearance",
       "errors": {
         "too-large": "it exceeds the size limit",
         "file-too-large": "a file exceeds its size limit",

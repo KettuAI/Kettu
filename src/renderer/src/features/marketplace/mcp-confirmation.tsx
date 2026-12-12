@@ -53,7 +53,7 @@ export function McpConfirmation({
   children: ReactNode
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="k-mcp-dialog">
         <SettingsDialogHeader title={title} />
         {open && children}

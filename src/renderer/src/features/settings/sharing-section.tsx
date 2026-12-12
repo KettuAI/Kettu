@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   Select,
@@ -311,132 +312,134 @@ function ConnectForm({ focus }: { focus: boolean }) {
   }
 
   return (
-    <form
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault()
-        void connect(chosen)
-      }}
-    >
-      <div className="k-block">
-        <BlockLine
-          text={
-            <RowText
-              name={t('sharing.account.name')}
-              description={t('sharing.account.description')}
-            />
-          }
-        >
-          <SetInput
-            ref={tokenField}
-            type="password"
-            value={token}
-            aria-label={t('sharing.account.token')}
-            placeholder={t('sharing.account.tokenPlaceholder')}
-            autoComplete="off"
-            spellCheck={false}
-            disabled={checking}
-            aria-invalid={refused || undefined}
-            onChange={(event) => edit(event.target.value)}
-            onPaste={(event) => {
-              const pasted = event.clipboardData.getData('text').trim()
-              // The prefix keeps a password pasted by mistake from being sent to Cloudflare.
-              if (token !== '' || !PASTED_TOKEN.test(pasted) || !CLOUDFLARE_TOKEN.test(pasted)) {
-                return
-              }
-              event.preventDefault()
-              setToken(pasted)
-              void connectWith(pasted)
-            }}
-          />
-          <SetButton
-            type="submit"
-            variant="primary"
-            loading={checking}
-            disabled={!secret || (accounts !== null && chosen === null)}
+    <ProtectedSurface surface="secret-entry" scope="settings">
+      <form
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault()
+          void connect(chosen)
+        }}
+      >
+        <div className="k-block">
+          <BlockLine
+            text={
+              <RowText
+                name={t('sharing.account.name')}
+                description={t('sharing.account.description')}
+              />
+            }
           >
-            {t(checking ? 'sharing.account.checking' : 'sharing.account.connect')}
-          </SetButton>
-        </BlockLine>
-        {accounts && (
-          <div className="k-field">
-            <span>{t('sharing.account.account')}</span>
-            <Select
-              value={chosen}
-              items={accounts.map((account) => ({ value: account.id, label: account.name }))}
+            <SetInput
+              ref={tokenField}
+              type="password"
+              value={token}
+              aria-label={t('sharing.account.token')}
+              placeholder={t('sharing.account.tokenPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
               disabled={checking}
-              onValueChange={(next) => {
-                if (next === null || next === chosen) return
-                setChosen(next)
-                void connect(next)
+              aria-invalid={refused || undefined}
+              onChange={(event) => edit(event.target.value)}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData('text').trim()
+                // The prefix keeps a password pasted by mistake from being sent to Cloudflare.
+                if (token !== '' || !PASTED_TOKEN.test(pasted) || !CLOUDFLARE_TOKEN.test(pasted)) {
+                  return
+                }
+                event.preventDefault()
+                setToken(pasted)
+                void connectWith(pasted)
               }}
+            />
+            <SetButton
+              type="submit"
+              variant="primary"
+              loading={checking}
+              disabled={!secret || (accounts !== null && chosen === null)}
             >
-              <SelectTrigger
-                ref={accountTrigger}
-                aria-label={t('sharing.account.account')}
-                className="ui-ss-select k-select k-select--full"
+              {t(checking ? 'sharing.account.checking' : 'sharing.account.connect')}
+            </SetButton>
+          </BlockLine>
+          {accounts && (
+            <div className="k-field">
+              <span>{t('sharing.account.account')}</span>
+              <Select
+                value={chosen}
+                items={accounts.map((account) => ({ value: account.id, label: account.name }))}
+                disabled={checking}
+                onValueChange={(next) => {
+                  if (next === null || next === chosen) return
+                  setChosen(next)
+                  void connect(next)
+                }}
               >
-                <SelectValue placeholder={t('sharing.account.choose')}>
-                  {(current: string | null) => {
-                    const picked = accounts.find((account) => account.id === current)
-                    if (!picked) return t('sharing.account.choose')
-                    return (
-                      <>
-                        <Masked revealable={false}>{picked.name}</Masked>
-                        <span className={cn('k-muted', picked.subdomain !== null && 'k-mono')}>
-                          {picked.subdomain === null
-                            ? t('sharing.account.noSubdomain')
-                            : `${picked.subdomain}.workers.dev`}
-                        </span>
-                      </>
-                    )
-                  }}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectGroup>
-                  {accounts.map((account) => {
-                    const hint =
-                      account.subdomain === null
-                        ? t('sharing.account.noSubdomain')
-                        : `${account.subdomain}.workers.dev`
-                    return (
-                      <SelectItem
-                        key={account.id}
-                        value={account.id}
-                        aria-label={`${hidden ? t('agents.hidden') : account.name} ${hint}`}
-                      >
-                        <Masked revealable={false}>{account.name}</Masked>
-                        <span
-                          className={cn(
-                            'text-meta text-tertiary',
-                            account.subdomain !== null && 'font-mono',
-                          )}
+                <SelectTrigger
+                  ref={accountTrigger}
+                  aria-label={t('sharing.account.account')}
+                  className="ui-ss-select k-select k-select--full"
+                >
+                  <SelectValue placeholder={t('sharing.account.choose')}>
+                    {(current: string | null) => {
+                      const picked = accounts.find((account) => account.id === current)
+                      if (!picked) return t('sharing.account.choose')
+                      return (
+                        <>
+                          <Masked revealable={false}>{picked.name}</Masked>
+                          <span className={cn('k-muted', picked.subdomain !== null && 'k-mono')}>
+                            {picked.subdomain === null
+                              ? t('sharing.account.noSubdomain')
+                              : `${picked.subdomain}.workers.dev`}
+                          </span>
+                        </>
+                      )
+                    }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectGroup>
+                    {accounts.map((account) => {
+                      const hint =
+                        account.subdomain === null
+                          ? t('sharing.account.noSubdomain')
+                          : `${account.subdomain}.workers.dev`
+                      return (
+                        <SelectItem
+                          key={account.id}
+                          value={account.id}
+                          aria-label={`${hidden ? t('agents.hidden') : account.name} ${hint}`}
                         >
-                          {hint}
-                        </span>
-                      </SelectItem>
-                    )
-                  })}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <span className="k-block-note">{t('sharing.account.chooseHint')}</span>
-          </div>
-        )}
-        {failure && <FailureBox failure={failure} />}
-        <div className="k-block-foot">
-          <a href={CLOUDFLARE_TOKENS_URL} target="_blank" rel="noreferrer" className="k-link">
-            {t('sharing.account.createToken')}
-          </a>
-          {keyring && (
-            <span className="k-block-note k-with-icon">
-              <Icon icon={LockIcon} size={13} />
-              {t('sharing.account.kept', onHost)}
-            </span>
+                          <Masked revealable={false}>{account.name}</Masked>
+                          <span
+                            className={cn(
+                              'text-meta text-tertiary',
+                              account.subdomain !== null && 'font-mono',
+                            )}
+                          >
+                            {hint}
+                          </span>
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <span className="k-block-note">{t('sharing.account.chooseHint')}</span>
+            </div>
           )}
+          {failure && <FailureBox failure={failure} />}
+          <div className="k-block-foot">
+            <a href={CLOUDFLARE_TOKENS_URL} target="_blank" rel="noreferrer" className="k-link">
+              {t('sharing.account.createToken')}
+            </a>
+            {keyring && (
+              <span className="k-block-note k-with-icon">
+                <Icon icon={LockIcon} size={13} />
+                {t('sharing.account.kept', onHost)}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
-    </form>
+      </form>
+    </ProtectedSurface>
   )
 }
 

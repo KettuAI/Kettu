@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { cn } from 'cn'
 import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -23,8 +24,15 @@ function DropdownMenu({ open, defaultOpen, onOpenChange, ...props }: MenuPrimiti
   )
 }
 
-function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
-  return <MenuPrimitive.Portal data-slot="dropdown-menu-portal" {...props} />
+function DropdownMenuPortal({ container, ...props }: MenuPrimitive.Portal.Props) {
+  const protectedContainer = useProtectedContainer()
+  return (
+    <MenuPrimitive.Portal
+      data-slot="dropdown-menu-portal"
+      container={container ?? protectedContainer ?? undefined}
+      {...props}
+    />
+  )
 }
 
 function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
@@ -45,8 +53,9 @@ function DropdownMenuContent({
     MenuPrimitive.Positioner.Props,
     'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
   >) {
+  const protectedContainer = useProtectedContainer()
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal container={protectedContainer ?? undefined}>
       {/* The portal comes after the page, so its no-drag wins over a top bar's drag region under
           it and a row lying over the bar still takes its clicks. */}
       <MenuPrimitive.Positioner

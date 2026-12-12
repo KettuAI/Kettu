@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { cn } from 'cn'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { OverlayHostContext, useOverlayRoot } from '@renderer/stores/overlays'
@@ -192,8 +193,9 @@ function PopoverContent({
     positionerClassName?: string
   }) {
   const containment = React.useContext(PopoverContainmentContext)
+  const protectedContainer = useProtectedContainer()
   return (
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal container={protectedContainer ?? undefined}>
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}

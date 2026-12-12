@@ -1,6 +1,7 @@
 'use client'
 
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { cn } from 'cn'
 import { hasBand } from '@renderer/lib/platform'
 import { useOverlayRoot } from '@renderer/stores/overlays'
@@ -44,8 +45,9 @@ function TooltipContent({
     TooltipPrimitive.Positioner.Props,
     'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
   >) {
+  const protectedContainer = useProtectedContainer()
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={protectedContainer ?? undefined}>
       <TooltipPrimitive.Positioner
         data-slot="tooltip-positioner"
         align={align}

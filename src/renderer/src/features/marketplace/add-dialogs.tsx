@@ -54,7 +54,7 @@ export function AddFromGithubChooserDialog({
     },
   ]
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader title={t('marketplace:redesign.add.github')}>
           {t('marketplace:redesign.add.githubDesc')}
@@ -154,7 +154,7 @@ export function AddFromLocalChooserDialog({
       : []),
   ]
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader
           title={t('marketplace:redesign.add.folder', { computer: computerName })}

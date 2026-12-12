@@ -367,6 +367,9 @@
       "pluginLoadFailed": "来自 {{plugin}} 的插件主题“{{id}}”无法加载",
       "pluginLoadFailedDescription": "已跳过该主题：{{reason}}。",
       "useBuiltIn": "使用 Kettu",
+      "restoreDefaultTitle": "已启用自定义主题",
+      "restoreDefaultDescription": "可随时切换回 Kettu 内置主题。",
+      "restoreDefault": "恢复默认外观",
       "errors": {
         "too-large": "超过体积上限",
         "file-too-large": "包含超过单文件体积上限的文件",

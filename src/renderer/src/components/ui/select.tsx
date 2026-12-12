@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Select as SelectPrimitive } from '@base-ui/react/select'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { cn } from 'cn'
 import { ArrowDown01Icon, ArrowUp01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -90,8 +91,9 @@ function SelectContent({
     SelectPrimitive.Positioner.Props,
     'align' | 'alignOffset' | 'side' | 'sideOffset' | 'alignItemWithTrigger'
   >) {
+  const protectedContainer = useProtectedContainer()
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={protectedContainer ?? undefined}>
       <SelectPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

@@ -35,7 +35,11 @@ export function CommandConfirmDialog() {
   const hasRemote = commands.some((entry) => entry.hostId != null)
   const oneRemoteHost = one?.hostId != null ? one.hostName : null
   return (
-    <AlertDialog open={!!question} onOpenChange={(open) => !open && answer(false)}>
+    <AlertDialog
+      surface="command-approval"
+      open={!!question}
+      onOpenChange={(open) => !open && answer(false)}
+    >
       <AlertDialogContent
         initialFocus={cancel}
         className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[460px]"

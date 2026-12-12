@@ -224,6 +224,8 @@ function ConnectHostDialog() {
   }
   return (
     <Dialog
+      protected
+      surface="sign-in"
       open={host !== null}
       onOpenChange={(next, details) => {
         if (next || closeRequest(active.current, details.reason) === 'stay') return
