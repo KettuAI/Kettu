@@ -284,26 +284,44 @@ export class SearchIndex {
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (session_id, pos) DO UPDATE SET
         entry_id = excluded.entry_id, role = excluded.role, global = excluded.global,
-        text = excluded.text, folded = excluded.folded`)
+        text = excluded.text, folded = excluded.folded
+      WHERE entry_id IS NOT excluded.entry_id
+        OR role IS NOT excluded.role
+        OR global IS NOT excluded.global
+        OR text IS NOT excluded.text
+        OR folded IS NOT excluded.folded`)
     for (const { pos, entryId, role, text, global } of messages) {
       insert.run(sessionId, pos, entryId, role, global === false ? 0 : 1, text, foldBulk(text))
     }
   }
 
   /**
-   * Applies what a write of a session changed: puts the messages at their positions and drops the
-   * positions that hold none. The mark moves to `to` only when the session was current at `from`
-   * (null for a session the write created), since otherwise changes before it are still missing.
+   * Applies what a write of a session changed: drops entries from `cut` on if set, puts the
+   * messages at their positions, and drops the positions that hold none. When `mark` is non-null,
+   * the mark moves to `to` only when the session was current at `from` (null for a session the
+   * write created), since otherwise changes before it are still missing. Passing `mark = null`
+   * leaves `source.updated_at` untouched so deferred streaming writes remain recoverable on crash.
    */
   apply(
     sessionId: string,
-    changes: { upserts: readonly IndexedMessage[]; removed: readonly number[] },
-    mark: { from: number | null; to: number },
+    changes: { upserts: readonly IndexedMessage[]; removed: readonly number[]; cut?: number },
+    mark: { from: number | null; to: number } | null,
   ): void {
+    const hasCut = changes.cut !== undefined
+    if (changes.upserts.length === 0 && changes.removed.length === 0 && !hasCut && mark === null) {
+      return
+    }
     this.transaction(() => {
+      if (hasCut) {
+        this.sql('DELETE FROM message WHERE session_id = ? AND pos >= ?').run(
+          sessionId,
+          changes.cut!,
+        )
+      }
       this.upsert(sessionId, changes.upserts)
       const drop = this.sql('DELETE FROM message WHERE session_id = ? AND pos = ?')
       for (const pos of changes.removed) drop.run(sessionId, pos)
+      if (mark === null) return
       if (mark.from === null) {
         this.sql(
           `INSERT INTO source (session_id, updated_at) VALUES (?, ?)
