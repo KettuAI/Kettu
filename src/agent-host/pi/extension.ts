@@ -172,6 +172,76 @@ function parse(text) {
   }
 }
 
+function isReasoningTextPart(part) {
+  return Boolean(part && typeof part === 'object' && part.type === 'reasoning_text')
+}
+
+function sanitizeContentArray(content) {
+  let changed = false
+  const filtered = []
+  for (const part of content) {
+    if (isReasoningTextPart(part)) {
+      changed = true
+      continue
+    }
+    filtered.push(part)
+  }
+  return { changed, filtered }
+}
+
+function sanitizeMessageList(items, isResponsesInput) {
+  let changed = false
+  const next = []
+  for (const item of items) {
+    if (isReasoningTextPart(item)) {
+      changed = true
+      continue
+    }
+    if (!item || typeof item !== 'object' || !Array.isArray(item.content)) {
+      next.push(item)
+      continue
+    }
+    const { changed: contentChanged, filtered } = sanitizeContentArray(item.content)
+    if (!contentChanged) {
+      next.push(item)
+      continue
+    }
+    changed = true
+    if (isResponsesInput && item.type === 'reasoning') {
+      if (filtered.length > 0) {
+        next.push({ ...item, content: filtered })
+      } else {
+        const { content: _removed, ...rest } = item
+        next.push(rest)
+      }
+      continue
+    }
+    if (filtered.length > 0) {
+      next.push({ ...item, content: filtered })
+    } else if (Array.isArray(item.tool_calls) && item.tool_calls.length > 0) {
+      next.push({ ...item, content: null })
+    }
+  }
+  return changed ? next : null
+}
+
+// Strip \`type: 'reasoning_text'\` content blocks before sending requests to OpenAI-compatible
+// endpoints/gateways (e.g. Responses-to-Chat routers) that reject replayed reasoning_text parts
+// with HTTP 400 validation errors.
+function sanitizeProviderPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+  const nextInput = Array.isArray(payload.input) ? sanitizeMessageList(payload.input, true) : null
+  const nextMessages = Array.isArray(payload.messages)
+    ? sanitizeMessageList(payload.messages, false)
+    : null
+  if (!nextInput && !nextMessages) return undefined
+  return {
+    ...payload,
+    ...(nextInput ? { input: nextInput } : {}),
+    ...(nextMessages ? { messages: nextMessages } : {}),
+  }
+}
+
 export default function kettu(pi) {
   const env = process.env
   const held = globalThis[HELD] ?? {
@@ -201,6 +271,9 @@ export default function kettu(pi) {
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
   delete env.${PROJECT_TRUST_VARIABLE}
+  if (typeof pi.on === 'function') {
+    pi.on('before_provider_request', (event) => sanitizeProviderPayload(event?.payload))
+  }
   if (held.projectTrust !== null && typeof pi.on === 'function') {
     pi.on('project_trust', () => ({ trusted: held.projectTrust, remember: false }))
   }

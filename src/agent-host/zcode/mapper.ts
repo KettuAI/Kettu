@@ -366,8 +366,10 @@ export class ZCodeTurnMapper {
   }
 
   private mapTurnFailed(payload: Record<string, unknown>, ctx: MapperContext): MapperOutput | null {
+    const directError = str(payload.error)
     const err = isRecord(payload.error) ? payload.error : payload
     const parts = [
+      directError,
       str(err.message),
       str(err.code) ? `(${str(err.code)})` : null,
       str(err.detail),

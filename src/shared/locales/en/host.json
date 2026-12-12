@@ -1403,7 +1403,8 @@
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",
     "loginTimedOut": "ZCode authorization timed out. Please retry sign-in.",
-    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu."
+    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu.",
+    "modelNotSelected": "ZCode has no default model selected. Sign in to ZCode again or choose a default model in ZCode, then retry."
   },
   "opencode": {
     "option": {
@@ -2050,6 +2051,7 @@
     "link": "The skill holds a link, which Kettu does not copy: {{path}}",
     "tooManyFiles": "The skill holds more than {{count}} files",
     "tooLarge": "The skill is larger than {{mb}} MB",
+    "tooLargeDetail": "The skill is {{size}}, exceeding the {{mb}} MB limit (largest: {{files}})",
     "github": {
       "timeout": "GitHub did not answer within {{seconds}} s",
       "unreachable": "Could not reach GitHub: {{reason}}",
