@@ -1776,32 +1776,36 @@ span[data-slot='spinner'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* An SVG or a diagram, transparent and borderless directly in the prose; bare hover icons sit at
-   the top right. Dark-stroke SVGs opt into a soft paper sheet in dark mode via data-paper. */
+/* An SVG or a diagram, transparent and borderless directly in the prose; bare hover icons sit in
+   a dedicated non-overlapping top strip above the horizontally scrollable diagram stage. Wide
+   diagrams stop shrinking at a readable scale floor and pan/scroll smoothly inside the bounded
+   card. Dark-stroke SVGs opt into a soft paper sheet in dark mode via data-paper. */
 .block-picture {
   position: relative;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
   width: 100%;
-  padding: 16px 8px 12px;
+  min-width: 0;
+  max-width: 100%;
   border-radius: var(--radius-code);
   background: transparent;
   transition: background-color var(--duration-fast);
-  & > img {
-    display: block;
-    max-width: 100%;
-    height: auto;
-  }
 }
 .block-picture[data-paper] {
-  padding: 18px;
   background: var(--svg-paper);
 }
+.block-picture-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 28px;
+  padding: 4px 4px 2px;
+}
+.block-picture[data-paper] .block-picture-bar {
+  padding: 6px 8px 2px;
+}
 .block-picture-actions {
-  position: absolute;
-  top: 4px;
-  right: 4px;
   display: flex;
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
@@ -1811,8 +1815,8 @@ span[data-slot='spinner'] {
   pointer-events: none;
   transition: opacity var(--duration-fast);
 }
-.block-picture:hover > .block-picture-actions,
-.block-picture:focus-within > .block-picture-actions,
+.block-picture:hover .block-picture-actions,
+.block-picture:focus-within .block-picture-actions,
 .block-picture-actions:has([data-copied]) {
   opacity: 1;
   pointer-events: auto;
@@ -1823,6 +1827,58 @@ span[data-slot='spinner'] {
     background: var(--svg-paper-hover);
     color: var(--svg-paper-ink);
   }
+}
+.block-picture-stage {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px 12px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: var(--scrollbar-width);
+  &:focus-visible {
+    outline: var(--border-width-focus) solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+    border-radius: var(--radius-code);
+  }
+  &[data-scrollable] {
+    cursor: grab;
+    user-select: none;
+  }
+  &[data-dragging] {
+    cursor: grabbing;
+  }
+  &[data-fade-right] {
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  }
+  &[data-fade-left] {
+    mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
+  }
+  &[data-fade-left][data-fade-right] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 24px,
+      black calc(100% - 24px),
+      transparent
+    );
+  }
+  & > img {
+    display: block;
+    flex: 0 0 auto;
+    margin-inline: auto;
+    max-width: 100%;
+    height: auto;
+  }
+  & > img[data-sized] {
+    width: clamp(var(--picture-min-width, 0px), 100%, var(--picture-width, 100%));
+    max-width: none;
+  }
+}
+.block-picture[data-paper] .block-picture-stage {
+  padding: 4px 18px 18px;
 }
 /* Isolate Mermaid's temporary measurement container from the document flow and layout tree. */
 body > div[id^='dkettu-mermaid-'] {
