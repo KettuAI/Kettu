@@ -266,8 +266,21 @@ export class AgentProviderManager {
     }
 
     let defaultSelection = current.defaultSelection ?? null
-    if (defaultSelection?.kind === 'provider' && !nextIds.has(defaultSelection.providerId)) {
-      defaultSelection = null
+    if (defaultSelection?.kind === 'provider') {
+      const defaultProviderId = defaultSelection.providerId
+      if (!nextIds.has(defaultProviderId)) {
+        defaultSelection = null
+      } else {
+        const matchedSel = selections.find((s) => s.providerId === defaultProviderId)
+        if (matchedSel && matchedSel.mainModel !== undefined) {
+          const updatedMain = nextBindings.find(
+            (b) => b.providerId === defaultProviderId,
+          )?.mainModel
+          defaultSelection = updatedMain
+            ? { kind: 'provider', providerId: defaultProviderId, model: updatedMain }
+            : { kind: 'provider', providerId: defaultProviderId }
+        }
+      }
     }
 
     const next: AgentProvidersConfig = {
@@ -373,9 +386,19 @@ export class AgentProviderManager {
       return b
     })
     const bindings = existing ? others : [...others, nextBinding]
+    let defaultSelection = current.defaultSelection
+    if (
+      defaultSelection?.kind === 'provider' &&
+      defaultSelection.providerId === input.providerId &&
+      input.mainModel !== undefined
+    ) {
+      defaultSelection = resolvedMainModel
+        ? { kind: 'provider', providerId: defaultSelection.providerId, model: resolvedMainModel }
+        : { kind: 'provider', providerId: defaultSelection.providerId }
+    }
     const next: AgentProvidersConfig = {
       bindings,
-      ...(current.defaultSelection ? { defaultSelection: current.defaultSelection } : {}),
+      ...(defaultSelection ? { defaultSelection } : {}),
     }
     await this.saveConfig(agentId, next)
     return next

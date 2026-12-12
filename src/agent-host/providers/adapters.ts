@@ -67,6 +67,7 @@ export const CLAUDE_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
 ] as const
 
 /** Pi 扩展读取单会话模型服务商注册信息的环境变量（扩展加载后立即删除）。 */
@@ -419,7 +420,12 @@ export function buildSessionProviderLaunch(
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        ...(contextWindow ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow) } : {}),
+        ...(contextWindow
+          ? {
+              CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
+              CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
+            }
+          : {}),
       }
       return {
         env: claudeEnv,
@@ -807,6 +813,10 @@ export async function writeTerminalProviderConfig(
               path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
               value: contextWindow ? String(contextWindow) : undefined,
             },
+            {
+              path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
+              value: contextWindow ? String(contextWindow) : undefined,
+            },
           ]
           return applyJsoncChanges(text, changes)
         }
@@ -953,6 +963,7 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             'ANTHROPIC_SMALL_FAST_MODEL',
             'CLAUDE_CODE_SUBAGENT_MODEL',
             'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+            'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
           ]
           if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
           const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
@@ -1124,7 +1135,9 @@ export async function scanDiscoveredProvidersWithSecrets(
           nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ??
           nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(settings.env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow = positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)
+        const contextWindow =
+          positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
+          positiveInt(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
         results.push({
           discovered: {
             id: `claude:${name}`,

@@ -1,6 +1,6 @@
 {
-  "sequence": 3,
-  "updatedAt": "2026-12-11T00:00:00Z",
+  "sequence": 4,
+  "updatedAt": "2026-12-12T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -391,18 +391,31 @@
       "modelKeywords": ["gemini", "google"],
       "models": [
         {
-          "id": "gemini-2.5-pro",
+          "id": "gemini-3-flash-preview",
           "contextWindow": 1000000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 1.25, "output": 10 }
+          "price": { "currency": "USD", "input": 0.5, "output": 3, "cacheRead": 0.05 }
         },
         {
-          "id": "gemini-2.5-flash",
+          "id": "gemini-3.1-pro-preview",
           "contextWindow": 1000000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 0.3, "output": 2.5 }
+          "price": { "currency": "USD", "input": 2, "output": 12, "cacheRead": 0.2 }
+        },
+        {
+          "id": "gemini-3.1-flash-lite",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 0.25, "output": 1.5, "cacheRead": 0.025 }
+        },
+        {
+          "id": "gemini-flash-latest",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 0.75, "output": 3.75, "cacheRead": 0.075 }
         }
       ]
     },

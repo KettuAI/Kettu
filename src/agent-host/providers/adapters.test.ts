@@ -9,6 +9,7 @@ import {
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
+import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
   buildOfficialClaudeIsolationEnv,
@@ -101,6 +102,31 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
       ANTHROPIC_MODEL: 'deepseek-chat',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+    })
+    // Passing CLAUDE_CODE_AUTO_COMPACT_WINDOW ensures Claude Code and Kettu's context meter
+    // cap unknown third-party models instead of assuming a 1M window.
+    const windows = compactWindows({ env: bearerSpec.claudeFlagEnv }, bearerSpec.env)
+    expect(windows.env).toBe(128_000)
+    expect(contextWindow(windows, 'deepseek-chat', 1_000_000)).toBe(128_000)
+
+    // Binding contextWindow override takes precedence over model metadata.
+    const overrideSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider(),
+      binding: {
+        providerId: 'deepseek',
+        mainModel: 'deepseek-chat',
+        contextWindow: 64_000,
+      },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-bearer-secret',
+    })
+    expect(overrideSpec.claudeFlagEnv).toMatchObject({
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '64000',
     })
 
     const xApiKeySpec = buildSessionProviderLaunch({
@@ -302,7 +328,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         authKind: 'bearer',
         headers: { 'X-Client': 'kettu' },
       }),
-      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5', contextWindow: 128_000 },
       protocol: 'anthropic',
       baseUrl: 'http://127.0.0.1:3425',
       token: 'magpie-secret-token',
@@ -317,6 +343,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_AUTH_TOKEN: 'magpie-secret-token',
       ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
     expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
 
@@ -350,6 +378,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
             ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
             ANTHROPIC_AUTH_TOKEN: 'magpie',
             ANTHROPIC_CUSTOM_HEADERS: 'X-A: 1',
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
           },
         },
         {},
@@ -359,6 +388,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
       ANTHROPIC_CUSTOM_HEADERS: '',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
     })
   })
 
