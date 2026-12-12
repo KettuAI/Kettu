@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from 'react'
 import { motion, useDragControls, useMotionValue } from 'motion/react'
-import { cn } from '@renderer/lib/utils'
 import { setSurfacePill, useSurfacePill, type PillKind } from '@renderer/stores/surface-pill'
 
 const share = (offset: number, free: number) =>
@@ -75,7 +74,7 @@ export function PillDock({
   }
 
   return (
-    <div ref={field} className={cn('ctl-dock-field', className)}>
+    <div ref={field} className={className ? `ctl-dock-field ${className}` : 'ctl-dock-field'}>
       <motion.div
         ref={dock}
         className="ctl-dock"

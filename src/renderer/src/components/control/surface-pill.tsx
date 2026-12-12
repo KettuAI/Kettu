@@ -9,10 +9,11 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { motion } from 'motion/react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { ActiveControl, ControlAgent } from '@shared/control'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Button } from '@renderer/components/ui/button'
-import { cn } from '@renderer/lib/utils'
 import { CONTROL_EASE, CONTROL_LEAVE_EASE } from './motion'
+import { StaticAgentMark } from './static-agent-mark'
+
+const CONTROL_ACTION_BASE =
+  'inline-flex shrink-0 items-center justify-center whitespace-nowrap outline-none select-none [&_svg]:pointer-events-none [&_svg]:shrink-0'
 
 /**
  * On the surface itself, at its bottom: the label's three states in the surface's own words. It
@@ -59,7 +60,7 @@ export function SurfacePill({
 
   const b = <b dir="auto" />
   return (
-    <span ref={box} className={cn('ctl-pill-nudge', className)}>
+    <span ref={box} className={className ? `ctl-pill-nudge ${className}` : 'ctl-pill-nudge'}>
       <motion.span
         layout
         role="status"
@@ -87,7 +88,7 @@ export function SurfacePill({
           {readOnly ? (
             <>
               {agent ? (
-                <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />
+                <StaticAgentMark agent={agent.id} size={14} dot={agent.dot} />
               ) : (
                 <span className="ctl-pill__dot" aria-hidden />
               )}
@@ -98,15 +99,15 @@ export function SurfacePill({
           ) : control.kind === 'agent' ? (
             <>
               {agent ? (
-                <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />
+                <StaticAgentMark agent={agent.id} size={14} dot={agent.dot} />
               ) : (
                 <span className="ctl-pill__dot" aria-hidden />
               )}
               <span className="ctl-pill__text">{t('pill.agent', { agent: agentName, scope })}</span>
-              <Button
-                variant="ghost"
-                size="dialog"
-                className="ctl-action ctl-action--quiet"
+              <button
+                type="button"
+                data-slot="button"
+                className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--quiet`}
                 data-control-action=""
                 onClick={onTakeOver}
               >
@@ -117,7 +118,7 @@ export function SurfacePill({
                   className="size-3.5"
                 />
                 {t('actions.takeOver')}
-              </Button>
+              </button>
             </>
           ) : control.kind === 'you' ? (
             <>
@@ -137,10 +138,10 @@ export function SurfacePill({
                   components={{ b }}
                 />
               </span>
-              <Button
-                variant="ghost"
-                size="dialog"
-                className="ctl-action ctl-action--ink"
+              <button
+                type="button"
+                data-slot="button"
+                className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--ink`}
                 data-control-action=""
                 onClick={onHandBack}
               >
@@ -151,7 +152,7 @@ export function SurfacePill({
                   className="size-3.5"
                 />
                 {t('actions.handBack')}
-              </Button>
+              </button>
             </>
           ) : (
             <>
@@ -166,10 +167,10 @@ export function SurfacePill({
               <span className="ctl-pill__text">
                 <Trans t={t} i18nKey={`pill.asks.${control.ask.step}`} components={{ b }} />
               </span>
-              <Button
-                variant="ghost"
-                size="dialog"
-                className="ctl-action ctl-action--amber"
+              <button
+                type="button"
+                data-slot="button"
+                className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--amber`}
                 data-control-action=""
                 onClick={onDone}
               >
@@ -180,7 +181,7 @@ export function SurfacePill({
                   className="size-3.5"
                 />
                 {t('actions.done')}
-              </Button>
+              </button>
             </>
           )}
         </motion.span>

@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef } from 'react'
 import { ComputerIcon, StopCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { I18nextProvider, Trans, useTranslation } from 'react-i18next'
 import { isAgentId } from '@shared/agents'
 import type { ComputerOverlayApi, ComputerOverlayState } from '@shared/computer-overlay'
 import { stopShortcutText } from '@shared/computer-use'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { overlayI18n } from '@renderer/components/control/overlay-i18n'
+import { useOverlaySettings } from '@renderer/components/control/overlay-runtime'
+import { StaticAgentMark } from '@renderer/components/control/static-agent-mark'
 
 /** Room around the label for its shadow, which its window includes. */
 const MARGIN = { x: 16, top: 4, bottom: 20 }
@@ -22,7 +23,17 @@ function Glyph({ icon, size = 13 }: { icon: IconSvgElement; size?: number }) {
  * the app, with Take over and Stop and its shortcut; white with Hand back once the user took it.
  * Its words are the composer label's.
  */
-export function FloatingLabel({
+export function FloatingLabel(props: { state: ComputerOverlayState; api: ComputerOverlayApi }) {
+  return (
+    <I18nextProvider i18n={overlayI18n}>
+      <FloatingLabelInner {...props} />
+    </I18nextProvider>
+  )
+}
+
+export default FloatingLabel
+
+function FloatingLabelInner({
   state,
   api,
 }: {
@@ -31,7 +42,7 @@ export function FloatingLabel({
 }) {
   const { t } = useTranslation(['control', 'session'])
   const box = useRef<HTMLDivElement>(null)
-  const shortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
+  const shortcut = useOverlaySettings((s) => s.computerUse.stopShortcut)
 
   // The window takes the label's size, with room for its shadow.
   useLayoutEffect(() => {
@@ -56,9 +67,7 @@ export function FloatingLabel({
         <span key={state.control} className="kco-float__in">
           {theirs ? (
             <>
-              {isAgentId(state.agentId) && (
-                <AgentMark agent={state.agentId} size={14} hostId={null} dot={null} />
-              )}
+              {isAgentId(state.agentId) && <StaticAgentMark agent={state.agentId} size={14} />}
               <span className="kco-float__text">
                 <Trans
                   t={t}

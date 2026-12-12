@@ -1,7 +1,7 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useMemo, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -41,7 +41,6 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
-import { DeleteBotDialog } from '@renderer/features/bots/delete-bot-dialog'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -86,6 +85,10 @@ import {
 } from './bot-group-model'
 import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
+
+const DeleteBotDialog = lazy(() =>
+  import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
+)
 import {
   botIdleSummary,
   botLastActivityAt,
@@ -898,18 +901,20 @@ const BotRow = memo(function BotRow({
       )}
 
       {deleteOpen && (
-        <DeleteBotDialog
-          bot={bot}
-          open={deleteOpen}
-          onOpenChange={setDeleteOpen}
-          onDeleted={() => {
-            const main = useViewStore.getState().main
-            if ((main.kind === 'bot' || main.kind === 'bot-edit') && main.botId === bot.id) {
-              closeBotManage()
-              openNewSession(null, null)
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <DeleteBotDialog
+            bot={bot}
+            open={deleteOpen}
+            onOpenChange={setDeleteOpen}
+            onDeleted={() => {
+              const main = useViewStore.getState().main
+              if ((main.kind === 'bot' || main.kind === 'bot-edit') && main.botId === bot.id) {
+                closeBotManage()
+                openNewSession(null, null)
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   )

@@ -11,7 +11,7 @@ import {
 } from 'jsonc-parser'
 import contrastPairs from './contrast-pairs.json'
 import { NOTIFICATION_SOUND_SCENARIOS, type NotificationSoundScenario } from './notification-sounds'
-import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-css'
+import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-paths'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
 import type { ThemeTweakRecord } from './theme-tweaks'
 

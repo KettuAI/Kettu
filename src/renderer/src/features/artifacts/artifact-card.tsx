@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -47,12 +49,13 @@ import { changeNames } from './change-words'
 import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { artifactKind, daysLeft, matchAt, type ArtifactKind } from './model'
-import { ShareButton } from './share-popover'
 import { KindSketch } from './sketch'
 import { usePartThumbnail, useThumbnail, type Thumbnail } from './thumbnails'
 import { useInView } from './use-in-view'
 import { useWaitingReplies } from './waiting-replies'
 import './artifact-card.css'
+
+const ShareButton = lazy(() => import('./share-popover').then((m) => ({ default: m.ShareButton })))
 
 /**
  * How a card is drawn: the Artifacts page's tile; in the thread, across the column, by the write it
@@ -550,14 +553,16 @@ export const ArtifactCard = memo(function ArtifactCard({
       )}
       {sharing !== null && summary && (
         <span className="k-art__share">
-          <ShareButton
-            id={id}
-            title={title}
-            shown={summary.version}
-            head={summary.version}
-            open={sharing}
-            onOpenChange={setSharing}
-          />
+          <Suspense fallback={null}>
+            <ShareButton
+              id={id}
+              title={title}
+              shown={summary.version}
+              head={summary.version}
+              open={sharing}
+              onOpenChange={setSharing}
+            />
+          </Suspense>
         </span>
       )}
     </div>

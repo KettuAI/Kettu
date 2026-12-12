@@ -13,7 +13,7 @@ import { PillDock } from '@renderer/components/control/pill-dock'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { useOverlaySettings } from '@renderer/components/control/overlay-runtime'
 import { useSurfacePill } from '@renderer/stores/surface-pill'
 
 const overlay = (window.kettu as unknown as ControlOverlayApi).overlay
@@ -30,7 +30,7 @@ function isControlTarget(target: EventTarget | null): boolean {
 
 /** The page over a surface an agent uses, in the overlay main stacks on it. */
 export function OverlayRoot() {
-  const reduceMotion = useSettingsStore((s) => s.settings.appearance.reduceMotion)
+  const reduceMotion = useOverlaySettings((s) => s.appearance.reduceMotion)
   return (
     <MotionConfig reducedMotion={reduceMotion === 'always' ? 'always' : 'user'}>
       <OverlayPage />

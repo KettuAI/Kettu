@@ -1,4 +1,18 @@
-/* Computer use over the desktop: transparent pages in windows of their own. */
+/* Computer use over the desktop: transparent pages in windows of their own, with standalone
+   tokens, theme variables, and control styles instead of the full app stylesheet. */
+@import 'tailwindcss' source(none);
+@import '@fontsource-variable/inter/opsz.css';
+@import '../../styles/tokens.css';
+@import '../../styles/theme.css';
+@import '../../styles/control.css';
+@import '../../components/control/overlay-base.css';
+
+@source './';
+@source '../../../computer-overlay.html';
+@source '../../components/control/surface-light.tsx';
+@source '../../components/control/control-pointer.tsx';
+@source '../../components/control/static-agent-mark.tsx';
+
 html[data-overlay],
 html[data-overlay] body {
   background: transparent;
