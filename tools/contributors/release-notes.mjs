@@ -1,8 +1,7 @@
 // @ts-check
-// 提取发布区间或指定 Issue/PR 列表中的外部贡献者，并输出：
-//   1. 每条 PR / Issue 的外部 @login 致谢清单
-//   2. 平铺双语 GitHub Release Notes 草稿（英文 ## What changed + 中文 ## 中文，
-//      条目内保留 @login 致谢，交给 GitHub Releases 原生 Contributors 栏展示）。
+// Parses release-range PRs/issues, attributes external contributors, and drafts structured
+// bilingual GitHub Release Notes (`### Highlight` / `### New` / `### Improved` / `### Fixed`
+// and Chinese equivalents) compatible with the in-app release notes dialog.
 //
 // Usage:
 //   node tools/contributors/release-notes.mjs --from v0.1.25 --to HEAD

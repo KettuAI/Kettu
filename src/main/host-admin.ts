@@ -95,8 +95,11 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
+  isReleaseHighlightLang,
+  isReleaseHighlightTheme,
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
+  type ReleaseHighlightRequestOptions,
   type ReleaseNotes,
   type ReleaseNotesRange,
   type ReleaseNotesRangeRequestOptions,
@@ -300,6 +303,10 @@ export interface AdminUpdates {
     version: unknown,
     options?: ReleaseNotesRangeRequestOptions,
   ): Promise<ReleaseNotesRange>
+  releaseNotesHighlight?(
+    version: unknown,
+    options: ReleaseHighlightRequestOptions,
+  ): Promise<string | null>
 }
 
 /**
@@ -1074,6 +1081,27 @@ export class HostAdmin {
           releases: [single],
           ...(fromVersion ? { partial: true } : {}),
         }
+      }
+      case 'updates.releaseNotesHighlight': {
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        if (!isReleaseHighlightLang(record.lang)) {
+          throw invalid('"lang" must be "zh" or "en"')
+        }
+        if (!isReleaseHighlightTheme(record.theme)) {
+          throw invalid('"theme" must be "light" or "dark"')
+        }
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
+        const updates = this.updates()
+        if (!updates.releaseNotesHighlight) return null
+        return updates.releaseNotesHighlight(version, {
+          lang: record.lang,
+          theme: record.theme,
+          ...(record.revalidate ? { revalidate: true } : {}),
+        })
       }
       case 'computer.status': {
         if (!this.deps.computerStatus) {

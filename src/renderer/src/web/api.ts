@@ -927,6 +927,18 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           throw error
         }
       },
+      releaseNotesHighlight: async (version, options) => {
+        try {
+          return await admin('updates.releaseNotesHighlight', {
+            version,
+            lang: options.lang,
+            theme: options.theme,
+            ...(options.revalidate ? { revalidate: true } : {}),
+          })
+        } catch {
+          return null
+        }
+      },
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
     // Computer use drives the apps of the host; paired devices can only read its status.

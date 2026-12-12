@@ -81,7 +81,13 @@ import type {
   UnsavedFile,
 } from '@shared/ipc'
 import { THEME_ID, type ThemesState } from '@shared/themes'
-import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
+import {
+  isReleaseHighlightLang,
+  isReleaseHighlightTheme,
+  type ReleaseHighlightRequestOptions,
+  type ReleaseNotesRangeRequestOptions,
+  type ReleaseNotesRequestOptions,
+} from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -351,6 +357,27 @@ function on<C extends keyof IpcSendContract>(
 function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
   return value
+}
+
+function releaseHighlightOptions(value: unknown): ReleaseHighlightRequestOptions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Release highlight options must be an object')
+  }
+  const record = value as { lang?: unknown; theme?: unknown; revalidate?: unknown }
+  if (!isReleaseHighlightLang(record.lang)) {
+    throw new Error('Release highlight "lang" must be "zh" or "en"')
+  }
+  if (!isReleaseHighlightTheme(record.theme)) {
+    throw new Error('Release highlight "theme" must be "light" or "dark"')
+  }
+  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+    throw new Error('Release highlight "revalidate" must be a boolean')
+  }
+  return {
+    lang: record.lang,
+    theme: record.theme,
+    ...(record.revalidate ? { revalidate: true } : {}),
+  }
 }
 
 function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
@@ -1177,6 +1204,9 @@ export function registerIpcHandlers({
   )
   handle('update:release-notes-range', 2, (_, version, options) =>
     updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
+  )
+  handle('update:release-notes-highlight', 2, (_, version, options) =>
+    updater.releaseNotesHighlight(version, releaseHighlightOptions(options)),
   )
 
   handle('agent-host:restart', 0, () => {
