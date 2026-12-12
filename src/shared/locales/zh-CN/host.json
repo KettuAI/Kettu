@@ -1393,7 +1393,8 @@
     "loginFailed": "ZCode 登录失败。",
     "loginCancelled": "ZCode 登录已取消。",
     "loginTimedOut": "ZCode 授权超时，请重试登录。",
-    "secureStorageUnavailable": "ZCode 无法访问系统凭据存储（CREDENTIAL_SECURE_STORAGE_UNAVAILABLE）。请先解锁系统钥匙串后重试，或配置 ZCODE_CREDENTIAL_SECRET_FILE，或在 Kettu 中新增隔离的 ZCode 实例。"
+    "secureStorageUnavailable": "ZCode 无法访问系统凭据存储（CREDENTIAL_SECURE_STORAGE_UNAVAILABLE）。请先解锁系统钥匙串后重试，或配置 ZCODE_CREDENTIAL_SECRET_FILE，或在 Kettu 中新增隔离的 ZCode 实例。",
+    "modelNotSelected": "ZCode 尚未选择默认模型。请重新登录 ZCode，或在 ZCode 中选择默认模型后重试。"
   },
   "opencode": {
     "option": {
@@ -2036,6 +2037,7 @@
     "link": "技能里有一个链接，Kettu 不会复制链接：{{path}}",
     "tooManyFiles": "技能的文件超过了 {{count}} 个",
     "tooLarge": "技能超过了 {{mb}} MB",
+    "tooLargeDetail": "技能大小为 {{size}}，超过了 {{mb}} MB 上限（最大文件：{{files}}）",
     "github": {
       "timeout": "GitHub 在 {{seconds}} 秒内没有响应",
       "unreachable": "连不上 GitHub：{{reason}}",

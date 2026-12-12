@@ -496,6 +496,7 @@ export class ZCodeConnection implements AgentConnection {
       const mapper = new ZCodeTurnMapper()
       const target = this.targets.get(sessionId)
       let stdoutBuffer = ''
+      let nonJsonStdout = ''
       let stderr = ''
 
       const processLine = (rawLine: string): void => {
@@ -505,6 +506,7 @@ export class ZCodeConnection implements AgentConnection {
         try {
           parsed = JSON.parse(line)
         } catch {
+          nonJsonStdout += `${line}\n`
           return
         }
         this.context.hooks.traffic('in', parsed)
@@ -565,7 +567,13 @@ export class ZCodeConnection implements AgentConnection {
         return { stopReason: 'cancelled', tokens: mapper.finalTokens, models: [] }
       }
 
-      const failureText = mapper.error ?? (exitCode !== 0 ? stderr.trim() : null)
+      const failureText =
+        mapper.error ??
+        (exitCode !== 0
+          ? stderr.trim() ||
+            nonJsonStdout.trim() ||
+            `zcode exited with code ${exitCode ?? 'unknown'}`
+          : null)
       if (failureText) {
         if (isZCodeAuthError(failureText)) {
           this.context.hooks.authState?.('unauthenticated')
@@ -614,19 +622,32 @@ export class ZCodeConnection implements AgentConnection {
         args.push('--attach', file)
       }
       let stdout = ''
+      let stderr = ''
       await new Promise<void>((resolve, reject) => {
         const child = this.context.spawn({ command, args, cwd: session.cwd, env })
         child.stdin?.end()
         child.stdout?.on('data', (chunk: Buffer | string) => {
           stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
         })
-        child.once('error', reject)
+        child.stderr?.on('data', (chunk: Buffer | string) => {
+          stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        })
+        child.once('error', (error) => {
+          reject(new AgentRequestError('agent_error', formatZCodeError(error.message)))
+        })
         child.once('close', (code) => {
-          if (code === 0) resolve()
-          else
-            reject(
-              new AgentRequestError('agent_error', `zcode exited with code ${code ?? 'unknown'}`),
-            )
+          if (code === 0) {
+            resolve()
+            return
+          }
+          const detail =
+            stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          if (isZCodeAuthError(detail)) {
+            this.context.hooks.authState?.('unauthenticated')
+            reject(new AgentRequestError('auth_required', formatZCodeError(detail)))
+            return
+          }
+          reject(new AgentRequestError('agent_error', formatZCodeError(detail)))
         })
       })
       try {
