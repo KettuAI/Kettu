@@ -30,6 +30,12 @@
   justify-content: space-between;
   gap: var(--space-4);
 }
+.k-rpage__head-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
 .k-rpage__notices {
   display: grid;
   gap: var(--space-2);
@@ -63,6 +69,24 @@
 }
 .k-rrow[data-active='waiting'] {
   background: var(--tone-amber-fill);
+}
+.k-rrow[data-unseen='ended']:not([data-active]) {
+  background: color-mix(in srgb, var(--status-dot-unread) 4%, transparent);
+  box-shadow: inset 2px 0 0 var(--status-dot-unread);
+}
+.k-rrow + .k-rrow[data-unseen='ended']:not([data-active]) {
+  box-shadow:
+    inset 0 0.5px 0 var(--line),
+    inset 2px 0 0 var(--status-dot-unread);
+}
+.k-rrow[data-unseen='failed']:not([data-active]) {
+  background: var(--tone-red-fill);
+  box-shadow: inset 2px 0 0 var(--tone-red);
+}
+.k-rrow + .k-rrow[data-unseen='failed']:not([data-active]) {
+  box-shadow:
+    inset 0 0.5px 0 var(--line),
+    inset 2px 0 0 var(--tone-red);
 }
 /* The row's own button lies under its cells; only interactive controls take the pointer. */
 .k-rrow__open {
@@ -113,6 +137,19 @@
   color: var(--strong);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.k-rrow[data-unseen] .k-rrow__title > b {
+  font-weight: var(--weight-semibold);
+}
+.k-rrow__unread-dot {
+  flex: none;
+  width: calc(var(--status-dot-size) + 1px);
+  height: calc(var(--status-dot-size) + 1px);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-unread);
+}
+.k-rrow__unread-dot[data-status='error'] {
+  background: var(--tone-red);
 }
 .k-rrow__badge-wrap {
   display: inline-flex;
@@ -235,6 +272,16 @@
   background: var(--chip);
   box-shadow: none;
 }
+.k-run-badge[data-tone='unread'] {
+  color: var(--status-dot-unread);
+  background: color-mix(in srgb, var(--status-dot-unread) 10%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--status-dot-unread) 28%, transparent);
+}
+.k-run-badge[data-tone='red'] {
+  color: var(--tone-red);
+  background: var(--tone-red-fill);
+  box-shadow: inset 0 0 0 0.5px var(--tone-red-edge);
+}
 .k-run-badge__text {
   min-width: 0;
   overflow: hidden;
@@ -280,6 +327,12 @@
 }
 .k-rs[data-tone='red'] {
   color: var(--tone-red);
+}
+.k-rs[data-tone='green'] {
+  color: var(--ink);
+}
+.k-rs[data-tone='green'] > svg {
+  color: var(--tone-green);
 }
 .k-rs[data-tone='muted'] {
   color: var(--muted);
@@ -1479,6 +1532,10 @@ button.k-run:focus-visible {
   }
 }
 @container k-page (max-width: 720px) {
+  .k-rpage__head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
   .k-rrow__top {
     flex-wrap: wrap;
     gap: var(--space-2);

@@ -9,6 +9,20 @@ export type RoutineSignal =
   | { kind: 'running'; count: number }
   | { kind: 'unread' }
 
+export type RoutineUnseenKind = 'failed' | 'ended'
+
+/** Returns the unseen result category for a single routine, matching sidebar signal priority. */
+export function routineUnseenKind(routine: RoutineView): RoutineUnseenKind | null {
+  if (routine.unseen.failed > 0) return 'failed'
+  if (routine.unseen.ended > 0) return 'ended'
+  return null
+}
+
+/** Returns the count of unseen ended runs for a single routine. */
+export function routineUnseenCount(routine: RoutineView): number {
+  return Math.max(routine.unseen.ended, routine.unseen.failed)
+}
+
 /** 统计当前处于启动中或运行中的定时任务数量（不含排队、等待审批及已结束状态）。 */
 export function runningRoutinesCount(routines: readonly RoutineView[]): number {
   let count = 0

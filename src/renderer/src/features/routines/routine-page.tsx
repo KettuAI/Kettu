@@ -157,7 +157,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
     (s) => s.loaded && Object.values(s.others).every((other) => other.loaded),
   )
   const loadError = useRoutinesStore((s) => s.error)
-  const unseen = routine?.unseen.ended ?? 0
+  const unseen = routine ? routine.unseen.ended + routine.unseen.failed : 0
 
   useBackOnEscape()
   useEffect(() => {
