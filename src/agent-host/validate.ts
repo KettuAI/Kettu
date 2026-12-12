@@ -104,6 +104,7 @@ import {
 } from '@shared/folder-name'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import { DECISION_LIMITS } from '@shared/decision'
+import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
   isMemoryScope,
@@ -3140,6 +3141,71 @@ export function createValidators(platform: Platform): Validators {
     'decisions.undo': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'agentInbox.list': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const result: HostParams<'agentInbox.list'> = {}
+      if (o.status !== undefined) {
+        if (o.status !== 'open' && o.status !== 'done' && o.status !== 'all') {
+          throw invalidParams('status must be open, done, or all')
+        }
+        result.status = o.status
+      }
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > AGENT_INBOX_LIMITS.maxListLimit
+        ) {
+          throw invalidParams(
+            `limit must be an integer between 1 and ${AGENT_INBOX_LIMITS.maxListLimit}`,
+          )
+        }
+        result.limit = o.limit
+      }
+      return result
+    },
+    'agentInbox.answer': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      const checked = validateAgentInboxAnswer(o.answer)
+      if (!checked.ok) throw invalidParams(checked.error)
+      const label = optionalString(o, 'label', AGENT_INBOX_LIMITS.maxLabelChars)
+      return {
+        id,
+        answer: checked.value,
+        ...(label !== undefined ? { label } : {}),
+      }
+    },
+    'agentInbox.markRead': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      const unread = optionalFlag(o, 'unread')
+      return unread === undefined ? { id } : { id, unread }
+    },
+    'agentInbox.markAllRead': (params) => {
+      fields(params ?? {})
+      return {}
+    },
+    'agentInbox.later': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      if (o.until !== undefined) {
+        if (typeof o.until !== 'number' || !Number.isFinite(o.until) || o.until <= 0) {
+          throw invalidParams('until must be a positive timestamp')
+        }
+        return { id, until: o.until }
+      }
+      return { id }
+    },
+    'agentInbox.reopen': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars) }
+    },
+    'agentInbox.archive': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars) }
     },
     'market.answerPublish': (params) => {
       const o = fields(params)

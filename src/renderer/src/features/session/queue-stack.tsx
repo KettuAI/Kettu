@@ -582,6 +582,16 @@ function decisionEventText(event: FromKettuEvent | undefined, t: Translate): str
   if (event.kind === 'decision_undo') {
     return t('kettuEvent.decisionUndo')
   }
+  if (event.kind === 'inbox_answer') {
+    if (event.label) {
+      return event.note
+        ? t('kettuEvent.inboxAnswer.withLabelAndNote', { label: event.label, note: event.note })
+        : t('kettuEvent.inboxAnswer.withLabel', { label: event.label })
+    }
+    return event.note
+      ? t('kettuEvent.inboxAnswer.withNote', { note: event.note })
+      : t('kettuEvent.inboxAnswer.bare')
+  }
   return null
 }
 

@@ -231,6 +231,15 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 - By default \`request_decision\` returns \`{ id, status: "waiting" }\` right away so you can end your turn or continue independent work; once the user picks, Kettu sends their choice, its \`then\` action, and any note back to wake this session. Pass \`wait: true\` only when this turn must block for the answer (up to 10 minutes).
 - Pass \`id\` to post a revised version (v2+) when the user asks for another version, or \`id\` with \`withdraw: true\` if the choice is no longer needed.
 
+## Posting non-blocking inbox messages (\`post_inbox\`)
+
+Use \`post_inbox\` when you want to surface a structured update in the user's Inbox without blocking your turn or triggering an approval badge:
+- \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
+- \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
+- \`report\`: a completion summary with \`facts\` (e.g. PR, diff stats, checks) and \`artifacts\`. Kettu auto-generates a \`report\` at turn end for substantive work if you did not post one during that turn.
+- \`failed\`: a non-blocking failure report with optional recovery \`options\` (\`pros\` / \`cons\`).
+- \`post_inbox\` always returns \`{ id, status: "open" }\` right away. Kettu only wakes this session if the user sends a reply, switches away from the recommended default, picks a recovery option, or approves a follow-up action.
+
 ## Tidying up
 
 \`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never archive a session the user is currently viewing, and respect the user's Settings > Conversation auto-archive preferences: leave finished user sessions and finished Bot work sessions in the sidebar unless the user enabled auto-archiving for them or explicitly asked you to archive. For ordinary delegated sub-sessions you started, archive them once you have their result (call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
@@ -613,9 +622,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-sessions',
     topic: 'sessions',
     description: () =>
-      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), or ' +
-      'ask the user to pick between 2-4 visual options with request_decision. Load after a ' +
-      'substantial change too, to offer a review.',
+      'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), ' +
+      'post a non-blocking inbox update with post_inbox, or ask the user to pick between 2-4 ' +
+      'visual options with request_decision. Load after a substantial change too, to offer a review.',
     body: sessions,
   },
   {

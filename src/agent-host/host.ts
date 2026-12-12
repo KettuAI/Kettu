@@ -146,10 +146,18 @@ import type {
   DigestedThreadEntry,
   FormValues,
   FromDevice,
+  FromKettuEvent,
   QuestionAnswer,
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
+import {
+  defaultAgentInboxAnswerLabel,
+  formatAgentInboxFollowUpPrompt,
+  shouldNotifySessionOnInboxAnswer,
+  type AgentInboxAnswer,
+  type AgentInboxItem,
+} from '@shared/agent-inbox'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
 import { formatHistoryTurn } from './carried-context'
@@ -185,6 +193,8 @@ import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
+import { agentInboxFile, AgentInboxStore } from './inbox/store'
+import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
 import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
 import { removeSessionAttachmentCopies } from './file-access/copy'
 import { probeFullDiskAccess } from './file-access/probe'
@@ -1029,6 +1039,10 @@ export class AgentHost {
   private readonly genuiTools: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   private readonly decisionTools: DecisionTools
+  /** Persistent non-blocking Agent inbox store (`post_inbox` and auto turn reports). */
+  readonly agentInbox: AgentInboxStore
+  /** Non-blocking Agent inbox (`post_inbox`) tool group. */
+  private readonly inboxTools: InboxTools
   /** macOS file access (`request_file_access`) tool service. */
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
@@ -1483,6 +1497,19 @@ export class AgentHost {
       withdraw: (sessionId, entryId) => this.sessions.decisionWithdrawn(sessionId, entryId),
       existingTitleAndContext: (sessionId, entryId) =>
         this.sessions.decisionTitleAndContext(sessionId, entryId),
+    })
+    this.agentInbox = new AgentInboxStore({
+      file: agentInboxFile(options.userDataPath, log),
+      onChanged: (event) => this.hub.broadcast(event),
+    })
+    this.inboxTools = new InboxTools({
+      platform: options.platform,
+      resolveArtifactFrame: (_sessionId, projectPath, artifactId, frame) =>
+        this.resolveDecisionArtifactFrame(projectPath, artifactId, frame),
+      resolveArtifactInfo: (projectPath, artifactId) =>
+        this.resolveInboxArtifactInfo(projectPath, artifactId),
+      renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
+      post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
     })
     this.sshTools = new SshTools({
       hostName: () => this.localHostName() || 'This computer',
@@ -2299,6 +2326,7 @@ export class AgentHost {
       bots: this.botTools,
       genui: this.genuiTools,
       decision: this.decisionTools,
+      inbox: this.inboxTools,
       fileAccess: this.fileAccessTools,
       ssh: this.sshTools,
       plugins: this.pluginTools,
@@ -3215,6 +3243,17 @@ export class AgentHost {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
         turnStarted: (sessionId) => void this.workflowSuggestions.turnStarted(sessionId),
       },
+      agentInbox: {
+        hasTurnItem: (sessionId, turnId, kinds) =>
+          this.agentInbox.hasTurnItem(sessionId, turnId, kinds),
+        add: (input) => {
+          this.agentInbox.add(input)
+        },
+        blobHashesForSession: (sessionId) => this.agentInbox.blobHashesForSession(sessionId),
+        removeForSessions: (sessionIds) => {
+          this.agentInbox.removeForSessions(sessionIds)
+        },
+      },
       events: {
         patches: (batch, portIds, legacy) => {
           if (!legacy) {
@@ -4100,6 +4139,7 @@ export class AgentHost {
       }),
       host.providerLibrary.load(),
       host.agentProvidersStore.load(),
+      host.agentInbox.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
@@ -5138,11 +5178,89 @@ export class AgentHost {
     }
   }
 
+  private async resolveInboxArtifactInfo(
+    projectPath: string,
+    artifactId: string,
+  ): Promise<{ title: string; version?: number } | null> {
+    try {
+      const found = await this.artifacts.read(
+        artifactId,
+        projectPath ? { project: projectPath } : {},
+      )
+      return {
+        title: found.artifact.title,
+        version: found.version.version,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private postInboxFromTool(sessionId: string, req: PostInboxRequest): PostInboxResult | null {
+    const meta = this.sessions.inboxSessionMeta(sessionId)
+    if (!meta) return null
+    if (req.blobs.length > 0) {
+      this.sessions.storeSessionBlobs(sessionId, req.blobs)
+    }
+    const created = this.agentInbox.add({
+      ...meta,
+      kind: req.kind,
+      renderKind: req.renderKind,
+      title: req.title,
+      ...(req.context !== undefined ? { context: req.context } : {}),
+      ...(req.options ? { options: req.options } : {}),
+      ...(req.facts ? { facts: req.facts } : {}),
+      ...(req.suggestions ? { suggestions: req.suggestions } : {}),
+      ...(req.link ? { link: req.link } : {}),
+      ...(req.artifacts ? { artifacts: req.artifacts } : {}),
+      unread: true,
+    })
+    return { id: created.id, title: created.title, status: 'open' }
+  }
+
+  private async answerAgentInbox(
+    params: { id: string; answer: AgentInboxAnswer; label?: string },
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<{ item: AgentInboxItem }> {
+    const open = this.agentInbox.requireAnswerable(params.id, params.answer)
+    const notify = shouldNotifySessionOnInboxAnswer(open, params.answer)
+    const resolvedLabel = params.label?.trim() || defaultAgentInboxAnswerLabel(open, params.answer)
+    const outcome = notify
+      ? 'Sent follow-up to session'
+      : params.answer === 'archive'
+        ? 'Archived'
+        : open.kind === 'default_chosen' && params.answer !== 'decline'
+          ? 'Kept the default'
+          : 'Declined'
+    const item = this.agentInbox.markAnswered(params.id, params.answer, {
+      label: resolvedLabel,
+      outcome,
+    })
+    if (notify) {
+      const text = typeof params.answer === 'object' ? params.answer.text?.trim() : undefined
+      const prompt = formatAgentInboxFollowUpPrompt(open, params.answer, resolvedLabel)
+      const event: FromKettuEvent = {
+        kind: 'inbox_answer',
+        inboxId: open.id,
+        inboxKind: open.kind,
+        title: open.title,
+        label: resolvedLabel,
+        ...(text ? { note: text } : {}),
+      }
+      await this.sessions.deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+    }
+    return { item }
+  }
+
   private renderDecisionPreviewPng(
     target:
       | { kind: 'html'; html: string; width: number; height: number }
       | { kind: 'artifact'; artifactId: string; version: number; frame: string },
   ): Promise<DecisionRenderedPng | null> {
+    if (this.options.isDesktopApp !== true && this.options.hasMainBrowser !== true) {
+      return Promise.resolve(null)
+    }
     const callId = this.nextDecisionRenderCall++
     return new Promise<DecisionRenderedPng | null>((resolve) => {
       const timer = setTimeout(() => {
@@ -8176,6 +8294,7 @@ export class AgentHost {
         this.publishDrafts.flush(),
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
+        this.agentInbox.flush(),
         this.artifactPositions.flush(),
         this.artifactProjectFiles.flush(),
         this.threads?.close(),
@@ -8528,6 +8647,16 @@ export class AgentHost {
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
         this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
+      'agentInbox.list': (params) => ({ items: this.agentInbox.list(params) }),
+      'agentInbox.answer': (params, { portId, device }) =>
+        this.answerAgentInbox(params, portId, fromDevice(device)),
+      'agentInbox.markRead': ({ id, unread }) => ({
+        item: this.agentInbox.markRead(id, unread ?? false),
+      }),
+      'agentInbox.markAllRead': () => ({ count: this.agentInbox.markAllRead() }),
+      'agentInbox.later': ({ id, until }) => ({ item: this.agentInbox.later(id, until) }),
+      'agentInbox.reopen': ({ id }) => ({ item: this.agentInbox.reopen(id) }),
+      'agentInbox.archive': ({ id }) => ({ item: this.agentInbox.archive(id) }),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,

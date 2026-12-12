@@ -136,6 +136,7 @@
     "send_message": "Send message",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
+    "post_inbox": "Post inbox message",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
@@ -887,6 +888,12 @@
       "noneWithNote": "None picked: {{note}}"
     },
     "decisionUndo": "Undid the last choice",
+    "inboxAnswer": {
+      "withLabel": "Replied from inbox: {{label}}",
+      "withLabelAndNote": "Replied from inbox: {{label}} — {{note}}",
+      "withNote": "Replied from inbox: {{note}}",
+      "bare": "Replied from inbox"
+    },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
   },

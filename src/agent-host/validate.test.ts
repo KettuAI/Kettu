@@ -4854,4 +4854,74 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates all agentInbox.* RPC params', () => {
+    // agentInbox.list
+    expect(posix['agentInbox.list'](undefined)).toEqual({})
+    expect(posix['agentInbox.list']({})).toEqual({})
+    expect(posix['agentInbox.list']({ status: 'open', limit: 25, extra: 1 })).toEqual({
+      status: 'open',
+      limit: 25,
+    })
+    expect(posix['agentInbox.list']({ status: 'done' })).toEqual({ status: 'done' })
+    expect(posix['agentInbox.list']({ status: 'all', limit: 500 })).toEqual({
+      status: 'all',
+      limit: 500,
+    })
+    rejects(() => posix['agentInbox.list']({ status: 'archived' }))
+    rejects(() => posix['agentInbox.list']({ limit: 0 }))
+    rejects(() => posix['agentInbox.list']({ limit: 501 }))
+    rejects(() => posix['agentInbox.list']({ limit: 1.5 }))
+
+    // agentInbox.answer
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
+      id: 'ibx-1',
+      answer: 'approve',
+    })
+    expect(
+      posix['agentInbox.answer']({
+        id: 'ibx-1',
+        answer: { option: 'opt-b', text: '  use B  ' },
+        label: 'Switched to B',
+      }),
+    ).toEqual({
+      id: 'ibx-1',
+      answer: { option: 'opt-b', text: 'use B' },
+      label: 'Switched to B',
+    })
+    rejects(() => posix['agentInbox.answer']({ id: '', answer: 'approve' }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: {} }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: '   ' } }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: 'bogus' }))
+
+    // agentInbox.markRead
+    expect(posix['agentInbox.markRead']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.markRead']({ id: 'ibx-1', unread: true })).toEqual({
+      id: 'ibx-1',
+      unread: true,
+    })
+    rejects(() => posix['agentInbox.markRead']({ id: 'ibx-1', unread: 'yes' }))
+    rejects(() => posix['agentInbox.markRead']({}))
+
+    // agentInbox.markAllRead
+    expect(posix['agentInbox.markAllRead']({})).toEqual({})
+    expect(posix['agentInbox.markAllRead'](undefined)).toEqual({})
+    rejects(() => posix['agentInbox.markAllRead']('bad'))
+
+    // agentInbox.later
+    expect(posix['agentInbox.later']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.later']({ id: 'ibx-1', until: 1_800_000_000_000 })).toEqual({
+      id: 'ibx-1',
+      until: 1_800_000_000_000,
+    })
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: 0 }))
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: -10 }))
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: Number.NaN }))
+
+    // agentInbox.reopen & agentInbox.archive
+    expect(posix['agentInbox.reopen']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.archive']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    rejects(() => posix['agentInbox.reopen']({}))
+    rejects(() => posix['agentInbox.archive']({ id: '' }))
+  })
 })

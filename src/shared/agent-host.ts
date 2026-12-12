@@ -53,6 +53,7 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
+import type { AgentInboxAnswer, AgentInboxItem, AgentInboxListStatus } from './agent-inbox'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -3724,6 +3725,35 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { dispatched: boolean }
   }
+  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  'agentInbox.list': {
+    params: { status?: AgentInboxListStatus; limit?: number }
+    result: { items: AgentInboxItem[] }
+  }
+  'agentInbox.answer': {
+    params: { id: string; answer: AgentInboxAnswer; label?: string }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.markRead': {
+    params: { id: string; unread?: boolean }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.markAllRead': {
+    params: Record<string, never>
+    result: { count: number }
+  }
+  'agentInbox.later': {
+    params: { id: string; until?: number }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.reopen': {
+    params: { id: string }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.archive': {
+    params: { id: string }
+    result: { item: AgentInboxItem }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -4559,6 +4589,13 @@ export const HOST_METHODS = [
   'genui.promote',
   'decisions.answer',
   'decisions.undo',
+  'agentInbox.list',
+  'agentInbox.answer',
+  'agentInbox.markRead',
+  'agentInbox.markAllRead',
+  'agentInbox.later',
+  'agentInbox.reopen',
+  'agentInbox.archive',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -4774,6 +4811,13 @@ export type HostEvent =
   | { type: 'agentProviders.changed'; agentId: AgentId }
   // The protocol converter's download started, moved on, finished or failed.
   | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }
+  // Non-blocking Agent inbox item created/updated, removed, or all marked read.
+  | {
+      type: 'agentInbox.changed'
+      item?: AgentInboxItem
+      removedId?: string
+      allRead?: boolean
+    }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

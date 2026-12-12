@@ -2200,6 +2200,7 @@ export class ThreadDb {
                     : null
                 })()
           for (const hash of sideChatBlobs(sideChat)) hashes.add(hash)
+          for (const hash of change.keepBlobs ?? []) hashes.add(hash)
           for (const hash of hashes) {
             const row = sql.blob.get(sessionId, hash)
             if (row) kept.push({ hash, mime: String(row.mime), data: row.data as Uint8Array })
