@@ -28,6 +28,7 @@ import {
   type TitleBarOverlayOptions,
 } from './window-controls'
 import { attachWindowHistoryNavigation, type HistoryDirection } from './window-navigation'
+import { setWindowChildFocusHooks, WindowFocusTracker, type FocusableWindow } from './window-focus'
 import {
   attachAppVisibilityListeners,
   WindowVisibilityTracker,
@@ -542,24 +543,29 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   }
   // 统一同步主窗口的隐藏/最小化/恢复态到渲染进程，确保 ⌘+M、⌘+H 与红叉关闭隐藏行为一致。
   visibilityTracker.registerWindow(window, { awaitingFirstShow: start !== 'hidden' })
+  focusTracker.registerWindow(window)
   window.on('hide', () => visibilityTracker.onWindowHide(window))
   window.on('minimize', () => visibilityTracker.onWindowMinimize(window))
   window.on('show', () => {
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowShow(window)
+    focusTracker.onWindowShow(window)
   })
-  window.on('restore', () => visibilityTracker.onWindowRestore(window))
-  window.on('focus', () => visibilityTracker.onWindowFocus(window))
-  window.on('blur', () => visibilityTracker.onWindowBlur(window))
+  window.on('restore', () => {
+    visibilityTracker.onWindowRestore(window)
+    focusTracker.onWindowRestore(window)
+  })
+  window.on('focus', () => {
+    visibilityTracker.onWindowFocus(window)
+    focusTracker.onWindowFocus(window)
+  })
+  window.on('blur', () => {
+    visibilityTracker.onWindowBlur(window)
+    focusTracker.onWindowBlur(window)
+  })
   // The page holds its looping animations while another app has the focus.
-  const syncFocus = (focused: boolean): void => {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('window:focus', focused)
-    }
-  }
-  window.on('focus', () => syncFocus(true))
-  window.on('blur', () => syncFocus(false))
-  window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
+  window.webContents.on('focus', () => focusTracker.onWebContentsFocus(window))
+  window.webContents.on('did-finish-load', () => focusTracker.onWindowLoaded(window))
   attachWindowHistoryNavigation(window, (direction) => {
     if (window.isDestroyed() || panels.has(window)) return
     if (windowHistoryHandler?.(window, direction)) return
@@ -570,6 +576,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     windowColorModes.delete(window)
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowClosed(window)
+    focusTracker.onWindowClosed(window)
   })
   window.webContents.on('did-finish-load', () => visibilityTracker.onWindowLoaded(window))
   options.state.track(window)
@@ -665,6 +672,20 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
   onVisibilityChanged: () => visibilityChangedListener?.(),
 })
 
+const focusTracker = new WindowFocusTracker<BrowserWindow>({
+  getWindows: appWindows,
+  sendFocus: (window, focused) => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('window:focus', focused)
+    }
+  },
+})
+
+setWindowChildFocusHooks({
+  onChildFocus: (window: FocusableWindow) => focusTracker.onChildViewFocus(window as BrowserWindow),
+  onChildBlur: (window: FocusableWindow) => focusTracker.onChildViewBlur(window as BrowserWindow),
+})
+
 /** 当前应用是否处于整体隐藏态（例如 macOS ⌘+H 或「隐藏其他」）。 */
 export function isAppHidden(): boolean {
   return visibilityTracker.isAppHidden()
@@ -701,11 +722,22 @@ export function watchWindowVisibility({
     systemPreferences,
     tracker: visibilityTracker,
   })
+  const onBecomeActive = (): void => focusTracker.onAppBecomeActive()
+  const onResignActive = (): void => focusTracker.onAppResignActive()
+  if (platform === 'darwin') {
+    app.on('did-become-active', onBecomeActive)
+    app.on('did-resign-active', onResignActive)
+  }
   return () => {
     detach()
+    if (platform === 'darwin') {
+      app.off('did-become-active', onBecomeActive)
+      app.off('did-resign-active', onResignActive)
+    }
     if (appHiddenReader === reader) appHiddenReader = () => false
     if (visibilityChangedListener === (onChange ?? null)) visibilityChangedListener = null
     visibilityTracker.resetAppHidden()
+    focusTracker.dispose()
   }
 }
 
