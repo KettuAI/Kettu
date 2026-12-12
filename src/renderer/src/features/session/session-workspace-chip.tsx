@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react'
+import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -170,7 +171,7 @@ export function SessionWorkspaceChip({
       <PopoverContent
         align="end"
         sideOffset={6}
-        className="ks-workspace-pop w-84 p-0"
+        className="ks-workspace-pop w-84 gap-0 p-0"
         data-session-workspace-popover=""
       >
         {open && (
@@ -205,7 +206,7 @@ export function SessionWorkspacePopover({
         anchor={anchor}
         align="start"
         sideOffset={6}
-        className="ks-workspace-pop w-84 p-0"
+        className="ks-workspace-pop w-84 gap-0 p-0"
         data-session-workspace-popover=""
       >
         {open && (
@@ -761,7 +762,7 @@ export function SessionWorkspacePopoverContent({
               )}
             </div>
           ) : (
-            <div className="ks-workspace-scripts-list">
+            <GlideList rows=".ks-workspace-script-row" className="ks-workspace-scripts-list">
               {model.scripts.map((script, index) => {
                 const running = runningScriptId === script.id
                 return (
@@ -843,7 +844,7 @@ export function SessionWorkspacePopoverContent({
                   </div>
                 )
               })}
-            </div>
+            </GlideList>
           )}
         </div>
       )}

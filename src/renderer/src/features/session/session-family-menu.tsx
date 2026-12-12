@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
+import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -378,7 +379,11 @@ export function SessionFamilyPopoverContent({
           </div>
         )}
       </div>
-      <div className="ks-family__list" data-testid="session-family-list">
+      <GlideList
+        rows=".ks-family__row, .ks-family__finished-toggle, .ks-family__show-more"
+        className="ks-family__list"
+        data-testid="session-family-list"
+      >
         <div
           className="ks-family__group"
           role="list"
@@ -494,7 +499,7 @@ export function SessionFamilyPopoverContent({
             )}
           </div>
         )}
-      </div>
+      </GlideList>
       {estimatedNotes.estimated && (
         <div className="ks-family__foot" role="note" data-testid="family-estimated-cost-foot">
           <p className="ks-family__foot-note" data-testid="family-estimated-cost-note">
@@ -693,7 +698,6 @@ function FamilyMemberRow({
             )}
             {isCurrent && (
               <span className="ks-family__badge ks-family__badge--current">
-                <Icon icon={Tick02Icon} size={10} />
                 {t('sessionFamily.currentBadge')}
               </span>
             )}
