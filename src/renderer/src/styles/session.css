@@ -3240,148 +3240,169 @@
   color: var(--thread-ink);
 }
 
-/* The session's top bar: progressive compact chips (icon + count) and overflow popover. */
+/* The session's top bar: the session on the left; on the right, what is happening in it as quiet
+   icons and counts with no fill. Each group draws one hover highlight that glides between its
+   items (GlideHighlight), so the items draw no hover fill of their own. */
 .ks-crumb-sep {
   display: inline-flex;
   flex: none;
   color: var(--shell-faint);
 }
+.ks-glide-zone {
+  position: relative;
+}
+.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool) {
+  position: relative;
+}
+.ks-glide-zone
+  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool):is(
+    :hover,
+    [aria-expanded='true'],
+    [data-popup-open]
+  ):not([aria-pressed='true']) {
+  background: transparent;
+}
+/* An item whose popup is open keeps a fill while the highlight is on another one. */
+.ks-glide-zone
+  :is(.ks-crumb, .ks-title-more, .ks-chip, .ksw-header-chip)[data-popup-open]:not(
+    [data-highlighted]
+  ) {
+  background: var(--bg-hover);
+}
 .ks-header-chips {
   display: inline-flex;
-  flex: none;
-  gap: 6px;
+  flex: 0 1 auto;
+  gap: 2px;
   align-items: center;
   min-width: 0;
 }
-.ks-header-chips:empty {
-  display: none;
+.ks-header-sep {
+  flex: none;
+  width: var(--hairline);
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border-default);
+}
+.ks-title-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--shell-faint);
+  outline: none;
+  transition: color 140ms ease;
+}
+.ks-title-more:is(:hover, [data-highlighted], [data-popup-open]) {
+  color: var(--shell-ink);
+}
+.ks-title-more:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
 }
 .ks-chip {
   display: inline-flex;
   flex: none;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   min-width: 0;
   max-width: 100%;
-  height: 24px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 7px;
   border-radius: 7px;
-  background: var(--shell-chip);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--shell-muted);
   white-space: nowrap;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
+  transition: color 140ms ease;
 }
-.ks-chip:hover,
-.ks-chip[data-popup-open] {
-  background: var(--shell-hover);
+.ks-chip:is(:hover, [data-highlighted], [data-popup-open]) {
   color: var(--shell-ink);
 }
 .ks-chip:focus-visible {
   outline: 1.5px solid var(--focus);
-  outline-offset: 1px;
+  outline-offset: -1.5px;
+}
+/* When the bar is short, the plan's step shortens before anything is cut. */
+.ks-header-chips .ks-plan-chip {
+  flex: 0 1 auto;
+}
+.ks-chip--icon {
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+}
+.ks-chip__icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+/* What a sub-session is doing, as a dot on its icon. */
+.ks-chip__dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--control-on);
+  box-shadow: 0 0 0 1.5px var(--bg-app);
+}
+.ks-chip__dot[data-tone='background'] {
+  background: var(--shell-faint);
+}
+.ks-chip__dot[data-tone='waiting'] {
+  background: var(--attention-dot);
+}
+.ks-chip__dot[data-tone='error'] {
+  background: var(--danger);
 }
 .ks-chip__text {
   min-width: 0;
-  max-width: 160px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--shell-ink);
 }
 .ks-chip__num {
-  font-weight: 500;
+  color: var(--shell-muted);
+}
+.ks-chip:is(:hover, [data-highlighted], [data-popup-open]) .ks-chip__num {
   color: var(--shell-ink);
-}
-.ks-chip__short,
-.ks-chip__compact-icon {
-  display: none;
-}
-.ks-chip__chev {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
 }
 .ks-chip__dim {
   color: var(--shell-faint);
 }
-.ks-chip--warn {
-  background: var(--warning-tint);
-  color: var(--warning);
+/* Counts say enough: the spelled-out labels stay in the tooltips and popovers. */
+.ks-header-chips .ks-chip__full,
+.ks-header-chips .ks-chip__compact-icon,
+.ks-header-chips .ks-chip__chev {
+  display: none;
 }
-.ks-chip--warn .ks-chip__text,
-.ks-chip--warn .ks-chip__num {
-  color: var(--warning);
-}
-.ks-chip--warn:hover,
-.ks-chip--warn[data-popup-open] {
-  background: var(--tone-amber-fill);
+.ks-chip--warn,
+.ks-chip--warn:is(:hover, [data-highlighted], [data-popup-open]) {
   color: var(--warning);
 }
 .ks-chip--overflow {
-  padding: 0 6.5px;
-  font-size: 11.5px;
+  padding: 0 7px;
   font-weight: 500;
+}
+.ks-header-chips .ksw-header-chip {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12.5px;
+  font-weight: 400;
   color: var(--shell-muted);
 }
-.ks-chip--overflow:hover,
-.ks-chip--overflow[data-popup-open] {
-  color: var(--shell-ink);
-}
 
-/* Step-down compact pills once the bar enters `mid`, `narrow`, or `xs` tiers. */
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-header-chips {
-  gap: 4px;
+/* Narrower bars keep the plan's step only while there is room, then only its ring and count. */
+.ks-header-group[data-header-tier='mid'] .ks-plan-chip__text {
+  max-width: 150px;
 }
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-chip {
-  gap: 4px;
-  padding: 0 6px;
-}
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-chip__full,
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-chip__chev,
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-plan-chip__text {
-  display: none;
-}
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-chip__short {
-  display: inline;
-  font-size: 11.5px;
-}
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-chip__compact-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-plan-chip__count {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--shell-ink);
-}
-.ks-header-group:is([data-header-tier='mid'], [data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-workspace-chip--single {
-  justify-content: center;
-  width: 28px;
-  padding: 0;
-}
-.ks-header-group[data-header-tier='mid'] .ks-worktree-chip .ks-chip__text {
-  max-width: 78px;
-}
-.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-worktree-chip {
-  justify-content: center;
-  width: 26px;
-  padding: 0;
-}
-.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
-  .ks-worktree-chip
-  .ks-chip__text {
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-plan-chip__text {
   display: none;
 }
 .ks-header-group[data-header-tier='xs'] .ks-plan-chip {
@@ -3393,23 +3414,34 @@
   display: none;
 }
 
-/* Breadcrumbs and round badges fold into compact marks in narrow/xs bars so the title breathes. */
-.ks-round-badge__short {
+/* Breadcrumbs and round badges fold into compact marks in narrow/xs bars so the title breathes;
+   a parent session's crumb becomes a way back. */
+.ks-round-badge__short,
+.ks-crumb__back {
   display: none;
+}
+.ks-crumb__mark {
+  display: inline-flex;
+  flex: none;
 }
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb {
   min-width: 0;
   gap: 3px;
   padding: 0 5px;
 }
-/* 窄屏折叠为纯图标胶囊后锁定不收缩，防止 shrink-1000 压扁胶囊导致图标裁切或溢出。 */
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
   .ks-crumb:has(.ks-crumb__label) {
   flex-shrink: 0;
 }
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__label,
-.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full {
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__full,
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs'])
+  .ks-crumb:has(.ks-crumb__back)
+  .ks-crumb__mark {
   display: none;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-crumb__back {
+  display: inline-flex;
 }
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-round-badge__short {
   display: inline;
@@ -3662,6 +3694,15 @@
 .ks-workspace-pop__tag--warn {
   background: var(--warning-tint);
   color: var(--warning);
+}
+.ks-workspace-pop__branch {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }
 .ks-workspace-pop__path {
   overflow: hidden;
@@ -4342,53 +4383,12 @@
 .ks-crumb[data-popup-open] {
   color: var(--shell-ink);
 }
-.ks-family-trigger[data-popup-open] {
-  background: var(--shell-hover);
-}
-.ks-family-trigger__count {
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--shell-chip);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--shell-muted);
-}
-.ks-family-chip {
-  flex: none;
-}
-.ks-family-chip--waiting {
-  background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
+/* Only the words that ask for the user take a color; the icon keeps its own, with the dot. */
+.ks-family-chip--waiting .ks-chip__text {
   color: var(--attention);
 }
-.ks-family-chip--waiting .ks-chip__text,
-.ks-family-chip--waiting .ks-chip__num {
-  color: var(--attention);
-}
-.ks-family-chip--error {
-  background: var(--danger-tint);
+.ks-family-chip--error .ks-chip__text {
   color: var(--danger);
-}
-.ks-family-chip--error .ks-chip__text,
-.ks-family-chip--error .ks-chip__num {
-  color: var(--danger);
-}
-.ks-family-chip--quiet .ks-chip__text,
-.ks-family-chip--quiet .ks-chip__num {
-  color: var(--shell-muted);
-}
-.ks-family-chip--quiet:hover .ks-chip__text,
-.ks-family-chip--quiet:hover .ks-chip__num,
-.ks-family-chip--quiet[data-popup-open] .ks-chip__text,
-.ks-family-chip--quiet[data-popup-open] .ks-chip__num {
-  color: var(--shell-ink);
-}
-.ks-family-chip__total {
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--bg-hover);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--shell-muted);
 }
 .ks-family {
   display: flex;

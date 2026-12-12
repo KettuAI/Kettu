@@ -52,7 +52,7 @@ export function PrBarChip({
       aria-label={label}
       className="ks-chip ks-pr-chip app-region-no-drag"
     >
-      <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={13} className="text-current" />
+      <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={14} />
       <span className="ks-chip__num tabular">
         {prefix}
         {pr.number}

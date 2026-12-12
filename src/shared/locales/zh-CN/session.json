@@ -1015,7 +1015,6 @@
   },
   "workspace": {
     "title": "工作区",
-    "chipShort": "工作区",
     "chip_other": "{{name}} + {{count}} 个目录",
     "foldersTitle": "授权目录",
     "writable": "可写",
@@ -1036,6 +1035,7 @@
     },
     "scripts": {
       "title": "项目脚本",
+      "manage": "管理脚本…",
       "addShort": "添加",
       "addButton": "添加项目脚本",
       "addTitle": "添加项目脚本",

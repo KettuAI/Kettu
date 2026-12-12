@@ -1,28 +1,28 @@
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowUp01Icon,
   Book02Icon,
-  Bug01Icon,
   ComputerIcon,
   ComputerTerminal01Icon,
   Delete02Icon,
   Folder01Icon,
   FolderOpenIcon,
-  LabsIcon,
   Layers01Icon,
-  PackageIcon,
   PencilEdit02Icon,
   PlayIcon,
   PlusSignIcon,
-  Rocket01Icon,
-  SparklesIcon,
   Tick02Icon,
-  Wrench01Icon,
 } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { EditorApp, EditorList } from '@shared/editors'
@@ -38,10 +38,11 @@ import type { SessionView } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -52,26 +53,14 @@ import {
   removeProjectScript,
   resolveDefaultOpenTarget,
   upsertProjectScript,
-  workspaceChipMetrics,
   writePreferredOpenTarget,
   type WorkspaceOpenTarget,
 } from '@renderer/lib/workspace-popover'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { loadTerminals, revealTerminal, useTerminalsStore } from '@renderer/stores/terminals'
-import { toggleTerminal } from '@renderer/stores/view'
+import { runProjectScriptInTerminal, SCRIPT_ICON_GLYPH } from './project-scripts'
 import { useSessionWorkspaceModel, type SessionWorkspaceModel } from './session-header-hooks'
 import { TurnDots } from './turn-dots'
-
-const SCRIPT_ICON_GLYPH: Record<ProjectScriptIcon, IconSvgElement> = {
-  play: PlayIcon,
-  terminal: ComputerTerminal01Icon,
-  hammer: PackageIcon,
-  test: LabsIcon,
-  rocket: Rocket01Icon,
-  wrench: Wrench01Icon,
-  bug: Bug01Icon,
-  spark: SparklesIcon,
-}
+import { WORKTREE_ICON } from './worktree/worktree-icon'
 
 function ScriptIcon({ icon, size = 14 }: { icon?: ProjectScriptIcon; size?: number }) {
   return (
@@ -114,71 +103,72 @@ export function SessionWorkspaceChip({
   summary,
   session,
   model: providedModel,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   summary: SessionSummary
   session: SessionView | undefined
   model?: SessionWorkspaceModel | null
+  /** Held by the top bar, whose More menu opens the same popover to manage project scripts. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('session')
-  const [open, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = controlledOpen ?? ownOpen
+  const setOpen = onOpenChange ?? setOwnOpen
   const resolved = useSessionWorkspaceModel(summary, session)
   const model = providedModel !== undefined ? providedModel : resolved
 
   if (!model) return null
 
-  const metrics = workspaceChipMetrics({
-    isMultiFolder: model.isMultiFolder,
-    cwdName: model.cwdName,
-    otherCount: model.otherCount,
-    worktreeBranch: model.worktreeBranch,
-    limitedToCwd: model.limitedToCwd,
-  })
   const chipLabel = model.isMultiFolder
     ? t('workspace.chip', { name: model.cwdName, count: model.otherCount })
-    : metrics.useGenericLabel
-      ? t('workspace.chipShort')
-      : model.cwdName
-  const chipTitle = model.limitedToCwd
-    ? `${chipLabel} · ${t('workspace.cwdOnlyHint', { agent: model.agentLabel })}`
-    : `${t('workspace.title')} · ${model.cwdLocation}`
+    : model.cwdName
+  const chipHint = [
+    `${chipLabel} · ${model.cwdLocation}`,
+    model.worktreeBranch ? t('worktree.inWorktree', { branch: model.worktreeBranch }) : null,
+    model.limitedToCwd ? t('workspace.cwdOnlyHint', { agent: model.agentLabel }) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
+  // One icon says which: folders the agent cannot reach, a worktree, or several folders.
   const chipIcon = model.limitedToCwd
     ? Alert02Icon
-    : model.isMultiFolder
-      ? Layers01Icon
-      : Folder01Icon
+    : model.worktreeBranch
+      ? WORKTREE_ICON
+      : model.isMultiFolder
+        ? Layers01Icon
+        : Folder01Icon
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            data-session-workspace=""
-            data-workspace-limited={model.limitedToCwd ? '' : undefined}
-            aria-label={chipLabel}
-            title={chipTitle}
-            className={cn(
-              'ks-chip ks-workspace-chip app-region-no-drag',
-              !model.isMultiFolder && 'ks-workspace-chip--single',
-              model.limitedToCwd && 'ks-chip--warn',
-            )}
-          />
-        }
-      >
-        <Glyph icon={chipIcon} size={13} className="shrink-0" />
-        <span className="ks-chip__text ks-chip__full">{chipLabel}</span>
-        {model.isMultiFolder && (
-          <span aria-hidden className="ks-chip__num ks-chip__short tabular">
-            +{model.otherCount}
-          </span>
-        )}
-        <span aria-hidden className="ks-chip__chev">
-          <Glyph icon={ArrowDown01Icon} size={11} />
-        </span>
-      </PopoverTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  data-session-workspace=""
+                  data-workspace-limited={model.limitedToCwd ? '' : undefined}
+                  aria-label={chipHint}
+                  className={cn(
+                    'ks-chip ks-chip--icon ks-workspace-chip app-region-no-drag',
+                    model.limitedToCwd && 'ks-chip--warn',
+                  )}
+                />
+              }
+            />
+          }
+        >
+          <Glyph icon={chipIcon} size={14} className="shrink-0" />
+        </TooltipTrigger>
+        <TooltipContent>{chipHint}</TooltipContent>
+      </Tooltip>
       <PopoverContent
-        align="start"
+        align="end"
         sideOffset={6}
         className="ks-workspace-pop w-84 p-0"
         data-session-workspace-popover=""
@@ -188,6 +178,41 @@ export function SessionWorkspaceChip({
             model={model}
             summary={summary}
             onClose={() => setOpen(false)}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** The workspace popover with no chip of its own, under `anchor`: a single folder's scripts. */
+export function SessionWorkspacePopover({
+  summary,
+  model,
+  open,
+  onOpenChange,
+  anchor,
+}: {
+  summary: SessionSummary
+  model: SessionWorkspaceModel
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  anchor: RefObject<Element | null>
+}) {
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverContent
+        anchor={anchor}
+        align="start"
+        sideOffset={6}
+        className="ks-workspace-pop w-84 p-0"
+        data-session-workspace-popover=""
+      >
+        {open && (
+          <SessionWorkspacePopoverContent
+            model={model}
+            summary={summary}
+            onClose={() => onOpenChange(false)}
           />
         )}
       </PopoverContent>
@@ -313,16 +338,7 @@ export function SessionWorkspacePopoverContent({
     const projectPath = summary?.projectPath ?? model.targetFolder
     setRunningScriptId(script.id)
     try {
-      await loadTerminals(projectPath)
-      const result = await host('sessions.runProjectScript', {
-        sessionId: model.sessionId,
-        scriptId: script.id,
-      })
-      if (!useTerminalsStore.getState().byId[result.terminalId]) {
-        await loadTerminals(projectPath)
-      }
-      toggleTerminal(model.sessionId, true)
-      revealTerminal(result.terminalId)
+      await runProjectScriptInTerminal(model, projectPath, script)
       onClose?.()
     } catch (failure: unknown) {
       toast(errorMessage(failure))
@@ -553,6 +569,14 @@ export function SessionWorkspacePopoverContent({
             <div className="ks-workspace-pop__path font-mono" title={model.targetFolder}>
               {model.cwdLocation}
             </div>
+            {model.worktreeBranch && (
+              <div className="ks-workspace-pop__branch">
+                <Glyph icon={WORKTREE_ICON} size={12} className="shrink-0" />
+                <span className="truncate">
+                  {t('session:worktree.inWorktree', { branch: model.worktreeBranch })}
+                </span>
+              </div>
+            )}
           </div>
           {model.isMultiFolder && (
             <span

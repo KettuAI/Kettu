@@ -75,6 +75,8 @@ import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
+import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -268,9 +270,12 @@ export function SessionMenuItems({
   onNewSubSession,
   onDelete,
   subagents,
+  scripts,
 }: {
   summary: SessionSummary
   place?: SessionMenuPlace
+  /** The project's scripts, which the More menu runs and opens the workspace popover to manage. */
+  scripts?: { model: SessionWorkspaceModel; onManage: () => void }
   /** Left out where nothing renames the session, which leaves Rename out of the menu. */
   onRename?: () => void
   /** New session opens for a sub-session, and its composer takes the focus from the menu. */
@@ -629,6 +634,17 @@ export function SessionMenuItems({
             {shortcut}
           </DropdownMenuItem>
         )
+      case 'projectScripts':
+        return (
+          scripts && (
+            <ProjectScriptsMenu
+              key={name}
+              summary={summary}
+              model={scripts.model}
+              onManage={scripts.onManage}
+            />
+          )
+        )
       case 'closeTerminals':
         return (
           <DropdownMenuItem
@@ -789,6 +805,7 @@ export function SessionMenuItems({
     subagents: listed.length > 0,
     leave: canLeave,
     botWorkActive,
+    scripts: place === 'more' && scripts !== undefined,
   }
   return sessionMenuGroups(summary, context).map((group, index) => (
     <DropdownMenuGroup key={group[0]}>

@@ -1061,7 +1061,6 @@
   },
   "workspace": {
     "title": "Workspace",
-    "chipShort": "Workspace",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
     "foldersTitle": "Directories",
@@ -1083,6 +1082,7 @@
     },
     "scripts": {
       "title": "Project scripts",
+      "manage": "Manage scripts…",
       "addShort": "Add",
       "addButton": "Add project script",
       "addTitle": "Add project script",

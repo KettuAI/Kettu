@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Alert02Icon,
-  ArrowDown01Icon,
   GitBranchIcon,
   InformationCircleIcon,
   Tick02Icon,
@@ -91,7 +90,7 @@ export function BranchNavigator({
                   data-testid="session-branches-trigger"
                   className="ks-chip ks-branch-chip"
                 >
-                  <Icon icon={GitBranchIcon} size={13} />
+                  <Icon icon={GitBranchIcon} size={14} />
                   {hasBranches && (
                     <>
                       <span className="ks-chip__text ks-chip__full tabular">
@@ -102,9 +101,6 @@ export function BranchNavigator({
                       </span>
                     </>
                   )}
-                  <span aria-hidden className="ks-chip__chev">
-                    <Icon icon={ArrowDown01Icon} size={12} />
-                  </span>
                 </button>
               }
             />
@@ -113,7 +109,7 @@ export function BranchNavigator({
         <TooltipContent>{tooltipText}</TooltipContent>
       </Tooltip>
       <PopoverContent
-        align="start"
+        align="end"
         sideOffset={8}
         className="ks-branch-pop w-[360px] max-w-[min(400px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
       >
