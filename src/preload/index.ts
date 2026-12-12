@@ -98,6 +98,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
+const onPowerChanged = subscribe('power:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -395,7 +396,15 @@ const api: KettuApi = {
     reveal: (id) => invoke('themes:reveal', id),
     catalog: (refresh) => invoke('themes:catalog', refresh),
     installCatalog: (id) => invoke('themes:install-catalog', id),
+    readCss: (id) => invoke('themes:read-css', id),
+    readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
+    enterSafeMode: () => invoke('themes:enter-safe-mode'),
+    exitSafeMode: (keepBuiltin) => invoke('themes:exit-safe-mode', keepBuiltin),
     onChanged: onThemesChanged,
+  },
+  power: {
+    get: () => invoke('power:get'),
+    onChanged: onPowerChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),

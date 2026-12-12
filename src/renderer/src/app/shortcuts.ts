@@ -208,6 +208,19 @@ export function useKeyboardShortcuts(): void {
       // 快捷键录制态期间绝不触发任何应用快捷键。
       if (focus.recording) return
 
+      // Emergency safe-mode theme shortcut: Mod+Alt+Shift+T switches to the built-in theme.
+      if (
+        !event.repeat &&
+        isMod(event) &&
+        event.altKey &&
+        event.shiftKey &&
+        (event.code === 'KeyT' || event.key.toLowerCase() === 't')
+      ) {
+        event.preventDefault()
+        void window.kettu?.themes?.enterSafeMode?.()
+        return
+      }
+
       const view = useViewStore.getState()
       const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
       const inTerminal = focus.inTerminal

@@ -1,22 +1,19 @@
-import { useMemo } from 'react'
 import type { BundledTheme, ThemeRegistration } from 'shiki'
-import { bundledThemesInfo } from 'shiki/themes'
 import { THEME_MODES, themeVariant, type Theme, type ThemeMode } from '@shared/themes'
+import {
+  DEFAULT_CODE_THEMES,
+  getResolvedCustomCodeTheme,
+  isBundledCodeTheme,
+  KETTU_CODE_THEMES,
+  type CodeTheme,
+  type CodeThemes,
+  type KettuCodeTheme,
+} from '@renderer/lib/theme-code-registry'
 import { useThemesStore } from '@renderer/stores/themes'
 
-/** The built-in code themes, drawn from the theme's six syntax colors. */
-export const KETTU_CODE_THEMES = { light: 'kettu-light', dark: 'kettu-dark' } as const
-type KettuCodeTheme = (typeof KETTU_CODE_THEMES)[ThemeMode]
+export { DEFAULT_CODE_THEMES, KETTU_CODE_THEMES, type CodeTheme, type CodeThemes }
 
-export type CodeTheme = BundledTheme | KettuCodeTheme
-export type CodeThemes = Record<ThemeMode, CodeTheme>
-
-/** Code's themes for a theme that names none, or one that is not bundled. */
-export const DEFAULT_CODE_THEMES: CodeThemes = KETTU_CODE_THEMES
-
-const BUNDLED: ReadonlySet<string> = new Set(bundledThemesInfo.map((info) => info.id))
-
-export const isCodeTheme = (id: string): id is BundledTheme => BUNDLED.has(id)
+export const isCodeTheme = (id: string): id is BundledTheme => isBundledCodeTheme(id)
 
 export const isKettuCodeTheme = (id: string): id is KettuCodeTheme =>
   id === KETTU_CODE_THEMES.light || id === KETTU_CODE_THEMES.dark
@@ -120,15 +117,21 @@ export function kettuCodeTheme(mode: ThemeMode): ThemeRegistration {
   }
 }
 
-/** What Shiki and Streamdown take for a theme: its name if bundled, its registration if built in. */
+/** What Shiki and Streamdown take for a theme: its registration if custom/built in, else bundled id. */
 export function codeThemeInput(theme: CodeTheme): BundledTheme | ThemeRegistration {
-  return isKettuCodeTheme(theme)
-    ? kettuCodeTheme(theme === KETTU_CODE_THEMES.dark ? 'dark' : 'light')
-    : theme
+  const custom = getResolvedCustomCodeTheme(theme)
+  if (custom) return custom
+  if (isKettuCodeTheme(theme)) {
+    return kettuCodeTheme(theme === KETTU_CODE_THEMES.dark ? 'dark' : 'light')
+  }
+  if (isCodeTheme(theme)) return theme
+  return kettuCodeTheme('dark')
 }
 
 /** The themes code takes in each mode under a theme, or under the built-in one for null. */
 export function codeThemes(theme: Theme | null): CodeThemes {
+  const store = useThemesStore.getState()
+  if (theme === store.shown) return store.codeThemes
   const [light, dark] = THEME_MODES.map((mode) => {
     const code = theme ? themeVariant(theme, mode)?.code : undefined
     return code !== undefined && isCodeTheme(code) ? code : DEFAULT_CODE_THEMES[mode]
@@ -138,6 +141,5 @@ export function codeThemes(theme: Theme | null): CodeThemes {
 
 /** The shown theme's code themes; the same object while they stay the same. */
 export function useCodeThemes(): CodeThemes {
-  const { light, dark } = codeThemes(useThemesStore((s) => s.shown))
-  return useMemo(() => ({ light, dark }), [light, dark])
+  return useThemesStore((s) => s.codeThemes)
 }

@@ -631,7 +631,9 @@
   --theme-ui-latin: 'Inter Variable';
   --theme-prose-face: var(--face-inter);
   --theme-prose-latin: 'Inter Variable';
-  --display-face: var(--ui-face);
+  --theme-heading-face: var(--ui-face);
+  --theme-window-opacity: 1;
+  --display-face: var(--theme-heading-face);
   --greeting-face:
     'Source Serif 4 Variable', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', STSong,
     'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', serif;

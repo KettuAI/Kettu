@@ -23,6 +23,7 @@ import {
   useMessageScrollerScrollable,
   MessageScrollerViewport,
 } from '@renderer/components/ui/message-scroller'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
@@ -1194,6 +1195,7 @@ export const Thread = memo(function Thread({
         data-kettu-region="thread"
         className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
       >
+        <ThemeRegionBackground region="thread" />
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}

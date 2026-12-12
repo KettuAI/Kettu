@@ -34,6 +34,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
@@ -1794,6 +1795,7 @@ export function Composer({
       }}
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
+      <ThemeRegionBackground region="composer" />
       <AnimatePresence initial={false}>
         {geminiTrustPrompt && harnessOf(session.agentId) === 'gemini' ? (
           <GeminiFolderTrustNotice

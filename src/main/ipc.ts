@@ -76,9 +76,11 @@ import type {
   IpcInvokeResult,
   IpcSendContract,
   PageRect,
+  PowerState,
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import { THEME_ID, type ThemesState } from '@shared/themes'
 import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
@@ -183,6 +185,10 @@ export interface IpcDeps {
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
   themes: ThemeStore
+  allowedThemeIds(): ReadonlySet<string>
+  enterThemeSafeMode(): ThemesState
+  exitThemeSafeMode(keepBuiltin: boolean): ThemesState
+  powerState(): PowerState
   avatars: Avatars
   agentHost: AgentHost
   terminalHost: TerminalHost
@@ -742,6 +748,10 @@ export function registerIpcHandlers({
   accountFetch,
   agentFolders,
   themes,
+  allowedThemeIds,
+  enterThemeSafeMode,
+  exitThemeSafeMode,
+  powerState,
   avatars,
   agentHost,
   terminalHost,
@@ -849,6 +859,21 @@ export function registerIpcHandlers({
   handle('themes:reveal', 1, (_, id) => revealThemeFile(themes, id))
   handle('themes:catalog', 1, (_, refresh) => themes.catalog(refresh))
   handle('themes:install-catalog', 1, (_, id) => themes.installCatalog(id))
+  handle('themes:read-css', 1, async (_, id) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return null
+    if (!allowedThemeIds().has(id)) return null
+    return themes.readPackageCss(id)
+  })
+  handle('themes:read-code-theme', 2, async (_, id, asset) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return null
+    if (typeof asset !== 'string' || !asset.toLowerCase().endsWith('.json')) return null
+    if (!allowedThemeIds().has(id)) return null
+    const loaded = await themes.readPackageAssetBytes(id, asset)
+    return loaded ? loaded.bytes.toString('utf8') : null
+  })
+  handle('themes:enter-safe-mode', 0, () => enterThemeSafeMode())
+  handle('themes:exit-safe-mode', 1, (_, keepBuiltin) => exitThemeSafeMode(keepBuiltin === true))
+  handle('power:get', 0, () => powerState())
   handle('avatars:load', 1, (_, url) => {
     if (typeof url !== 'string' || url.length > URL_MAX_CHARS) {
       throw new Error(`An avatar URL must be a string of at most ${URL_MAX_CHARS} characters`)

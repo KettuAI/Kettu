@@ -557,3 +557,174 @@ export function validateThemeCss(
   }
   return { ok: true, assets: [...referenced].sort() }
 }
+
+const RESERVED_BUILTIN_FONT_FAMILIES = new Set([
+  'inter variable',
+  'manrope variable',
+  'jetbrains mono variable',
+  'source serif 4 variable',
+  'platform chinese',
+])
+
+export interface ThemeCssAssetRef {
+  asset: string
+  kind: 'image' | 'font'
+}
+
+interface TextSpanReplacement {
+  start: number
+  end: number
+  text: string
+}
+
+function escapeCssUrlString(url: string): string {
+  return url
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r|\n|\f/g, '')
+}
+
+function fontFamilyNameFromDecl(decl: Declaration): string | null {
+  if (decl.value.type !== 'Value') return null
+  const parts: string[] = []
+  for (const child of nonWhitespaceChildren(decl.value)) {
+    if (child.type === 'String') {
+      parts.push(child.value)
+    } else if (child.type === 'Identifier') {
+      parts.push(ident.decode(child.name))
+    } else if (child.type === 'Operator' && child.value === ',') {
+      break
+    }
+  }
+  const joined = parts.join(' ').trim().toLowerCase().replace(/\s+/g, ' ')
+  return joined.length > 0 ? joined : null
+}
+
+/** Collects every package asset referenced by a validated `theme.css`, tagged as image or font. */
+export function collectThemeCssAssetRefs(css: string): ThemeCssAssetRef[] {
+  const ast = parse(css, {
+    positions: true,
+    parseAtrulePrelude: true,
+    parseRulePrelude: true,
+    parseValue: true,
+    parseCustomProperty: true,
+  })
+  const found = new Map<string, 'image' | 'font'>()
+  const record = (raw: string, kind: 'image' | 'font'): void => {
+    const normalized = normalizePackageAssetPath(raw)
+    if (!normalized) return
+    if (kind === 'font' || !found.has(normalized)) found.set(normalized, kind)
+  }
+  walk(ast, {
+    enter(this: WalkContext, node: CssNode) {
+      const kind: 'image' | 'font' =
+        this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face' ? 'font' : 'image'
+      if (node.type === 'Url') {
+        record(node.value, kind)
+        return
+      }
+      if (node.type === 'Function') {
+        const fn = decodeIdent(node.name)
+        if (fn === 'url' || fn === 'src') {
+          const args = nonWhitespaceChildren(node)
+          if (args.length === 1 && args[0]!.type === 'String') {
+            record(args[0]!.value, kind)
+          }
+          return
+        }
+        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+          for (const child of nonWhitespaceChildren(node)) {
+            if (child.type === 'String') record(child.value, 'image')
+          }
+        }
+      }
+    },
+  })
+  return [...found.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([asset, kind]) => ({ asset, kind }))
+}
+
+/**
+ * Rewrites validated package asset URLs inside `theme.css` using `resolveAsset` and prevents
+ * `@font-face` rules from shadowing Kettu's built-in font families shared with protected roots.
+ */
+export function rewriteThemeCssUrls(
+  css: string,
+  resolveAsset: (assetPath: string, kind: 'image' | 'font') => string | null,
+): string {
+  const ast = parse(css, {
+    positions: true,
+    parseAtrulePrelude: true,
+    parseRulePrelude: true,
+    parseValue: true,
+    parseCustomProperty: true,
+  })
+  const replacements: TextSpanReplacement[] = []
+  const replaceSpan = (node: CssNode, text: string): void => {
+    const start = node.loc?.start.offset
+    const end = node.loc?.end.offset
+    if (start === undefined || end === undefined || end < start) return
+    replacements.push({ start, end, text })
+  }
+
+  walk(ast, {
+    enter(this: WalkContext, node: CssNode) {
+      const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
+      const kind: 'image' | 'font' = inFontFace ? 'font' : 'image'
+
+      if (
+        inFontFace &&
+        node.type === 'Declaration' &&
+        decodeIdent(node.property) === 'font-family'
+      ) {
+        const family = fontFamilyNameFromDecl(node)
+        if (family && RESERVED_BUILTIN_FONT_FAMILIES.has(family)) {
+          replaceSpan(node.value, '"kettu-theme-blocked-font"')
+        }
+        return
+      }
+
+      if (node.type === 'Url') {
+        const normalized = normalizePackageAssetPath(node.value)
+        const resolved = normalized ? resolveAsset(normalized, kind) : null
+        replaceSpan(node, `url("${escapeCssUrlString(resolved ?? 'data:,')}")`)
+        return
+      }
+
+      if (node.type === 'Function') {
+        const fn = decodeIdent(node.name)
+        if (fn === 'url' || fn === 'src') {
+          const args = nonWhitespaceChildren(node)
+          if (args.length === 1 && args[0]!.type === 'String') {
+            const normalized = normalizePackageAssetPath(args[0]!.value)
+            const resolved = normalized ? resolveAsset(normalized, kind) : null
+            replaceSpan(args[0]!, `"${escapeCssUrlString(resolved ?? 'data:,')}"`)
+          }
+          return
+        }
+        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+          for (const child of nonWhitespaceChildren(node)) {
+            if (child.type === 'String') {
+              const normalized = normalizePackageAssetPath(child.value)
+              const resolved = normalized ? resolveAsset(normalized, 'image') : null
+              replaceSpan(child, `"${escapeCssUrlString(resolved ?? 'data:,')}"`)
+            }
+          }
+        }
+      }
+    },
+  })
+
+  if (replacements.length === 0) return css
+  replacements.sort((a, b) => a.start - b.start)
+  let out = ''
+  let cursor = 0
+  for (const rep of replacements) {
+    if (rep.start < cursor) continue
+    out += css.slice(cursor, rep.start) + rep.text
+    cursor = rep.end
+  }
+  out += css.slice(cursor)
+  return out
+}

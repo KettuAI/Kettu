@@ -8,11 +8,13 @@ import { tags, type Tag } from '@lezer/highlight'
 import { normalizeTheme, type ThemeRegistrationResolved } from 'shiki'
 import { bundledThemes } from 'shiki/themes'
 import {
+  isCodeTheme,
   isKettuCodeTheme,
   KETTU_CODE_THEMES,
   kettuCodeTheme,
   type CodeTheme,
 } from '@renderer/features/session/markdown/code-themes'
+import { getResolvedCustomCodeTheme } from '@renderer/lib/theme-code-registry'
 
 // The scopes Shiki's grammars give the tokens each tag marks, the likeliest first. A tag left out,
 // or one the theme styles none of the scopes of, takes its parent tag's rule: `operator` has none,
@@ -143,10 +145,15 @@ export function highlightSpecs(theme: ThemeRegistrationResolved): TagStyle[] {
 const loaded = new Map<string, Promise<Extension>>()
 
 async function themeOf(id: CodeTheme): Promise<ThemeRegistrationResolved> {
+  const custom = getResolvedCustomCodeTheme(id)
+  if (custom) return normalizeTheme(custom)
   if (isKettuCodeTheme(id)) {
     return normalizeTheme(kettuCodeTheme(id === KETTU_CODE_THEMES.dark ? 'dark' : 'light'))
   }
-  return normalizeTheme((await bundledThemes[id]()).default)
+  if (isCodeTheme(id)) {
+    return normalizeTheme((await bundledThemes[id]()).default)
+  }
+  return normalizeTheme(kettuCodeTheme('dark'))
 }
 
 /**

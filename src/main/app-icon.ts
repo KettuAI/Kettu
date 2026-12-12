@@ -277,6 +277,7 @@ interface LoadedAppIcon {
  */
 export class AppIconController {
   private selected: AppIcon = DEFAULT_SETTINGS.appearance.appIcon
+  private themeIconPath: string | null = null
   private dockCustomized = false
   private pinnedAppId: string | null = null
   private readonly cache = new Map<string, NativeImage>()
@@ -288,9 +289,18 @@ export class AppIconController {
     return this.selected
   }
 
+  /** Applies an opt-in theme-supplied app icon file path, or null to restore the built-in icon. */
+  setThemeIcon(filePath: string | null): void {
+    if (filePath === this.themeIconPath) return
+    this.themeIconPath = filePath
+    this.apply(this.selected)
+  }
+
   /** Icon image for a newly constructed BrowserWindow on Windows and Linux; null on macOS. */
   windowIcon(icon: AppIcon = this.selected): NativeImage | null {
     if (this.deps.platform === 'darwin') return null
+    const themeImg = this.loadThemeIcon()
+    if (themeImg) return themeImg
     return this.loadWithFallback(icon)?.image ?? null
   }
 
@@ -311,8 +321,14 @@ export class AppIconController {
   apply(raw: AppIcon | string): void {
     const icon = normalizeAppIcon(raw) ?? DEFAULT_SETTINGS.appearance.appIcon
     this.selected = icon
+    const themeImage = this.loadThemeIcon()
 
     if (this.deps.platform === 'darwin') {
+      if (themeImage) {
+        this.deps.setDockIcon(themeImage)
+        this.dockCustomized = true
+        return
+      }
       if (icon === 'kettu' && this.deps.isPackaged) {
         // Leave the signed bundle icon untouched at startup; clear any prior override when
         // returning to default so macOS restores the bundle's native icon (including Liquid Glass).
@@ -329,7 +345,7 @@ export class AppIconController {
       return
     }
 
-    const loaded = this.loadWithFallback(icon)
+    const loaded = themeImage ? { icon, image: themeImage } : this.loadWithFallback(icon)
     const effectiveIcon = loaded?.icon ?? icon
     const icoPath =
       this.deps.platform === 'win32' ? this.resolveWindowsIcoPath(effectiveIcon) : null
@@ -431,6 +447,14 @@ export class AppIconController {
     return null
   }
 
+  private loadThemeIcon(): NativeImage | null {
+    if (!this.themeIconPath) return null
+    const image = this.deps.loadImage(this.themeIconPath)
+    if (!image.isEmpty()) return image
+    this.deps.warn(`Theme app icon image is unreadable or unsupported: ${this.themeIconPath}`)
+    return null
+  }
+
   private loadWithFallback(icon: AppIcon): LoadedAppIcon | null {
     const image = this.load(icon)
     if (image) return { icon, image }
@@ -514,6 +538,10 @@ export function initAppIcon<T extends WindowIconTarget>(
 
 export function applyAppIcon(icon: AppIcon): void {
   controller?.apply(icon)
+}
+
+export function applyThemeAppIcon(filePath: string | null): void {
+  controller?.setThemeIcon(filePath)
 }
 
 export function currentWindowIcon(): NativeImage | null {

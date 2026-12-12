@@ -1,0 +1,15 @@
+[data-kettu-slot='composer'] {
+  border: 2px solid var(--border-default);
+}
+
+[data-kettu-slot='code-block'] {
+  border: 1.5px solid var(--border-default);
+}
+
+[data-kettu-slot='button'] {
+  border: 1.5px solid var(--border-default);
+}
+
+[data-kettu-region='sidebar'] {
+  border-right: 1.5px solid var(--border-default);
+}

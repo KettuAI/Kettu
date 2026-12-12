@@ -6,7 +6,7 @@ import DiffsWorker from '@pierre/diffs/worker/worker-portable.js?worker'
 import { THEME_MODES } from '@shared/themes'
 import { isWeb } from '@renderer/lib/platform'
 import { useThemesStore } from '@renderer/stores/themes'
-import { codeThemes, KETTU_CODE_THEMES, kettuCodeTheme } from './code-themes'
+import { KETTU_CODE_THEMES, kettuCodeTheme } from './code-themes'
 
 let themesRegistered = false
 let pool: WorkerPoolManager | null = null
@@ -39,7 +39,7 @@ export function getDiffsPool(): WorkerPoolManager {
         totalASTLRUCacheSize: isWeb ? 20 : 50,
       },
       highlighterOptions: {
-        theme: codeThemes(useThemesStore.getState().shown),
+        theme: useThemesStore.getState().codeThemes,
         preferredHighlighter: 'shiki-js',
       },
     })
@@ -48,9 +48,9 @@ export function getDiffsPool(): WorkerPoolManager {
     themeSubscribed = true
     // The pool's theme wins over each diff's own, and every diff re-renders when it changes.
     useThemesStore.subscribe((state, previous) => {
-      if (state.shown === previous.shown || !pool) return
+      if (state.codeThemes === previous.codeThemes || !pool) return
       pool
-        .setRenderOptions({ theme: codeThemes(state.shown) })
+        .setRenderOptions({ theme: state.codeThemes })
         .catch((error: unknown) => console.warn('Diffs could not take the theme', error))
     })
   }

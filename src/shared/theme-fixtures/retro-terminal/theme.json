@@ -1,0 +1,99 @@
+{
+  "kettuTheme": 2,
+  "name": "Retro Terminal",
+  "author": "Kettu",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Phosphor-green dark CRT terminal look with monospace typography and custom TextMate syntax.",
+  "fonts": {
+    "ui": "jetbrains-mono",
+    "prose": "jetbrains-mono",
+    "code": "jetbrains-mono",
+    "heading": "jetbrains-mono"
+  },
+  "tokens": {
+    "radius": 2,
+    "composer-radius": 3,
+    "message-user-radius": 2,
+    "message-user-border-width": 1,
+    "code-block-radius": 2,
+    "button-radius": 2,
+    "sidebar-item-radius": 2,
+    "border-width": 1,
+    "border-width-strong": 1.5
+  },
+  "icons": {
+    "ui": {
+      "terminal": "assets/icons/ui-terminal.svg",
+      "settings": "assets/icons/ui-settings.svg"
+    },
+    "files": {
+      "default": "assets/icons/file-default.svg"
+    },
+    "folders": {
+      "default": "assets/icons/folder.svg"
+    }
+  },
+  "sounds": {
+    "turnEnded": "assets/beep.wav",
+    "approval": "assets/beep.wav",
+    "error": "assets/beep.wav"
+  },
+  "dark": {
+    "code": "assets/code-terminal.json",
+    "backgrounds": {
+      "window": {
+        "src": "assets/scanlines.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.45,
+        "overlay": "#07100a",
+        "overlayOpacity": 0.8
+      },
+      "thread": {
+        "src": "assets/scanlines.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.3,
+        "overlay": "#08120b",
+        "overlayOpacity": 0.88
+      }
+    },
+    "colors": {
+      "bg-app": "#08120b",
+      "bg-sidebar": "#050c07",
+      "bg-surface": "#0c1a10",
+      "bg-subtle": "#0a160d",
+      "bg-hover": "#132919",
+      "bg-selected": "#1a3822",
+      "bg-code-inline": "#102315",
+      "bg-code-block": "#050d07",
+      "text-primary": "#7dff9a",
+      "text-secondary": "#59d678",
+      "text-tertiary": "#49b864",
+      "text-placeholder": "#49b864",
+      "text-disabled": "#3ea357",
+      "icon-default": "#5ee07e",
+      "border-default": "#1f4a2b",
+      "border-subtle": "#15361e",
+      "border-strong": "#337544",
+      "primary-from": "#39e56a",
+      "primary-to": "#28c957",
+      "primary-foreground": "#041207",
+      "focus": "#66ff8c",
+      "attention": "#f5c542",
+      "link": "#75f0ff",
+      "link-hover": "#b0f7ff",
+      "danger": "#ff7070",
+      "success": "#5df585",
+      "warning": "#f5c542",
+      "info": "#75f0ff",
+      "code-inline": "#9effb3",
+      "message-user-bg": "#112817",
+      "message-user-fg": "#8cffaa",
+      "message-user-border": "#286137",
+      "composer-bg": "#0a170e",
+      "composer-border": "#265c34"
+    }
+  }
+}

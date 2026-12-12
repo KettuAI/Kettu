@@ -3,6 +3,8 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { AppShell } from '@renderer/components/affect/app-shell'
 import { Toaster, useToastArea } from '@renderer/components/ui/toast'
+import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ArtifactDialogs } from '@renderer/features/artifacts/artifact-dialogs'
 import { AutoPublishNotice } from '@renderer/features/artifacts/auto-publish-notice'
@@ -109,7 +111,9 @@ export function App() {
   return (
     <TooltipProvider delay={500}>
       <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
+        <ThemeRegionBackground region="window" />
         <div className="relative flex h-full w-full flex-col">
+          <ThemeRecoveryBanner />
           <HostBanner />
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}

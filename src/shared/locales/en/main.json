@@ -44,6 +44,7 @@
     "alwaysOnTop": "Always on Top",
     "bringAllToFront": "Bring All to Front",
     "help": "Help",
+    "safeTheme": "Use Built-in Theme (Safe Mode)",
     "reportProblem": "Report a Problem…"
   },
   "dialogs": {

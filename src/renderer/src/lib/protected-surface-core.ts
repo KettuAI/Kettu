@@ -304,6 +304,8 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   --ui-face: var(--theme-ui-face);
   --prose-face: var(--theme-prose-face);
   --code-face: var(--theme-code-face);
+  --theme-heading-face: var(--ui-face);
+  --display-face: var(--ui-face);
   --font-sans: var(--ui-face);
   --font-mono: var(--code-face);
   --ui-features: 'cv11';

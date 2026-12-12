@@ -478,6 +478,52 @@ export function themeVariant(theme: Theme | null, mode: ThemeMode): ThemeVariant
   return theme[mode] ?? theme.light ?? theme.dark
 }
 
+/** Merges shared and variant-level backgrounds for `mode`, with variant winning per region. */
+export function resolveThemeBackgrounds(
+  theme: Theme | null,
+  mode: ThemeMode,
+): ThemeBackgrounds | undefined {
+  if (!theme) return undefined
+  const variant = themeVariant(theme, mode)
+  const shared = theme.backgrounds
+  const own = variant?.backgrounds
+  if (!shared && !own) return undefined
+  return { ...shared, ...own }
+}
+
+/** Merges shared and variant-level window material/opacity for `mode`. */
+export function resolveThemeWindow(
+  theme: Theme | null,
+  mode: ThemeMode,
+): ThemeWindowStyle | undefined {
+  if (!theme) return undefined
+  const variant = themeVariant(theme, mode)
+  const shared = theme.window
+  const own = variant?.window
+  if (!shared && !own) return undefined
+  return { ...shared, ...own }
+}
+
+/** Merges shared and variant-level icon overrides for `mode`. */
+export function resolveThemeIcons(theme: Theme | null, mode: ThemeMode): ThemeIcons | undefined {
+  if (!theme) return undefined
+  const variant = themeVariant(theme, mode)
+  const shared = theme.icons
+  const own = variant?.icons
+  if (!shared && !own) return undefined
+  const ui = shared?.ui || own?.ui ? { ...shared?.ui, ...own?.ui } : undefined
+  const files = shared?.files || own?.files ? { ...shared?.files, ...own?.files } : undefined
+  const folders =
+    shared?.folders || own?.folders ? { ...shared?.folders, ...own?.folders } : undefined
+  return {
+    ...(shared?.app || own?.app ? { app: own?.app ?? shared?.app } : {}),
+    ...(shared?.tray || own?.tray ? { tray: own?.tray ?? shared?.tray } : {}),
+    ...(ui ? { ui } : {}),
+    ...(files ? { files } : {}),
+    ...(folders ? { folders } : {}),
+  }
+}
+
 /** Serializes a parsed Theme back to a valid JSON manifest file with `kettuTheme`. */
 export function serializeThemeManifest(theme: Theme): string {
   const { format, ...rest } = theme
@@ -555,6 +601,13 @@ export interface FailedPluginTheme {
   failure: ThemeLoadFailure
 }
 
+export interface ThemeSafeModeState {
+  active: boolean
+  reason: 'flag' | 'shortcut' | 'crash' | 'hang'
+  themeId?: string
+  themeName?: string
+}
+
 export interface ThemesState {
   /** By name. */
   installed: InstalledTheme[]
@@ -564,6 +617,8 @@ export interface ThemesState {
   failed: { id: string; failure: ThemeLoadFailure } | null
   /** Plugin themes that failed validation, shown so broken plugin themes are not silently hidden. */
   failedPlugins?: FailedPluginTheme[]
+  /** Active when started in safe mode or after recovering from a crashing/hanging theme. */
+  safeMode?: ThemeSafeModeState | null
 }
 
 export type ThemeInstallResult =
@@ -1684,16 +1739,17 @@ export function parseColor(value: string): Rgba | null {
 }
 
 const WHITE: Rgba = { r: 1, g: 1, b: 1, a: 1 }
+const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 }
 
 /** `color` laid over `under`, which is taken as opaque. */
-function composite(color: Rgba, under: Rgba): Rgba {
+export function compositeColor(color: Rgba, under: Rgba): Rgba {
   const mix = (top: number, bottom: number) => top * color.a + bottom * (1 - color.a)
   return { r: mix(color.r, under.r), g: mix(color.g, under.g), b: mix(color.b, under.b), a: 1 }
 }
 
 /** `#rrggbb` for a color laid over an opaque `under`, for APIs that take hex, such as Electron's. */
 export function toHex(color: Rgba, under: Rgba = WHITE): string {
-  const { r, g, b } = composite(color, under)
+  const { r, g, b } = compositeColor(color, under)
   const byte = (channel: number) =>
     Math.round(clamp(channel) * 255)
       .toString(16)
@@ -1710,7 +1766,7 @@ export function luminance({ r, g, b }: Rgba): number {
 /** WCAG 2.x contrast of a foreground laid over an opaque background. */
 export function contrastRatio(fg: Rgba, bg: Rgba): number {
   const under = { ...bg, a: 1 }
-  const [la, lb] = [luminance(composite(fg, under)), luminance(under)]
+  const [la, lb] = [luminance(compositeColor(fg, under)), luminance(under)]
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
 
@@ -1727,22 +1783,110 @@ export interface ContrastIssue {
   ratio: number
 }
 
+export interface ContrastCheckOptions {
+  backgrounds?: Partial<Record<ThemeMode, ThemeBackgrounds | undefined>>
+  window?: Partial<Record<ThemeMode, ThemeWindowStyle | undefined>>
+}
+
 // The opaque surfaces a translucent fill, such as a hovered row, is laid on.
 const BASES = ['bg-app', 'bg-sidebar', 'bg-surface']
 
+const REGION_FOR_BG: Readonly<Partial<Record<string, ThemeBackgroundRegion>>> = {
+  'bg-sidebar': 'sidebar',
+  'bg-app': 'thread',
+  'bg-surface': 'composer',
+}
+
+/** Effective worst-case backgrounds produced when a region background sits under its overlay. */
+function backgroundUnderOverlay(
+  bg: ThemeBackground,
+  surfaceFallback: Rgba | null,
+  windowBases: readonly Rgba[],
+): Rgba[] {
+  const imgOpacity = bg.opacity ?? 1
+  const overlayParsed = bg.overlay ? parseColor(bg.overlay) : null
+  const overlayAlpha = overlayParsed ? clamp(overlayParsed.a * (bg.overlayOpacity ?? 1)) : 0
+  const overlayLayer: Rgba = overlayParsed
+    ? { r: overlayParsed.r, g: overlayParsed.g, b: overlayParsed.b, a: overlayAlpha }
+    : { r: 0, g: 0, b: 0, a: 0 }
+
+  // Unknown image/video pixels can range from black to white under the overlay.
+  const underImageBases: Rgba[] =
+    surfaceFallback && surfaceFallback.a === 1
+      ? [surfaceFallback]
+      : windowBases.length > 0
+        ? [...windowBases]
+        : [BLACK, WHITE]
+
+  const out: Rgba[] = []
+  for (const underBase of underImageBases) {
+    for (const extreme of [BLACK, WHITE]) {
+      const mediaPixel =
+        imgOpacity < 1
+          ? compositeColor({ r: extreme.r, g: extreme.g, b: extreme.b, a: imgOpacity }, underBase)
+          : extreme
+      out.push(compositeColor(overlayLayer, mediaPixel))
+    }
+  }
+  return out
+}
+
 /**
  * The pairs `tools/lint/contrast.mjs` checks in tokens.css that fall under their ratio, for colors
- * that hold every token of both modes. A translucent surface is laid over each opaque base, as
- * there, and its weakest ratio counts.
+ * that hold every token of both modes. A translucent surface is laid over each opaque base (and
+ * any active region background under its overlay), and its weakest ratio counts.
  */
-export function contrastIssues(colors: Record<ThemeMode, Record<string, string>>): ContrastIssue[] {
+export function contrastIssues(
+  colors: Record<ThemeMode, Record<string, string>>,
+  options: ContrastCheckOptions = {},
+): ContrastIssue[] {
   const issues: ContrastIssue[] = []
   for (const mode of THEME_MODES) {
     const read = (token: string) => {
       const value = colors[mode][token]
       return value === undefined ? null : (parseColor(value) ?? gradientFallbackColor(value))
     }
-    const bases = BASES.map(read).filter((base): base is Rgba => base !== null && base.a === 1)
+    const modeBgs = options.backgrounds?.[mode]
+    const modeWin = options.window?.[mode]
+    const windowTranslucent = Boolean(modeWin?.material && modeWin.material !== 'none')
+    const windowOpacity = modeWin?.opacity ?? 1
+
+    const rawWindowBases: Rgba[] = modeBgs?.window
+      ? backgroundUnderOverlay(modeBgs.window, read('bg-sidebar') ?? read('bg-app'), [BLACK, WHITE])
+      : windowTranslucent
+        ? [BLACK, WHITE].map((extreme) => {
+            const desk = read('bg-sidebar') ?? read('bg-app')
+            if (!desk) return extreme
+            const a = clamp(desk.a * windowOpacity)
+            return compositeColor({ r: desk.r, g: desk.g, b: desk.b, a }, extreme)
+          })
+        : []
+
+    const resolvedBase = (token: string): Rgba[] => {
+      const color = read(token)
+      const region = REGION_FOR_BG[token]
+      const regionBg = region ? modeBgs?.[region] : undefined
+      if (regionBg) {
+        const samples = backgroundUnderOverlay(regionBg, color, rawWindowBases)
+        if (color && color.a < 1) {
+          return samples.map((sample) => compositeColor(color, sample))
+        }
+        return samples
+      }
+      if (!color || color.a === 0) return []
+      if (color.a < 1 && rawWindowBases.length > 0) {
+        return rawWindowBases.map((base) => compositeColor(color, base))
+      }
+      return color.a === 1 ? [color] : []
+    }
+
+    const bases: Rgba[] = []
+    for (const token of BASES) bases.push(...resolvedBase(token))
+    if (bases.length === 0) {
+      bases.push(...BASES.map(read).filter((base): base is Rgba => base !== null && base.a === 1))
+    }
+    if (rawWindowBases.length > 0 && bases.length === 0) bases.push(...rawWindowBases)
+
     for (const { fg: fgToken, on, minRatio = MIN_CONTRAST } of PAIR_GROUPS) {
       const fg = fgToken.slice(2)
       const fgColor = read(fg)
@@ -1750,8 +1894,24 @@ export function contrastIssues(colors: Record<ThemeMode, Record<string, string>>
       for (const bgToken of on) {
         const bg = bgToken.slice(2)
         const bgColor = read(bg)
-        if (!bgColor || bgColor.a === 0) continue
-        const unders = bgColor.a < 1 ? bases.map((base) => composite(bgColor, base)) : [bgColor]
+        const region = REGION_FOR_BG[bg]
+        const regionBg = region ? modeBgs?.[region] : undefined
+        let unders: Rgba[]
+        if (regionBg) {
+          const samples = backgroundUnderOverlay(regionBg, bgColor, rawWindowBases)
+          unders =
+            bgColor && bgColor.a < 1
+              ? samples.map((sample) => compositeColor(bgColor, sample))
+              : samples
+        } else {
+          if (!bgColor || bgColor.a === 0) continue
+          if (bgColor.a < 1) {
+            const backdrop = rawWindowBases.length > 0 ? [...bases, ...rawWindowBases] : bases
+            unders = backdrop.map((base) => compositeColor(bgColor, base))
+          } else {
+            unders = [bgColor]
+          }
+        }
         if (unders.length === 0) continue
         const ratio = Math.min(...unders.map((under) => contrastRatio(fgColor, under)))
         if (ratio < minRatio) issues.push({ mode, fg, bg, ratio })

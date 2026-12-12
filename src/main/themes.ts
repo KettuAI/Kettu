@@ -3,16 +3,22 @@
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, posix } from 'node:path'
+import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
 import JSZip from 'jszip'
 import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
-import { safeThemePackagePath } from '@shared/theme-css'
+import {
+  normalizePackageAssetPath,
+  safeThemePackagePath,
+  validateThemeCss,
+  type ThemeAssetKind,
+} from '@shared/theme-css'
 import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
+import { themeAssetMimeType } from '@shared/theme-protocol'
 import {
   BUILTIN_THEME_ID,
   gradientFallbackColor,
@@ -20,6 +26,7 @@ import {
   parseThemeFile,
   plainText,
   serializeThemeManifest,
+  THEME_ASSET_MAX_BYTES,
   THEME_ID,
   THEME_MAX_BYTES,
   THEME_PACKAGE_MAX_BYTES,
@@ -39,6 +46,7 @@ import {
   type ThemeInstallResult,
   type ThemeLoadFailure,
   type ThemeMode,
+  type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
 import { readJsonFile, writeFileAtomic } from './json-file'
@@ -115,6 +123,64 @@ async function readCapped(path: string, max: number): Promise<Buffer | null> {
     return length > max ? null : buffer.subarray(0, length)
   } finally {
     await handle.close()
+  }
+}
+
+function classifyAssetKind(relativePath: string): ThemeAssetKind | null {
+  const slash = relativePath.lastIndexOf('/')
+  const name = slash >= 0 ? relativePath.slice(slash + 1) : relativePath
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot).toLowerCase() : ''
+  if (
+    ext === '.png' ||
+    ext === '.jpg' ||
+    ext === '.jpeg' ||
+    ext === '.webp' ||
+    ext === '.gif' ||
+    ext === '.avif'
+  ) {
+    return 'image'
+  }
+  if (ext === '.svg') return 'svg'
+  if (ext === '.mp4' || ext === '.webm') return 'video'
+  if (ext === '.woff2' || ext === '.ttf' || ext === '.otf') return 'font'
+  if (ext === '.wav' || ext === '.mp3' || ext === '.ogg' || ext === '.m4a' || ext === '.flac') {
+    return 'audio'
+  }
+  if (ext === '.json') return 'code'
+  return null
+}
+
+function isInsideRoot(realRoot: string, realTarget: string): boolean {
+  const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
+  if (process.platform === 'win32') {
+    return realTarget.toLowerCase().startsWith(prefix.toLowerCase())
+  }
+  return realTarget.startsWith(prefix)
+}
+
+export async function resolveSafeFileInRoot(
+  root: string,
+  relativePosixPath: string,
+): Promise<string | null> {
+  if (!safeThemePackagePath(relativePosixPath)) return null
+  try {
+    const rootInfo = await lstat(root)
+    if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return null
+    const parts = relativePosixPath.split('/')
+    let current = root
+    for (let i = 0; i < parts.length; i++) {
+      current = join(current, parts[i]!)
+      const info = await lstat(current)
+      if (info.isSymbolicLink()) return null
+      const isLast = i === parts.length - 1
+      if (isLast ? !info.isFile() : !info.isDirectory()) return null
+    }
+    const [realRoot, realTarget] = await Promise.all([realpath(root), realpath(current)])
+    if (!isInsideRoot(realRoot, realTarget)) return null
+    return realTarget
+  } catch {
+    return null
   }
 }
 
@@ -494,6 +560,8 @@ export interface ThemeFolder {
   failed: Map<string, ThemeLoadFailure>
   /** Disk layout for each known theme id (`<id>.json` vs `<id>/`). */
   layouts?: Map<string, 'file' | 'package'>
+  /** Validated on-disk package root directory for each folder-based theme id. */
+  packageRoots?: Map<string, string>
   /** Plugin themes that failed validation, with plugin metadata for visible display. */
   failedPlugins?: FailedPluginTheme[]
 }
@@ -501,7 +569,8 @@ export interface ThemeFolder {
 /** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
 export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
-  const folder: ThemeFolder = { installed: [], failed: new Map(), layouts }
+  const packageRoots = new Map<string, string>()
+  const folder: ThemeFolder = { installed: [], failed: new Map(), layouts, packageRoots }
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -564,6 +633,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
     layouts.set(id, item.kind)
     const result = results[i]!
     if (result.ok) {
+      if (item.kind === 'package') packageRoots.set(id, item.fullPath)
       folder.installed.push(toInstalled(id, result))
       return
     }
@@ -636,14 +706,17 @@ export async function readPluginThemes(
   platform: NodeJS.Platform = process.platform,
 ): Promise<ThemeFolder> {
   const failedPlugins: FailedPluginTheme[] = []
-  const folder: ThemeFolder = { installed: [], failed: new Map(), failedPlugins }
+  const packageRoots = new Map<string, string>()
+  const folder: ThemeFolder = { installed: [], failed: new Map(), packageRoots, failedPlugins }
   const read = await readJsonFile(indexFile)
   if (read.kind === 'unreadable') log.warn(`plugin-themes.json is unreadable: ${read.reason}`)
   if (read.kind !== 'ok') return folder
   const entries = pluginThemeEntries(read.value, platform)
+  const isPackageEntry = (file: string): boolean =>
+    basename(file) === 'theme.json' && basename(dirname(file)) !== 'themes'
   const results = await Promise.all(
     entries.map((entry) =>
-      basename(entry.file) === 'theme.json' && basename(dirname(entry.file)) !== 'themes'
+      isPackageEntry(entry.file)
         ? readThemePackageFolder(dirname(entry.file))
         : readSingleJsonTheme(entry.file),
     ),
@@ -652,6 +725,7 @@ export async function readPluginThemes(
     const result = results[i]!
     const plugin = { id: entry.pluginId, title: entry.plugin }
     if (result.ok) {
+      if (isPackageEntry(entry.file)) packageRoots.set(entry.id, dirname(entry.file))
       folder.installed.push({ ...toInstalled(entry.id, result), plugin })
       return
     }
@@ -762,6 +836,7 @@ export class ThemeStore {
   } | null = null
   // Changes to the folder, one at a time, so two installs never write the same file at once.
   private queue: Promise<unknown> = Promise.resolve()
+  private safeModeState: ThemeSafeModeState | null = null
 
   constructor(
     private folder: ThemeFolder,
@@ -775,7 +850,7 @@ export class ThemeStore {
   }
 
   state(): ThemesState {
-    const { chosen, folder, plugin, sources } = this
+    const { chosen, folder, plugin, sources, safeModeState } = this
     const failure: ThemeLoadFailure | null =
       chosen === BUILTIN_THEME_ID || this.shown(chosen)
         ? null
@@ -793,6 +868,99 @@ export class ThemeStore {
       chosen,
       failed: failure && { id: chosen, failure },
       ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
+      ...(safeModeState ? { safeMode: safeModeState } : {}),
+    }
+  }
+
+  /** Enables or clears theme safe mode; while active, the built-in theme shows instead. */
+  setSafeMode(next: ThemeSafeModeState | null): void {
+    if (JSON.stringify(this.safeModeState) === JSON.stringify(next)) return
+    this.safeModeState = next
+    this.publish()
+  }
+
+  /** Whether theme safe mode is currently active (suppressing theme styles and assets). */
+  isSafeMode(): boolean {
+    return this.safeModeState?.active === true
+  }
+
+  /** Current safe-mode state, if any. */
+  safeMode(): ThemeSafeModeState | null {
+    return this.safeModeState
+  }
+
+  /** Valid installed theme ids (user + plugin). */
+  installedIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const item of this.folder.installed) ids.add(item.id)
+    for (const item of this.plugin.installed) ids.add(item.id)
+    return ids
+  }
+
+  /** Looks up a validated installed theme (user or plugin) by id. */
+  themeById(id: string): InstalledTheme | null {
+    return this.shown(id) ?? null
+  }
+
+  /** Validated on-disk package root directory for a package theme id, or null. */
+  packageRootOf(id: string): string | null {
+    if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID) return null
+    if (!this.shown(id)) return null
+    return this.folder.packageRoots?.get(id) ?? this.plugin.packageRoots?.get(id) ?? null
+  }
+
+  /** Resolves a validated package asset inside `id` to its real on-disk file path, rejecting symlinks. */
+  async resolvePackageAssetPath(id: string, assetPath: string): Promise<string | null> {
+    const installed = this.shown(id)
+    const root = this.packageRootOf(id)
+    if (!installed || !root) return null
+    const normalized = normalizePackageAssetPath(assetPath)
+    if (!normalized || !installed.assets?.includes(normalized)) return null
+    return resolveSafeFileInRoot(root, normalized)
+  }
+
+  /** Reads and re-validates a package theme's `theme.css`, or returns null when absent/invalid. */
+  async readPackageCss(id: string): Promise<string | null> {
+    const installed = this.shown(id)
+    const root = this.packageRootOf(id)
+    if (!installed || !root || !installed.hasCss) return null
+    const cssPath = await resolveSafeFileInRoot(root, 'theme.css')
+    if (!cssPath) return null
+    try {
+      const data = await readCapped(cssPath, THEME_ASSET_MAX_BYTES.css)
+      if (!data) return null
+      const cssText = UTF8.decode(data)
+      const assetsMap = new Map<string, ThemeAssetKind>()
+      for (const asset of installed.assets ?? []) {
+        const kind = classifyAssetKind(asset)
+        if (kind) assetsMap.set(asset, kind)
+      }
+      const checked = validateThemeCss(cssText, assetsMap, { file: 'theme.css' })
+      return checked.ok ? cssText : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Reads a validated package asset's bytes and MIME type (used by IPC code themes and web host). */
+  async readPackageAssetBytes(
+    id: string,
+    assetPath: string,
+  ): Promise<{ bytes: Buffer; mimeType: string } | null> {
+    const normalized = normalizePackageAssetPath(assetPath)
+    if (!normalized) return null
+    const kind = classifyAssetKind(normalized)
+    if (!kind) return null
+    const mimeType = themeAssetMimeType(normalized, { allowCode: true })
+    if (!mimeType) return null
+    const resolved = await this.resolvePackageAssetPath(id, normalized)
+    if (!resolved) return null
+    try {
+      const bytes = await readCapped(resolved, THEME_ASSET_MAX_BYTES[kind])
+      if (!bytes) return null
+      return { bytes, mimeType }
+    } catch {
+      return null
     }
   }
 
@@ -815,15 +983,29 @@ export class ThemeStore {
     return [...this.folder.failed.keys()]
   }
 
-  /** The chosen theme, or null while the built-in one shows. */
+  /** The chosen theme, or null while the built-in one or safe mode shows. */
   chosenTheme(): Theme | null {
+    if (this.safeModeState?.active) return null
     return this.shown(this.chosen)?.theme ?? null
+  }
+
+  /** The chosen theme id as configured (ignoring safe mode). */
+  chosenId(): string {
+    return this.chosen
   }
 
   /** The setting changed, perhaps to another theme. */
   choose(id: string): void {
-    if (id === this.chosen) return
+    const changed = id !== this.chosen
     this.chosen = id
+    // Choosing a non-built-in theme explicitly exits safe mode; keep crash notices when resetting to built-in.
+    if (id !== BUILTIN_THEME_ID && this.safeModeState?.active) {
+      this.safeModeState = null
+      this.logFailure()
+      this.publish()
+      return
+    }
+    if (!changed) return
     this.logFailure()
     this.publish()
   }

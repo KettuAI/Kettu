@@ -1,0 +1,166 @@
+{
+  "kettuTheme": 2,
+  "name": "Frosted Glass",
+  "author": "Kettu",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Translucent alpine glass surfaces with soft backdrop blur and crisp legible contrast.",
+  "fonts": {
+    "ui": "inter",
+    "prose": "inter",
+    "code": "jetbrains-mono",
+    "heading": "inter"
+  },
+  "tokens": {
+    "radius": 10,
+    "blur-surface": 14,
+    "blur-sidebar": 18,
+    "blur-overlay": 10,
+    "composer-radius": 16,
+    "message-user-radius": 14,
+    "message-user-border-width": 1,
+    "code-block-radius": 12,
+    "button-radius": 10
+  },
+  "window": {
+    "material": "vibrancy",
+    "opacity": 0.74
+  },
+  "icons": {
+    "app": "assets/app-icon.png",
+    "tray": "assets/tray-icon.png",
+    "ui": {
+      "send": "assets/icons/ui-send.svg",
+      "settings": "assets/icons/ui-settings.svg",
+      "sidebar": "assets/icons/ui-sidebar.svg"
+    },
+    "files": {
+      "ts": "assets/icons/file-ts.svg",
+      "tsx": "assets/icons/file-ts.svg",
+      "json": "assets/icons/file-json.svg",
+      "default": "assets/icons/file-default.svg"
+    },
+    "folders": {
+      "default": "assets/icons/folder.svg",
+      "open": "assets/icons/folder-open.svg"
+    }
+  },
+  "sounds": {
+    "turnEnded": "assets/chime.wav",
+    "approval": "assets/chime.wav"
+  },
+  "light": {
+    "code": "github-light",
+    "backgrounds": {
+      "window": {
+        "src": "assets/aura-light.svg",
+        "fit": "cover",
+        "position": "center",
+        "opacity": 0.65,
+        "blur": 12,
+        "overlay": "#eef4fb",
+        "overlayOpacity": 0.72
+      },
+      "thread": {
+        "src": "assets/aura-light.svg",
+        "fit": "cover",
+        "position": "top",
+        "opacity": 0.35,
+        "overlay": "#f7faff",
+        "overlayOpacity": 0.86
+      }
+    },
+    "colors": {
+      "bg-app": "#f7faff",
+      "bg-sidebar": "#e9f1fb",
+      "bg-surface": "#ffffff",
+      "bg-subtle": "#edf3fb",
+      "bg-hover": "#e1ecfa",
+      "bg-selected": "#d4e5f8",
+      "bg-code-inline": "#e7effa",
+      "bg-code-block": "#eff5fc",
+      "text-primary": "#0f1e36",
+      "text-secondary": "#334b6b",
+      "text-tertiary": "#425b7d",
+      "text-placeholder": "#476082",
+      "text-disabled": "#4e6788",
+      "icon-default": "#345074",
+      "border-default": "#c5d6ec",
+      "border-subtle": "#d8e4f3",
+      "border-strong": "#9eb8da",
+      "primary-from": "#0f4c81",
+      "primary-to": "#165c96",
+      "primary-foreground": "#ffffff",
+      "focus": "#0b5cab",
+      "attention": "#0b5cab",
+      "link": "#0b5cab",
+      "link-hover": "#084480",
+      "danger": "#b42318",
+      "success": "#0e6f46",
+      "warning": "#9a4a00",
+      "info": "#0b5cab",
+      "code-inline": "#0c4a82",
+      "message-user-bg": "#dfecfc",
+      "message-user-fg": "#0f1e36",
+      "composer-bg": "#ffffff",
+      "composer-border": "#bfd3eb"
+    }
+  },
+  "dark": {
+    "code": "tokyo-night",
+    "backgrounds": {
+      "window": {
+        "src": "assets/aura-dark.svg",
+        "fit": "cover",
+        "position": "center",
+        "opacity": 0.72,
+        "blur": 14,
+        "overlay": "#0b1424",
+        "overlayOpacity": 0.72
+      },
+      "thread": {
+        "src": "assets/aura-dark.svg",
+        "fit": "cover",
+        "position": "top",
+        "opacity": 0.4,
+        "overlay": "#0e1726",
+        "overlayOpacity": 0.85
+      }
+    },
+    "colors": {
+      "bg-app": "#0e1726",
+      "bg-sidebar": "#0a1220",
+      "bg-surface": "#152236",
+      "bg-subtle": "#121e31",
+      "bg-hover": "#1d2e47",
+      "bg-selected": "#243957",
+      "bg-code-inline": "#1a2a42",
+      "bg-code-block": "#0b1320",
+      "text-primary": "#eaf2ff",
+      "text-secondary": "#b7cae6",
+      "text-tertiary": "#95aecf",
+      "text-placeholder": "#8aa5c7",
+      "text-disabled": "#7d98bb",
+      "icon-default": "#a8c0df",
+      "border-default": "#2b4161",
+      "border-subtle": "#1f324d",
+      "border-strong": "#436088",
+      "primary-from": "#5ea8ff",
+      "primary-to": "#3f8ef0",
+      "primary-foreground": "#071324",
+      "focus": "#6eb4ff",
+      "attention": "#6eb4ff",
+      "link": "#7abaff",
+      "link-hover": "#a3d0ff",
+      "danger": "#ff7a7a",
+      "success": "#56d69b",
+      "warning": "#f5b851",
+      "info": "#7abaff",
+      "code-inline": "#9fd0ff",
+      "message-user-bg": "#1c304c",
+      "message-user-fg": "#eef5ff",
+      "composer-bg": "#152236",
+      "composer-border": "#30486b"
+    }
+  }
+}

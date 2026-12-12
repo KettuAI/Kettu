@@ -2,6 +2,8 @@ import {
   contrastIssues,
   parseColor,
   PREVIEW_TOKENS,
+  resolveThemeBackgrounds,
+  resolveThemeWindow,
   THEME_FORMAT,
   THEME_MODES,
   THEME_TOKENS,
@@ -14,6 +16,7 @@ import {
   type ThemeToken,
 } from '@shared/themes'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import tokensCss from '@renderer/styles/tokens.css?raw'
 
 // The built-in theme as values, read from tokens.css, for what a page cannot get from the cascade:
@@ -105,18 +108,32 @@ export function previewColors(
 }
 
 export function themeContrast(theme: Theme | null): ContrastIssue[] {
-  // A variant that names a bundled code theme never draws code in the syntax tokens.
+  // A variant that names a bundled or package code theme never draws code in the syntax tokens.
   const ownCode = (mode: ThemeMode) => {
     const code = theme ? themeVariant(theme, mode)?.code : undefined
-    return code !== undefined && isCodeTheme(code)
+    return code !== undefined && (isCodeTheme(code) || isPackageCodeThemeAsset(code))
   }
   const activeModes = new Set(
     theme ? THEME_MODES.filter((mode) => theme[mode] !== undefined) : THEME_MODES,
   )
-  return contrastIssues({
-    light: themeColors(theme, 'light'),
-    dark: themeColors(theme, 'dark'),
-  }).filter(
+  return contrastIssues(
+    {
+      light: themeColors(theme, 'light'),
+      dark: themeColors(theme, 'dark'),
+    },
+    theme
+      ? {
+          backgrounds: {
+            light: resolveThemeBackgrounds(theme, 'light'),
+            dark: resolveThemeBackgrounds(theme, 'dark'),
+          },
+          window: {
+            light: resolveThemeWindow(theme, 'light'),
+            dark: resolveThemeWindow(theme, 'dark'),
+          },
+        }
+      : undefined,
+  ).filter(
     (issue) =>
       activeModes.has(issue.mode) && !(issue.fg.startsWith('syntax-') && ownCode(issue.mode)),
   )

@@ -1,30 +1,165 @@
 import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
+import { collectThemeCssAssetRefs, rewriteThemeCssUrls } from '@shared/theme-css'
+import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
 import { hostAt } from '@renderer/lib/host'
-import { applyThemeStyle } from '@renderer/lib/theme-style'
+import { pruneThemeAssetCache, resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
+import {
+  DEFAULT_CODE_THEMES,
+  prepareActiveCodeThemes,
+  type CodeThemes,
+} from '@renderer/lib/theme-code-registry'
+import { syncThemeFonts } from '@renderer/lib/theme-fonts'
+import {
+  applyCustomThemeStyle,
+  applyThemeStyle,
+  syncWindowTranslucencyAttr,
+} from '@renderer/lib/theme-style'
 import { useSettingsStore } from './settings'
 
 interface ThemesStore {
   state: ThemesState
-  /** The theme that shows: the chosen one, or null while the built-in one does. */
+  /** The theme that shows: the chosen one, or null while the built-in one or safe mode does. */
   shown: Theme | null
+  /** Installed id of the shown theme, or null for the built-in theme / safe mode. */
+  shownId: string | null
+  /** Monotonic counter bumped whenever active theme assets or styles change (cache-buster). */
+  revision: number
+  /** Active light/dark code theme ids (bundled, lifted, package JSON, or built-in). */
+  codeThemes: CodeThemes
 }
 
 export const useThemesStore = create<ThemesStore>()(() => ({
   state: { installed: [], chosen: BUILTIN_THEME_ID, failed: null },
   shown: null,
+  shownId: null,
+  revision: 0,
+  codeThemes: DEFAULT_CODE_THEMES,
 }))
 
-/** Takes main's answer; the shown theme's colors are written before anyone is told. */
+let syncGeneration = 0
+let runtimeWatchersInstalled = false
+let lastMixKey = ''
+
+async function syncActivePackageRuntime(
+  state: ThemesState,
+  shownId: string | null,
+  shown: Theme | null,
+  revision: number,
+  appearance: unknown,
+): Promise<void> {
+  const generation = ++syncGeneration
+  const safeMode = state.safeMode?.active === true
+  const mix = readThemeMix(appearance)
+  const installedIds = state.installed.map((entry) => entry.id)
+  const allowed = collectAllowedThemeIds(state.chosen, mix, installedIds, safeMode)
+  pruneThemeAssetCache(allowed, revision)
+
+  const cssPromise = (async () => {
+    if (safeMode || !shownId || !shown) {
+      applyCustomThemeStyle('')
+      return
+    }
+    try {
+      const rawCss = await window.kettu?.themes?.readCss?.(shownId)
+      if (generation !== syncGeneration) return
+      if (!rawCss) {
+        applyCustomThemeStyle('')
+        return
+      }
+      const refs = collectThemeCssAssetRefs(rawCss)
+      const resolvedMap = new Map<string, string>()
+      await Promise.all(
+        refs.map(async ({ asset }) => {
+          const url = await resolveThemeAssetUrl(shownId, asset, revision)
+          if (url) resolvedMap.set(asset, url)
+        }),
+      )
+      if (generation !== syncGeneration) return
+      const rewritten = rewriteThemeCssUrls(rawCss, (asset) => resolvedMap.get(asset) ?? null)
+      applyCustomThemeStyle(rewritten)
+    } catch {
+      if (generation === syncGeneration) applyCustomThemeStyle('')
+    }
+  })()
+
+  const fontsPromise = syncThemeFonts(safeMode ? null : shownId, safeMode ? null : shown, revision)
+
+  const codePromise = prepareActiveCodeThemes(state, shown, appearance, revision).then(
+    (nextCode) => {
+      if (generation !== syncGeneration) return
+      const current = useThemesStore.getState().codeThemes
+      if (current.light === nextCode.light && current.dark === nextCode.dark) return
+      useThemesStore.setState({ codeThemes: nextCode })
+    },
+    () => {},
+  )
+
+  await Promise.all([cssPromise, fontsPromise, codePromise])
+}
+
+/** Takes main's answer; the shown theme's tokens are written before anyone is told. */
 export function receiveThemes(state: ThemesState): void {
-  const chosen = state.failed ? undefined : state.installed.find(({ id }) => id === state.chosen)
+  const safeMode = state.safeMode?.active === true
+  const chosen =
+    safeMode || state.failed ? undefined : state.installed.find(({ id }) => id === state.chosen)
   const next = chosen?.theme ?? null
-  const { shown } = useThemesStore.getState()
+  const nextId = chosen?.id ?? null
+  const previous = useThemesStore.getState()
   // Main's answers are new objects each time; a theme that stays the same keeps its own.
-  const same = JSON.stringify(next) === JSON.stringify(shown)
-  if (!same) applyThemeStyle(next)
-  useThemesStore.setState({ state, shown: same ? shown : next })
+  const sameTheme =
+    nextId === previous.shownId && JSON.stringify(next) === JSON.stringify(previous.shown)
+  const safeChanged = Boolean(state.safeMode?.active) !== Boolean(previous.state.safeMode?.active)
+  const nextRevision = sameTheme && !safeChanged ? previous.revision : previous.revision + 1
+  if (!sameTheme || safeChanged) {
+    applyThemeStyle(next)
+  }
+  useThemesStore.setState({
+    state,
+    shown: sameTheme ? previous.shown : next,
+    shownId: nextId,
+    revision: nextRevision,
+    ...(safeMode ? { codeThemes: DEFAULT_CODE_THEMES } : {}),
+  })
+  const appearance = useSettingsStore.getState().settings.appearance
+  const mixKey = JSON.stringify(readThemeMix(appearance))
+  const shouldResyncRuntime =
+    !sameTheme || safeChanged || mixKey !== lastMixKey || nextRevision === 1
+  lastMixKey = mixKey
+  if (shouldResyncRuntime) {
+    void syncActivePackageRuntime(state, nextId, next, nextRevision, appearance)
+  }
+}
+
+function installRuntimeWatchers(): void {
+  if (runtimeWatchersInstalled) return
+  runtimeWatchersInstalled = true
+
+  useSettingsStore.subscribe((next, prev) => {
+    if (next.settings.appearance === prev.settings.appearance) return
+    const nextMixKey = JSON.stringify(readThemeMix(next.settings.appearance))
+    if (nextMixKey === lastMixKey) return
+    lastMixKey = nextMixKey
+    const store = useThemesStore.getState()
+    void syncActivePackageRuntime(
+      store.state,
+      store.shownId,
+      store.shown,
+      store.revision,
+      next.settings.appearance,
+    )
+  })
+
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    const observer = new MutationObserver(() => {
+      syncWindowTranslucencyAttr(useThemesStore.getState().shown)
+    })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    })
+  }
 }
 
 /**
@@ -58,6 +193,7 @@ export function followUninstalledPluginThemes(): void {
 
 /** Loads the themes and follows every change; the first render waits for it. */
 export async function initThemes(): Promise<void> {
+  installRuntimeWatchers()
   window.kettu.themes.onChanged(receiveThemes)
   receiveThemes(await window.kettu.themes.get())
 }

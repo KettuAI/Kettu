@@ -62,7 +62,11 @@ import {
   type SaveProgress,
 } from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
-import { playWebNotificationSound } from '@renderer/lib/notification-sound'
+import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
+import type { NotificationSoundScenario } from '@shared/notification-sounds'
+import type { SettingsFile } from '@shared/settings'
+import { readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
+import { BUILTIN_THEME_ID } from '@shared/themes'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -315,6 +319,46 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   adminEvent('diagnostics.changed', ({ status }) => {
     void syncWebDiagnostics(status)
   })
+  const themesApi = webThemes({
+    admin,
+    onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
+    onConnected: (listener) =>
+      link.onState((state) => {
+        if (state.kind === 'connected') listener()
+      }),
+    settings,
+    storage: context.storage,
+    pickFile: pickThemeFile,
+    download: downloadFile,
+    copyPath,
+  })
+  const tryPlayWebThemeSound = async (
+    scenario: NotificationSoundScenario,
+    currentSettings: SettingsFile,
+  ): Promise<boolean> => {
+    try {
+      const state = await themesApi.get()
+      if (state.safeMode?.active) return false
+      const mix = readThemeMix(currentSettings.appearance)
+      const soundThemeId = resolveMixThemeId(
+        state.chosen,
+        mix.sounds,
+        state.installed.map((entry) => entry.id),
+      )
+      if (soundThemeId === BUILTIN_THEME_ID) return false
+      const soundTheme = state.installed.find((entry) => entry.id === soundThemeId)?.theme
+      const asset = soundTheme?.sounds?.[scenario]
+      if (!asset) return false
+      const payload = await themesApi.readAsset?.(soundThemeId, asset)
+      if (!payload) return false
+      const binary = atob(payload.dataBase64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      return await playWebAudioBytes(bytes)
+    } catch {
+      return false
+    }
+  }
   adminEvent('attention', ({ attention }) => {
     const currentSettings = settings.current()
     const isPushed =
@@ -331,12 +375,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       pushed: () => isPushed,
     })
     if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
-      const preset = resolveNotificationSound(
-        currentSettings.notifications,
-        attentionSoundScenario(attention),
-        { focused: inFront() },
-      )
-      if (preset) void playWebNotificationSound(preset)
+      const scenario = attentionSoundScenario(attention)
+      const preset = resolveNotificationSound(currentSettings.notifications, scenario, {
+        focused: inFront(),
+      })
+      if (preset) {
+        void (async () => {
+          const playedCustom = await tryPlayWebThemeSound(scenario, currentSettings)
+          if (!playedCustom) await playWebNotificationSound(preset)
+        })()
+      }
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
@@ -682,19 +730,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
       onGlobalStatusChanged: () => () => {},
     },
-    themes: webThemes({
-      admin,
-      onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
-      onConnected: (listener) =>
-        link.onState((state) => {
-          if (state.kind === 'connected') listener()
-        }),
-      settings,
-      storage: context.storage,
-      pickFile: pickThemeFile,
-      download: downloadFile,
-      copyPath,
-    }),
+    themes: themesApi,
     avatars: {
       load: async (url) => {
         const known = useWebHostStore.getState().info ?? (await hostInfo().catch(() => null))

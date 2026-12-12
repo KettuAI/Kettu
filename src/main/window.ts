@@ -12,6 +12,8 @@ import { createLogger } from './log'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
+import { isSafeThemeInput } from './theme-safe-mode'
+import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
 import { windowColors, type WindowColors } from './themes'
 import {
   DEFAULT_WINDOW_SIZE,
@@ -245,10 +247,61 @@ function clearPendingThemeSync(window: BrowserWindow): void {
   }
 }
 
+function windowMaterial(mode: WindowColorMode = effectiveColorMode()): ResolvedWindowMaterial {
+  return resolveWindowMaterial(
+    chosen,
+    mode,
+    process.platform,
+    nativeTheme.prefersReducedTransparency === true,
+  )
+}
+
+function applyMaterialToWindow(window: BrowserWindow, mode: WindowColorMode): boolean {
+  const resolved = windowMaterial(mode)
+  if (process.platform === 'darwin') {
+    if (resolved.kind === 'vibrancy') {
+      window.setBackgroundColor('#00000000')
+      window.setVibrancy(resolved.vibrancy)
+      return true
+    }
+    window.setVibrancy(null)
+    window.setBackgroundColor(colors(mode).background)
+    return false
+  }
+  if (process.platform === 'win32') {
+    if (resolved.kind === 'material') {
+      try {
+        window.setBackgroundColor('#00000000')
+        window.setBackgroundMaterial(resolved.material)
+        return true
+      } catch {
+        // Older Windows 10 builds without Mica fall back to Acrylic, then opaque.
+        if (resolved.material === 'mica') {
+          try {
+            window.setBackgroundMaterial('acrylic')
+            return true
+          } catch {
+            // Fall through to opaque below.
+          }
+        }
+      }
+    }
+    try {
+      window.setBackgroundMaterial('none')
+    } catch {
+      // Ignore on unsupported Windows builds.
+    }
+    window.setBackgroundColor(colors(mode).background)
+    return false
+  }
+  window.setBackgroundColor(colors(mode).background)
+  return false
+}
+
 function paintWindow(window: BrowserWindow, mode: WindowColorMode): void {
   if (window.isDestroyed()) return
   windowColorModes.set(window, mode)
-  window.setBackgroundColor(colors(mode).background)
+  applyMaterialToWindow(window, mode)
   if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay(mode))
 }
 
@@ -401,6 +454,9 @@ export class WindowStateStore {
 export interface WindowOptions {
   state: WindowStateStore
   systemLocale: Locale
+  onThemeSafeShortcut?: () => void
+  onWindowThemeIncident?: (kind: 'crash' | 'hang', window: BrowserWindow) => void
+  onWindowThemeLoaded?: (window: BrowserWindow) => void
 }
 
 let options: WindowOptions | null = null
@@ -417,13 +473,21 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   const icon = isMac ? null : currentWindowIcon()
 
   const initialMode = effectiveColorMode()
+  const initialMaterial = windowMaterial(initialMode)
+  const initialBg = initialMaterial.kind === 'opaque' ? colors(initialMode).background : '#00000000'
   const window = new BrowserWindow({
     ...placement.bounds,
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
     alwaysOnTop,
-    backgroundColor: colors(initialMode).background,
+    backgroundColor: initialBg,
+    ...(initialMaterial.kind === 'vibrancy'
+      ? { vibrancy: initialMaterial.vibrancy, visualEffectState: 'active' as const }
+      : {}),
+    ...(initialMaterial.kind === 'material'
+      ? { backgroundMaterial: initialMaterial.material }
+      : {}),
     autoHideMenuBar: true,
     ...(icon ? { icon } : {}),
     titleBarStyle: 'hidden',
@@ -441,6 +505,20 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     },
   })
   windowColorModes.set(window, initialMode)
+  window.webContents.on('before-input-event', (event, input) => {
+    if (!isSafeThemeInput(input, process.platform)) return
+    event.preventDefault()
+    options?.onThemeSafeShortcut?.()
+  })
+  window.on('unresponsive', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeIncident?.('hang', window)
+  })
+  window.webContents.on('render-process-gone', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeIncident?.('crash', window)
+  })
+  window.webContents.on('did-finish-load', () => {
+    if (!window.isDestroyed()) options?.onWindowThemeLoaded?.(window)
+  })
 
   applyWindowAppIcon(window)
   if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)

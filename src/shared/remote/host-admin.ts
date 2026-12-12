@@ -910,6 +910,13 @@ export interface HostAdminContract {
     params: { id: string }
     result: DeviceThemeInstall<CatalogInstallResult>
   }
+  /** Validated `theme.css` text for an installed package theme on the host, or null. */
+  'themes.css': { params: { id: string }; result: string | null }
+  /** Validated package asset bytes (base64) and MIME type for an installed theme on the host. */
+  'themes.asset': {
+    params: { id: string; asset: string }
+    result: { mimeType: string; dataBase64: string } | null
+  }
   /** An artifact version's preview as a data URL; null when it cannot be captured. */
   'artifacts.thumbnail': {
     params: { id: string; version: number; layout: ThumbnailPage[] | null }
@@ -1061,6 +1068,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'themes.path': true,
   'themes.catalog': true,
   'themes.installCatalog': true,
+  'themes.css': true,
+  'themes.asset': true,
   'artifacts.thumbnail': true,
   'artifacts.partThumbnail': true,
   'artifacts.png': true,

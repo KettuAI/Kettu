@@ -44,6 +44,7 @@
     "alwaysOnTop": "窗口置顶",
     "bringAllToFront": "前置全部窗口",
     "help": "帮助",
+    "safeTheme": "使用内置主题（安全模式）",
     "reportProblem": "报告问题…"
   },
   "dialogs": {
