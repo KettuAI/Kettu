@@ -21,6 +21,8 @@ import type {
 } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
@@ -222,7 +224,7 @@ function McpCard({
 
   const answer = async (decision: 'confirm' | 'decline'): Promise<void> => {
     if (away || answering !== null || doing) return
-    const focused = !!card.current?.contains(document.activeElement)
+    const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('market.answerMcpChange', { sessionId, entryId: entry.id, decision }),
     )
@@ -244,60 +246,62 @@ function McpCard({
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <PermissionRequest
-        className="ks-permission ks-settings-card ks-routine-card"
-        agent={{ name: asker, avatar: <Icon icon={PlugSocketIcon} size={16} /> }}
-        action={title}
-        target={who}
-        risk="risky"
-        scopes={['once']}
-        decision={null}
-        onDecisionChange={(next) => {
-          if (next) void answer(next.allow ? 'confirm' : 'decline')
-        }}
-        revocable={false}
-        disabled={answering !== null || doing || away}
-        actions={
-          !add &&
-          first && (
-            <button
-              type="button"
-              className="ui-prc__btn ks-permission__other ks-settings-card__view"
-              onClick={() => openServer(hostId, first.serverId)}
-            >
-              {t('mcpChange.view')}
-              <Icon icon={ArrowRight01Icon} size={12} />
-            </button>
-          )
-        }
-        labels={{
-          title: () => <b>{title}</b>,
-          risk: () => t('status.needsApproval'),
-          allow: () => (
-            <>
-              <Icon icon={Tick02Icon} size={14} />
-              {doing ? t('mcpChange.doing') : button}
-            </>
-          ),
-          deny: (
-            <>
-              <Icon icon={Cancel01Icon} size={14} />
-              {t('mcpChange.decline')}
-            </>
-          ),
-        }}
-      >
-        {entry.server ? (
-          <AddRows server={entry.server} hostId={hostId} />
-        ) : (
-          <SwitchRows items={entry.items} hostId={hostId} />
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <PermissionRequest
+          className="ks-permission ks-settings-card ks-routine-card"
+          agent={{ name: asker, avatar: <Icon icon={PlugSocketIcon} size={16} /> }}
+          action={title}
+          target={who}
+          risk="risky"
+          scopes={['once']}
+          decision={null}
+          onDecisionChange={(next) => {
+            if (next) void answer(next.allow ? 'confirm' : 'decline')
+          }}
+          revocable={false}
+          disabled={answering !== null || doing || away}
+          actions={
+            !add &&
+            first && (
+              <button
+                type="button"
+                className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                onClick={() => openServer(hostId, first.serverId)}
+              >
+                {t('mcpChange.view')}
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </button>
+            )
+          }
+          labels={{
+            title: () => <b>{title}</b>,
+            risk: () => t('status.needsApproval'),
+            allow: () => (
+              <>
+                <Icon icon={Tick02Icon} size={14} />
+                {doing ? t('mcpChange.doing') : button}
+              </>
+            ),
+            deny: (
+              <>
+                <Icon icon={Cancel01Icon} size={14} />
+                {t('mcpChange.decline')}
+              </>
+            ),
+          }}
+        >
+          {entry.server ? (
+            <AddRows server={entry.server} hostId={hostId} />
+          ) : (
+            <SwitchRows items={entry.items} hostId={hostId} />
+          )}
+        </PermissionRequest>
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
         )}
-      </PermissionRequest>
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+      </ProtectedSurface>
     </div>
   )
 }

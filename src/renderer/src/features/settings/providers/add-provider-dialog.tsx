@@ -770,7 +770,7 @@ export function AddProviderDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="secret-entry" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
         className={
           screen.kind === 'pick' ? 'kmp-sd-center kmp-sd-catalog' : 'kmp-sd-center kmp-sd-setup'

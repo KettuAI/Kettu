@@ -14,6 +14,8 @@ import type { ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { cn } from '@renderer/lib/utils'
@@ -183,7 +185,7 @@ export function PlanCard({
 
   const answer = async (id: string | undefined, text?: string): Promise<boolean> => {
     if (!id || away || answering !== null) return false
-    const focused = !!root.current?.contains(document.activeElement)
+    const focused = containsActiveElement(root.current)
     const sent = await send(id, () =>
       respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
     )
@@ -202,105 +204,107 @@ export function PlanCard({
 
   return (
     <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <div ref={root} className="min-w-0">
-        <ApprovalCard
-          className="ks-plan"
-          title={version > 1 ? t('planCard.version', { version }) : t('planCard.label')}
-          description={t(
-            modes.length > 0 ? 'planCard.finishedBuild' : 'planCard.finishedImplement',
-            {
-              agent: agentName,
-            },
-          )}
-          icon={<Icon icon={FileEditIcon} size={15} />}
-          label={t('question.asksYou')}
-          approveLabel={modes.length > 0 ? t('planCard.startBuilding') : t('planCard.implement')}
-          denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
-          allowAlways={false}
-          shortcuts
-          status="pending"
-          onApprove={approve}
-          onDeny={keepPlanning}
-          preview={
-            <div className="ks-plan__preview">
-              {plan.previous && (
-                <SegmentedControl
-                  aria-label={t('planCard.show')}
-                  variant="tray"
-                  size="sm"
-                  value={view}
-                  onChange={setView}
-                  options={[
-                    { value: 'plan', label: t('planCard.plan') },
-                    { value: 'changes', label: t('planCard.changes') },
-                  ]}
-                />
-              )}
-              {view === 'changes' && plan.previous ? (
-                <PlanChanges previous={plan.previous} markdown={plan.markdown} />
-              ) : (
-                <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} />
-              )}
-              {(modes.length > 0 || choices.length > 1) && (
-                <>
-                  <span className="ks-plan__label">
-                    {modes.length > 0 ? t('planCard.buildIn') : t('planCard.implementAsk')}
-                  </span>
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <div ref={root} className="min-w-0">
+          <ApprovalCard
+            className="ks-plan"
+            title={version > 1 ? t('planCard.version', { version }) : t('planCard.label')}
+            description={t(
+              modes.length > 0 ? 'planCard.finishedBuild' : 'planCard.finishedImplement',
+              {
+                agent: agentName,
+              },
+            )}
+            icon={<Icon icon={FileEditIcon} size={15} />}
+            label={t('question.asksYou')}
+            approveLabel={modes.length > 0 ? t('planCard.startBuilding') : t('planCard.implement')}
+            denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
+            allowAlways={false}
+            shortcuts
+            status="pending"
+            onApprove={approve}
+            onDeny={keepPlanning}
+            preview={
+              <div className="ks-plan__preview">
+                {plan.previous && (
                   <SegmentedControl
-                    aria-label={
-                      modes.length > 0 ? t('planCard.buildIn') : t('planCard.implementAsk')
-                    }
+                    aria-label={t('planCard.show')}
                     variant="tray"
-                    size="lg"
-                    fullWidth
-                    value={chosen}
-                    onChange={setChosen}
-                    options={(modes.length > 0 ? modes : choices).map((o) => ({
-                      value: o.id,
-                      label: o.name,
-                    }))}
+                    size="sm"
+                    value={view}
+                    onChange={setView}
+                    options={[
+                      { value: 'plan', label: t('planCard.plan') },
+                      { value: 'changes', label: t('planCard.changes') },
+                    ]}
                   />
-                </>
-              )}
-              {keepOption?.note && (
-                <input
-                  type="text"
-                  className="ks-plan__note"
-                  autoComplete="off"
-                  value={note}
-                  placeholder={t('planCard.keepPlanning', { agent: agentName })}
-                  aria-label={keepOption.name}
-                  onChange={(event) => setNote(event.target.value)}
-                  onKeyDown={(event) => {
-                    // Esc leaves the field rather than sending a half-written note.
-                    if (event.key === 'Escape') {
-                      event.stopPropagation()
-                      event.currentTarget.blur()
-                      return
-                    }
-                    if (
-                      event.key !== 'Enter' ||
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.nativeEvent.isComposing ||
-                      event.keyCode === 229
-                    ) {
-                      return
-                    }
-                    event.preventDefault()
-                    if (note.trim()) keepPlanning()
-                  }}
-                />
-              )}
-            </div>
-          }
-        />
-      </div>
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+                )}
+                {view === 'changes' && plan.previous ? (
+                  <PlanChanges previous={plan.previous} markdown={plan.markdown} />
+                ) : (
+                  <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} />
+                )}
+                {(modes.length > 0 || choices.length > 1) && (
+                  <>
+                    <span className="ks-plan__label">
+                      {modes.length > 0 ? t('planCard.buildIn') : t('planCard.implementAsk')}
+                    </span>
+                    <SegmentedControl
+                      aria-label={
+                        modes.length > 0 ? t('planCard.buildIn') : t('planCard.implementAsk')
+                      }
+                      variant="tray"
+                      size="lg"
+                      fullWidth
+                      value={chosen}
+                      onChange={setChosen}
+                      options={(modes.length > 0 ? modes : choices).map((o) => ({
+                        value: o.id,
+                        label: o.name,
+                      }))}
+                    />
+                  </>
+                )}
+                {keepOption?.note && (
+                  <input
+                    type="text"
+                    className="ks-plan__note"
+                    autoComplete="off"
+                    value={note}
+                    placeholder={t('planCard.keepPlanning', { agent: agentName })}
+                    aria-label={keepOption.name}
+                    onChange={(event) => setNote(event.target.value)}
+                    onKeyDown={(event) => {
+                      // Esc leaves the field rather than sending a half-written note.
+                      if (event.key === 'Escape') {
+                        event.stopPropagation()
+                        event.currentTarget.blur()
+                        return
+                      }
+                      if (
+                        event.key !== 'Enter' ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.nativeEvent.isComposing ||
+                        event.keyCode === 229
+                      ) {
+                        return
+                      }
+                      event.preventDefault()
+                      if (note.trim()) keepPlanning()
+                    }}
+                  />
+                )}
+              </div>
+            }
+          />
+        </div>
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
+        )}
+      </ProtectedSurface>
     </div>
   )
 }

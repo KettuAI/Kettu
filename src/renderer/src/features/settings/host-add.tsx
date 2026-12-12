@@ -86,6 +86,8 @@ export function AddHostDialog({
   }
   return (
     <Dialog
+      protected
+      surface="sign-in"
       open={open}
       onOpenChange={(next, details) => {
         if (!next && closeRequest(pairing.current, details.reason) === 'stay') return

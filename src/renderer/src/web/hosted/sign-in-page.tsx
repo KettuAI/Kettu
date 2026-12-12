@@ -6,6 +6,7 @@ import type { AccountStatus } from '@shared/account'
 import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { RefreshCacheFooter } from '../refresh-cache-action'
 
@@ -35,55 +36,57 @@ export function SignInPage({
       : null
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <div className="flex flex-col items-start gap-4">
-          <BrandIcon size={48} />
-          <h1 className="text-xl font-semibold">{t('hosted.signIn.title')}</h1>
-          <p className="text-sm text-secondary">{t('hosted.signIn.intro')}</p>
-          {pairing && <p className="text-sm text-secondary">{t('hosted.signIn.pairing')}</p>}
-        </div>
+    <ProtectedSurface surface="sign-in" elevated>
+      <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
+        <div className="flex w-full max-w-sm flex-col gap-6">
+          <div className="flex flex-col items-start gap-4">
+            <BrandIcon size={48} />
+            <h1 className="text-xl font-semibold">{t('hosted.signIn.title')}</h1>
+            <p className="text-sm text-secondary">{t('hosted.signIn.intro')}</p>
+            {pairing && <p className="text-sm text-secondary">{t('hosted.signIn.pairing')}</p>}
+          </div>
 
-        {problem && (
-          <Alert variant="warning">
-            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-            <AlertDescription>{problem}</AlertDescription>
-          </Alert>
-        )}
-
-        <div className="flex flex-wrap gap-2">
-          <Button
-            disabled={busy}
-            onClick={() => {
-              setBusy(true)
-              onSignIn()
-            }}
-          >
-            {busy && <Spinner data-icon="inline-start" />}
-            {t('hosted.signIn.button')}
-          </Button>
-          {status.devicesUrl && (
-            <a
-              href={status.devicesUrl}
-              target="_blank"
-              rel="noreferrer"
-              className={buttonVariants({ variant: 'ghost' })}
-            >
-              {t('hosted.signIn.devices')}
-              <HugeiconsIcon
-                icon={ArrowUpRight01Icon}
-                strokeWidth={1.9}
-                data-icon="inline-end"
-                aria-hidden
-              />
-            </a>
+          {problem && (
+            <Alert variant="warning">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
+              <AlertDescription>{problem}</AlertDescription>
+            </Alert>
           )}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setBusy(true)
+                onSignIn()
+              }}
+            >
+              {busy && <Spinner data-icon="inline-start" />}
+              {t('hosted.signIn.button')}
+            </Button>
+            {status.devicesUrl && (
+              <a
+                href={status.devicesUrl}
+                target="_blank"
+                rel="noreferrer"
+                className={buttonVariants({ variant: 'ghost' })}
+              >
+                {t('hosted.signIn.devices')}
+                <HugeiconsIcon
+                  icon={ArrowUpRight01Icon}
+                  strokeWidth={1.9}
+                  data-icon="inline-end"
+                  aria-hidden
+                />
+              </a>
+            )}
+          </div>
+
+          <p className="text-xs text-secondary">{t('hosted.signIn.own')}</p>
+
+          <RefreshCacheFooter />
         </div>
-
-        <p className="text-xs text-secondary">{t('hosted.signIn.own')}</p>
-
-        <RefreshCacheFooter />
-      </div>
-    </main>
+      </main>
+    </ProtectedSurface>
   )
 }

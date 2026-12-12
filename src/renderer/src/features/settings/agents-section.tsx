@@ -62,6 +62,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
@@ -587,6 +588,8 @@ function AddAgentDialog({
 
   return (
     <Dialog
+      protected
+      surface="secret-entry"
       open={open}
       onOpenChange={(next) => {
         onOpenChange(next)
@@ -1301,39 +1304,41 @@ function AgentEnvKeyRow({
     }
   }
   return (
-    <RowFrame
-      text={
-        <RowText
-          name={variable.name}
-          description={variable.set ? t('agents.key.envSet', { name: agentName }) : ''}
+    <ProtectedSurface surface="secret-entry" scope="settings">
+      <RowFrame
+        text={
+          <RowText
+            name={variable.name}
+            description={variable.set ? t('agents.key.envSet', { name: agentName }) : ''}
+          />
+        }
+      >
+        <ControlError error={error} />
+        <SetInput
+          type="password"
+          value={value}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={variable.name}
+          placeholder={variable.name}
+          className="k-mono"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && value.trim() && !busy) {
+              void save(value)
+            }
+          }}
         />
-      }
-    >
-      <ControlError error={error} />
-      <SetInput
-        type="password"
-        value={value}
-        autoComplete="off"
-        spellCheck={false}
-        aria-label={variable.name}
-        placeholder={variable.name}
-        className="k-mono"
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && value.trim() && !busy) {
-            void save(value)
-          }
-        }}
-      />
-      <SetButton loading={busy} disabled={busy || !value.trim()} onClick={() => void save(value)}>
-        {t('agents.key.save')}
-      </SetButton>
-      {variable.set && (
-        <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
-          {t('agents.key.clear')}
+        <SetButton loading={busy} disabled={busy || !value.trim()} onClick={() => void save(value)}>
+          {t('agents.key.save')}
         </SetButton>
-      )}
-    </RowFrame>
+        {variable.set && (
+          <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
+            {t('agents.key.clear')}
+          </SetButton>
+        )}
+      </RowFrame>
+    </ProtectedSurface>
   )
 }
 
@@ -1896,7 +1901,12 @@ function ApiKeyDialog({
     }
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
+    <Dialog
+      protected
+      surface="secret-entry"
+      open={open}
+      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+    >
       <SettingsDialogContent>
         <form className="contents" onSubmit={(event) => void submit(event)}>
           <SettingsDialogHeader title={t('agents.key.title', { name: status.name })}>

@@ -1,0 +1,507 @@
+import tokensCss from '@renderer/styles/tokens.css?raw'
+import themeCss from '@renderer/styles/theme.css?raw'
+import {
+  buildBuiltinRootFallbackCss,
+  HOST_RESET_INLINE_CSS,
+  HOST_RESET_OVERLAY_CSS,
+  HOST_RESET_SLOT_CSS,
+  isTrustedBuiltinStylesheet,
+  PROTECTED_MIRRORED_ATTRS,
+  PROTECTED_ROOT_CLASS,
+  PROTECTED_SURFACE_BASE_CSS,
+  type ProtectedSurfaceKind,
+  type RectBox,
+  rewriteBuiltinCssForShadow,
+  type StylesheetDescriptor,
+} from './protected-surface-core'
+
+export type ProtectedHostMode = 'overlay' | 'inline' | 'slot'
+
+export interface RegisteredProtectedSurface {
+  shadowRoot: ShadowRoot
+  rootElement: HTMLElement | null
+  placeholder: HTMLElement | null
+  kind: ProtectedSurfaceKind
+  mode: ProtectedHostMode
+}
+
+interface MirrorEntry {
+  shadowRoot: ShadowRoot
+  mode: ProtectedHostMode
+  rootElement: HTMLElement | null
+  linkClones: HTMLLinkElement[]
+}
+
+const mirrors = new Set<MirrorEntry>()
+const registeredSurfaces = new Set<RegisteredProtectedSurface>()
+const overlayListeners = new Set<() => void>()
+
+let headObserver: MutationObserver | null = null
+let attrObserver: MutationObserver | null = null
+let mediaQuery: MediaQueryList | null = null
+let mediaListener: (() => void) | null = null
+let syncScheduled = false
+
+let cachedBuiltinSheets: CSSStyleSheet[] = []
+let cachedFallbackLinkHrefs: string[] = []
+let builtinRootFallbackSheet: CSSStyleSheet | null = null
+
+const hostResetSheets: Partial<Record<ProtectedHostMode, CSSStyleSheet>> = {}
+let surfaceBaseSheet: CSSStyleSheet | null = null
+
+// Cache compiled CSSStyleSheet per source text to avoid reparsing unchanged sheets.
+const sheetCache = new Map<string, CSSStyleSheet>()
+
+function makeSheet(css: string): CSSStyleSheet {
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(css)
+  return sheet
+}
+
+function getHostResetSheet(mode: ProtectedHostMode): CSSStyleSheet {
+  const existing = hostResetSheets[mode]
+  if (existing) return existing
+  const css =
+    mode === 'overlay'
+      ? HOST_RESET_OVERLAY_CSS
+      : mode === 'slot'
+        ? HOST_RESET_SLOT_CSS
+        : HOST_RESET_INLINE_CSS
+  const created = makeSheet(css)
+  hostResetSheets[mode] = created
+  return created
+}
+
+function getSurfaceBaseSheet(): CSSStyleSheet {
+  if (!surfaceBaseSheet) surfaceBaseSheet = makeSheet(PROTECTED_SURFACE_BASE_CSS)
+  return surfaceBaseSheet
+}
+
+function getBuiltinRootFallbackSheet(): CSSStyleSheet {
+  if (!builtinRootFallbackSheet) {
+    builtinRootFallbackSheet = makeSheet(buildBuiltinRootFallbackCss(tokensCss, themeCss))
+  }
+  return builtinRootFallbackSheet
+}
+
+function descriptorOf(element: Element): StylesheetDescriptor {
+  return {
+    tagName: element.tagName,
+    rel: element.getAttribute('rel'),
+    href: element instanceof HTMLLinkElement ? element.href : element.getAttribute('href'),
+    dataViteDevId: element.getAttribute('data-vite-dev-id'),
+    dataKettuSheet: element.getAttribute('data-kettu-sheet'),
+    dataPrecedence: element.getAttribute('data-precedence'),
+    dataHref: element.getAttribute('data-href'),
+    dataThemeStyle:
+      element.hasAttribute('data-kettu-theme-style') || element.hasAttribute('data-theme-style'),
+  }
+}
+
+function readLinkCssText(link: HTMLLinkElement): string | null {
+  try {
+    const sheet = link.sheet
+    if (!sheet) return null
+    const rules = sheet.cssRules
+    const parts: string[] = []
+    for (let i = 0; i < rules.length; i++) {
+      parts.push(rules[i]!.cssText)
+    }
+    return parts.join('\n')
+  } catch {
+    return null
+  }
+}
+
+function getOrCompileSheet(rawCss: string): CSSStyleSheet | null {
+  if (!rawCss.trim()) return null
+  const cached = sheetCache.get(rawCss)
+  if (cached) return cached
+  try {
+    const compiled = makeSheet(rewriteBuiltinCssForShadow(rawCss))
+    sheetCache.set(rawCss, compiled)
+    return compiled
+  } catch {
+    return null
+  }
+}
+
+function rebuildBuiltinStylesheets(): boolean {
+  if (typeof document === 'undefined' || !document.head) return false
+  const pageHref = typeof window !== 'undefined' ? window.location.href : 'http://localhost/'
+  const nextSheets: CSSStyleSheet[] = []
+  const nextFallbackLinks: string[] = []
+  const activeRawKeys = new Set<string>()
+
+  for (const child of document.head.children) {
+    if (child.tagName !== 'STYLE' && child.tagName !== 'LINK') continue
+    if (!isTrustedBuiltinStylesheet(descriptorOf(child), pageHref)) continue
+
+    if (child.tagName === 'STYLE') {
+      const text = child.textContent ?? ''
+      if (!text.trim()) continue
+      activeRawKeys.add(text)
+      const compiled = getOrCompileSheet(text)
+      if (compiled) nextSheets.push(compiled)
+      continue
+    }
+
+    const link = child as HTMLLinkElement
+    const cssText = readLinkCssText(link)
+    if (cssText !== null) {
+      if (cssText.trim()) {
+        activeRawKeys.add(cssText)
+        const compiled = getOrCompileSheet(cssText)
+        if (compiled) nextSheets.push(compiled)
+      }
+    } else if (link.href) {
+      nextFallbackLinks.push(link.href)
+      if (!link.dataset.kettuProtectedLoadHooked) {
+        link.dataset.kettuProtectedLoadHooked = '1'
+        link.addEventListener('load', scheduleSync, { once: true })
+      }
+    }
+  }
+
+  for (const key of sheetCache.keys()) {
+    if (!activeRawKeys.has(key)) sheetCache.delete(key)
+  }
+
+  const sheetsChanged =
+    nextSheets.length !== cachedBuiltinSheets.length ||
+    nextSheets.some((sheet, i) => sheet !== cachedBuiltinSheets[i])
+  const linksChanged =
+    nextFallbackLinks.length !== cachedFallbackLinkHrefs.length ||
+    nextFallbackLinks.some((href, i) => href !== cachedFallbackLinkHrefs[i])
+
+  if (!sheetsChanged && !linksChanged) return false
+  cachedBuiltinSheets = nextSheets
+  cachedFallbackLinkHrefs = nextFallbackLinks
+  return true
+}
+
+function applyStylesToMirror(entry: MirrorEntry): void {
+  const { shadowRoot, mode } = entry
+  if (mode === 'slot') {
+    shadowRoot.adoptedStyleSheets = [getHostResetSheet('slot')]
+    return
+  }
+
+  // Fallback `<link>` clones are only created when CSSOM rules on `file://` links are unreadable.
+  const wantFallback = cachedFallbackLinkHrefs.length > 0
+  if (
+    entry.linkClones.length !== cachedFallbackLinkHrefs.length ||
+    entry.linkClones.some((el, i) => el.href !== cachedFallbackLinkHrefs[i])
+  ) {
+    for (const old of entry.linkClones) old.remove()
+    entry.linkClones = []
+    for (const href of cachedFallbackLinkHrefs) {
+      const clone = document.createElement('link')
+      clone.rel = 'stylesheet'
+      clone.href = href
+      shadowRoot.insertBefore(clone, shadowRoot.firstChild)
+      entry.linkClones.push(clone)
+    }
+  }
+
+  const sheets: CSSStyleSheet[] = [getHostResetSheet(mode)]
+  if (wantFallback) sheets.push(getBuiltinRootFallbackSheet())
+  sheets.push(...cachedBuiltinSheets)
+  sheets.push(getSurfaceBaseSheet())
+  shadowRoot.adoptedStyleSheets = sheets
+}
+
+export function resolveActiveColorMode(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light'
+  const explicit = document.documentElement.getAttribute('data-theme')
+  if (explicit === 'dark' || explicit === 'light') return explicit
+  if (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches
+  ) {
+    return 'dark'
+  }
+  return 'light'
+}
+
+export function syncProtectedRootAttributes(target: HTMLElement): void {
+  if (typeof document === 'undefined') return
+  const html = document.documentElement
+  const colorMode = resolveActiveColorMode()
+  if (target.getAttribute('data-theme') !== colorMode) {
+    target.setAttribute('data-theme', colorMode)
+  }
+  for (const attr of PROTECTED_MIRRORED_ATTRS) {
+    if (attr === 'data-theme') continue
+    const value = html.getAttribute(attr)
+    if (value === null) {
+      if (target.hasAttribute(attr)) target.removeAttribute(attr)
+    } else if (target.getAttribute(attr) !== value) {
+      target.setAttribute(attr, value)
+    }
+  }
+}
+
+function syncAllMirrors(): void {
+  syncScheduled = false
+  if (rebuildBuiltinStylesheets()) {
+    for (const entry of mirrors) applyStylesToMirror(entry)
+  }
+}
+
+function scheduleSync(): void {
+  if (syncScheduled) return
+  syncScheduled = true
+  queueMicrotask(syncAllMirrors)
+}
+
+function syncAllAttributes(): void {
+  for (const entry of mirrors) {
+    if (entry.rootElement) syncProtectedRootAttributes(entry.rootElement)
+  }
+}
+
+function startObservers(): void {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+  if (!headObserver && document.head) {
+    headObserver = new MutationObserver((mutations) => {
+      const pageHref = typeof window !== 'undefined' ? window.location.href : 'http://localhost/'
+      for (const mutation of mutations) {
+        if (mutation.type === 'characterData') {
+          const parent = mutation.target.parentElement
+          if (parent && isTrustedBuiltinStylesheet(descriptorOf(parent), pageHref)) {
+            scheduleSync()
+            return
+          }
+          continue
+        }
+        const targetEl = mutation.target instanceof Element ? mutation.target : null
+        if (
+          targetEl &&
+          targetEl !== document.head &&
+          isTrustedBuiltinStylesheet(descriptorOf(targetEl), pageHref)
+        ) {
+          scheduleSync()
+          return
+        }
+        for (const node of mutation.addedNodes) {
+          if (node instanceof Element && isTrustedBuiltinStylesheet(descriptorOf(node), pageHref)) {
+            scheduleSync()
+            return
+          }
+        }
+        for (const node of mutation.removedNodes) {
+          if (node instanceof Element && isTrustedBuiltinStylesheet(descriptorOf(node), pageHref)) {
+            scheduleSync()
+            return
+          }
+        }
+      }
+    })
+    headObserver.observe(document.head, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+  }
+  if (!attrObserver) {
+    attrObserver = new MutationObserver(syncAllAttributes)
+    attrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [...PROTECTED_MIRRORED_ATTRS],
+    })
+  }
+  if (!mediaQuery && typeof window !== 'undefined' && window.matchMedia) {
+    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+    mediaListener = () => syncAllAttributes()
+    mediaQuery.addEventListener('change', mediaListener)
+  }
+}
+
+function stopObserversIfIdle(): void {
+  if (mirrors.size > 0) return
+  headObserver?.disconnect()
+  headObserver = null
+  attrObserver?.disconnect()
+  attrObserver = null
+  if (mediaQuery && mediaListener) {
+    mediaQuery.removeEventListener('change', mediaListener)
+    mediaQuery = null
+    mediaListener = null
+  }
+}
+
+export function attachProtectedShadowMirror(
+  shadowRoot: ShadowRoot,
+  mode: ProtectedHostMode,
+  rootElement: HTMLElement | null,
+): () => void {
+  const first = mirrors.size === 0
+  const entry: MirrorEntry = { shadowRoot, mode, rootElement, linkClones: [] }
+  mirrors.add(entry)
+  if (first || cachedBuiltinSheets.length === 0) {
+    rebuildBuiltinStylesheets()
+    startObservers()
+  }
+  applyStylesToMirror(entry)
+  if (rootElement) syncProtectedRootAttributes(rootElement)
+  return () => {
+    for (const clone of entry.linkClones) clone.remove()
+    entry.linkClones = []
+    mirrors.delete(entry)
+    stopObserversIfIdle()
+  }
+}
+
+export function createProtectedRootElement(): HTMLDivElement {
+  const root = document.createElement('div')
+  root.className = PROTECTED_ROOT_CLASS
+  syncProtectedRootAttributes(root)
+  return root
+}
+
+export function showTopLayer(element: HTMLElement): void {
+  if (!element.isConnected) return
+  try {
+    if (typeof element.showPopover === 'function' && !element.matches(':popover-open')) {
+      element.showPopover()
+    }
+  } catch {
+    // Ignore when already open or in environments without the Popover API.
+  }
+}
+
+export function hideTopLayer(element: HTMLElement): void {
+  try {
+    if (typeof element.hidePopover === 'function' && element.matches(':popover-open')) {
+      element.hidePopover()
+    }
+  } catch {
+    // Ignore when already closed or detached.
+  }
+}
+
+// Tracks active protected shadow roots so shortcuts and browser overlay cover can pierce them.
+export function registerProtectedSurface(entry: RegisteredProtectedSurface): () => void {
+  registeredSurfaces.add(entry)
+  if (entry.mode === 'overlay') notifyOverlayListeners()
+  return () => {
+    registeredSurfaces.delete(entry)
+    if (entry.mode === 'overlay') notifyOverlayListeners()
+  }
+}
+
+function notifyOverlayListeners(): void {
+  for (const listener of [...overlayListeners]) listener()
+}
+
+export function onProtectedOverlayChange(listener: () => void): () => void {
+  overlayListeners.add(listener)
+  return () => overlayListeners.delete(listener)
+}
+
+// Finds a matching entry control across protected shadow roots, skipping inert subtrees.
+export function queryProtectedEntryControl(
+  entryId: string,
+  controlSelector: string,
+): HTMLElement | null {
+  const escaped = CSS.escape(entryId)
+  const entrySelector = `[data-entry-id="${escaped}"]`
+  for (const surface of registeredSurfaces) {
+    const anchor = surface.placeholder
+    if (anchor) {
+      if (anchor.closest('[inert], [data-base-ui-inert]')) continue
+      const matchesEntry =
+        anchor.matches(entrySelector) ||
+        anchor.closest(entrySelector) !== null ||
+        surface.shadowRoot.querySelector(entrySelector) !== null
+      if (!matchesEntry) continue
+    } else if (surface.shadowRoot.querySelector(entrySelector) === null) {
+      continue
+    }
+    const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
+    if (found && !found.closest('[inert]')) return found
+  }
+  return null
+}
+
+export function queryProtectedOverlayLayers(selector: string): Element[] {
+  const result: Element[] = []
+  for (const surface of registeredSurfaces) {
+    if (surface.mode !== 'overlay') continue
+    for (const el of surface.shadowRoot.querySelectorAll(selector)) {
+      result.push(el)
+    }
+  }
+  return result
+}
+
+export function containsActiveElement(container: HTMLElement | null): boolean {
+  if (!container) return false
+  const root = container.getRootNode()
+  const active =
+    root instanceof ShadowRoot || root instanceof Document
+      ? root.activeElement
+      : document.activeElement
+  if (active !== null && container.contains(active)) return true
+  for (const surface of registeredSurfaces) {
+    if (
+      surface.placeholder &&
+      container.contains(surface.placeholder) &&
+      surface.shadowRoot.activeElement !== null
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+const CLIPPING_OVERFLOW = new Set(['hidden', 'clip', 'auto', 'scroll'])
+
+export function collectAncestorClipRects(element: HTMLElement): RectBox[] {
+  const clips: RectBox[] = []
+  let current = element.parentElement
+  while (current && current !== document.body && current !== document.documentElement) {
+    const style = getComputedStyle(current)
+    if (
+      CLIPPING_OVERFLOW.has(style.overflowX) ||
+      CLIPPING_OVERFLOW.has(style.overflowY) ||
+      style.contain.includes('paint')
+    ) {
+      const rect = current.getBoundingClientRect()
+      clips.push({
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      })
+    }
+    current = current.parentElement
+  }
+  return clips
+}
+
+export function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null {
+  let current = element?.parentElement ?? null
+  while (current && current !== document.documentElement) {
+    const style = getComputedStyle(current)
+    if (
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current
+    }
+    current = current.parentElement
+  }
+  return null
+}
+
+export function isPlaceholderSuppressed(element: HTMLElement): boolean {
+  if (!element.isConnected) return true
+  if (element.closest('[inert], [data-base-ui-inert], [data-closed], [aria-hidden="true"]')) {
+    return true
+  }
+  return false
+}

@@ -302,7 +302,7 @@ export function UpdateKeyDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog protected surface="secret-entry" open={open} onOpenChange={handleOpenChange}>
       <SettingsDialogContent>
         <SettingsDialogHeader
           title={t('providers.dialogs.updateKeyTitle', { name: provider.name })}

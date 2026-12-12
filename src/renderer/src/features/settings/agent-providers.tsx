@@ -720,7 +720,12 @@ function ProviderKeyDialog({
     }
   }
   return (
-    <Dialog open={target !== null} onOpenChange={(next) => (next ? undefined : close())}>
+    <Dialog
+      protected
+      surface="secret-entry"
+      open={target !== null}
+      onOpenChange={(next) => (next ? undefined : close())}
+    >
       <SettingsDialogContent>
         <form className="contents" onSubmit={(event) => void submit(event)}>
           <SettingsDialogHeader

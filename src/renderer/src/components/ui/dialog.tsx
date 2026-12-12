@@ -3,6 +3,14 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { cn } from 'cn'
 
 import { Button } from '@renderer/components/ui/button'
+import {
+  ProtectedDialogContext,
+  ProtectedPortalContext,
+  useProtectedContainer,
+  useProtectedDialogState,
+  useProtectedOverlayContainer,
+} from '@renderer/components/ui/protected-surface'
+import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -14,15 +22,27 @@ function Dialog({
   defaultOpen,
   onOpenChange,
   trackHistory = true,
+  protected: isProtected = false,
+  surface = 'confirm',
   ...props
 }: DialogPrimitive.Root.Props & {
   /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
   trackHistory?: boolean
+  /** Isolates this dialog in a theme-proof top-layer shadow root. */
+  protected?: boolean
+  /** Trust category reported on the isolated shadow host when protected. */
+  surface?: ProtectedSurfaceKind
 }) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: trackHistory })
+  const state = React.useMemo(
+    () => ({ open: ctrl.open, protected: isProtected, surface }),
+    [ctrl.open, isProtected, surface],
+  )
   return (
-    <DialogPrimitive.Root data-slot="dialog" open={ctrl.open} onOpenChange={change} {...props} />
+    <ProtectedDialogContext value={state}>
+      <DialogPrimitive.Root data-slot="dialog" open={ctrl.open} onOpenChange={change} {...props} />
+    </ProtectedDialogContext>
   )
 }
 
@@ -30,8 +50,39 @@ function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
   return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
 }
 
-function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
-  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+function DialogPortal({
+  container,
+  protected: isProtected,
+  surface,
+  children,
+  ...props
+}: DialogPrimitive.Portal.Props & {
+  protected?: boolean
+  surface?: ProtectedSurfaceKind
+}) {
+  const dialogState = useProtectedDialogState()
+  const outerProtected = useProtectedContainer()
+  const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
+  const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
+  const overlay = useProtectedOverlayContainer(isolate, dialogState?.open ?? true, resolvedSurface)
+  if (isolate) {
+    if (!overlay.container) return null
+    return (
+      <DialogPrimitive.Portal data-slot="dialog-portal" container={overlay.container} {...props}>
+        {overlay.portalProbe}
+        <ProtectedPortalContext value={overlay.container}>{children}</ProtectedPortalContext>
+      </DialogPrimitive.Portal>
+    )
+  }
+  return (
+    <DialogPrimitive.Portal
+      data-slot="dialog-portal"
+      container={container ?? outerProtected ?? undefined}
+      {...props}
+    >
+      {children}
+    </DialogPrimitive.Portal>
+  )
 }
 
 function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
@@ -57,15 +108,21 @@ function DialogContent({
   children,
   showCloseButton = true,
   forceOverlay = false,
+  protected: isProtected,
+  surface,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
   /** Dims the window again over another dialog, which Base UI leaves to the first one. */
   forceOverlay?: boolean
+  /** Isolates this dialog in a theme-proof top-layer shadow root. */
+  protected?: boolean
+  /** Trust category reported on the isolated shadow host when protected. */
+  surface?: ProtectedSurfaceKind
 }) {
   const { t } = useTranslation('common')
   return (
-    <DialogPortal>
+    <DialogPortal protected={isProtected} surface={surface}>
       <DialogOverlay forceRender={forceOverlay} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"

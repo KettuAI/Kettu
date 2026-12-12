@@ -254,7 +254,7 @@ function SyncGateDialog({ open, onClose }: { open: boolean; onClose: () => void 
   const selectionKey = stableItems.map((item) => item.id).join(',')
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog protected surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
       {open && <SyncGateDialogBody key={selectionKey} items={stableItems} onClose={onClose} />}
     </Dialog>
   )
@@ -535,7 +535,12 @@ function SyncKeyDialog({
   onClose: () => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog
+      protected
+      surface="secret-entry"
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+    >
       {open && <SyncKeyDialogBody initialMode={initialMode} onClose={onClose} />}
     </Dialog>
   )

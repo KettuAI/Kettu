@@ -31,6 +31,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -129,15 +130,25 @@ export function ThemeTiles() {
     />
   )
 
+  const restoreBuiltIn = () => apply({ appearance: { colorTheme: BUILTIN_THEME_ID } })
+  const usingCustomTheme = chosen !== BUILTIN_THEME_ID
+
   return (
     <div className="k-themes-wrap">
       {failed && (
-        <LoadFailure
-          id={failed.id}
-          failure={failed.failure}
-          onUseBuiltIn={() => apply({ appearance: { colorTheme: BUILTIN_THEME_ID } })}
-          onInstall={install}
-        />
+        <ProtectedSurface surface="theme-recovery" scope="settings" elevated>
+          <LoadFailure
+            id={failed.id}
+            failure={failed.failure}
+            onUseBuiltIn={restoreBuiltIn}
+            onInstall={install}
+          />
+        </ProtectedSurface>
+      )}
+      {usingCustomTheme && !failed && (
+        <ProtectedSurface surface="theme-recovery" scope="settings" elevated>
+          <RestoreDefaultAppearance onRestore={restoreBuiltIn} />
+        </ProtectedSurface>
       )}
       <ToggleGroup
         aria-label={t('appearance.theme.name')}
@@ -152,9 +163,19 @@ export function ThemeTiles() {
         {installed.map((item) => tile(item.id, item.theme, item))}
         <MoreThemes onInstall={install} />
       </ToggleGroup>
-      <ControlError error={applyError} />
+      {applyError && (
+        <ProtectedSurface surface="theme-recovery" scope="settings" elevated>
+          <ControlError error={applyError} />
+        </ProtectedSurface>
+      )}
       {notice && (
-        <ThemeNotice notice={notice} installed={installed} onDismiss={() => setNotice(null)} />
+        <ProtectedSurface
+          surface="theme-recovery"
+          scope="settings"
+          elevated={notice.kind !== 'installed'}
+        >
+          <ThemeNotice notice={notice} installed={installed} onDismiss={() => setNotice(null)} />
+        </ProtectedSurface>
       )}
 
       <ReplaceDialog
@@ -164,7 +185,7 @@ export function ThemeTiles() {
         onReplace={(token) => run(async () => answered(await window.kettu.themes.replace(token)))}
       />
 
-      <AlertDialog open={removeOpen} onOpenChange={setRemoveOpen}>
+      <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
         <AlertDialogContent finalFocus={asker} className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -290,7 +311,7 @@ export function ReplaceDialog({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog surface="install" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent className={CONFIRM}>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -413,6 +434,20 @@ function ThemeNotice({
         <p data-selectable="">{t('appearance.theme.unused', { list: unused.join(', ') })}</p>
       )}
       {low && <p>{t('appearance.theme.lowContrastNotice')}</p>}
+    </Notice>
+  )
+}
+
+/** Always reachable recovery action while a non-built-in theme is active. */
+function RestoreDefaultAppearance({ onRestore }: { onRestore: () => void }) {
+  const { t } = useTranslation('settings')
+  return (
+    <Notice
+      variant="info"
+      title={t('appearance.theme.restoreDefaultTitle')}
+      action={<SetButton onClick={onRestore}>{t('appearance.theme.restoreDefault')}</SetButton>}
+    >
+      {t('appearance.theme.restoreDefaultDescription')}
     </Notice>
   )
 }

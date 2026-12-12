@@ -365,6 +365,9 @@
       "loadFailed": "The theme “{{id}}” couldn’t load",
       "loadFailedDescription": "Kettu’s theme shows instead: {{reason}}.",
       "useBuiltIn": "Use Kettu",
+      "restoreDefaultTitle": "Custom theme active",
+      "restoreDefaultDescription": "Switch back to Kettu's built-in theme at any time.",
+      "restoreDefault": "Restore default appearance",
       "errors": {
         "too-large": "it’s larger than 256 KB",
         "not-json": "it isn’t a JSON file",

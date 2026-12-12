@@ -81,6 +81,8 @@ export function PairDialog({
   }
   return (
     <Dialog
+      protected
+      surface="sign-in"
       open={open}
       onOpenChange={(next, details) => {
         if (next) return onOpenChange(true)

@@ -23,6 +23,8 @@ import {
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { emitAppEvent } from '@renderer/app/events'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -91,7 +93,7 @@ function BotChangeCard({
 
   const answer = async (decision: 'confirm' | 'decline') => {
     if (away || answering !== null || doing) return
-    const focused = !!card.current?.contains(document.activeElement)
+    const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('bots.answerChange', {
         sessionId,
@@ -259,148 +261,150 @@ function BotChangeCard({
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <PermissionRequest
-        className={cn(
-          'ks-permission ks-settings-card ks-routine-card',
-          isDelete && 'ks-routine-card--danger',
-        )}
-        agent={{
-          name: proposerName,
-          avatar:
-            entry.proposer?.botId && proposerAvatar ? (
-              <BotAvatar
-                avatar={proposerAvatar}
-                name={proposerName}
-                botId={entry.proposer.botId}
-                size={20}
-              />
-            ) : (
-              <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />
-            ),
-        }}
-        action={title}
-        target={entry.bot.name}
-        risk="risky"
-        scopes={['once']}
-        decision={null}
-        onDecisionChange={(next) => {
-          if (next) void answer(next.allow ? 'confirm' : 'decline')
-        }}
-        revocable={false}
-        disabled={answering !== null || doing || away}
-        actions={
-          isCreate ? (
-            <button
-              type="button"
-              className="ui-prc__btn ks-permission__other ks-settings-card__view"
-              disabled={answering !== null || doing || away}
-              onClick={openEditFirst}
-            >
-              {t('bots:changeCard.editFirst')}
-              <Icon icon={ArrowRight01Icon} size={12} />
-            </button>
-          ) : (
-            entry.botId !== null && (
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <PermissionRequest
+          className={cn(
+            'ks-permission ks-settings-card ks-routine-card',
+            isDelete && 'ks-routine-card--danger',
+          )}
+          agent={{
+            name: proposerName,
+            avatar:
+              entry.proposer?.botId && proposerAvatar ? (
+                <BotAvatar
+                  avatar={proposerAvatar}
+                  name={proposerName}
+                  botId={entry.proposer.botId}
+                  size={20}
+                />
+              ) : (
+                <BotAvatar avatar={entry.bot.avatar} name={entry.bot.name} size={20} />
+              ),
+          }}
+          action={title}
+          target={entry.bot.name}
+          risk="risky"
+          scopes={['once']}
+          decision={null}
+          onDecisionChange={(next) => {
+            if (next) void answer(next.allow ? 'confirm' : 'decline')
+          }}
+          revocable={false}
+          disabled={answering !== null || doing || away}
+          actions={
+            isCreate ? (
               <button
                 type="button"
                 className="ui-prc__btn ks-permission__other ks-settings-card__view"
-                onClick={() => openBot(entry.botId!)}
+                disabled={answering !== null || doing || away}
+                onClick={openEditFirst}
               >
-                {t('bots:changeCard.openBot')}
+                {t('bots:changeCard.editFirst')}
                 <Icon icon={ArrowRight01Icon} size={12} />
               </button>
+            ) : (
+              entry.botId !== null && (
+                <button
+                  type="button"
+                  className="ui-prc__btn ks-permission__other ks-settings-card__view"
+                  onClick={() => openBot(entry.botId!)}
+                >
+                  {t('bots:changeCard.openBot')}
+                  <Icon icon={ArrowRight01Icon} size={12} />
+                </button>
+              )
             )
-          )
-        }
-        labels={{
-          title: () => (
-            <span>
-              <Trans
-                ns="bots"
-                i18nKey={
-                  isCreate
-                    ? 'changeCard.proposeCreate'
-                    : isDelete
-                      ? 'changeCard.proposeDelete'
-                      : 'changeCard.proposeUpdate'
-                }
-                values={{ proposer: proposerName }}
-                components={{ bold: <b /> }}
-              />
-            </span>
-          ),
-          risk: () => t('session:status.needsApproval'),
-          allow: () => (
-            <>
-              <Icon icon={isDelete ? Delete02Icon : Tick02Icon} size={14} />
-              {doing ? t('bots:changeCard.doing') : confirmLabel}
-            </>
-          ),
-          deny: (
-            <>
-              <Icon icon={Cancel01Icon} size={14} />
-              {t('bots:changeCard.decline')}
-            </>
-          ),
-        }}
-      >
-        <div className="ks-settings-rows ks-routine-rows" data-selectable="">
-          <div className="kbh-nb">
-            <div className="kbh-nb__id">
-              <BotAvatar
-                avatar={entry.bot.avatar}
-                name={entry.bot.name}
-                botId={entry.botId ?? undefined}
-                size={44}
-              />
-              <div className="kbh-nb__who">
-                <div className="kbh-nb__name">{entry.bot.name}</div>
-                <div className="kbh-nb__handle">
-                  @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
+          }
+          labels={{
+            title: () => (
+              <span>
+                <Trans
+                  ns="bots"
+                  i18nKey={
+                    isCreate
+                      ? 'changeCard.proposeCreate'
+                      : isDelete
+                        ? 'changeCard.proposeDelete'
+                        : 'changeCard.proposeUpdate'
+                  }
+                  values={{ proposer: proposerName }}
+                  components={{ bold: <b /> }}
+                />
+              </span>
+            ),
+            risk: () => t('session:status.needsApproval'),
+            allow: () => (
+              <>
+                <Icon icon={isDelete ? Delete02Icon : Tick02Icon} size={14} />
+                {doing ? t('bots:changeCard.doing') : confirmLabel}
+              </>
+            ),
+            deny: (
+              <>
+                <Icon icon={Cancel01Icon} size={14} />
+                {t('bots:changeCard.decline')}
+              </>
+            ),
+          }}
+        >
+          <div className="ks-settings-rows ks-routine-rows" data-selectable="">
+            <div className="kbh-nb">
+              <div className="kbh-nb__id">
+                <BotAvatar
+                  avatar={entry.bot.avatar}
+                  name={entry.bot.name}
+                  botId={entry.botId ?? undefined}
+                  size={44}
+                />
+                <div className="kbh-nb__who">
+                  <div className="kbh-nb__name">{entry.bot.name}</div>
+                  <div className="kbh-nb__handle">
+                    @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
+                  </div>
                 </div>
               </div>
+              {isCreate ? (
+                <dl className="kbh-facts">
+                  <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
+                  <dd>
+                    <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
+                    {agentLabel(entry.bot)}
+                  </dd>
+                  <dt>{t('bots:changeCard.fieldResources')}</dt>
+                  <dd>
+                    {proposedGrants.length === 0 ? (
+                      <span className="text-tertiary">{t('bots:changeCard.noGrants')}</span>
+                    ) : (
+                      <span className="kbh-facts__lines">
+                        {proposedGrants.map((grant, idx) => (
+                          <span key={idx}>
+                            {Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx) && (
+                              <span className="kbh-wider">
+                                {t('bots:changeCard.proposerLacks', { name: proposerName })}
+                              </span>
+                            )}
+                            {grantLabel(grant)}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </dd>
+                  <dt>{t('bots:changeCard.fieldEntries')}</dt>
+                  <dd>
+                    <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
+                  </dd>
+                  {entry.bot.roleMarkdown ? role(entry.bot.roleMarkdown) : null}
+                </dl>
+              ) : isDelete ? (
+                <p className="kbh-note">{t('bots:changeCard.deleteWhat')}</p>
+              ) : (
+                changes.length > 0 && <dl className="kbh-facts">{changes}</dl>
+              )}
             </div>
-            {isCreate ? (
-              <dl className="kbh-facts">
-                <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
-                <dd>
-                  <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
-                  {agentLabel(entry.bot)}
-                </dd>
-                <dt>{t('bots:changeCard.fieldResources')}</dt>
-                <dd>
-                  {proposedGrants.length === 0 ? (
-                    <span className="text-tertiary">{t('bots:changeCard.noGrants')}</span>
-                  ) : (
-                    <span className="kbh-facts__lines">
-                      {proposedGrants.map((grant, idx) => (
-                        <span key={idx}>
-                          {Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx) && (
-                            <span className="kbh-wider">
-                              {t('bots:changeCard.proposerLacks', { name: proposerName })}
-                            </span>
-                          )}
-                          {grantLabel(grant)}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                </dd>
-                <dt>{t('bots:changeCard.fieldEntries')}</dt>
-                <dd>
-                  <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
-                </dd>
-                {entry.bot.roleMarkdown ? role(entry.bot.roleMarkdown) : null}
-              </dl>
-            ) : isDelete ? (
-              <p className="kbh-note">{t('bots:changeCard.deleteWhat')}</p>
-            ) : (
-              changes.length > 0 && <dl className="kbh-facts">{changes}</dl>
-            )}
+            {error && <p className="mt-1.5 text-caption text-danger">{error}</p>}
           </div>
-          {error && <p className="mt-1.5 text-caption text-danger">{error}</p>}
-        </div>
-      </PermissionRequest>
+        </PermissionRequest>
+      </ProtectedSurface>
     </div>
   )
 }

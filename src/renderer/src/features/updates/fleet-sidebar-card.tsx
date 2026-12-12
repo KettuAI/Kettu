@@ -19,6 +19,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
@@ -283,75 +284,77 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <div
-        ref={cardRef}
-        role="group"
-        aria-label={typeof title === 'string' ? title : t('fleet.titleRunning')}
-        data-update-card=""
-        className={cn(
-          'group/card relative rounded-xl bg-(--shell-card) transition-shadow duration-(--duration-fast)',
-          attentionRing
-            ? 'ring-1 ring-(--attention) shadow-(--shell-card-shadow)'
-            : open
-              ? 'shadow-(--shell-card-shadow-hover)'
-              : 'shadow-(--shell-card-shadow) hover:shadow-(--shell-card-shadow-hover)',
-        )}
-      >
-        <PopoverTrigger
-          render={
-            <button
-              type="button"
-              aria-label={t('several.details')}
-              className="absolute inset-0 rounded-xl outline-none focus-visible:focus-ring"
-            />
-          }
-        />
-        <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
-          <span className="pointer-events-auto relative flex shrink-0">{icon}</span>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
-            <span className="truncate text-small text-(--shell-muted)">{note}</span>
-          </span>
-          {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
+    <ProtectedSurface surface="update" elevated={overallPhase !== 'done'}>
+      <Popover open={open} onOpenChange={setOpen}>
+        <div
+          ref={cardRef}
+          role="group"
+          aria-label={typeof title === 'string' ? title : t('fleet.titleRunning')}
+          data-update-card=""
+          className={cn(
+            'group/card relative rounded-xl bg-(--shell-card) transition-shadow duration-(--duration-fast)',
+            attentionRing
+              ? 'ring-1 ring-(--attention) shadow-(--shell-card-shadow)'
+              : open
+                ? 'shadow-(--shell-card-shadow-hover)'
+                : 'shadow-(--shell-card-shadow) hover:shadow-(--shell-card-shadow-hover)',
+          )}
+        >
+          <PopoverTrigger
+            render={
+              <button
+                type="button"
+                aria-label={t('several.details')}
+                className="absolute inset-0 rounded-xl outline-none focus-visible:focus-ring"
+              />
+            }
+          />
+          <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
+            <span className="pointer-events-auto relative flex shrink-0">{icon}</span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
+              <span className="truncate text-small text-(--shell-muted)">{note}</span>
+            </span>
+            {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
+          </div>
+          {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
+          {onClose && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-xs"
+                    aria-label={t('close')}
+                    onClick={onClose}
+                    className="absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
+                  />
+                }
+              >
+                <Glyph icon={Cancel01Icon} size={12} />
+              </TooltipTrigger>
+              <TooltipContent>{t('close')}</TooltipContent>
+            </Tooltip>
+          )}
         </div>
-        {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
-        {onClose && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon-xs"
-                  aria-label={t('close')}
-                  onClick={onClose}
-                  className="absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
-                />
-              }
-            >
-              <Glyph icon={Cancel01Icon} size={12} />
-            </TooltipTrigger>
-            <TooltipContent>{t('close')}</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
 
-      <PopoverContent
-        anchor={cardRef}
-        side="right"
-        align="end"
-        sideOffset={BESIDE_SIDEBAR}
-        className="w-92.5 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
-      >
-        <FleetReviewPopover
-          summary={summary}
-          harnesses={harnesses}
-          overallPhase={overallPhase}
-          totalTriggerable={totalTriggerable}
-          onClose={() => setOpen(false)}
-        />
-      </PopoverContent>
-    </Popover>
+        <PopoverContent
+          anchor={cardRef}
+          side="right"
+          align="end"
+          sideOffset={BESIDE_SIDEBAR}
+          className="w-92.5 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
+        >
+          <FleetReviewPopover
+            summary={summary}
+            harnesses={harnesses}
+            overallPhase={overallPhase}
+            totalTriggerable={totalTriggerable}
+            onClose={() => setOpen(false)}
+          />
+        </PopoverContent>
+      </Popover>
+    </ProtectedSurface>
   )
 }
 

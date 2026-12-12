@@ -1,3 +1,7 @@
+import {
+  onProtectedOverlayChange,
+  queryProtectedOverlayLayers,
+} from '@renderer/lib/protected-surface'
 import { OVERLAY_LAYER } from '@renderer/stores/overlays'
 
 export interface RectLike {
@@ -42,7 +46,14 @@ function isUnpositionedOverlay(overlay: Element, root: ParentNode): boolean {
 export function covers(area: Element, root: ParentNode = document): boolean {
   const bounds = area.getBoundingClientRect()
   if (bounds.width <= 0 || bounds.height <= 0) return false
-  for (const overlay of root.querySelectorAll(OVERLAY_SELECTOR)) {
+  const candidates =
+    root === document
+      ? [
+          ...root.querySelectorAll(OVERLAY_SELECTOR),
+          ...queryProtectedOverlayLayers(OVERLAY_SELECTOR),
+        ]
+      : [...root.querySelectorAll(OVERLAY_SELECTOR)]
+  for (const overlay of candidates) {
     if (overlay.closest('[data-closed]')) continue
     if (isUnpositionedOverlay(overlay, root)) continue
     if (rectOverlaps(overlay.getBoundingClientRect(), bounds)) return true
@@ -185,7 +196,13 @@ export function observeOverlayGeometry(
     attributeFilter: TREE_ATTRS,
   })
 
+  const unsubscribeProtected = onProtectedOverlayChange(() => {
+    sync()
+    onChange()
+  })
+
   return () => {
+    unsubscribeProtected()
     treeObserver?.disconnect()
     positionObserver?.disconnect()
     resizeObserver?.disconnect()

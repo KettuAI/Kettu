@@ -16,6 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitLevel } from '@renderer/lib/plan-limit'
@@ -73,7 +74,11 @@ export function AccountRow() {
   } else if (status.state === 'signing-in') {
     content = <SigningInRow onCancel={act(cancelSignIn)} />
   } else content = <SignedOutRow status={status} onSignIn={act(signIn)} />
-  return <div ref={row}>{content}</div>
+  return (
+    <ProtectedSurface surface="sign-in" scope="settings" elevated>
+      <div ref={row}>{content}</div>
+    </ProtectedSurface>
+  )
 }
 
 function RowFrame({

@@ -364,6 +364,9 @@
       "loadFailed": "主题“{{id}}”无法加载",
       "loadFailedDescription": "已改用 Kettu 主题：{{reason}}。",
       "useBuiltIn": "使用 Kettu",
+      "restoreDefaultTitle": "已启用自定义主题",
+      "restoreDefaultDescription": "可随时切换回 Kettu 内置主题。",
+      "restoreDefault": "恢复默认外观",
       "errors": {
         "too-large": "文件超过 256 KB",
         "not-json": "不是 JSON 文件",
