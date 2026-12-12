@@ -759,6 +759,7 @@
     "officialGroupWithPlan": "Official · {{plan}}",
     "localGroupName": "{{name}} · Local proxy",
     "notRunning": "Not running",
+    "balanceShort": "Balance {{amount}}",
     "authErrorShort": "Invalid key",
     "authErrorCaption": "{{name}}’s API key was rejected. Update the key in Model providers.",
     "downCaptionLocal": "{{name}} is not running on {{host}}. Start it first, or pick another model.",
@@ -774,7 +775,6 @@
     "moreFooterCount": "Showing {{count}} directly",
     "connectRowTitle": "Connect a model provider",
     "connectRowHint": "DeepSeek, Kimi, OpenRouter, local proxy…",
-    "menuAction": "Manage model providers…",
     "switchNotice": {
       "title": "Next turn switches to {{target}}",
       "sameProtocol": "Takes effect on the next turn; prompt cache rebuilds from scratch.",

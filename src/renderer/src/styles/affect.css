@@ -15926,6 +15926,50 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   content: '·';
   margin-right: 6px;
 }
+/* With model providers the head tells the source of the pointed (or chosen) row. */
+.kettu-agent-picker__head-id[data-source] {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+.ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
+  .ui-mdpc__head:has(.kettu-agent-picker__cols)
+  .kettu-agent-picker__head-id[data-source] {
+  max-width: calc(100% - 148px);
+}
+.kettu-agent-picker__head-id[data-source='row'] .kettu-agent-picker__head-sub {
+  font-weight: 500;
+  color: var(--ui-mdpc-ink);
+}
+.kettu-agent-picker__head-id[data-source='row'] .kettu-agent-picker__head-sub::before {
+  content: none;
+}
+.kettu-agent-picker__head-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-mdpc-muted);
+}
+.kettu-agent-picker__head-detail::before {
+  content: '·';
+  margin-right: 6px;
+}
+.kettu-agent-picker__head-detail[data-warn] {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 5px;
+  color: var(--tone-amber);
+}
+.kettu-agent-picker__head-detail[data-warn]::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
 .kettu-agent-picker__tag[data-tone] {
   flex: none;
   margin-left: 2px;
