@@ -289,7 +289,7 @@ function isActivityOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
   return listedOrigin(summary) || summary.origin === 'bot_main' || summary.origin === 'bot_work'
 }
 
-function isActivityActiveNode(summary: SessionSummary): boolean {
+function isLiveActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
   return (
     summary.permissionCount > 0 ||
@@ -306,11 +306,34 @@ function isActivityActiveNode(summary: SessionSummary): boolean {
   )
 }
 
+/**
+ * Whether an unarchived session has completed a run and should remain in the sidebar Activity
+ * view's persistent Completed section until explicitly archived or resumed.
+ *
+ * Restricted to archivable ordinary user sessions so permanent/non-archivable special rows
+ * (`bot_main`, `bot_work`, `subagent`, `task`, `routine`) never clutter Completed permanently.
+ */
+export function isPersistentCompletedSummary(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
+  if (summary.origin !== 'user') return false
+  if (summary.prepared || summary.empty === true) return false
+  if (
+    summary.status === 'failed' ||
+    summary.status === 'auth_required' ||
+    summary.attention === 'error'
+  ) {
+    return false
+  }
+  return summary.lastTurn != null || summary.status === 'closed' || summary.attention === 'unread'
+}
+
+function isActivityActiveNode(summary: SessionSummary): boolean {
+  return isLiveActiveNode(summary) || isPersistentCompletedSummary(summary)
+}
+
 function isOverviewActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
-  return (
-    summary.origin === 'bot_work' || summary.status === 'failed' || isActivityActiveNode(summary)
-  )
+  return summary.origin === 'bot_work' || summary.status === 'failed' || isLiveActiveNode(summary)
 }
 
 function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {

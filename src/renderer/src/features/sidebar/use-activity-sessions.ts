@@ -86,7 +86,7 @@ function useActivityOptions(): ActivityOptions {
 }
 
 /**
- * Active and recently completed unread sessions & workflow tasks scoped to the sidebar's visible
+ * Active and unarchived completed sessions & workflow tasks scoped to the sidebar's visible
  * hosts (this computer plus connected remote hosts), along with unified bucket counts.
  */
 export function useActivitySessions(): {
