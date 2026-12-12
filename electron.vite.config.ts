@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -16,7 +17,7 @@ const runtime = (): ReturnType<typeof pageRuntime> =>
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), notices(), runtime()],
+    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
   },
   preload: {
     resolve: { alias: sharedAlias },
