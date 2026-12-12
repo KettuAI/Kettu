@@ -3,8 +3,10 @@ import {
   diffHostDisplayNames,
   foldedHost,
   hostDisplayName,
+  hostOriginalName,
   MAX_HOST_ALIASES,
   mergeHostAliases,
+  nextRemoteHostName,
   normalizeHostDisplayName,
   parseHostPairingState,
   parseIdentityFile,
@@ -168,6 +170,16 @@ describe('parseKnownHost with an SSH route', () => {
     }
   })
 
+  it('keeps a valid systemName and rejects malformed ones', () => {
+    expect(parseKnownHost({ ...host, systemName: 'AmigoerdeMac-Mini.local' })).toEqual({
+      ...host,
+      systemName: 'AmigoerdeMac-Mini.local',
+    })
+    for (const bad of ['', 'bad\u0007name', 'a'.repeat(257), 123, null]) {
+      expect(parseKnownHost({ ...host, systemName: bad })).toBeNull()
+    }
+  })
+
   it('keeps a valid per-host relayRoute and rejects unknown values while keeping omitted backward compatible', () => {
     expect(parseKnownHost(host)).toEqual(host)
     for (const relayRoute of ['auto', 'own', 'official'] as const) {
@@ -192,6 +204,72 @@ describe('hostDisplayName and normalizeHostDisplayName', () => {
     expect(normalizeHostDisplayName('')).toBeNull()
     expect(normalizeHostDisplayName(null)).toBeNull()
     expect(normalizeHostDisplayName('x'.repeat(80))).toBe('x'.repeat(64))
+  })
+})
+
+describe('hostOriginalName and nextRemoteHostName', () => {
+  it('returns systemName when canonically renamed, falls back to legacy alias difference, and returns null when unaliased', () => {
+    expect(hostOriginalName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' })).toBe(
+      'AmigoerdeMac-Mini.local',
+    )
+    expect(hostOriginalName({ name: 'AmigoerdeMac-Mini.local', displayName: 'amigoer' })).toBe(
+      'AmigoerdeMac-Mini.local',
+    )
+    expect(
+      hostOriginalName({
+        name: 'AmigoerdeMac-Mini.local',
+        systemName: 'AmigoerdeMac-Mini.local',
+      }),
+    ).toBeNull()
+    expect(hostOriginalName({ name: 'Studio' })).toBeNull()
+  })
+
+  it('computes canonical remote.name updates, promotes legacy local aliases, and resets to systemName', () => {
+    expect(
+      nextRemoteHostName(
+        { name: 'AmigoerdeMac-Mini.local', systemName: 'AmigoerdeMac-Mini.local' },
+        'amigoer',
+      ),
+    ).toEqual({ changed: true, value: 'amigoer' })
+
+    expect(
+      nextRemoteHostName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' }, 'amigoer'),
+    ).toEqual({ changed: false, value: 'amigoer' })
+
+    // Promoting a legacy desktop-only displayName to canonical remote.name still marks changed.
+    expect(
+      nextRemoteHostName(
+        {
+          name: 'AmigoerdeMac-Mini.local',
+          displayName: 'amigoer',
+          systemName: 'AmigoerdeMac-Mini.local',
+        },
+        'amigoer',
+      ),
+    ).toEqual({ changed: true, value: 'amigoer' })
+
+    // Resetting via blank input or typing systemName clears remote.name back to null.
+    expect(
+      nextRemoteHostName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' }, ''),
+    ).toEqual({ changed: true, value: null })
+    expect(
+      nextRemoteHostName(
+        { name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' },
+        'AmigoerdeMac-Mini.local',
+      ),
+    ).toEqual({ changed: true, value: null })
+    expect(
+      nextRemoteHostName(
+        { name: 'AmigoerdeMac-Mini.local', systemName: 'AmigoerdeMac-Mini.local' },
+        '',
+      ),
+    ).toEqual({ changed: false, value: null })
+
+    // Without systemName (older host before welcome), blank input still triggers reset.
+    expect(nextRemoteHostName({ name: 'amigoer' }, '')).toEqual({
+      changed: true,
+      value: null,
+    })
   })
 })
 

@@ -1508,6 +1508,11 @@ export class Hosts {
     )
   }
 
+  /** This computer's host X25519 public key in base64 once remote access has started. */
+  publicKey(): string | null {
+    return this.remoteStatus?.publicKey ?? null
+  }
+
   /** What a computer adding this one over SSH connects with; throws while it cannot. */
   sshInfo(): { publicKey: string; port: number } {
     const status = this.remoteStatus
