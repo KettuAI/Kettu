@@ -115,7 +115,6 @@ export function App() {
         <ThemeRegionBackground region="window" />
         <div className="relative flex h-full w-full flex-col">
           <ThemeRecoveryBanner />
-          <HostBanner />
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}
             <div
@@ -188,6 +187,9 @@ export function App() {
         <ThemeFailureNotice />
         <Toaster />
         <QuitHint />
+        {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
+            (TitleBand, TopBar, LaunchCover) never override the banner's no-drag hit area. */}
+        <HostBanner />
       </div>
     </TooltipProvider>
   )

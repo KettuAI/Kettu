@@ -740,6 +740,31 @@ export function showMainWindow(): BrowserWindow {
   return window
 }
 
+/**
+ * Reloads an app main window's own index page without restarting background hosts. Runs
+ * `onBeforeReload` first (for example, to hide covering native browser views).
+ */
+export function reloadMainWindow(
+  window: BrowserWindow | null,
+  onBeforeReload?: (window: BrowserWindow) => void,
+): boolean {
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed() || panels.has(window)) {
+    return false
+  }
+  onBeforeReload?.(window)
+  const url = typeof window.webContents.getURL === 'function' ? window.webContents.getURL() : ''
+  const crashed =
+    typeof window.webContents.isCrashed === 'function' && window.webContents.isCrashed()
+  if (rendererPage(url) === 'index' && !crashed) {
+    window.webContents.reload()
+  } else {
+    void loadRenderer(window).catch((error: unknown) =>
+      log.error('Could not reload the renderer', error),
+    )
+  }
+  return true
+}
+
 export function openIfExternal(url: string): void {
   const protocol = URL.parse(url)?.protocol
   if (protocol === 'https:' || protocol === 'http:') void shell.openExternal(url)

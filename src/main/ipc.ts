@@ -185,6 +185,7 @@ import {
   isDevToolsContents,
   isOverlay,
   isPanel,
+  reloadMainWindow,
   syncWindowColorMode,
 } from './window'
 
@@ -272,6 +273,50 @@ export function isTrusted(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
     !isRevoked(event.sender) &&
     BrowserWindow.fromWebContents(event.sender) !== null
   )
+}
+
+/**
+ * Whether `event` comes from an app main window's own main frame on the index page, even while
+ * subframe revocation refuses normal IPC. Reloading the caller's own window exposes no data and
+ * lets `did-navigate` restore trust cleanly once a fresh document commits.
+ */
+export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  const frame = event.senderFrame
+  if (frame === null || frame !== event.sender.mainFrame) return false
+  if (
+    isOverlay(event.sender) ||
+    isComputerOverlay(event.sender) ||
+    isDevToolsContents(event.sender)
+  ) {
+    return false
+  }
+  if (!isRendererUrl(frame.url) || rendererPage(frame.url) !== 'index') return false
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (
+    window === null ||
+    (typeof window.isDestroyed === 'function' && window.isDestroyed()) ||
+    isPanel(event.sender)
+  ) {
+    return false
+  }
+  return window.webContents === event.sender
+}
+
+/**
+ * Registers the narrow zero-argument `app:reload-window` recovery trigger. It bypasses subframe
+ * revocation and pending-frame holds so a revoked or stalled main window can always reload itself.
+ */
+export function registerWindowReloadIpc(reloadWindow: (window: BrowserWindow) => void): void {
+  ipcMain.on('app:reload-window', (event, ...args: unknown[]) => {
+    if (args.length !== 0 || !canReloadWindow(event)) {
+      log.warn('Rejected "app:reload-window" message from untrusted sender')
+      return
+    }
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window) return
+    log.info(`Reloading window ${window.id} at renderer request`)
+    reloadWindow(window)
+  })
 }
 
 /**
@@ -1943,6 +1988,10 @@ export function registerIpcHandlers({
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
+
+  registerWindowReloadIpc((window) => {
+    reloadMainWindow(window, (target) => browserViews.hideWindow(target))
+  })
 
   on('app:quit-shortcut', (event) => {
     if (process.platform === 'darwin') return
