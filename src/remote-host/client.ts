@@ -3116,11 +3116,7 @@ export class HostClient {
     this.ssh = options.ssh ?? SYSTEM_SSH
     const signedRequests = (signal: AbortSignal) => ({
       fetch,
-      userAgent: updaterUserAgent(
-        options.client.version,
-        options.client.platform,
-        process.arch,
-      ),
+      userAgent: updaterUserAgent(options.client.version, options.client.platform, process.arch),
       signal,
     })
     this.installPlan = options.installScript

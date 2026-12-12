@@ -680,7 +680,10 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     )
     if (extra) throw new ControlError('invalid_params', `Unknown proxy field "${extra}"`)
     if (typeof value.url !== 'string' || value.url.length > 2048) {
-      throw new ControlError('invalid_params', 'proxy.url must be a string of at most 2048 characters')
+      throw new ControlError(
+        'invalid_params',
+        'proxy.url must be a string of at most 2048 characters',
+      )
     }
     const issue = checkCustomProxyUrl(value.url)
     if (issue === 'socks-credentials') {

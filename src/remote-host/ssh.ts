@@ -523,7 +523,10 @@ export function probeSystemScript(): string {
 export function parseProbedSystem(stdout: string): ProbedRemoteSystem | null {
   for (const line of stdout.replace(/\r/g, '').split('\n')) {
     if (!line.startsWith(`${MARK} probe `)) continue
-    const [os = '', arch = '', rosetta = '0'] = line.slice(`${MARK} probe `.length).trim().split(' ')
+    const [os = '', arch = '', rosetta = '0'] = line
+      .slice(`${MARK} probe `.length)
+      .trim()
+      .split(' ')
     if (!os || !arch) return null
     return { os, arch, rosetta: rosetta === '1' }
   }
@@ -775,12 +778,10 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     await rm(downloaded.stageDir, { recursive: true, force: true }).catch(() => {})
     if (remoteDir && !remoteCleanedByInstall) {
       const cleanupController = new AbortController()
-      await runSsh(
-        program,
-        address,
-        `rm -rf -- ${quotePosix(remoteDir)}\n`,
-        { timeoutMs: CLEANUP_TIMEOUT_MS, signal: cleanupController.signal },
-      ).catch(() => {})
+      await runSsh(program, address, `rm -rf -- ${quotePosix(remoteDir)}\n`, {
+        timeoutMs: CLEANUP_TIMEOUT_MS,
+        signal: cleanupController.signal,
+      }).catch(() => {})
     }
   }
 }

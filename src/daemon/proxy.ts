@@ -28,7 +28,8 @@ function daemonPlatform(platform: NodeJS.Platform = process.platform): Platform 
  * otherwise. Used to automatically add the relay's host/IP to `NO_PROXY`.
  */
 export function ownRelayBypassUrl(
-  settings: { remote?: Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'> } | null | undefined,
+  settings:
+    { remote?: Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'> } | null | undefined,
 ): string | null {
   const remote = settings?.remote
   if (!remote?.ownRelayEnabled || !remote.ownRelay?.url) return null

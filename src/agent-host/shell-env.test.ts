@@ -309,7 +309,9 @@ describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => 
     const linux = applyProxy({ PATH: '/usr/bin' }, custom, 'linux', {
       ownRelayUrl: 'https://relay.selfhosted.io:4443',
     })
-    expect(linux.NO_PROXY).toBe('.corp.local,10.0.0.0/8,localhost,127.0.0.1,::1,relay.selfhosted.io')
+    expect(linux.NO_PROXY).toBe(
+      '.corp.local,10.0.0.0/8,localhost,127.0.0.1,::1,relay.selfhosted.io',
+    )
     expect(linux.no_proxy).toBe(linux.NO_PROXY)
 
     // Already present (different case): no duplicate added, user casing preserved.

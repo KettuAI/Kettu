@@ -147,7 +147,10 @@ export function extractNoProxyHost(rawUrl: string | null | undefined): string | 
   if (!trimmed) return null
   const parsed = URL.parse(trimmed)
   if (!parsed || !parsed.hostname) return null
-  const normalized = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+  const normalized = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase()
   return normalized || null
 }
 

@@ -35,7 +35,8 @@ const releaseKey = keyPair()
 const strangerKey = keyPair()
 
 const currentSystem = (() => {
-  const os = process.platform === 'linux' ? 'linux' : process.platform === 'darwin' ? 'darwin' : null
+  const os =
+    process.platform === 'linux' ? 'linux' : process.platform === 'darwin' ? 'darwin' : null
   const arch = process.arch === 'x64' ? 'x64' : process.arch === 'arm64' ? 'arm64' : null
   const supported = os !== null && arch !== null && !(os === 'darwin' && arch === 'x64')
   return {
@@ -141,7 +142,8 @@ function makeBinaryReleasesFetch(
   })
   const packageUrl = `${DOWNLOADS}/download/v${version}/${fileName}`
   return (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     if (url === packageUrl) {
       return new Response(new Uint8Array(bytes), {
         status: 200,
@@ -189,12 +191,10 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
   })
 
   it('does NOT trigger fallback on success, SSH failures, or non-download install errors', () => {
-    expect(isRemoteDownloadFailure(run({ code: 0, stdout: 'kettu install: Could not download' }))).toBe(
-      false,
-    )
     expect(
-      isRemoteDownloadFailure(run({ code: 255, stderr: 'Connection timed out' })),
+      isRemoteDownloadFailure(run({ code: 0, stdout: 'kettu install: Could not download' })),
     ).toBe(false)
+    expect(isRemoteDownloadFailure(run({ code: 255, stderr: 'Connection timed out' }))).toBe(false)
     expect(
       isRemoteDownloadFailure(run({ problem: 'unreachable', stderr: 'Could not resolve host' })),
     ).toBe(false)
@@ -213,7 +213,7 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
     ).toBe(false)
     expect(
       isRemoteDownloadFailure(
-        run({ stdout: 'kettu install: /home/u/.local/bin/kettu is not the Kettu daemon\'s' }),
+        run({ stdout: "kettu install: /home/u/.local/bin/kettu is not the Kettu daemon's" }),
       ),
     ).toBe(false)
   })
@@ -313,6 +313,8 @@ describe.skipIf(!currentSystem.supported)(
         'cp',
         'ln',
         'tar',
+        'gzip',
+        'gunzip',
         'awk',
         'sed',
         'grep',
@@ -469,13 +471,13 @@ describe.skipIf(!currentSystem.supported)(
       expect(readdirSync(fixture.localTmp)).toEqual([])
 
       // Clear diagnostic progress logs emitted.
-      expect(logs.some((line) => line.includes('falling back to local download and SSH relay'))).toBe(
+      expect(
+        logs.some((line) => line.includes('falling back to local download and SSH relay')),
+      ).toBe(true)
+      expect(logs.some((line) => line.includes('Verified local package'))).toBe(true)
+      expect(logs.some((line) => line.includes('Local-relayed SSH daemon install succeeded'))).toBe(
         true,
       )
-      expect(logs.some((line) => line.includes('Verified local package'))).toBe(true)
-      expect(
-        logs.some((line) => line.includes('Local-relayed SSH daemon install succeeded')),
-      ).toBe(true)
     })
 
     it('propagates bad signature, local SHA-256 mismatch, and SSH transfer failure cleanly with temp cleanup', async () => {

@@ -731,7 +731,8 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
   if (issue === 'invalid') {
     return {
       kind: 'usage',
-      message: 'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
+      message:
+        'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
     }
   }
   const noProxy = (noProxyOption ?? '').trim()

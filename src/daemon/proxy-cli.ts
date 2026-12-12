@@ -49,8 +49,7 @@ export function buildProxyReport(
     effectiveEnv.ALL_PROXY?.trim() ||
     effectiveEnv.all_proxy?.trim() ||
     null
-  const effectiveNoProxy =
-    effectiveEnv.NO_PROXY?.trim() || effectiveEnv.no_proxy?.trim() || null
+  const effectiveNoProxy = effectiveEnv.NO_PROXY?.trim() || effectiveEnv.no_proxy?.trim() || null
 
   return {
     mode: proxy.mode,
@@ -160,11 +159,7 @@ export async function runProxyCommand(
         ? { mode: 'off' }
         : command.proxy
   const action =
-    command.kind === 'proxy-clear'
-      ? 'clear'
-      : command.kind === 'proxy-off'
-        ? 'off'
-        : 'set'
+    command.kind === 'proxy-clear' ? 'clear' : command.kind === 'proxy-off' ? 'off' : 'set'
 
   try {
     const report = await callControl(socketPath, 'proxy.set', { proxy: nextProxy })
@@ -176,13 +171,7 @@ export async function runProxyCommand(
     store.update({ proxy: nextProxy })
     await store.flush()
     const current = store.get()
-    const report = buildProxyReport(
-      current.proxy,
-      env,
-      ownRelayBypassUrl(current),
-      false,
-      platform,
-    )
+    const report = buildProxyReport(current.proxy, env, ownRelayBypassUrl(current), false, platform)
     return { report, text: formatProxyReport(report, action) }
   }
 }
