@@ -713,6 +713,39 @@ export class WorkflowLibrary {
     this.deps.changed?.()
   }
 
+  /** Ids of read-only workflows installed by plugins (excluded from cloud sync export). */
+  pluginWorkflowIds(): string[] {
+    return Object.entries(this.data.entries)
+      .filter(([, record]) => record.source === 'plugin' || record.origin?.kind === 'plugin')
+      .map(([id]) => id)
+  }
+
+  /**
+   * Refreshes the library after cloud sync writes or removes user workflow files on disk,
+   * cleaning up stale metadata/approved snapshots for deleted non-plugin workflows and notifying UI.
+   */
+  async syncRefresh(deletedIds: readonly string[] = []): Promise<void> {
+    let dirty = false
+    for (const rawId of deletedIds) {
+      const id = rawId.toLowerCase()
+      if (!ID.test(id)) continue
+      const record = this.data.entries[id]
+      if (record?.origin?.kind === 'plugin' || record?.source === 'plugin') continue
+      await rm(this.approvedFileOf(id), { force: true }).catch(() => {})
+      this.approvedSynced.delete(id)
+      if (id in this.data.entries) {
+        delete this.data.entries[id]
+        dirty = true
+      }
+      if (id in this.data.pins) {
+        delete this.data.pins[id]
+        dirty = true
+      }
+    }
+    if (dirty) this.save()
+    this.deps.changed?.()
+  }
+
   /**
    * Reads a GitHub workflow again; a changed file replaces it and waits for approval again. Resolves
    * to whether it changed.

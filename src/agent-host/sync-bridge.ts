@@ -23,6 +23,7 @@ import { folderName } from './paths'
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
 import type { RoutinesManager } from './routines/manager'
+import type { WorkflowLibrary } from './workflow/library'
 
 export interface AgentHostSyncBridgeDeps {
   plugins: Pick<PluginsService, 'listForSync' | 'syncUpsert' | 'syncRemove'>
@@ -33,6 +34,8 @@ export interface AgentHostSyncBridgeDeps {
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
+  /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
+  workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** 可选：记忆服务（Layer 1 Global / Layer 2 Project / Layer 3 Bot 三层全量同步）。 */
   memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'>
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
@@ -283,6 +286,8 @@ export class AgentHostSyncBridge {
       this.deps.log?.('warn', msg)
     }
 
+    const pluginWorkflowIds = this.deps.workflows ? this.deps.workflows.pluginWorkflowIds() : undefined
+
     return {
       plugins,
       customSkills,
@@ -291,6 +296,7 @@ export class AgentHostSyncBridge {
       modelProviders,
       memories,
       projectMetas,
+      ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,
       warnings,
     }
@@ -495,6 +501,20 @@ export class AgentHostSyncBridge {
           warnings.push(msg)
           this.deps.log?.('warn', msg)
         }
+      }
+    }
+
+    // 8. 同步写入或删除用户工作流后清理元数据并广播刷新 WorkflowLibrary
+    if (
+      (request.refreshWorkflows || (request.workflowDeletes && request.workflowDeletes.length > 0)) &&
+      this.deps.workflows
+    ) {
+      try {
+        await this.deps.workflows.syncRefresh(request.workflowDeletes ?? [])
+      } catch (error) {
+        const msg = `Failed to refresh workflows after sync: ${errorMessage(error)}`
+        warnings.push(msg)
+        this.deps.log?.('warn', msg)
       }
     }
 

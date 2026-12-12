@@ -3971,6 +3971,7 @@ export class AgentHost {
       bots: this.bots,
       routines: this.routines,
       providers: this.providerLibrary,
+      workflows: this.workflowLibrary,
       memory: this.memory,
       listProjects: () => this.projects.list(),
       listProjectGroups: () => this.projects.listGroups(),

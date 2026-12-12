@@ -621,6 +621,8 @@ export interface LocalSyncInput {
   tasksBoard?: HostSyncProjectMetaItem[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
+  /** 本地主题目录中存在文件但解析/读取失败的主题 ID 列表（阻止下次同步误推删除墓碑）。 */
+  failedThemeIds?: readonly string[]
   /** 以下红线数据即使意外传入也必须被彻底忽略。 */
   memory?: unknown
   conversations?: unknown
@@ -656,6 +658,8 @@ export interface ExportedSyncItems {
   warnings: string[]
   /** 仅当存在未能读取的托管子域时附带，用于提醒同步管理器跳过对应子域的删除检测。 */
   unavailableScopes?: SyncUnavailableScope[]
+  /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
+  failedThemeIds?: string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1645,6 +1649,10 @@ export function exportPortableWorkspace(
     input.unavailableScopes && input.unavailableScopes.length > 0
       ? [...new Set(input.unavailableScopes)]
       : undefined
+  const failedThemeIds =
+    input.failedThemeIds && input.failedThemeIds.length > 0
+      ? [...new Set(input.failedThemeIds.filter((id) => THEME_ID.test(id)))]
+      : undefined
 
   const bundle: ExportedSyncItems = {
     settings,
@@ -1662,6 +1670,7 @@ export function exportPortableWorkspace(
     'client-prefs': clientPrefs,
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
+    ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
   }
 
   // 第二道纵深安全防线：断言非凭据域零敏感泄漏，并对 secrets 域执行身份私钥隔离检查

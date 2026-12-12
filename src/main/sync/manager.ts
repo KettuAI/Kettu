@@ -231,6 +231,10 @@ function isScopeUnavailable(
   if (domain === 'tasks-board') return unavailableScopes.has('tasksBoard')
   if (domain === 'secrets') {
     if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return unavailableScopes.has('secrets.ssh')
+    const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
+    if (decodedSecretId === 'service:cloudflare-token') {
+      return unavailableScopes.has('secrets.cloudflare')
+    }
     if (
       hasSyncPrefixToken(itemId, 'provider-key:') ||
       hasSyncPrefixToken(itemId, 'mcp-values:') ||
@@ -242,6 +246,9 @@ function isScopeUnavailable(
     ) {
       return unavailableScopes.has('secrets.marketKeys')
     }
+  }
+  if (domain === 'hosts-network' && hasSyncPrefixToken(itemId, 'host-alias:')) {
+    return unavailableScopes.has('hostsNetwork.hostAliases')
   }
   if (domain === 'optional') {
     const optKey = optionalDomainKeyOf(itemId)
@@ -1487,6 +1494,7 @@ export class ConfigSyncManager {
   private reconcileLocalCollections(exported: ExportedSyncItems, now: number): Set<string> {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
+    const failedThemeIds = new Set<string>(exported.failedThemeIds ?? [])
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -1542,6 +1550,7 @@ export class ConfigSyncManager {
       for (const [key, entry] of Object.entries(this.state.items)) {
         if (entry.record.domain !== domain) continue
         if (seenItemIds.has(entry.record.itemId)) continue
+        if (domain === 'themes' && failedThemeIds.has(entry.record.itemId)) continue
         if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
         if (entry.gated || this.state.stagedExecutables[`${domain}:${entry.record.itemId}`]) {

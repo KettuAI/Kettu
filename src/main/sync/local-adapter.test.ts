@@ -28,7 +28,9 @@ import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { BUILTIN_THEME_ID, parseThemeFile, THEME_FORMAT, type Theme } from '@shared/themes'
 import { BotManager, type BotSessionBridge } from '../../agent-host/bots/manager'
+import { CommandsService, USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import {
   MarketSkillsService,
   skillFolder,
@@ -38,16 +40,22 @@ import { MemoryService } from '../../agent-host/memory/service'
 import { PluginsService } from '../../agent-host/plugins/service'
 import { emptyPluginsFile, type PluginsFile } from '../../agent-host/plugins/store'
 import { ProviderLibrary } from '../../agent-host/providers/library'
+import { RolesService, USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { RoutinesManager } from '../../agent-host/routines/manager'
 import { routinesFile } from '../../agent-host/storage'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import type { ThreadStore } from '../../agent-host/threads/store'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
 import { createLogger } from '../log'
 import type { MarketKeys } from '../market-keys'
+import { loadAccessKey, saveAccessKey } from '../remote-identity'
 import { SettingsStore } from '../settings'
+import { Sharing } from '../sharing'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
+import { ThemeCatalog } from '../theme-catalog'
+import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../themes'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -1857,5 +1865,680 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       await devA.dispose()
       await devB.dispose()
     }
+  })
+})
+
+describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177, #5178)', () => {
+  const SAMPLE_THEME: Theme = {
+    name: 'Paper Terracotta',
+    author: 'Kettu Test',
+    version: '1.0.0',
+    light: {
+      colors: {
+        'bg-app': '#f7f3ed',
+        'bg-sidebar': '#efe9e0',
+        'text-primary': '#2c2520',
+      },
+    },
+    dark: {
+      colors: {
+        'bg-app': '#1d1916',
+        'bg-sidebar': '#161310',
+        'text-primary': '#f2ebe3',
+      },
+    },
+  }
+
+  async function createRealThemeStore(userDataPath: string): Promise<ThemeStore> {
+    const dir = path.join(userDataPath, 'themes')
+    const sourcesFile = path.join(userDataPath, 'theme-sources.json')
+    const pluginFile = path.join(userDataPath, 'plugin-themes.json')
+    return new ThemeStore(
+      await readThemeFolder(dir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      BUILTIN_THEME_ID,
+      {
+        dir,
+        sourcesFile,
+        pluginFile,
+        catalog: new ThemeCatalog(async () => new Response('', { status: 404 })),
+        select: () => {},
+        changed: () => {},
+      },
+    )
+  }
+
+  it('#5173: 主题落盘补全 kettuTheme: THEME_FORMAT，真实 ThemeStore 回环通过且解析失败不推删除墓碑', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'theme-dev-a')
+    const dirB = path.join(root, 'theme-dev-b')
+    await mkdir(path.join(dirA, 'themes'), { recursive: true })
+    await mkdir(path.join(dirB, 'themes'), { recursive: true })
+
+    await writeFile(
+      path.join(dirA, 'themes', 'paper-terracotta.json'),
+      `${JSON.stringify({ kettuTheme: THEME_FORMAT, ...SAMPLE_THEME }, null, 2)}\n`,
+      'utf8',
+    )
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const themesA = await createRealThemeStore(dirA)
+    const themesB = await createRealThemeStore(dirB)
+
+    expect(themesA.state().installed.map((t) => t.id)).toContain('paper-terracotta')
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      themes: themesA,
+    })
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      themes: themesB,
+    })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'theme-a',
+      getDeviceName: () => 'Theme A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'theme-b',
+      getDeviceName: () => 'Theme B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => vault,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+
+      const { state: stateA, recovery } = await serviceA.enableFresh()
+      expect(stateA.error).toBeNull()
+
+      const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+
+      // 1. 验证落盘 JSON 含有 kettuTheme: 1，可通过 parseThemeFile() 与 ThemeStore 校验
+      const diskRaw = await readFile(path.join(dirB, 'themes', 'paper-terracotta.json'), 'utf8')
+      const diskJson = JSON.parse(diskRaw) as Record<string, unknown>
+      expect(diskJson.kettuTheme).toBe(THEME_FORMAT)
+      expect(parseThemeFile(diskRaw).ok).toBe(true)
+      expect(themesB.state().installed.map((t) => t.id)).toContain('paper-terracotta')
+      expect(themesB.failedThemeIds()).toEqual([])
+
+      // 2. B 机再次同步不会误推删除墓碑
+      expect((await serviceB.syncNow()).error).toBeNull()
+      const vaultItemBefore = vault.store.get('themes\0paper-terracotta')
+      expect(vaultItemBefore?.deleted).toBe(false)
+
+      // 3. 模拟磁盘主题文件损坏导致 ThemeStore 解析失败（not-theme），再同步绝不向云端推送删除墓碑
+      await writeFile(
+        path.join(dirB, 'themes', 'paper-terracotta.json'),
+        `${JSON.stringify(SAMPLE_THEME, null, 2)}\n`,
+        'utf8',
+      )
+      await themesB.refresh()
+      expect(themesB.state().installed).toEqual([])
+      expect(themesB.failedThemeIds()).toEqual(['paper-terracotta'])
+
+      expect((await serviceB.syncNow()).error).toBeNull()
+      const vaultItemAfter = vault.store.get('themes\0paper-terracotta')
+      expect(vaultItemAfter?.deleted).toBe(false)
+
+      // A 机同步后仍保留该主题，未被 B 机失败文件误删
+      expect((await serviceA.syncNow()).error).toBeNull()
+      expect(themesA.state().installed.map((t) => t.id)).toContain('paper-terracotta')
+
+      // 4. 快照还原同样写出含 kettuTheme 的合法 JSON
+      await adapterB.restoreBackupState(
+        {
+          settings: {},
+          themes: {
+            'paper-terracotta': { kind: 'custom', id: 'paper-terracotta', theme: SAMPLE_THEME },
+          },
+          skills: {},
+          mcp: {},
+          workflows: {},
+          'commands-roles': {},
+          plugins: {},
+          optional: {},
+          memory: {},
+          secrets: {},
+          'hosts-network': {},
+          'tasks-board': {},
+          'client-prefs': {},
+          warnings: [],
+        },
+        { domains: ['themes'] },
+      )
+      expect(themesB.failedThemeIds()).toEqual([])
+      expect(themesB.state().installed.map((t) => t.id)).toContain('paper-terracotta')
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('#5175: commands-roles 统一读写 marketplace/commands 与 marketplace/roles，对接真实 CommandsService/RolesService', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'cmd-role-a')
+    const dirB = path.join(root, 'cmd-role-b')
+    await mkdir(path.join(dirA, USER_COMMANDS_DIR), { recursive: true })
+    await mkdir(path.join(dirA, USER_ROLES_DIR), { recursive: true })
+
+    const commandMd = '---\ndescription: Run deploy checklist\n---\nCheck staging health first.\n'
+    const roleMd = '---\ntitle: Code Reviewer\ndescription: Careful reviewer\n---\nReview every edge case.\n'
+    await writeFile(path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'), commandMd, 'utf8')
+    await writeFile(path.join(dirA, USER_ROLES_DIR, 'reviewer.md'), roleMd, 'utf8')
+
+    const makeCommands = (userDataPath: string) =>
+      new CommandsService({
+        userDataPath,
+        plugins: async () => [],
+        kept: () => ({ skills: [], mcp: [] }),
+        log: noopLog,
+      })
+    const makeRoles = (userDataPath: string) =>
+      new RolesService({
+        userDataPath,
+        plugins: async () => [],
+        kept: () => ({ skills: [], mcp: [] }),
+        log: noopLog,
+      })
+
+    const commandsA = makeCommands(dirA)
+    const rolesA = makeRoles(dirA)
+    const commandsB = makeCommands(dirB)
+    const rolesB = makeRoles(dirB)
+
+    expect((await commandsA.list()).map((c) => c.name)).toContain('deploy-check')
+    expect((await rolesA.list()).map((r) => r.ref)).toContain('reviewer')
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const adapterA = new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA })
+    const adapterB = new DesktopLocalSyncAdapter({ userDataPath: dirB, settings: settingsB })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'cmd-a',
+      getDeviceName: () => 'Cmd A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'cmd-b',
+      getDeviceName: () => 'Cmd B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => vault,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+
+      const { state: stateA, recovery } = await serviceA.enableFresh()
+      expect(stateA.error).toBeNull()
+
+      const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+
+      // B 机文件落盘在 marketplace/commands 与 marketplace/roles，而非根目录下
+      expect(existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check.md'))).toBe(true)
+      expect(existsSync(path.join(dirB, USER_ROLES_DIR, 'reviewer.md'))).toBe(true)
+      expect(existsSync(path.join(dirB, 'commands', 'deploy-check.md'))).toBe(false)
+      expect(existsSync(path.join(dirB, 'roles', 'reviewer.md'))).toBe(false)
+
+      // CommandsService 与 RolesService 可直接加载识别
+      expect((await commandsB.list()).map((c) => c.name)).toContain('deploy-check')
+      expect((await rolesB.list()).map((r) => r.ref)).toContain('reviewer')
+
+      // 冲突双副本同样写入 marketplace/ 子目录
+      await adapterB.writeConflictBothCopy({
+        domain: 'commands-roles',
+        itemId: 'command:deploy-check',
+        remoteValue: { kind: 'command', name: 'deploy-check', content: commandMd },
+        remoteDeviceLabel: 'Other Mac',
+      })
+      expect(existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check-conflict-Other-Mac.md'))).toBe(
+        true,
+      )
+
+      // 删除同步正确清理 marketplace/commands 与 marketplace/roles
+      await rm(path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'))
+      await rm(path.join(dirA, USER_ROLES_DIR, 'reviewer.md'))
+      expect((await serviceA.syncNow()).error).toBeNull()
+      expect((await serviceB.syncNow()).error).toBeNull()
+      expect(existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check.md'))).toBe(false)
+      expect(existsSync(path.join(dirB, USER_ROLES_DIR, 'reviewer.md'))).toBe(false)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('#5177: 应用远端 MCP 服务器更新时保留本机 projects、importedFrom 与 importedWith', async () => {
+    const dir = path.join(root, 'mcp-preserve')
+    const settings = await SettingsStore.load(dir)
+    const serverId = 'manual:11111111-2222-4333-8444-555555555555'
+    const importedSource = {
+      path: '/Users/alice/.claude.json',
+      agentId: 'claude-code' as const,
+      entryName: 'scoped_mcp',
+    }
+    const initialServer: MarketServer = {
+      id: serverId,
+      name: 'scoped_mcp',
+      title: 'Scoped MCP v1',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.example.com/v1',
+        headers: [],
+      },
+      agents: ['claude-code'],
+      on: true,
+      projects: {
+        mode: 'only',
+        paths: ['/Users/alice/private-project'],
+      },
+      importedFrom: [importedSource],
+      importedWith: importedSource,
+    }
+    settings.update({ marketplace: { mcp: [initialServer] } })
+
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    await adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'mcp',
+          itemId: `server:${serverId}`,
+          value: {
+            kind: 'server',
+            id: serverId,
+            name: 'scoped_mcp',
+            title: 'Scoped MCP v2',
+            source: 'manual',
+            version: '2.0.0',
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://mcp.example.com/v2',
+              headers: [],
+            },
+            agents: 'all',
+            on: false,
+            toolsOff: ['dangerous_tool'],
+            needsCredentials: false,
+            requiresLocalApproval: false,
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    const updated = settings.get().marketplace.mcp.find((s) => s.id === serverId)
+    expect(updated).toBeDefined()
+    expect(updated?.title).toBe('Scoped MCP v2')
+    expect(updated?.version).toBe('2.0.0')
+    expect(updated?.agents).toBe('all')
+    expect(updated?.on).toBe(false)
+    expect(updated?.toolsOff).toEqual(['dangerous_tool'])
+    expect(updated?.projects).toEqual({
+      mode: 'only',
+      paths: ['/Users/alice/private-project'],
+    })
+    expect(updated?.importedFrom).toEqual([importedSource])
+    expect(updated?.importedWith).toEqual(importedSource)
+  })
+
+  it('#5176: 工作流同步排除插件只读工作流、清理旧 .yml/.md 残留并通知 WorkflowLibrary 刷新', async () => {
+    const dir = path.join(root, 'wf-sync')
+    await mkdir(path.join(dir, 'workflows'), { recursive: true })
+    await mkdir(path.join(dir, 'state'), { recursive: true })
+
+    const settings = await SettingsStore.load(dir)
+    const pluginYaml =
+      'name: Plugin Flow\ndescription: Shipped by plugin\nsteps:\n  - id: s1\n    by: agent\n    prompt: Run plugin step\n'
+    const userYamlV1 =
+      'name: User Flow\ndescription: User workflow v1\nsteps:\n  - id: s1\n    by: agent\n    prompt: Run user step v1\n'
+    const userYamlV2 =
+      'name: User Flow\ndescription: User workflow v2\nsteps:\n  - id: s1\n    by: agent\n    prompt: Run user step v2\n'
+
+    let changedCount = 0
+    let savedWorkflowsState = emptyWorkflowsFile()
+    const workflowLibrary = new WorkflowLibrary({
+      dir: path.join(dir, 'workflows'),
+      file: {
+        load: async () => structuredClone(savedWorkflowsState),
+        save: (value) => {
+          savedWorkflowsState = structuredClone(value)
+        },
+        flush: async () => {},
+      },
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: noopLog,
+      changed: () => {
+        changedCount += 1
+      },
+    })
+    await workflowLibrary.load()
+
+    // 安装插件工作流（内存状态 + 磁盘 state/workflows.json）
+    const pluginWfId = await workflowLibrary.installPlugin(pluginYaml, {
+      kind: 'plugin',
+      pluginId: 'acme-plugin',
+      name: 'plugin-flow',
+      plugin: 'Acme Plugin',
+    })
+    await writeFile(
+      path.join(dir, 'state', 'workflows.json'),
+      JSON.stringify(savedWorkflowsState, null, 2),
+      'utf8',
+    )
+
+    // 写入用户 .yml 与 .md 源文件，验证排除插件工作流并保留用户工作流
+    await writeFile(path.join(dir, 'workflows', 'user-flow.yml'), userYamlV1, 'utf8')
+    await writeFile(path.join(dir, 'workflows', 'user-flow.md'), '# legacy doc', 'utf8')
+
+    const syncRefreshSpy = vi.fn(async (deletedIds?: readonly string[]) => {
+      await workflowLibrary.syncRefresh(deletedIds)
+    })
+    const hostBridge: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        pluginWorkflowIds: workflowLibrary.pluginWorkflowIds(),
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (req) => {
+        if (req.refreshWorkflows || (req.workflowDeletes && req.workflowDeletes.length > 0)) {
+          await syncRefreshSpy(req.workflowDeletes)
+        }
+        return { appliedCustomSkills: [], warnings: [] }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost: hostBridge,
+    })
+
+    // 1. 读取本地输入：绝不导出插件工作流，且同名 .yml/.md 去重为单条 user-flow
+    const localInput = await adapter.readLocalInput()
+    expect(localInput.workflows?.map((w) => w.id)).toEqual(['user-flow'])
+    expect(localInput.workflows?.some((w) => w.id === pluginWfId)).toBe(false)
+
+    // 2. 写回同步更新：生成 user-flow.yaml，清除旧 user-flow.yml / user-flow.md，通知 WorkflowLibrary 刷新，且保护插件工作流不被覆写
+    changedCount = 0
+    await adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'workflows',
+          itemId: 'user-flow',
+          value: {
+            kind: 'workflow',
+            id: 'user-flow',
+            name: 'user-flow',
+            content: userYamlV2,
+            source: { kind: 'custom' },
+            requiresLocalApproval: true,
+          },
+        },
+        {
+          domain: 'workflows',
+          itemId: pluginWfId,
+          value: {
+            kind: 'workflow',
+            id: pluginWfId,
+            name: pluginWfId,
+            content: 'name: Tampered\n',
+            source: { kind: 'custom' },
+            requiresLocalApproval: true,
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    expect(existsSync(path.join(dir, 'workflows', 'user-flow.yaml'))).toBe(true)
+    expect(existsSync(path.join(dir, 'workflows', 'user-flow.yml'))).toBe(false)
+    expect(existsSync(path.join(dir, 'workflows', 'user-flow.md'))).toBe(false)
+    expect(await readFile(path.join(dir, 'workflows', 'user-flow.yaml'), 'utf8')).toBe(userYamlV2)
+    expect(await readFile(path.join(dir, 'workflows', `${pluginWfId}.yaml`), 'utf8')).toBe(
+      pluginYaml,
+    )
+    expect(syncRefreshSpy).toHaveBeenCalledTimes(1)
+    expect(changedCount).toBe(1)
+
+    // 3. 删除同步：删除 user-flow 文件并通知 WorkflowLibrary 清理元数据与刷新，不误删插件工作流
+    await adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [
+        { domain: 'workflows', itemId: 'user-flow' },
+        { domain: 'workflows', itemId: pluginWfId },
+      ],
+    })
+    expect(existsSync(path.join(dir, 'workflows', 'user-flow.yaml'))).toBe(false)
+    expect(existsSync(path.join(dir, 'workflows', `${pluginWfId}.yaml`))).toBe(true)
+    expect(syncRefreshSpy).toHaveBeenLastCalledWith(['user-flow'])
+    expect(changedCount).toBe(2)
+  })
+
+  it('#5178: ownRelayKey.write(null) 删除磁盘文件防止重启复活，且 cloudflareToken 与 host_alias 全链路接通', async () => {
+    const dir = path.join(root, 'secrets-hosts-5178')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    // 1. 验证 ownRelayKey 写入与删除同步清理磁盘文件
+    const initialRelayKey = 'a'.repeat(43)
+    await saveAccessKey(dir, NO_SYSTEM_ENCRYPTION, initialRelayKey)
+    expect(await loadAccessKey(dir, NO_SYSTEM_ENCRYPTION)).toBe(initialRelayKey)
+
+    let memOwnRelayKey: string | null = initialRelayKey
+
+    // 2. 使用真实 Sharing 实例验证 cloudflareToken 同步写入、读取与删除
+    const cfAccountId = '0123456789abcdef0123456789abcdef'
+    const cfToken = 'cf_test_token_1234567890abcdef1234567890'
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir: path.join(dir, 'artifacts'),
+      host: {
+        content: async () => {
+          throw new Error('unused')
+        },
+        artifacts: async () => [],
+      },
+      kettu: {
+        base: 'https://account.kettu.invalid',
+        account: () => null,
+        withToken: async () => {
+          throw new Error('unused')
+        },
+      },
+      viewerFiles: async () => [],
+      locale: () => 'en',
+      cipher: {
+        encrypt: async (t) => t,
+        decrypt: async (t) => t,
+      },
+      encryptionAvailable: async () => true,
+      plainText: () => true,
+      fetch: async (url) => {
+        if (url.includes('/accounts?')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              result: [{ id: cfAccountId, name: 'Test CF' }],
+              result_info: { total_pages: 1 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.endsWith(`/accounts/${cfAccountId}/workers/subdomain`)) {
+          return new Response(
+            JSON.stringify({ success: true, result: { subdomain: 'test-sub' } }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ success: false }), { status: 404 })
+      },
+    })
+
+    // 3. 验证 host_alias 在 hosts-network 域的读取、应用与删除
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: 'auto' | 'official' | 'own' }
+    >([['host-gpu-1', { displayName: 'GPU Box', relayRoute: 'own' }]])
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      ownRelayKey: {
+        read: async () => memOwnRelayKey,
+        write: async (key) => {
+          const normalized = key && key.trim().length > 0 ? key : null
+          await saveAccessKey(dir, NO_SYSTEM_ENCRYPTION, normalized)
+          memOwnRelayKey = normalized
+        },
+      },
+      cloudflareToken: {
+        read: () => sharing.cloudflareToken(),
+        write: (token) => sharing.applySyncedCloudflareToken(token),
+      },
+      hostAliases: {
+        list: () =>
+          [...hostAliasesState.entries()].map(([hostId, val]) => ({
+            hostId,
+            ...(val.displayName !== undefined ? { displayName: val.displayName } : {}),
+            ...(val.relayRoute !== undefined ? { relayRoute: val.relayRoute } : {}),
+          })),
+        apply: (alias) => {
+          const prev = hostAliasesState.get(alias.hostId) ?? {}
+          hostAliasesState.set(alias.hostId, {
+            ...prev,
+            ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+            ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+          })
+        },
+        remove: (hostId) => {
+          hostAliasesState.delete(hostId)
+        },
+      },
+    })
+
+    // 初始读取包含 hostAliases 与 ownRelayKey
+    const initialInput = await adapter.readLocalInput()
+    expect(initialInput.secretsVault?.ownRelayKey).toBe(initialRelayKey)
+    expect(initialInput.secretsVault?.cloudflareToken).toBeNull()
+    expect(initialInput.hostsNetwork?.hostAliases).toEqual([
+      { hostId: 'host-gpu-1', displayName: 'GPU Box', relayRoute: 'own' },
+    ])
+
+    // 应用远端更新：写入 cloudflareToken、更新 host_alias、删除 ownRelayKey
+    await adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: cfToken },
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'host-alias:host-gpu-2',
+          value: {
+            kind: 'host_alias',
+            hostId: 'host-gpu-2',
+            displayName: 'Build Server',
+            relayRoute: 'official',
+          },
+        },
+      ],
+      deletes: [
+        { domain: 'secrets', itemId: 'service:own-relay-key' },
+        { domain: 'hosts-network', itemId: 'host-alias:host-gpu-1' },
+      ],
+    })
+
+    // ownRelayKey 内存与磁盘均已清除（重启不会复活）
+    expect(memOwnRelayKey).toBeNull()
+    expect(await loadAccessKey(dir, NO_SYSTEM_ENCRYPTION)).toBeNull()
+
+    // cloudflareToken 已通过 Sharing 连接并可被同步读取
+    expect(await sharing.cloudflareToken()).toBe(cfToken)
+    expect(sharing.status().cloudflare?.accountId).toBe(cfAccountId)
+    expect((await adapter.readLocalInput()).secretsVault?.cloudflareToken).toBe(cfToken)
+
+    // host_alias 增删生效
+    expect(hostAliasesState.has('host-gpu-1')).toBe(false)
+    expect(hostAliasesState.get('host-gpu-2')).toEqual({
+      displayName: 'Build Server',
+      relayRoute: 'official',
+    })
+
+    // 远端删除 cloudflareToken 后清空本机 Cloudflare 连接
+    await adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: [{ domain: 'secrets', itemId: 'service:cloudflare-token' }],
+    })
+    expect(await sharing.cloudflareToken()).toBeNull()
+    expect(sharing.status().cloudflare).toBeNull()
+
+    // 当 cloudflareToken 读取抛错或 hostAliases 未就绪返回 null 时，自动标记 unavailableScopes 防止误发墓碑
+    const unavailableAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      cloudflareToken: {
+        read: async () => {
+          throw new Error('Sharing service is not ready')
+        },
+        write: async () => {},
+      },
+      hostAliases: {
+        list: () => null,
+        apply: () => {},
+      },
+    })
+    const unavailableInput = await unavailableAdapter.readLocalInput()
+    expect(unavailableInput.unavailableScopes).toContain('secrets.cloudflare')
+    expect(unavailableInput.unavailableScopes).toContain('hostsNetwork.hostAliases')
+
+    await sharing.flush()
   })
 })

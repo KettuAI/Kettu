@@ -341,6 +341,39 @@ export class Sharing {
     return status
   }
 
+  /** Returns the decrypted Cloudflare API token for E2EE secrets sync, or null when disconnected. */
+  async cloudflareToken(): Promise<string | null> {
+    return this.store.token()
+  }
+
+  /** Applies a Cloudflare API token received from E2EE secrets sync (or disconnects on null). */
+  async applySyncedCloudflareToken(token: string | null): Promise<void> {
+    const trimmed = typeof token === 'string' ? token.trim() : ''
+    if (!trimmed) {
+      if (this.store.account()) this.remove()
+      return
+    }
+    const existing = this.store.account()
+    const currentToken = existing ? await this.store.token().catch(() => null) : null
+    if (currentToken === trimmed) return
+    const result = await this.connect(trimmed, null)
+    if ('accounts' in result) {
+      const preferred =
+        (existing
+          ? result.accounts.find((acc) => acc.id === existing.accountId && acc.subdomain !== null)
+          : undefined) ?? result.accounts.find((acc) => acc.subdomain !== null)
+      if (preferred?.subdomain) {
+        await this.keep(preferred.id, preferred.subdomain, trimmed)
+        return
+      }
+      log.warn('Synced Cloudflare token matched accounts with no workers.dev subdomain')
+      return
+    }
+    if ('failed' in result) {
+      log.warn(`Could not apply synced Cloudflare token: ${result.message ?? result.failed}`)
+    }
+  }
+
   /**
    * Publishes a version at a new URL of the target, Kettu unless another is named, at the level
    * asked for where the target has levels; publishing an already published artifact updates it

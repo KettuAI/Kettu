@@ -325,6 +325,11 @@ export class ThemeStore {
     return { installed: this.state().installed, failed }
   }
 
+  /** Ids of user theme files in `themes/` that failed to read or parse (excludes plugin themes). */
+  failedThemeIds(): string[] {
+    return [...this.folder.failed.keys()]
+  }
+
   /** The chosen theme, or null while the built-in one shows. */
   chosenTheme(): Theme | null {
     return this.shown(this.chosen)?.theme ?? null
