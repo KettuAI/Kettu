@@ -164,7 +164,7 @@ export interface HostSettingsPart {
     scratchRoot?: SettingsFile['general']['scratchRoot']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
     autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
-    /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时关闭。 */
+    /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时开启。 */
     autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
@@ -477,6 +477,9 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        autoArchiveFinishedSessions:
+          hostGeneral.autoArchiveFinishedSessions ??
+          DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:

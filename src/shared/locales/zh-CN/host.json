@@ -274,7 +274,7 @@
       "title": "{{agent}} 没有归档此会话",
       "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。",
       "inViewDescription": "它要求这一轮结束后归档，但你正在查看此会话，已为你保留在侧栏。",
-      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「自动归档已完成会话」，已为你保留在侧栏。"
+      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「允许智能体归档会话」，已为你保留在侧栏。"
     },
     "scheduledJobs_other": "{{count}} 个定时唤醒",
     "backgroundWork": "后台任务",

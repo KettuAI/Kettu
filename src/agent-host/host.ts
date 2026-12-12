@@ -2371,7 +2371,9 @@ export class AgentHost {
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
         isShowing: (sessionId) => this.sessions.isShowingSubtree(sessionId),
         autoArchiveSettings: () => ({
-          finishedSessions: this.settings.autoArchiveFinishedSessions === true,
+          finishedSessions:
+            this.settings.autoArchiveFinishedSessions ??
+            DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,
           finishedBotWork: this.settings.autoArchiveFinishedBotWork === true,
         }),
         unarchive: (sessionId) => this.sessions.unarchive(sessionId),
