@@ -12,7 +12,7 @@ import type { SettingsFile } from './settings'
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
   keyof SettingsFile['notifications'],
-  'soundTiming' | 'sounds'
+  'soundTiming' | 'sounds' | 'islandStyle'
 >
 
 /** The Settings > Notifications switch for each kind. */

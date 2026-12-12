@@ -148,7 +148,7 @@ function releaseAssetUrl(baseUrl, version, fileName) {
 /**
  * @typedef {{
  *   version: string
- *   islandBinaryPath: string
+ *   islandBinaryPath?: string
  *   privateKeyPem: string
  *   publicKeyRawBase64?: string
  *   islandProtocol?: number
@@ -191,64 +191,67 @@ export function buildAndSignNativePluginsManifest(options) {
   }
 
   const publicKey = toEd25519PublicKey(options.publicKeyRawBase64 ?? readCurrentReleasePublicKey())
-  const islandProtocol = options.islandProtocol ?? readIslandProtocolVersion()
-  const assetName = options.assetName ?? DYNAMIC_ISLAND_ASSET_NAME
   const mirrorBase = options.mirrorBaseUrl ?? DOWNLOADS_BASE_URL
   const githubBase = options.githubBaseUrl ?? GITHUB_RELEASES_BASE_URL
 
-  const binaryBytes = readFileSync(options.islandBinaryPath)
-  if (binaryBytes.length === 0) {
-    throw new Error(`原生插件二进制为空: ${options.islandBinaryPath}`)
-  }
-  const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
-  const binaryName = 'kettu-island'
+  const islandEntries = []
+  if (options.islandBinaryPath) {
+    const islandProtocol = options.islandProtocol ?? readIslandProtocolVersion()
+    const assetName = options.assetName ?? DYNAMIC_ISLAND_ASSET_NAME
+    const binaryBytes = readFileSync(options.islandBinaryPath)
+    if (binaryBytes.length === 0) {
+      throw new Error(`原生插件二进制为空: ${options.islandBinaryPath}`)
+    }
+    const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
+    const binaryName = 'kettu-island'
 
-  // 条目级二进制签名按 `binaryName\n + bytes` 签名，与客户端 verifyEntryBinarySignature 完全一致。
-  const binaryMessage = Buffer.concat([Buffer.from(`${binaryName}\n`, 'utf8'), binaryBytes])
-  const binarySignature = sign(null, binaryMessage, privateKey)
-  if (!verify(null, binaryMessage, publicKey, binarySignature)) {
-    throw new Error('当前内置 release 公钥无法验证 kettu-island 二进制签名，请检查密钥配对')
-  }
+    // 条目级二进制签名按 `binaryName\n + bytes` 签名，与客户端 verifyEntryBinarySignature 完全一致。
+    const binaryMessage = Buffer.concat([Buffer.from(`${binaryName}\n`, 'utf8'), binaryBytes])
+    const binarySignature = sign(null, binaryMessage, privateKey)
+    if (!verify(null, binaryMessage, publicKey, binarySignature)) {
+      throw new Error('当前内置 release 公钥无法验证 kettu-island 二进制签名，请检查密钥配对')
+    }
 
-  const islandEntry = {
-    id: DYNAMIC_ISLAND_PLUGIN_ID,
-    name: 'Dynamic Island',
-    version,
-    publisher: '@kettu-labs',
-    official: true,
-    runtimeTier: 3,
-    category: 'desktop',
-    platforms: ['darwin'],
-    arches: ['arm64', 'x64'],
-    binaryName,
-    sizeBytes: binaryBytes.length,
-    sha256,
-    urls: {
-      mirror: releaseAssetUrl(mirrorBase, version, assetName),
-      github: releaseAssetUrl(githubBase, version, assetName),
-    },
-    minProtocolVersion: islandProtocol,
-    maxProtocolVersion: islandProtocol,
-    signature: binarySignature.toString('base64'),
-    signingIdentity: options.signingIdentity ?? DEFAULT_SIGNING_IDENTITY,
-    license: 'AGPL-3.0',
-    notarized: options.notarized ?? true,
-    locales: {
-      en: {
-        title: 'Dynamic Island',
-        summary:
-          'Shows live turn progress, stuck alerts, quota warnings, and interactive approval cards right in the macOS notch.',
-        description:
-          'Native Swift HUD anchored to the macOS notch or menu bar center. Displays running turns, stuck alerts, plan limits, updates, and lets you answer permission approvals without switching windows.',
+    islandEntries.push({
+      id: DYNAMIC_ISLAND_PLUGIN_ID,
+      name: 'Dynamic Island',
+      version,
+      publisher: '@kettu-labs',
+      official: true,
+      runtimeTier: 3,
+      category: 'desktop',
+      platforms: ['darwin'],
+      arches: ['arm64', 'x64'],
+      binaryName,
+      sizeBytes: binaryBytes.length,
+      sha256,
+      urls: {
+        mirror: releaseAssetUrl(mirrorBase, version, assetName),
+        github: releaseAssetUrl(githubBase, version, assetName),
       },
-      'zh-CN': {
-        title: '灵动岛',
-        summary:
-          '在 macOS 屏幕刘海或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
-        description:
-          '基于原生 Swift 编写的 macOS 顶部刘海扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。',
+      minProtocolVersion: islandProtocol,
+      maxProtocolVersion: islandProtocol,
+      signature: binarySignature.toString('base64'),
+      signingIdentity: options.signingIdentity ?? DEFAULT_SIGNING_IDENTITY,
+      license: 'AGPL-3.0',
+      notarized: options.notarized ?? true,
+      locales: {
+        en: {
+          title: 'Dynamic Island',
+          summary:
+            'Shows live turn progress, stuck alerts, quota warnings, and interactive approval cards right in the macOS notch or pill cutout.',
+          description:
+            'Native Swift HUD anchored to the macOS notch, MacBook Pro floating pill cutout, or menu bar center. Displays running turns, stuck alerts, plan limits, updates, and lets you answer permission approvals without switching windows.',
+        },
+        'zh-CN': {
+          title: '灵动岛',
+          summary:
+            '在 macOS 刘海屏、药丸屏或菜单栏顶部实时展示会话进度、卡住提醒、套餐额度与交互式审批卡。',
+          description:
+            '基于原生 Swift 编写的 macOS 顶部刘海与药丸屏扩展。无需切换窗口即可实时查看会话状态、处理授权审批、接收更新与套餐额度提醒；卸载后自动彻底清理二进制并恢复系统通知。',
+        },
       },
-    },
+    })
   }
 
   const bridgeVersion = options.protocolBridgeVersion ?? readProtocolBridgeVersion()
@@ -314,7 +317,7 @@ export function buildAndSignNativePluginsManifest(options) {
   const unsignedManifest = {
     kettuVersion: version,
     releasedAt: options.releasedAt ?? new Date().toISOString(),
-    plugins: [islandEntry, ...bridgeEntries],
+    plugins: [...islandEntries, ...bridgeEntries],
   }
 
   const manifestPayload = Buffer.concat([
@@ -356,14 +359,14 @@ function parseArgs(argv) {
   const islandBinary = flags['island-binary']
   const bridgeDir = flags['bridge-dir']
   const out = flags.out
-  if (!version || !islandBinary || !bridgeDir || !out) {
+  if (!version || !bridgeDir || !out) {
     throw new Error(
-      'Usage: node build-native-plugins-manifest.mjs --version <ver> --island-binary <path> --bridge-dir <dir> --out <path> [--island-meta <meta.json>] [--released-at <iso>]',
+      'Usage: node build-native-plugins-manifest.mjs --version <ver> --bridge-dir <dir> --out <path> [--island-binary <path>] [--island-meta <meta.json>] [--released-at <iso>]',
     )
   }
   return {
     version,
-    islandBinaryPath: resolve(islandBinary),
+    islandBinaryPath: islandBinary ? resolve(islandBinary) : undefined,
     protocolBridgeDir: resolve(bridgeDir),
     outPath: resolve(out),
     islandMetaPath: flags['island-meta'] ? resolve(flags['island-meta']) : null,

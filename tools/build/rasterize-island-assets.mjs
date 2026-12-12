@@ -1,7 +1,5 @@
-// Draws SVG documents to square PNGs with Chromium, which draws them as the window does, for the
-// island's drawings CoreSVG cannot draw or draws slowly. generate.mjs runs it as
-// `electron rasterize.mjs <input.json> <output.json>`: the input maps a name to an SVG document,
-// the output maps it to a base64 PNG `SIZE` pixels square.
+// Draws SVG documents to square PNGs with Chromium for Kettu Dynamic Island's static asset export.
+// Invoked by `export-island-assets.mjs` as `electron rasterize-island-assets.mjs <input.json> <output.json>`.
 
 import { Buffer } from 'node:buffer'
 import console from 'node:console'
@@ -29,7 +27,6 @@ async function main() {
     const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
     const html = `<!doctype html><html><body style="margin:0;background:transparent;overflow:hidden"><img src="${src}" width="${SIZE}" height="${SIZE}" style="display:block"></body></html>`
     await window.loadURL(`data:text/html;base64,${Buffer.from(html).toString('base64')}`)
-    // The image decoded and painted twice before the capture.
     await window.webContents.executeJavaScript(
       `document.images[0].decode().then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))`,
     )

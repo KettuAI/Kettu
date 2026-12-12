@@ -1962,7 +1962,14 @@
     "downloading": "Downloading… {{percent}}%",
     "verifying": "Verifying SHA-256 & signature…",
     "restart": "Restart",
+    "checkUpdates": "Check for updates",
+    "rollback": "Roll back to v{{version}}",
     "retry": "Try again",
+    "updateBanner": {
+      "title": "Plugin update v{{version}} available",
+      "fallbackBody": "Update this native plugin in place without upgrading Kettu.",
+      "action": "Update"
+    },
     "uninstall": "Uninstall…",
     "uninstallHint": "Uninstalling removes the {{size}} native binary from This computer and automatically re-enables system notifications.",
     "uninstallHintGeneric": "Uninstalling stops the native process and removes the {{size}} binary from This computer.",
@@ -2000,6 +2007,13 @@
       "builtin": "Built-in"
     },
     "islandSettings": {
+      "cutoutStyle": "Display cutout style",
+      "cutoutStyleDesc": "Automatically matches a top-attached notch or the floating MacBook Pro pill cutout, or override manually.",
+      "cutoutStyleOptions": {
+        "auto": "Auto",
+        "notch": "Notch",
+        "pill": "Pill"
+      },
       "replaceNotifications": "Replace system notifications while active",
       "replaceNotificationsDesc": "Suppresses duplicate macOS banners while Dynamic Island is running; system notifications resume automatically if turned off or uninstalled.",
       "remoteHosts": "Include paired remote hosts",
@@ -2019,6 +2033,7 @@
       "scopeValue": "This computer ({{platform}})",
       "publisher": "Publisher",
       "version": "Version",
+      "versionIndependent": "v{{version}} (independent channel)",
       "versionSynced": "{{version}} (synced with Kettu)",
       "diskSize": "Disk size",
       "signing": "Signing",
@@ -2036,6 +2051,10 @@
       "installed": "{{name}} installed and ready",
       "uninstalled": "{{name}} uninstalled and binary removed",
       "restarted": "{{name}} restarted",
+      "updateFound": "{{name}} v{{version}} is available",
+      "upToDate": "{{name}} is up to date",
+      "updated": "{{name}} updated to v{{version}}",
+      "rolledBack": "{{name}} rolled back to v{{version}}",
       "failed": "Action failed: {{error}}"
     }
   },

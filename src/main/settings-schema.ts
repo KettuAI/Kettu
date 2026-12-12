@@ -40,6 +40,7 @@ import {
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
+  ISLAND_STYLES,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
@@ -723,6 +724,7 @@ const SECTION_FIELDS = {
     sounds: isNotificationSoundMap,
     badge: isBoolean,
     island: isBoolean,
+    islandStyle: oneOf(...ISLAND_STYLES),
   },
   git: {
     backgroundFetch: isBoolean,
