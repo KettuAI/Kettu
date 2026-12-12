@@ -3751,6 +3751,7 @@ export class AgentHost {
           customModels: this.settings.workflow.customModels,
           customModelTiers: this.settings.workflow.customModelTiers,
         }),
+      readAgentOptions: (agentId) => this.agents.readFirstOptions(agentId),
       roleHint: async (ref) => {
         const role = await this.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
@@ -8899,7 +8900,9 @@ export class AgentHost {
           })
         for (const { status, state } of listed) {
           if (state !== 'ready') continue
-          const missing = agentId !== undefined && !this.agentOptions.get(status.id)
+          const missing =
+            (agentId !== undefined || status.harnessId === 'cursor') &&
+            !this.agentOptions.get(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
             await this.agents.readFirstOptions(status.id).catch(() => {})

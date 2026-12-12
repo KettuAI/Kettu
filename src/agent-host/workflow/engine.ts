@@ -277,6 +277,8 @@ export interface TaskEngineDeps {
   resolveProject(projectPath: string): Promise<string>
   /** The host's agents as picks are checked against them. */
   agents(): WorkflowAgent[]
+  /** Probes an agent's options on demand when a pick names a model before its cache is populated. */
+  readAgentOptions?(agentId: AgentId): Promise<void>
   /** The option values that start an agent's session with a pick's model and effort. */
   optionsOf(pick: StepPick): Record<string, string | boolean>
   /** The pick the tray's option values stand for. */
@@ -4551,7 +4553,27 @@ export class TaskEngine implements TaskSessionHooks {
         round.picks.refusals = 0
       }
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
-      const agents = this.deps.agents()
+      let agents = this.deps.agents()
+      if (this.deps.readAgentOptions) {
+        const missingIds = new Set<AgentId>()
+        for (const input of picks) {
+          if (!owed.includes(input.step) || !input.model) continue
+          const matched = agents.find(
+            (agent) =>
+              agent.id === input.agent &&
+              !agent.disabled &&
+              !agent.missing &&
+              agent.models === null,
+          )
+          if (matched) missingIds.add(matched.id)
+        }
+        if (missingIds.size > 0) {
+          for (const id of missingIds) {
+            await this.deps.readAgentOptions(id).catch(() => {})
+          }
+          agents = this.deps.agents()
+        }
+      }
       const inherited = this.inheritedPick(task)
       const pool = effectiveAutoPool(task)
       const allowed = (agent: WorkflowAgent) =>

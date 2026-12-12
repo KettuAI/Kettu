@@ -79,6 +79,7 @@ import {
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
+import { cursorModelsConfigOption, parseCursorModelList } from './acp/cursor-config'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
@@ -6244,16 +6245,80 @@ export class AgentManager {
   }
 
   /** Runs the user's Cursor CLI with `args` in place of `acp`, with the agent's environment. */
-  private async runCursorCli(slot: Slot, args: string[]): Promise<ProgramRun> {
+  private async runCursorCli(slot: Slot, args: string[], timeoutMs = 20_000): Promise<ProgramRun> {
     const command = this.display(slot)
-    return runProgram({
+    const run = this.deps.runProgram ?? runProgram
+    return run({
       program: command.command,
       args: [...command.args.filter((arg) => arg !== 'acp'), ...args],
       cwd: os.homedir(),
       env: { ...this.deps.env.agentEnv(slot.id), ...command.env },
       platform: this.deps.platform,
-      timeoutMs: 20_000,
+      timeoutMs,
     })
+  }
+
+  /**
+   * Populates Cursor's cached models via `cursor-agent --list-models` without creating an ACP
+   * session (Cursor ACP does not support deleting probe sessions). Preserves existing ACP options
+   * when already known and surfaces auth-required / timeout / failure states cleanly.
+   */
+  private async readCursorCliModels(
+    slot: Slot,
+    log: (message: string) => void,
+    { strict }: { strict: boolean },
+  ): Promise<ConfigOption[] | null> {
+    const agentId = slot.id
+    const timeoutMs = this.timings.optionsMs
+    const noOptionsError = () =>
+      new HostError(
+        'agent_unavailable',
+        t('agent.noOptions', {
+          agent: slot.name,
+          seconds: String(timeoutMs / 1000),
+        }),
+      )
+    let run: ProgramRun
+    try {
+      run = await this.runCursorCli(slot, ['--list-models'], timeoutMs)
+    } catch (error) {
+      log(`could not list models via CLI: ${agentError(error).message}`)
+      if (strict) throw agentError(error)
+      return null
+    }
+    const stderr = run.output.toString()
+    const authNeeded =
+      /authentication required|not logged in|please log in|login required|sign in/i.test(
+        `${run.stdout}\n${stderr}`,
+      )
+    if (run.timedOut) {
+      log(`timed out listing models via CLI after ${timeoutMs}ms`)
+      if (strict) throw noOptionsError()
+      return null
+    }
+    if (run.code !== 0) {
+      if (authNeeded) {
+        this.authRequired(agentId)
+        return null
+      }
+      log(`--list-models exited with code ${run.code ?? 'null'}`)
+      if (strict) throw noOptionsError()
+      return null
+    }
+    const option = cursorModelsConfigOption(parseCursorModelList(run.stdout))
+    if (!option) {
+      if (authNeeded) {
+        this.authRequired(agentId)
+        return null
+      }
+      log('--list-models returned no recognizable models')
+      if (strict) throw noOptionsError()
+      return null
+    }
+    const config = [option]
+    this.hooks.optionsSeen(agentId, config, this.deps.reportsDir)
+    this.signedIn(agentId)
+    return config
   }
 
   /** Cursor's sign-in, account and plan from its CLI's `about`; null when that cannot be read. */
@@ -7428,6 +7493,18 @@ export class AgentManager {
           }
         }
       }
+      if (slot.def.id === 'cursor') {
+        if (this.hooks.optionsKnown(agentId)) return null
+        if (slot.h.detection === null) await this.detectAll()
+        const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+        if (!hasSpec && !slot.runtime) {
+          if (!shouldStart) return null
+          await this.ensureReady(agentId)
+          if (this.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required')
+            return null
+        }
+        return await this.readCursorCliModels(slot, log, { strict: false })
+      }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) return null
       const config = await this.readInHiddenSession(slot, runtime, log, folder)
@@ -7482,6 +7559,22 @@ export class AgentManager {
   private async runReadFirstOptions(slot: Slot): Promise<void> {
     const agentId = slot.id
     const wasKnown = this.hooks.optionsKnown(agentId)
+    if (slot.def.id === 'cursor') {
+      if (slot.h.detection === null) await this.detectAll()
+      await this.afterOpenings(slot)
+      await slot.limitsRun?.catch(() => {})
+      await slot.optionsRun?.catch(() => {})
+      if (this.hooks.optionsKnown(agentId) || slot.signIn === 'required') return
+      const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+      if (!hasSpec && !slot.runtime) {
+        await this.ensureReady(agentId)
+        if (this.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required') return
+      }
+      const log = (message: string): void =>
+        this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+      await this.readCursorCliModels(slot, log, { strict: true })
+      return
+    }
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null

@@ -7,6 +7,7 @@
 // 原生开关并在下发前还原为线上的字符串值，同时保证多 `thought_level` 场景下唯一保留真正的思考强度档位。
 
 import type { ConfigOption } from '@shared/thread'
+import { stripAnsi } from '../exit-reason'
 
 /** Cursor ACP 客户端能力 `_meta` 标记：开启参数化模型选择器并下发独立 `thought_level` / `model_config`。 */
 export const CURSOR_PARAMETERIZED_MODEL_PICKER_META = 'parameterizedModelPicker'
@@ -126,4 +127,80 @@ export function encodeCursorConfigValue(
   if (encoding) return value ? encoding.trueValue : encoding.falseValue
   if (options.fallbackString) return value ? 'true' : 'false'
   return value
+}
+
+/** A model entry parsed from `cursor-agent --list-models`. */
+export interface CursorCliModel {
+  id: string
+  name: string
+  current: boolean
+  default: boolean
+}
+
+const CURSOR_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/
+const CURSOR_TRAILING_PARENS = /\s*\(([^()]+)\)\s*$/
+
+/**
+ * Parses `cursor-agent --list-models` stdout (`<id> - <name> [(current|default)]`), stripping
+ * ANSI escape codes, terminal spinner `\r` rewrites, and non-model header/tip lines.
+ */
+export function parseCursorModelList(stdout: string): CursorCliModel[] {
+  const cleaned = stripAnsi(stdout).replace(/\r\n/g, '\n')
+  const byId = new Map<string, CursorCliModel>()
+
+  for (const rawLine of cleaned.split('\n')) {
+    const line = (
+      rawLine.includes('\r') ? rawLine.slice(rawLine.lastIndexOf('\r') + 1) : rawLine
+    ).trim()
+    if (!line) continue
+    const sep = line.indexOf(' - ')
+    if (sep <= 0) continue
+    const id = line.slice(0, sep).trim()
+    if (!CURSOR_MODEL_ID.test(id)) continue
+
+    let rest = line.slice(sep + 3).trim()
+    let current = false
+    let isDefault = false
+    while (true) {
+      const match = CURSOR_TRAILING_PARENS.exec(rest)
+      if (!match) break
+      const tags = match[1]!
+        .split(',')
+        .map((part) => part.trim().toLowerCase())
+        .filter(Boolean)
+      if (tags.length === 0 || !tags.every((tag) => tag === 'current' || tag === 'default')) {
+        break
+      }
+      if (tags.includes('current')) current = true
+      if (tags.includes('default')) isDefault = true
+      rest = rest.slice(0, match.index).trim()
+    }
+
+    const name = rest || id
+    const existing = byId.get(id)
+    if (existing) {
+      existing.current ||= current
+      existing.default ||= isDefault
+      if (existing.name === existing.id && name !== id) existing.name = name
+    } else {
+      byId.set(id, { id, name, current, default: isDefault })
+    }
+  }
+
+  return [...byId.values()]
+}
+
+/** Builds Kettu's cached `model` select option from `cursor-agent --list-models` output. */
+export function cursorModelsConfigOption(models: readonly CursorCliModel[]): ConfigOption | null {
+  if (models.length === 0) return null
+  const value =
+    models.find((m) => m.current)?.id ?? models.find((m) => m.default)?.id ?? models[0]!.id
+  return {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value,
+    choices: models.map((m) => ({ value: m.id, name: m.name })),
+  }
 }
