@@ -25,6 +25,7 @@ import {
   RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -1694,18 +1695,38 @@ export class OpenCodeConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
     const session = this.require(sessionId)
+    const startedAt = performance.now()
     const texts: string[] = []
     session.collected = texts
+    let result: PromptResult
     try {
-      await this.prompt(
+      result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
     } finally {
       session.collected = null
     }
-    return texts
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model =
+      result.models[0]?.model ??
+      (session.chosen.model ? modelValue(session.chosen.model) : session.stepModel)
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   async steer(

@@ -2026,4 +2026,61 @@ describe('a dropped event stream', () => {
       ),
     ).toEqual(['started'])
   })
+
+  it('returns collected text, token usage, model, and duration from collectWithUsage', async () => {
+    const setup = await connect()
+    const opened = await setup.connection.newSession(CWD, { hidden: 'suggest' })
+    setup.server.on('POST', /\/prompt$/, () => {
+      queueMicrotask(() => {
+        setup.server.push(
+          { type: 'session.execution.started', data: { sessionID: opened.sessionId } },
+          {
+            type: 'session.step.started',
+            data: { sessionID: opened.sessionId, model: MODEL },
+          },
+          {
+            type: 'session.text.ended',
+            data: { sessionID: opened.sessionId, text: 'Check lint results' },
+          },
+          {
+            type: 'session.step.ended',
+            data: {
+              sessionID: opened.sessionId,
+              assistantMessageID: 'msg_suggest_1',
+              finish: 'stop',
+              tokens: {
+                input: 150,
+                output: 14,
+                reasoning: 0,
+                cache: { read: 1800, write: 50 },
+              },
+            },
+          },
+          { type: 'session.execution.succeeded', data: { sessionID: opened.sessionId } },
+        )
+      })
+      return { ok: true }
+    })
+
+    const collected = await setup.connection.collectWithUsage(opened.sessionId, 'Suggest next')
+    expect(collected.texts).toEqual(['Check lint results'])
+    expect(collected.model).toBe(`${MODEL.providerID}/${MODEL.id}`)
+    expect(collected.tokens).toEqual({
+      total: 2014,
+      input: 150,
+      output: 14,
+      thought: 0,
+      cacheRead: 1800,
+      cacheWrite: 50,
+    })
+    expect(collected.models).toEqual([
+      {
+        model: `${MODEL.providerID}/${MODEL.id}`,
+        tokens: collected.tokens,
+      },
+    ])
+    expect(collected.durationMs).toBeGreaterThanOrEqual(0)
+    expect(collected.coldStartMs).toBeNull()
+    await setup.connection.removeHidden(opened.sessionId, () => {})
+  })
 })

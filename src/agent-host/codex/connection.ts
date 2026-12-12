@@ -21,6 +21,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type AuthMethodInfo,
+  type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
   type HistoryMessage,
@@ -3084,6 +3085,14 @@ export class CodexConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
     const messages: string[] = []
     this.pending.delete(sessionId)
     this.collectors.set(sessionId, ({ method, params }) => {
@@ -3092,8 +3101,9 @@ export class CodexConnection implements AgentConnection {
         messages.push(item.text)
       }
     })
+    let result: PromptResult
     try {
-      await this.prompt(
+      result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
@@ -3101,7 +3111,16 @@ export class CodexConnection implements AgentConnection {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
     }
-    return messages
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model = result.models[0]?.model ?? this.threads.get(sessionId)?.settings.model ?? null
+    return {
+      texts: messages,
+      tokens: result.tokens,
+      model: model || null,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   /** `thread/inject_items`, as Responses API messages; false on a Codex that lacks it. */

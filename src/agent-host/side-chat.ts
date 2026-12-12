@@ -12,11 +12,14 @@ import {
   type SideChatQueuedItem,
   type SideChatRoute,
   type SideChatSaw,
+  type TokenTotals,
 } from '@shared/thread'
 import { removesHiddenSessions, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
   SideQuestionUnsupported,
+  type CollectedTurn,
+  type ModelTokens,
   type OpenedSession,
   type PromptBlock,
   type PromptImageBlock,
@@ -665,16 +668,37 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+export interface ForkAnswerResult {
+  text: string
+  tokens: TokenTotals | null
+  model: string | null
+  models: ModelTokens[]
+  /** End-to-end wall-clock duration from fork open through collect completion, in milliseconds. */
+  durationMs: number
+  /** Subprocess cold-start / handshake duration in milliseconds, when reported by the adapter. */
+  coldStartMs: number | null
+  /** Wall-clock duration spent opening the fork session, in milliseconds. */
+  forkOpenMs: number
+  /** Wall-clock duration spent running the collect turn, in milliseconds. */
+  collectDurationMs: number
+}
+
+function selectedModelOf(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && o.type === 'select')
+  return typeof option?.value === 'string' && option.value !== '' ? option.value : null
+}
+
 /**
  * Answers in a fork of the session the agent makes, then removes the fork, however the answer
- * ended. Rejects with `SideQuestionUnsupported` when the agent cannot remove a hidden session
- * without a trace or the fork cannot be made, so the question can go another way; any other
- * failure, a stop or a time-out rejects as it is.
+ * ended, returning text along with collected token usage, model, and timing metrics. Rejects with
+ * `SideQuestionUnsupported` when the agent cannot remove a hidden session without a trace or the
+ * fork cannot be made, so the question can go another way; any other failure, a stop or a time-out
+ * rejects as it is.
  */
-export async function answerFork(
+export async function answerForkWithUsage(
   runtime: HiddenRuntime,
   request: ForkAnswerRequest,
-): Promise<string> {
+): Promise<ForkAnswerResult> {
   const { connection } = runtime
   if (!connection.hiddenSessions) {
     throw new SideQuestionUnsupported(
@@ -694,6 +718,7 @@ export async function answerFork(
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
   }
   signal.addEventListener('abort', stop)
+  const startedAt = performance.now()
   const opening = request.open(signal)
   // Avoid an unhandled rejection if abort or timeout settles before `opening` rejects.
   opening.catch(() => {})
@@ -713,6 +738,7 @@ export async function answerFork(
         `the session could not be forked: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
+    const forkOpenMs = Math.max(0, Math.round(performance.now() - startedAt))
     sessionId = setup.sessionId
     signal.throwIfAborted()
     const afterModel = await useModel(connection, setup, request.model)
@@ -748,19 +774,55 @@ export async function answerFork(
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const messages = await connection.collect(
-      setup.sessionId,
+    const promptInput =
       request.images && request.images.length > 0
         ? sidePromptBlocks(request.prompt, request.images)
-        : request.prompt,
-    )
+        : request.prompt
+    const collectStartedAt = performance.now()
+    let collected: CollectedTurn
+    if (connection.collectWithUsage) {
+      collected = await connection.collectWithUsage(setup.sessionId, promptInput)
+    } else {
+      const texts = await connection.collect(setup.sessionId, promptInput)
+      collected = {
+        texts,
+        tokens: null,
+        model: null,
+        models: [],
+        durationMs: Math.max(0, Math.round(performance.now() - collectStartedAt)),
+        coldStartMs: null,
+      }
+    }
+    const collectDurationMs =
+      typeof collected.durationMs === 'number' && Number.isFinite(collected.durationMs)
+        ? Math.max(0, Math.round(collected.durationMs))
+        : Math.max(0, Math.round(performance.now() - collectStartedAt))
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const answer = messages.join('\n\n')
+    const answer = collected.texts.join('\n\n')
     request.text(answer)
-    return answer
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const resolvedModel =
+      collected.model ??
+      collected.models?.[0]?.model ??
+      selectedModelOf(currentConfig) ??
+      request.model ??
+      null
+    return {
+      text: answer,
+      tokens: collected.tokens ?? null,
+      model: resolvedModel,
+      models: collected.models ?? [],
+      durationMs,
+      coldStartMs:
+        typeof collected.coldStartMs === 'number' && Number.isFinite(collected.coldStartMs)
+          ? Math.max(0, Math.round(collected.coldStartMs))
+          : null,
+      forkOpenMs,
+      collectDurationMs,
+    }
   } finally {
     signal.removeEventListener('abort', stop)
     if (sessionId) await remove(sessionId)
@@ -771,4 +833,17 @@ export async function answerFork(
         () => {},
       )
   }
+}
+
+/**
+ * Answers in a fork of the session the agent makes, then removes the fork, however the answer
+ * ended. Rejects with `SideQuestionUnsupported` when the agent cannot remove a hidden session
+ * without a trace or the fork cannot be made, so the question can go another way; any other
+ * failure, a stop or a time-out rejects as it is.
+ */
+export async function answerFork(
+  runtime: HiddenRuntime,
+  request: ForkAnswerRequest,
+): Promise<string> {
+  return (await answerForkWithUsage(runtime, request)).text
 }

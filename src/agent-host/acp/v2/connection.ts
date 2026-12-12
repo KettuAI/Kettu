@@ -39,6 +39,7 @@ import {
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ForkPoint,
   type ListedSession,
   type McpServer,
@@ -1709,6 +1710,14 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
     const order: string[] = []
     const byId = new Map<string, string>()
     this.pending.delete(sessionId)
@@ -1730,8 +1739,9 @@ export class AcpV2Connection implements AgentConnection {
         byId.set(update.messageId, content)
       }
     })
+    let result: PromptResult
     try {
-      await this.prompt(
+      result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
@@ -1739,7 +1749,15 @@ export class AcpV2Connection implements AgentConnection {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
     }
-    return order.map((id) => byId.get(id) ?? '')
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    return {
+      texts: order.map((id) => byId.get(id) ?? ''),
+      tokens: result.tokens,
+      model: result.models[0]?.model ?? null,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   async steer(

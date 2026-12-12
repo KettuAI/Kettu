@@ -10,6 +10,7 @@ import {
   AgentRequestError,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ForkPoint,
   type ListedSession,
   type OpenedSession,
@@ -649,6 +650,23 @@ export class DualAcpConnection implements AgentConnection {
 
   collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     return this.requireDelegate().collect(sessionId, prompt)
+  }
+
+  collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const delegate = this.requireDelegate()
+    if (delegate.collectWithUsage) return delegate.collectWithUsage(sessionId, prompt)
+    const startedAt = performance.now()
+    return delegate.collect(sessionId, prompt).then((texts) => ({
+      texts,
+      tokens: null,
+      model: null,
+      models: [],
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      coldStartMs: null,
+    }))
   }
 
   steer(

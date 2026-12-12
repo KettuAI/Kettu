@@ -23,6 +23,7 @@ import {
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type FolderHooks,
   type ForkPoint,
   type ListedSession,
@@ -2517,12 +2518,29 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
     this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
-    await turn
-    return texts
+    const result = await turn
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const model = result.models[0]?.model ?? session.model ?? null
+    return {
+      texts,
+      tokens: result.tokens,
+      model,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   async steer(
