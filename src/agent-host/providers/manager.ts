@@ -754,7 +754,9 @@ export class AgentProviderManager {
         GEMINI_CLI_HOME: home,
         ...(existingTrustedPath
           ? {}
-          : { GEMINI_CLI_TRUSTED_FOLDERS_PATH: p.join(userHome, '.gemini', 'trustedFolders.json') }),
+          : {
+              GEMINI_CLI_TRUSTED_FOLDERS_PATH: p.join(userHome, '.gemini', 'trustedFolders.json'),
+            }),
       },
     }
   }

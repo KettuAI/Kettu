@@ -459,8 +459,7 @@ describe("the folders the user's own Gemini CLI trusts", () => {
   })
 
   it('resolves Gemini config/trust paths honoring env vars and detects forced untrusted env', () => {
-    const withHome = (name: string) =>
-      name === 'GEMINI_CLI_HOME' ? '/custom/home' : undefined
+    const withHome = (name: string) => (name === 'GEMINI_CLI_HOME' ? '/custom/home' : undefined)
     expect(geminiConfigDir('/user', withHome, 'darwin')).toBe('/custom/home/.gemini')
     expect(geminiTrustListPath('/user', withHome, 'darwin')).toBe(
       '/custom/home/.gemini/trustedFolders.json',
@@ -482,9 +481,9 @@ describe("the folders the user's own Gemini CLI trusts", () => {
     const trustFile = path.join(dir, 'nested', '.gemini', 'trustedFolders.json')
     const key1 = await trustGeminiFolder(trustFile, repo)
     expect(JSON.parse(await readFile(trustFile, 'utf8'))).toEqual({ [key1]: 'TRUST_FOLDER' })
-    expect(await geminiTrusted({ trustList: trustFile, settings: files().settings }, repo, none)).toBe(
-      true,
-    )
+    expect(
+      await geminiTrusted({ trustList: trustFile, settings: files().settings }, repo, none),
+    ).toBe(true)
 
     const other = path.join(dir, 'other')
     await mkdir(other, { recursive: true })
