@@ -9833,6 +9833,105 @@ button.kettu-host-sub__btn:hover {
   font-size: calc(11.5px * var(--type-scale-caption));
 }
 
+/* Cross-computer updates card on Settings > Computers and summary line on Settings > About */
+:is(.kettu-settings, .kettu-sd) .k-fleet-card {
+  overflow: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-summary {
+  position: relative;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-summary-title {
+  font-size: calc(var(--ui-size) + 1px);
+  font-weight: 560;
+  line-height: 20px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg {
+  transition: transform calc(180ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-toggle[aria-expanded='true'] .ui-buttonc__icon > svg {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  overflow: hidden;
+  background: var(--line);
+  pointer-events: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width calc(300ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-task > .ui-sg-label > b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-task > .ui-sg-label > small {
+  padding-left: 13px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item-main > b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-ver {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-hosts {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-note {
+  padding: 10px 16px 12px;
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--muted);
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-about-line {
+  padding-top: 10px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
 /* Reduce motion: stop Settings modal, tab entrance, disclosure, and control motion for both OS
    prefers-reduced-motion and the in-app Reduce motion setting (skeleton pulse is stopped by
    globals.css `.animate-pulse` and 3x3 TurnDots by dot-loops.ts). */
@@ -9842,6 +9941,8 @@ button.kettu-host-sub__btn:hover {
   .ui-ss-switch.ui-ss-switch,
   .ui-ss-switch.ui-ss-switch::after,
   :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
   :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
   .kettu-sd .kettu-sd__output-toggle > svg {
     transition: none;
@@ -9859,6 +9960,12 @@ button.kettu-host-sub__btn:hover {
 :root[data-reduce-motion='always'] .kettu-settings-scrim,
 :root[data-reduce-motion='always'] .kettu-settings.ui-as,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  .k-fleet-toggle
+  .ui-buttonc__icon
+  > svg,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
 :root[data-reduce-motion='always']
   :is(.kettu-settings, .kettu-sd)
   :is(.k-sound-timing, .k-sound-select, .k-sound-play),

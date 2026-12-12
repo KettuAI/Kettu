@@ -14,7 +14,6 @@ import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
-import { HostFleetUpdatePill } from '@renderer/features/updates/fleet-update-card'
 import { AddHostDialog } from './host-add'
 import {
   connectionText,
@@ -448,12 +447,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
             label={t('hosts.rename.self')}
             className="k-host-title"
             compact
-            after={
-              <>
-                <Pill>{t('hosts.self.badge')}</Pill>
-                <HostFleetUpdatePill hostId={null} />
-              </>
-            }
+            after={<Pill>{t('hosts.self.badge')}</Pill>}
             onSave={saveSelfName}
           />
         }
@@ -511,12 +505,7 @@ export function HostRow({ host }: { host: HostStatus }) {
           className="k-host-title"
           compact
           disabled={!online}
-          after={
-            <>
-              <HostRoutePill host={host} />
-              <HostFleetUpdatePill hostId={host.id} />
-            </>
-          }
+          after={<HostRoutePill host={host} />}
           onSave={saveHostName}
         />
       }
