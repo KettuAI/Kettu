@@ -912,9 +912,13 @@
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-activity-section__action:hover {
+.kettu-activity-section__action:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+.kettu-activity-section__action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .kettu-activity-section__action:focus-visible {
   outline: none;

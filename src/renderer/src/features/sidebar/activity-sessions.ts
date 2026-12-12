@@ -10,6 +10,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { canArchiveSession } from '@shared/session-archive'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { taskRowStatus } from '@renderer/features/tasks/model'
@@ -21,7 +22,12 @@ import {
   isProjectArchived,
   isSessionInArchivedProject,
 } from '@renderer/stores/projects'
-import { activeActivityTree, hostOfSession, type SessionNode } from '@renderer/stores/sessions'
+import {
+  activeActivityTree,
+  hostOfSession,
+  isPersistentCompletedSummary,
+  type SessionNode,
+} from '@renderer/stores/sessions'
 import { rowStatus, type RowStatus } from './row-status'
 
 /**
@@ -30,7 +36,7 @@ import { rowStatus, type RowStatus } from './row-status'
  * - `interrupted`: sessions interrupted while running by a restart, update, or crash
  * - `running`: sessions actively running a turn or starting up
  * - `background`: sessions idle between turns with background commands, sub-agents, monitors, or schedules
- * - `completed`: sessions that finished in the background and still have unread replies
+ * - `completed`: unarchived sessions and workflow tasks that finished a run, plus unread Bot chats
  */
 export type ActivityBucket = 'waiting' | 'interrupted' | 'running' | 'background' | 'completed'
 
@@ -85,6 +91,13 @@ export interface ActivityCounts {
   running: number
   background: number
   completed: number
+  unreadCompleted: number
+  total: number
+}
+
+export interface ArchivableCompletedTargets {
+  sessionIds: string[]
+  taskIds: string[]
   total: number
 }
 
@@ -169,12 +182,12 @@ function activeTaskUpdatedAt(task: TaskSummary, stepSessions: readonly SessionSu
 }
 
 /**
- * 将单条 Workflow 任务归类到活动视图优先级桶：
- * - 人工步骤/审阅/错误/卡住/步骤权限请求均优先归入 `waiting`（等你处理）；
- * - 活跃执行中归入 `running`；
- * - 仅剩被中断的步骤会话归入 `interrupted`；
- * - 后台等待归入 `background`；
- * - 已结束且仍有未读（且当前未前台打开）归入 `completed`。
+ * Classifies a workflow task into its Activity view priority bucket:
+ * - manual approval, review, error, or waiting step sessions go to `waiting`;
+ * - active execution goes to `running`;
+ * - interrupted step sessions go to `interrupted`;
+ * - background work goes to `background`;
+ * - ended unarchived tasks stay in `completed` until explicitly archived.
  */
 export function classifyActivityTask(
   task: TaskSummary,
@@ -211,15 +224,10 @@ export function classifyActivityTask(
     return { bucket: 'running', status }
   }
 
-  // 已结束任务：若当前正在查看任务页则直接收尾，否则有未读时归入刚完成。
-  if (activeTaskIds?.has(task.id)) return null
-  const hasUnreadStep = stepSessions.some((s) =>
-    isUnreadCompletedSummary(s, undefined, activeSessionIds),
-  )
-  if (task.unread || hasUnreadStep) {
-    return { bucket: 'completed', status }
-  }
-  return null
+  // Ended unarchived workflow tasks remain in Completed until explicitly archived.
+  void activeTaskIds
+  void activeSessionIds
+  return { bucket: 'completed', status }
 }
 
 function isNodeShown(
@@ -264,8 +272,8 @@ function isUnreadCompletedSummary(
   subagents: readonly SessionSummary[] | undefined,
   activeIds?: ReadonlySet<string>,
 ): boolean {
-  // bot_work 不产生独立未读，完成后统一由 bot_main 汇报收口。
-  if (summary.origin === 'bot_work') return false
+  // bot_work and subagent rows never emit independent unread completed items.
+  if (summary.origin === 'bot_work' || summary.origin === 'subagent') return false
   if (summary.origin === 'bot_main' && summary.empty === true) return false
   return (
     summary.archivedAt == null &&
@@ -275,8 +283,10 @@ function isUnreadCompletedSummary(
   )
 }
 
-function hasUnreadCompleted(node: SessionNode, activeIds?: ReadonlySet<string>): boolean {
+function isCompletedNode(node: SessionNode, activeIds?: ReadonlySet<string>): boolean {
   if (node.summary.origin === 'bot_work') return false
+  if (isPersistentCompletedSummary(node.summary)) return true
+  if (node.children.some((child) => isPersistentCompletedSummary(child.summary))) return true
   if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) return true
   return node.children.some((child) =>
     isUnreadCompletedSummary(child.summary, child.subagents, activeIds),
@@ -397,7 +407,7 @@ export function classifyActivityNode(
   if (status.background !== null || hasRunningSubagent(node)) {
     return { bucket: 'background', status }
   }
-  if (hasUnreadCompleted(node, activeIds)) {
+  if (isCompletedNode(node, activeIds)) {
     return { bucket: 'completed', status }
   }
   return null
@@ -736,21 +746,56 @@ export function collectInterruptedSessionIds(
   return ids
 }
 
+/**
+ * Collects archivable top-level session IDs and ended workflow task IDs currently in the
+ * `completed` bucket for the "Archive all completed" bulk action.
+ *
+ * Never includes running, waiting, interrupted, background, or non-archivable rows (such as
+ * `bot_main`).
+ */
+export function collectArchivableCompletedTargets(
+  items: readonly ActivityItem[],
+): ArchivableCompletedTargets {
+  const sessionIds: string[] = []
+  const taskIds: string[] = []
+  for (const item of items) {
+    if (item.bucket !== 'completed') continue
+    if (item.kind === 'task') {
+      if (item.task.archivedAt === null && item.task.status !== 'running') {
+        taskIds.push(item.task.id)
+      }
+      continue
+    }
+    if (canArchiveSession(item.node.summary)) {
+      sessionIds.push(item.node.summary.id)
+    }
+  }
+  return {
+    sessionIds,
+    taskIds,
+    total: sessionIds.length + taskIds.length,
+  }
+}
+
 /** Counts activity items (sessions + workflow tasks) per bucket and overall. */
 export function countActivitySessions(
-  items: readonly Pick<ActivityItem, 'bucket'>[],
+  items: readonly (Pick<ActivityItem, 'bucket'> & { status?: Pick<RowStatus, 'unread'> })[],
 ): ActivityCounts {
   let waiting = 0
   let interrupted = 0
   let running = 0
   let background = 0
   let completed = 0
+  let unreadCompleted = 0
   for (const item of items) {
     if (item.bucket === 'waiting') waiting++
     else if (item.bucket === 'interrupted') interrupted++
     else if (item.bucket === 'running') running++
     else if (item.bucket === 'background') background++
-    else completed++
+    else {
+      completed++
+      if (item.status?.unread) unreadCompleted++
+    }
   }
   return {
     waiting,
@@ -758,6 +803,7 @@ export function countActivitySessions(
     running,
     background,
     completed,
+    unreadCompleted,
     total: waiting + interrupted + running + background + completed,
   }
 }
@@ -767,7 +813,7 @@ export function activityButtonTone(counts: ActivityCounts): ActivityBucket | nul
   if (counts.waiting > 0) return 'waiting'
   if (counts.interrupted > 0) return 'interrupted'
   if (counts.running > 0) return 'running'
-  if (counts.completed > 0) return 'completed'
+  if (counts.unreadCompleted > 0) return 'completed'
   if (counts.background > 0) return 'background'
   return null
 }
@@ -805,7 +851,7 @@ export function activityContextText(
   return parts.join(options.separator)
 }
 
-/** Concise localized summary of active and completed unread sessions for tooltips and a11y. */
+/** Concise localized summary of active and completed items for tooltips and a11y. */
 export function activitySummaryText(
   t: TFunction<'sidebar'>,
   counts: ActivityCounts,
