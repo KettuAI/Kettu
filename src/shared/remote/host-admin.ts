@@ -43,12 +43,12 @@ import type {
 } from '../ssh-vault'
 import type { AgentId, HarnessId } from '../thread'
 import type {
-  CatalogInstallResult,
-  CatalogState,
   FailedPluginTheme,
   InstalledTheme,
   ThemeInstallResult,
   ThemeLoadFailure,
+  ThemeMarketplaceInstallResult,
+  ThemeMarketplaceSource,
 } from '../themes'
 import type {
   ReleaseNotes,
@@ -730,7 +730,7 @@ export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 /** The host's themes folder: the themes it holds, and why the others fail. */
 export interface HostThemes {
   installed: InstalledTheme[]
-  failed: { id: string; failure: ThemeLoadFailure }[]
+  failed: { id: string; failure: ThemeLoadFailure; marketplace?: ThemeMarketplaceSource }[]
   /** Plugin themes that failed validation, shown to the user rather than silently dropped. */
   failedPlugins?: FailedPluginTheme[]
 }
@@ -905,10 +905,9 @@ export interface HostAdminContract {
   'themes.remove': { params: { id: string }; result: null }
   /** Where an installed theme's file is on the host. */
   'themes.path': { params: { id: string }; result: string }
-  'themes.catalog': { params: { refresh: boolean }; result: CatalogState }
-  'themes.installCatalog': {
-    params: { id: string }
-    result: DeviceThemeInstall<CatalogInstallResult>
+  'themes.installMarketplace': {
+    params: { listingId: string; update?: boolean; use?: boolean }
+    result: DeviceThemeInstall<ThemeMarketplaceInstallResult>
   }
   /** Validated `theme.css` text for an installed package theme on the host, or null. */
   'themes.css': { params: { id: string }; result: string | null }
@@ -1066,8 +1065,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'themes.replace': true,
   'themes.remove': true,
   'themes.path': true,
-  'themes.catalog': true,
-  'themes.installCatalog': true,
+  'themes.installMarketplace': true,
   'themes.css': true,
   'themes.asset': true,
   'artifacts.thumbnail': true,

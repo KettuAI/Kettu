@@ -16,7 +16,7 @@ import {
 import type { DirectAddress } from './remote/protocol'
 import type { CustomShortcutOverrides } from './shortcuts'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
-import { BUILTIN_THEME_ID } from './themes'
+import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import type { AgentId, HarnessId } from './thread'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -83,6 +83,7 @@ export {
   type TrayIconStyle,
 }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
+export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
 export {
   DEFAULT_NEW_SESSION_WORKSPACE,
   isNewSessionWorkspace,
@@ -254,6 +255,7 @@ export interface SettingsFile {
   appearance: {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
+    themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
@@ -913,6 +915,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   appearance: {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
+    themeMix: {},
     appIcon: 'kettu',
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,

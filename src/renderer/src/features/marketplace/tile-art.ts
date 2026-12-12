@@ -26,6 +26,7 @@ import {
   Message01Icon,
   Money03Icon,
   Note01Icon,
+  PaintBoardIcon,
   PaintBrush01Icon,
   Pdf01Icon,
   PenTool03Icon,
@@ -67,6 +68,7 @@ export type TileSubject =
     }
   | { kind: 'skill'; name: string }
   | { kind: 'workflow'; id: string; source: WireWorkflowEntry['source'] }
+  | { kind: 'theme'; name: string }
   | {
       // A Kettu plugin: the icon its package carries, else a glyph on a color its name picks.
       kind: 'kettu-plugin'
@@ -127,6 +129,8 @@ export const workflowSubject = (workflow: {
   source: workflow.source,
 })
 
+export const themeSubject = (name: string): TileSubject => ({ kind: 'theme', name })
+
 /**
  * A listing's tile: a plugin's own icon, else its kind's glyph, and a maker's mark only for Kettu's
  * own publisher, since anyone else may take a name.
@@ -137,6 +141,7 @@ export function communitySubject(
   const official = item.official === true
   if (item.kind === 'skill') return skillSubject(item.slug)
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
+  if (item.kind === 'theme') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
     return kettuPluginSubject({ name: item.slug, official, icon: item.icon })
   }
@@ -327,6 +332,9 @@ export function tileArt(subject: TileSubject): Art {
   }
   if (subject.kind === 'workflow') {
     return { type: 'glyph', icon: Flowchart01Icon, color: WORKFLOW_COLOR[subject.source] }
+  }
+  if (subject.kind === 'theme') {
+    return { type: 'glyph', icon: PaintBoardIcon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]

@@ -2,9 +2,9 @@
 // calls the agent host makes through main or the daemon, which alone hold the access token, and
 // the drafts a host keeps of what was not published.
 
-/** What a listing is: a skill, a workflow, a plugin of one harness, or an MCP server. */
+/** What a listing is: a skill, a workflow, a plugin, an MCP server, or a theme. */
 // `plugin` is a harness's own plugin; `agent-plugin` a Kettu plugin, in the Agent Plugins format.
-export type PublishKind = 'skill' | 'workflow' | 'plugin' | 'mcp-server' | 'agent-plugin'
+export type PublishKind = 'skill' | 'workflow' | 'plugin' | 'mcp-server' | 'agent-plugin' | 'theme'
 export type PublishHarness = 'claude-code' | 'codex'
 /** `unlisted`: taken out by its publisher; people who have it keep it and its updates. */
 export type ListingVisibility = 'public' | 'private' | 'unlisted'
@@ -125,6 +125,8 @@ export const MARKET_ICON_TYPES: readonly MarketIconType[] = [
 ]
 /** The largest icon, and its least and greatest side in pixels; it is square. */
 export const MARKET_ICON_LIMITS = { bytes: 512 * 1024, min: 256, max: 1024 } as const
+/** The largest theme preview image and side length in pixels; rectangular images are allowed. */
+export const MARKET_PREVIEW_LIMITS = { bytes: 5 * 1024 * 1024, max: 4096 } as const
 
 /**
  * The icon the service stores with a Kettu plugin's version: a path on the account service, never
@@ -207,6 +209,32 @@ export type MarketStandingRecord =
   | { state: 'listed' | 'unlisted'; current: string; versions: string[] }
   | { state: 'taken-down' | 'gone' }
 
+export const MARKET_THEME_PARTS = [
+  'colors',
+  'fonts',
+  'shape',
+  'type',
+  'density',
+  'components',
+  'background',
+  'icons',
+  'sounds',
+  'code',
+  'css',
+] as const
+export type MarketThemePart = (typeof MARKET_THEME_PARTS)[number]
+
+export interface MarketThemeSummary {
+  modes: ('light' | 'dark')[]
+  /** Preview colors per mode, keyed by the existing PREVIEW_TOKENS. */
+  preview: Partial<Record<'light' | 'dark', Record<string, string>>>
+  image?: MarketIcon | null
+  parts: MarketThemePart[]
+  /** Number of failing contrast pairs per mode. */
+  contrast: Partial<Record<'light' | 'dark', number>>
+  css: boolean
+}
+
 /** A listing as anyone who may see it reads it. */
 export interface MarketListing {
   id: string
@@ -218,13 +246,13 @@ export interface MarketListing {
   installable?: false
   description: string
   about?: string
-  /** 分类标识（云端可选返回）。 */
+  /** Category identifier, if returned by the service. */
   category?: string | null
-  /** 附加关键词标签（云端可选返回）。 */
+  /** Keyword tags, if returned by the service. */
   tags?: string[]
-  /** 多语言标题与简介映射（云端可选返回）。 */
+  /** Localized titles and descriptions, if returned by the service. */
   locales?: Record<string, MarketLocaleText>
-  /** 运行时分层等级（云端可选返回）。 */
+  /** Runtime isolation tier, if returned by the service. */
   runtimeTier?: MarketRuntimeTier
   visibility: ListingVisibility
   /** Published by Kettu's own publisher. */
@@ -233,6 +261,8 @@ export interface MarketListing {
   versions: string[]
   /** The current version's icon; none from a service that stores none. */
   icon?: MarketIcon | null
+  /** Summary for theme listings so cards render without downloading the package. */
+  theme?: MarketThemeSummary
   adds?: PublishAdds[]
   server?: Record<string, unknown>
   installs: number
@@ -314,7 +344,7 @@ export type MarketCall =
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
-  | { kind: 'icon'; url: string }
+  | { kind: 'icon'; url: string; preview?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
 

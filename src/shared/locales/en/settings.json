@@ -396,31 +396,15 @@
         "unreadable": "its file can’t be read",
         "missing": "its file is gone",
         "unreachable": "it couldn’t be downloaded",
-        "mismatch": "the download doesn’t match the catalog"
-      }
-    },
-    "catalog": {
-      "browse": "Browse",
-      "title": "Browse themes",
-      "description": "Themes from the Kettu catalog on GitHub. Installing one applies it.",
-      "search": "Search themes",
-      "byline": "{{author}} · {{license}}",
-      "install": "Install",
-      "installLabel": "Install {{name}}",
-      "update": "Update to {{version}}",
-      "updateLabel": "Update {{name}} to {{version}}",
-      "installed": "Installed",
-      "loading": "Loading themes…",
-      "none": "The catalog has no themes yet.",
-      "noMatch": "No themes match “{{query}}”.",
-      "tryAgain": "Try again",
-      "installFailed": "Couldn’t install {{name}}: {{reason}}.",
-      "errors": {
-        "unreachable": "Couldn’t reach the theme catalog. Check your connection or proxy, then try again.",
-        "invalid": "The theme catalog couldn’t be read.",
-        "newer-format": "The theme catalog needs a newer version of Kettu."
+        "mismatch": "the download does not match the Marketplace listing",
+        "cloud-off": "Kettu cloud services are turned off",
+        "not-found": "the theme listing could not be found",
+        "taken-down": "the theme listing is no longer available",
+        "signed-out": "sign in to access this theme listing"
       },
-      "done": "Done"
+      "manageInMarketplace": "Choose, install, or mix themes in Marketplace",
+      "loadFailedShort": "Could not load \"{{id}}\" - using Kettu",
+      "installErrorTitle": "Could not install theme"
     },
     "colorMode": {
       "name": "Color mode",

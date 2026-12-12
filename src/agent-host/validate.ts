@@ -3247,9 +3247,12 @@ export function createValidators(platform: Platform): Validators {
         kind !== 'workflow' &&
         kind !== 'plugin' &&
         kind !== 'mcp-server' &&
-        kind !== 'agent-plugin'
+        kind !== 'agent-plugin' &&
+        kind !== 'theme'
       ) {
-        throw invalidParams('kind must be skill, workflow, plugin, mcp-server or agent-plugin')
+        throw invalidParams(
+          'kind must be skill, workflow, plugin, mcp-server, agent-plugin or theme',
+        )
       }
       const cursor = optionalString(o, 'cursor', 256)
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {

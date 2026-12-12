@@ -9,6 +9,7 @@ import {
   ComputerTerminal01Icon,
   Download01Icon,
   PackageIcon,
+  PaintBoardIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -29,10 +30,12 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
 import {
   setServerOn,
@@ -50,6 +53,7 @@ import {
   useMcpToolChanges,
 } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
+import { InstalledThemesSection } from './installed-themes'
 import { DiscoverCard } from './market-card'
 import { McpSignIn } from './mcp-library'
 import { DriftDialog } from './mcp-terminal'
@@ -77,10 +81,16 @@ import { ItemTile } from './tiles'
 import { addCommunityWorkflow, setWorkflowEnabled, useWorkflows } from './workflow-actions'
 import { listingOrigin, workflowMatches, workflowName, workflowState } from './workflow-model'
 
-type InstalledKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflows'
+type InstalledKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
 
 function subtabToFilter(subtab: MarketplaceInstalledTab): InstalledKindFilter {
-  if (subtab === 'plugins' || subtab === 'skills' || subtab === 'mcp' || subtab === 'workflows') {
+  if (
+    subtab === 'plugins' ||
+    subtab === 'skills' ||
+    subtab === 'mcp' ||
+    subtab === 'workflows' ||
+    subtab === 'themes'
+  ) {
     return subtab
   }
   return 'all'
@@ -279,6 +289,10 @@ export function InstalledView({
     () => allWorkflows.filter((entry) => workflowMatches(entry, query, locale)),
     [allWorkflows, query, locale],
   )
+  const themesState = useThemesStore((s) => s.state)
+  const cloudOff = useCloudOffHere()
+  const installedThemes = themesState.installed
+  const failedTheme = scope.hostId === null ? themesState.failed : null
 
   const [reviewServerId, setReviewServerId] = useState<string | null>(null)
   const [updatePluginId, setUpdatePluginId] = useState<string | null>(null)
@@ -365,8 +379,40 @@ export function InstalledView({
         })
       }
     }
+    if (!cloudOff && scope.hostId === null) {
+      for (const theme of installedThemes) {
+        const listingId = theme.marketplace?.listingId
+        if (!listingId) continue
+        const nextVer = updateFor(standings?.[listingId], theme.marketplace!.version)
+        if (!nextVer) continue
+        const key = `theme:${theme.id}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          list.push({
+            key,
+            name: theme.theme.name,
+            run: async () => {
+              await window.kettu.themes.installMarketplace(listingId, { update: true })
+              receiveThemes(await window.kettu.themes.get())
+              void useMarketplaceStore.getState().loadCommunityInstalled(true)
+            },
+          })
+        }
+      }
+    }
     return list
-  }, [keptSkills, skillUpdates, servers, allWorkflows, communityInstalled, scope, locale])
+  }, [
+    keptSkills,
+    skillUpdates,
+    servers,
+    allWorkflows,
+    installedThemes,
+    cloudOff,
+    communityInstalled,
+    scope,
+    useMarketplaceStore,
+    locale,
+  ])
 
   // Build "Needs attention" rows matching the orange count badge.
   const attentionRows = useMemo<AttentionEntry[]>(() => {
@@ -584,6 +630,26 @@ export function InstalledView({
       })
     }
 
+    if (failedTheme && filter !== 'themes') {
+      rows.push({
+        key: `theme-failed:${failedTheme.id}`,
+        tile: (
+          <span className="mx-icon-tile">
+            <Icon icon={PaintBoardIcon} size={18} />
+          </span>
+        ),
+        title: failedTheme.id,
+        marker: t('marketplace:themes.loadFailedMarker'),
+        note: t('marketplace:themes.loadFailedAttentionNote'),
+        action: (
+          <Button size="sm" variant="secondary" onClick={() => onSubtabChange('themes')}>
+            {t('marketplace:mcp.review')}
+          </Button>
+        ),
+        onOpen: () => onSubtabChange('themes'),
+      })
+    }
+
     return rows
   }, [
     servers,
@@ -593,6 +659,9 @@ export function InstalledView({
     installedPlugins,
     nativeInstalled,
     terminalRows,
+    failedTheme,
+    filter,
+    onSubtabChange,
     locale,
     agentName,
     scope,
@@ -603,7 +672,28 @@ export function InstalledView({
   const skillsCount = filteredSkills.length
   const mcpCount = servers.length
   const workflowsCount = filteredWorkflows.length
-  const totalCount = pluginsCount + skillsCount + mcpCount + workflowsCount
+  const themesCount = useMemo(() => {
+    const q = query.trim()
+    if (!q) return 1 + installedThemes.length
+    const builtInMatch = matchesText(['Kettu'], q) ? 1 : 0
+    return (
+      builtInMatch +
+      installedThemes.filter((item) =>
+        matchesText(
+          [
+            item.theme.name,
+            item.theme.author,
+            item.theme.description,
+            item.plugin?.title,
+            item.marketplace?.handle,
+          ],
+          q,
+        ),
+      ).length
+    )
+  }, [installedThemes, query])
+  const extensionsCount = pluginsCount + skillsCount + mcpCount + workflowsCount
+  const totalCount = extensionsCount + installedThemes.length
 
   const starterCards = useMemo(() => {
     if (totalCount > 0) return []
@@ -637,49 +727,11 @@ export function InstalledView({
     }
   }
 
-  const loadingInitial = pluginsLoading && !workflowsLoaded && totalCount === 0
+  const loadingInitial =
+    filter !== 'themes' && pluginsLoading && !workflowsLoaded && totalCount === 0
 
   if (loadingInitial) {
     return <SkeletonRows rows={4} />
-  }
-
-  if (totalCount === 0 && !query.trim()) {
-    return (
-      <div className="mx-installed">
-        <div className="mx-empty">
-          <Icon icon={PackageIcon} size={28} />
-          <h2>{t('marketplace:redesign.empty.title')}</h2>
-          <p>{t('marketplace:redesign.empty.body')}</p>
-          <div className="mx-empty__acts">
-            {importSummary.total > 0 && (
-              <Button size="md" variant="primary" onClick={onOpenImport}>
-                {t('marketplace:redesign.empty.importFromAgents', { count: importSummary.total })}
-              </Button>
-            )}
-            <Button
-              size="md"
-              variant={importSummary.total > 0 ? 'secondary' : 'primary'}
-              onClick={onOpenDiscover}
-            >
-              {t('marketplace:redesign.empty.browseDiscover')}
-            </Button>
-          </div>
-        </div>
-
-        {starterCards.length > 0 && (
-          <section className="mx-sec">
-            <div className="mx-sec__head">
-              <h2>{t('marketplace:redesign.empty.startWith')}</h2>
-            </div>
-            <div className="mx-grid">
-              {starterCards.map((card) => (
-                <DiscoverCard key={card.key} entry={card} tab="installed" />
-              ))}
-            </div>
-          </section>
-        )}
-      </div>
-    )
   }
 
   const reviewServer = reviewServerId
@@ -725,7 +777,72 @@ export function InstalledView({
       count: workflowsCount,
       targetSubtab: 'workflows',
     },
+    {
+      id: 'themes',
+      label: t('marketplace:page.tabs.themes'),
+      count: themesCount,
+      targetSubtab: 'themes',
+    },
   ]
+
+  if (filter !== 'themes' && totalCount === 0 && !query.trim()) {
+    return (
+      <div className="mx-installed">
+        <div
+          className="mx-chips mx-chips--installed"
+          role="group"
+          aria-label={t('marketplace:v2.installedFilter')}
+        >
+          {chips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              className="mx-chip"
+              aria-pressed={filter === chip.id}
+              disabled={chip.id !== 'all' && chip.count === 0}
+              onClick={() => onSubtabChange(chip.targetSubtab)}
+            >
+              <span>{chip.label}</span>
+              <small>{chip.count}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="mx-empty">
+          <Icon icon={PackageIcon} size={28} />
+          <h2>{t('marketplace:redesign.empty.title')}</h2>
+          <p>{t('marketplace:redesign.empty.body')}</p>
+          <div className="mx-empty__acts">
+            {importSummary.total > 0 && (
+              <Button size="md" variant="primary" onClick={onOpenImport}>
+                {t('marketplace:redesign.empty.importFromAgents', { count: importSummary.total })}
+              </Button>
+            )}
+            <Button
+              size="md"
+              variant={importSummary.total > 0 ? 'secondary' : 'primary'}
+              onClick={onOpenDiscover}
+            >
+              {t('marketplace:redesign.empty.browseDiscover')}
+            </Button>
+          </div>
+        </div>
+
+        {starterCards.length > 0 && (
+          <section className="mx-sec">
+            <div className="mx-sec__head">
+              <h2>{t('marketplace:redesign.empty.startWith')}</h2>
+            </div>
+            <div className="mx-grid">
+              {starterCards.map((card) => (
+                <DiscoverCard key={card.key} entry={card} tab="installed" />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    )
+  }
 
   const builtinSkillCount = skillsData?.builtIn?.length ?? 0
   const updateNames =
@@ -898,6 +1015,16 @@ export function InstalledView({
             ))}
           </div>
         </section>
+      )}
+
+      {filter === 'themes' && <InstalledThemesSection query={query} />}
+
+      {filter === 'all' && installedThemes.length > 0 && (
+        <InstalledThemesSection
+          query={query}
+          compact
+          onOpenAllThemes={() => onSubtabChange('themes')}
+        />
       )}
 
       {filter === 'all' && (

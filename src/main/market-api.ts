@@ -8,6 +8,8 @@ import {
   LISTING_ID,
   MARKET_ICON_LIMITS,
   MARKET_ICON_TYPES,
+  MARKET_PREVIEW_LIMITS,
+  MARKET_THEME_PARTS,
   VERSION,
   type ListingChange,
   type ListingVisibility,
@@ -25,6 +27,8 @@ import {
   type MarketPublisher,
   type MarketRuntimeTier,
   type MarketStandingRecord,
+  type MarketThemePart,
+  type MarketThemeSummary,
   type MarketVersionFiles,
   type MineListing,
   type MineVersion,
@@ -39,8 +43,16 @@ import {
   type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
+import {
+  isThemeBackgroundToken,
+  parseColor,
+  parseGradient,
+  PREVIEW_TOKENS,
+  THEME_MODES,
+  type ThemeMode,
+} from '@shared/themes'
 import { locale, t } from './i18n'
-import { readBody } from './theme-catalog'
+import { readBody } from './read-body'
 
 const TIMEOUT_MS = 120_000
 const ICON_TIMEOUT_MS = 20_000
@@ -92,7 +104,17 @@ function unexpected(what: Answered): MarketApiError {
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-const KINDS: readonly PublishKind[] = ['skill', 'workflow', 'plugin', 'mcp-server', 'agent-plugin']
+const KINDS: readonly PublishKind[] = [
+  'skill',
+  'workflow',
+  'plugin',
+  'mcp-server',
+  'agent-plugin',
+  'theme',
+]
+const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
+const MAX_PREVIEW_COLOR = 100
+const MAX_PREVIEW_GRADIENT = 512
 const VISIBILITIES: readonly ListingVisibility[] = ['public', 'private', 'unlisted']
 
 function kindOf(value: unknown): PublishKind | null {
@@ -363,6 +385,67 @@ function parseCategory(value: unknown): { category?: string | null } {
   return typeof value === 'string' && value.trim() !== '' ? { category: value.trim() } : {}
 }
 
+function parseThemeSummary(value: unknown): { theme?: MarketThemeSummary } {
+  const fields = record(value)
+  if (!fields) return {}
+  const modes: ThemeMode[] = []
+  if (Array.isArray(fields.modes)) {
+    for (const raw of fields.modes) {
+      if ((raw === 'light' || raw === 'dark') && !modes.includes(raw)) modes.push(raw)
+    }
+  }
+  const preview: Partial<Record<ThemeMode, Record<string, string>>> = {}
+  const rawPreview = record(fields.preview)
+  if (rawPreview) {
+    for (const mode of THEME_MODES) {
+      const rawColors = record(rawPreview[mode])
+      if (!rawColors) continue
+      const colors: Record<string, string> = {}
+      for (const token of PREVIEW_TOKENS) {
+        const rawColor = rawColors[token]
+        if (typeof rawColor !== 'string') continue
+        const validColor = rawColor.length <= MAX_PREVIEW_COLOR && parseColor(rawColor) !== null
+        const validGradient =
+          isThemeBackgroundToken(token) &&
+          rawColor.length <= MAX_PREVIEW_GRADIENT &&
+          parseGradient(rawColor) !== null
+        if (validColor || validGradient) colors[token] = rawColor.trim()
+      }
+      if (Object.keys(colors).length > 0) preview[mode] = colors
+    }
+  }
+  const parts: MarketThemePart[] = []
+  if (Array.isArray(fields.parts)) {
+    for (const raw of fields.parts) {
+      if (
+        typeof raw === 'string' &&
+        THEME_PARTS.has(raw) &&
+        !parts.includes(raw as MarketThemePart)
+      ) {
+        parts.push(raw as MarketThemePart)
+      }
+    }
+  }
+  const contrast: Partial<Record<ThemeMode, number>> = {}
+  const rawContrast = record(fields.contrast)
+  if (rawContrast) {
+    for (const mode of THEME_MODES) {
+      if (isCount(rawContrast[mode])) contrast[mode] = rawContrast[mode]
+    }
+  }
+  const image = fields.image === null ? null : parseIcon(fields.image)
+  return {
+    theme: {
+      modes,
+      preview,
+      ...(fields.image !== undefined ? { image } : {}),
+      parts,
+      contrast,
+      css: fields.css === true,
+    },
+  }
+}
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
@@ -378,6 +461,7 @@ function parseListing(value: unknown): MarketListing {
       ? fields.versions.filter((v): v is string => typeof v === 'string')
       : [version],
     icon: parseIcon(fields.icon),
+    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...parseAdds(fields.adds),
     ...parseServer(fields.server),
     installs: isCount(fields.installs) ? fields.installs : 0,
@@ -710,10 +794,13 @@ export class MarketApi {
   }
 
   /**
-   * A version's icon at the path the listing named, with the SHA-256 the service says it has; the
-   * caller checks it. No more than the largest icon allowed is read.
+   * A version's icon or theme preview image at the path the listing named, with the SHA-256 the
+   * service says it has; the caller checks it. No more than `maxBytes` is read.
    */
-  async icon(url: string): Promise<{ bytes: Uint8Array; sha256: string | null }> {
+  async icon(
+    url: string,
+    maxBytes: number = MARKET_ICON_LIMITS.bytes,
+  ): Promise<{ bytes: Uint8Array; sha256: string | null }> {
     const path = iconPath(url)
     if (path === null) {
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Not an icon address.' })
@@ -724,7 +811,7 @@ export class MarketApi {
       ICON_TIMEOUT_MS,
     )
     if (!response.ok) await this.refused(response)
-    const bytes = await readBody(response, MARKET_ICON_LIMITS.bytes)
+    const bytes = await readBody(response, maxBytes)
     if (bytes === null) {
       throw new MarketApiError({
         code: 'too_large',
@@ -903,7 +990,10 @@ export function marketCallOf(value: unknown): MarketCall | null {
     case 'file':
       return id() && at() && isText(call.path, 1024) ? (call as MarketCall) : null
     case 'icon':
-      return isText(call.url, 1024) ? (call as MarketCall) : null
+      return isText(call.url, 1024) &&
+        (call.preview === undefined || typeof call.preview === 'boolean')
+        ? (call as MarketCall)
+        : null
     case 'install':
       return id() && at() && (call.reason === 'install' || call.reason === 'update')
         ? (call as MarketCall)
@@ -1004,7 +1094,10 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'icon': {
-      const { bytes, sha256 } = await api.icon(call.url)
+      const { bytes, sha256 } = await api.icon(
+        call.url,
+        call.preview ? MARKET_PREVIEW_LIMITS.bytes : MARKET_ICON_LIMITS.bytes,
+      )
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'install':

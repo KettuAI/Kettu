@@ -142,7 +142,7 @@ import {
   STARTED_LIMIT_MAX,
   STARTED_LIMIT_MIN,
 } from '@shared/started-sessions'
-import { THEME_ID } from '@shared/themes'
+import { THEME_ID, THEME_MIX_PARTS } from '@shared/themes'
 import {
   canRunWorkflowSteps,
   CUSTOM_MODEL_TIERS,
@@ -330,6 +330,27 @@ const isHostName: Check = (value, path) =>
 
 const isThemeId: Check = (value, path) =>
   typeof value === 'string' && THEME_ID.test(value) ? null : `"${path}" must be a theme id`
+
+const THEME_MIX_FLAGS: ReadonlySet<string> = new Set(['appIcon', 'trayIcon'])
+
+const isThemeMix: Check = (value, path) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return `"${path}" must be an object`
+  }
+  for (const [part, choice] of Object.entries(value)) {
+    if (THEME_MIX_FLAGS.has(part)) {
+      if (typeof choice !== 'boolean') return `"${path}.${part}" must be a boolean`
+      continue
+    }
+    if (!(THEME_MIX_PARTS as readonly string[]).includes(part)) {
+      return `"${path}" names an unknown mix part "${part}"`
+    }
+    if (choice === 'theme' || choice === 'builtin') continue
+    const problem = isThemeId(choice, `${path}.${part}`)
+    if (problem) return problem
+  }
+  return null
+}
 
 const isAppIconChoice: Check = (value, path) =>
   normalizeAppIcon(value) !== null
@@ -662,6 +683,7 @@ const SECTION_FIELDS = {
   appearance: {
     theme: oneOf('system', 'light', 'dark'),
     colorTheme: isThemeId,
+    themeMix: isThemeMix,
     appIcon: isAppIconChoice,
     trayIconStyle: isTrayIconStyleChoice,
     trayIconColor: isTrayIconColorChoice,

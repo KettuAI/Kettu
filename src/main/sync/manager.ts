@@ -1591,10 +1591,15 @@ export class ConfigSyncManager {
             id: item.id,
             ...(item.theme ? { theme: item.theme } : {}),
             packageFiles: item.packageFiles,
+            ...(item.marketplace ? { marketplace: item.marketplace } : {}),
           })
         }
         if (item.theme) {
-          return sanitizeThemeItem({ id: item.id, theme: item.theme })
+          return sanitizeThemeItem({
+            id: item.id,
+            theme: item.theme,
+            ...(item.marketplace ? { marketplace: item.marketplace } : {}),
+          })
         }
       }
       if (item.kind === 'catalog' && item.id && item.catalogVersion) {

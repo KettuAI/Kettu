@@ -575,14 +575,32 @@ export type ThemeFileResult =
   | { ok: true; theme: Theme; ignored: string[]; assetRefs: ThemeAssetRef[] }
   | { ok: false; error: ThemeFileError }
 
+/** Mix parts that can either follow the chosen theme or take that whole part from another. */
+export const THEME_MIX_PARTS = ['backgrounds', 'fileIcons', 'sounds', 'code'] as const
+export type ThemeMixPart = (typeof THEME_MIX_PARTS)[number]
+export type ThemeMix = Partial<Record<ThemeMixPart, string>> & {
+  appIcon?: boolean
+  trayIcon?: boolean
+}
+
+/** Marketplace origin recorded for a theme installed from the Kettu Marketplace. */
+export interface ThemeMarketplaceSource {
+  listingId: string
+  version: string
+  handle?: string
+  official?: boolean
+}
+
 /** An installed theme, as main reads it from the themes folder. */
 export interface InstalledTheme {
   id: string
   theme: Theme
   /** What the file holds that this version does not use, such as `dark.colors.bg-ap`. */
   ignored: string[]
-  /** The catalog version it was installed at; none for a theme installed from a file. */
+  /** Legacy catalog version for themes installed before Marketplace themes. */
   catalog?: string
+  /** Marketplace listing this theme came from; absent for file or plugin themes. */
+  marketplace?: ThemeMarketplaceSource
   /** The plugin that brings it, which it leaves with; none for a theme installed from a file. */
   plugin?: { id: string; title: string }
   /** True when this theme package includes a validated `theme.css`. */
@@ -614,7 +632,11 @@ export interface ThemesState {
   /** The setting: an installed theme's id, or BUILTIN_THEME_ID. */
   chosen: string
   /** Set when the chosen theme could not load, so the built-in theme shows instead. */
-  failed: { id: string; failure: ThemeLoadFailure } | null
+  failed: {
+    id: string
+    failure: ThemeLoadFailure
+    marketplace?: ThemeMarketplaceSource
+  } | null
   /** Plugin themes that failed validation, shown so broken plugin themes are not silently hidden. */
   failedPlugins?: FailedPluginTheme[]
   /** Active when started in safe mode or after recovering from a crashing/hanging theme. */
@@ -628,31 +650,56 @@ export type ThemeInstallResult =
   | { status: 'conflict'; token: string; name: string; installedName: string }
   | { status: 'failed'; file: string; error: ThemeFileError | { code: 'unreadable' } }
 
-/** A theme the catalog lists, with what installing it does given what is installed. */
-export interface CatalogTheme {
-  id: string
-  name: string
-  author: string
-  version: string
-  license: string
-  /** The PREVIEW_TOKENS it sets, checked like a theme's colors. */
-  preview: Record<ThemeMode, ThemeColors>
-  /** `install` too when the id is installed from a file, which asks before it replaces it. */
-  action: 'install' | 'update' | 'installed'
-}
+/** Why installing or updating a theme from the Marketplace failed. */
+export type ThemeMarketplaceInstallError =
+  | ThemeFileError
+  | { code: 'unreachable' }
+  | { code: 'mismatch' }
+  | { code: 'cloud-off' }
+  | { code: 'not-found' }
+  | { code: 'taken-down' }
+  | { code: 'signed-out' }
 
-export type CatalogState =
-  | { status: 'ok'; themes: CatalogTheme[] }
-  // `unreachable`: no answer or an error status; `invalid`: an answer that is not an index.
-  | { status: 'unreachable' | 'invalid' | 'newer-format' }
-
-// `mismatch`: the download differs from the index's SHA-256, or its name gives another id.
-export type CatalogInstallError = ThemeFileError | { code: 'unreachable' } | { code: 'mismatch' }
-
-export type CatalogInstallResult =
+export type ThemeMarketplaceInstallResult =
   | { status: 'installed'; id: string; ignored: string[] }
   | { status: 'conflict'; token: string; name: string; installedName: string }
-  | { status: 'failed'; error: CatalogInstallError }
+  | { status: 'failed'; error: ThemeMarketplaceInstallError }
+
+/** Whether a parsed theme supplies the given Mix part. */
+export function themeHasMixPart(theme: Theme, part: ThemeMixPart): boolean {
+  switch (part) {
+    case 'backgrounds':
+      return Boolean(
+        (theme.backgrounds && Object.keys(theme.backgrounds).length > 0) ||
+        (theme.light?.backgrounds && Object.keys(theme.light.backgrounds).length > 0) ||
+        (theme.dark?.backgrounds && Object.keys(theme.dark.backgrounds).length > 0),
+      )
+    case 'fileIcons': {
+      const hasFileIcons = (icons: ThemeIcons | undefined): boolean =>
+        Boolean(
+          (icons?.files && Object.keys(icons.files).length > 0) ||
+          (icons?.folders && Object.keys(icons.folders).length > 0),
+        )
+      return (
+        hasFileIcons(theme.icons) ||
+        hasFileIcons(theme.light?.icons) ||
+        hasFileIcons(theme.dark?.icons)
+      )
+    }
+    case 'sounds':
+      return Boolean(theme.sounds && Object.keys(theme.sounds).length > 0)
+    case 'code': {
+      const hasSyntax = (colors: ThemeColors | undefined): boolean =>
+        Boolean(colors && Object.keys(colors).some((k) => k.startsWith('syntax-')))
+      return Boolean(
+        theme.light?.code ||
+        theme.dark?.code ||
+        hasSyntax(theme.light?.colors) ||
+        hasSyntax(theme.dark?.colors),
+      )
+    }
+  }
+}
 
 const MAX_NAME = 64
 const MAX_AUTHOR = 100

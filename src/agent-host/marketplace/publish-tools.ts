@@ -539,6 +539,7 @@ const KIND_NAMES = {
   plugin: 'plugin',
   'mcp-server': 'MCP server',
   'agent-plugin': 'plugin',
+  theme: 'theme',
 } as const
 
 /** A skill and a workflow have no version of their own: Kettu numbers them. */
@@ -849,7 +850,7 @@ export class MarketTools {
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
-    if (numbered(check.kind)) {
+    if (numbered(check.kind) || (check.kind === 'theme' && check.version === null)) {
       version = wanted ?? (listing ? nextPatch(taken) : '1.0.0')
     } else if (wanted !== null && check.version !== null && wanted !== check.version) {
       const passed = { version: check.version, wanted }

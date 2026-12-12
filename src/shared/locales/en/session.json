@@ -2499,7 +2499,8 @@
       "plugin": "Plugin",
       "mcp-server": "MCP server",
       "agent-plugin": "Plugin",
-      "workflow": "Workflow"
+      "workflow": "Workflow",
+      "theme": "Theme"
     },
     "visibility": {
       "public": "Everyone",

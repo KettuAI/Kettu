@@ -2,7 +2,11 @@
 // bytes rather than its name. One the Marketplace shows is square, 256 to 1024 px a side and at
 // most 512 KB. SVG is never read, since it can carry scripts.
 
-import { MARKET_ICON_LIMITS, type MarketIconType } from '@shared/market-publish'
+import {
+  MARKET_ICON_LIMITS,
+  MARKET_PREVIEW_LIMITS,
+  type MarketIconType,
+} from '@shared/market-publish'
 
 /** The files a package's icon is read from, in order, with the type each must be. */
 export const ICON_FILES: readonly (readonly [string, MarketIconType])[] = [
@@ -151,6 +155,44 @@ export function checkIcon(data: Uint8Array, type: MarketIconType): IconCheck {
     return {
       ok: false,
       reason: `is ${width} x ${height} px, not between ${min} and ${max} px`,
+    }
+  }
+  return { ok: true, type: found, width, height }
+}
+
+/**
+ * Whether bytes are a Marketplace theme preview image: PNG, WebP or JPEG matching its declared
+ * type, rectangular up to `MARKET_PREVIEW_LIMITS.max` px per side and at most 5 MiB, never SVG.
+ */
+export function checkPreviewImage(data: Uint8Array, type: MarketIconType): IconCheck {
+  const { bytes, max } = MARKET_PREVIEW_LIMITS
+  if (data.length === 0) return { ok: false, reason: 'is empty' }
+  if (data.length > bytes) {
+    return {
+      ok: false,
+      reason: `is ${Math.ceil(data.length / 1024)} KB, over the ${bytes / 1024} KB limit`,
+    }
+  }
+  const found = iconType(data)
+  if (found === null) {
+    return {
+      ok: false,
+      reason: isMarkup(data)
+        ? 'is an SVG or other markup file, which Kettu does not read as an image'
+        : 'is not a PNG, WebP or JPEG image',
+    }
+  }
+  if (found !== type) {
+    return { ok: false, reason: `is a ${NAMES[found]} image, not ${NAMES[type]}` }
+  }
+  const size = iconSize(data, found)
+  if (!size)
+    return { ok: false, reason: `has no size Kettu can read in its ${NAMES[found]} header` }
+  const { width, height } = size
+  if (width < 1 || height < 1 || width > max || height > max) {
+    return {
+      ok: false,
+      reason: `is ${width} x ${height} px, over the ${max} px limit`,
     }
   }
   return { ok: true, type: found, width, height }

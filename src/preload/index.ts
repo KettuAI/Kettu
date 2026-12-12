@@ -394,8 +394,8 @@ const api: KettuApi = {
     remove: (id) => invoke('themes:remove', id),
     export: (text) => invoke('themes:export', text),
     reveal: (id) => invoke('themes:reveal', id),
-    catalog: (refresh) => invoke('themes:catalog', refresh),
-    installCatalog: (id) => invoke('themes:install-catalog', id),
+    installMarketplace: (listingId, options) =>
+      invoke('themes:install-marketplace', listingId, options ?? {}),
     readCss: (id) => invoke('themes:read-css', id),
     readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
     enterSafeMode: () => invoke('themes:enter-safe-mode'),

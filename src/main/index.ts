@@ -23,7 +23,7 @@ import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
-import type { MarketAccount } from '@shared/market-publish'
+import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
   type DiagnosticsStatus,
@@ -222,7 +222,6 @@ import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
 import { TerminalHost } from './terminal-host'
-import { ThemeCatalog } from './theme-catalog'
 import { serveThemeAssets, themeScheme } from './theme-protocol'
 import {
   hasSafeThemeFlag,
@@ -425,15 +424,8 @@ async function start(): Promise<void> {
   }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
   warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
-  // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
-  // storage. Only its dialog reads it, so startup does not wait for the proxy.
-  const themesSession = session.fromPartition('kettu-themes')
-  let themesProxy = themesSession.setProxy(sessionProxy(settings.get().proxy))
-  const catalog = new ThemeCatalog(async (url, init) => {
-    await themesProxy
-    return themesSession.fetch(url, init) as unknown as Promise<Response>
-  })
-  // Pull request authors' avatars, on a session of their own for the same reasons.
+  // Pull request authors' avatars, on a session of their own so requests follow the proxy setting
+  // and keep no cookies or storage.
   const avatarsSession = session.fromPartition('kettu-avatars')
   let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
   const avatars = new Avatars(async (url, init) => {
@@ -469,6 +461,19 @@ async function start(): Promise<void> {
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
+  // Account loads later in startup; Marketplace calls read it lazily once signed in.
+  let accountRef: Account | null = null
+  const callMarket = (call: MarketCall) =>
+    runMarketCall(call, {
+      base: accountBase,
+      fetch: accountFetch,
+      withToken: (run) =>
+        accountRef
+          ? accountRef.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
+          : Promise.reject(new NotSignedIn()),
+      signedOut: (error) => error instanceof NotSignedIn,
+      allowAnonymous: () => cloudOn(),
+    })
   // Made once sharing and the updater are, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
   // The overlays follow the themes as the window does; they are made after them.
@@ -523,7 +528,7 @@ async function start(): Promise<void> {
       dir: themesDir,
       sourcesFile: themeSourcesFile,
       pluginFile: pluginThemesFile,
-      catalog,
+      market: { call: callMarket, cloudEnabled: cloudOn },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
@@ -1417,15 +1422,7 @@ async function start(): Promise<void> {
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
-    market: (call) =>
-      runMarketCall(call, {
-        base: accountBase,
-        fetch: accountFetch,
-        withToken: (run) =>
-          account.withAccessToken(run, (error) => error instanceof MarketUnauthorized),
-        signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => cloudOn(),
-      }),
+    market: callMarket,
     pluginHost: (run) => pluginHost.setWanted(run),
     device: (call) =>
       deviceHost.call(call).then((answer) => {
@@ -1520,6 +1517,7 @@ async function start(): Promise<void> {
     },
     log: accountLog,
   })
+  accountRef = account
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */
   function activeAccountId(): string | null {
@@ -2531,7 +2529,6 @@ async function start(): Promise<void> {
       await Promise.allSettled([
         session.defaultSession.clearCache(),
         browserSession.clearCache(),
-        themesSession.clearCache(),
         avatarsSession.clearCache(),
         accountSession.clearCache(),
         sharingSession.clearCache(),
@@ -2786,7 +2783,6 @@ async function start(): Promise<void> {
       const applySessionProxy = (target: Electron.Session): Promise<void> =>
         target.setProxy(nextProxy).then(() => target.clearAuthCache().catch(() => {}))
       void applySessionProxy(sharingSession)
-      themesProxy = applySessionProxy(themesSession)
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)

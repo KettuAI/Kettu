@@ -217,7 +217,7 @@ import {
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
-import { ThemeTiles } from './theme-section'
+import { ThemeRow } from './theme-section'
 import {
   ClearRecord,
   FromComputer,
@@ -529,6 +529,7 @@ export function useConversationSection(): SectionDef {
 
 export function useAppearanceSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const themeGroup = group('theme', t('appearance.groups.theme'))
   const scale = group('scale', t('appearance.groups.scale'))
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
@@ -586,18 +587,15 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'theme',
         setting: 'appearance.theme',
-        group: group('theme', t('appearance.groups.theme'), {
-          actions: <ColorMode />,
-          plain: true,
-        }),
+        group: themeGroup,
         layout: 'custom',
-        render: () => <ThemeTiles />,
+        render: () => <ThemeRow />,
       },
       {
         id: 'color-mode',
         setting: 'appearance.color-mode',
-        searchOnly: true,
-        render: () => null,
+        group: themeGroup,
+        render: () => <ColorMode />,
       },
       {
         id: 'app-icon',

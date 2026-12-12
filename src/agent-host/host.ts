@@ -1893,6 +1893,7 @@ export class AgentHost {
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
+      themeImage: (image) => marketIcons.waitedPreview(image),
     })
     this.marketBundles = new MarketBundlesService({
       userDataPath: options.userDataPath,

@@ -63,10 +63,20 @@ export function themesState(
   if (chosen === BUILTIN_THEME_ID || installed.some(({ id }) => id === chosen)) {
     return { installed, chosen, failed: null, ...pluginFailures }
   }
-  const failure: ThemeLoadFailure = host.failed.find(({ id }) => id === chosen)?.failure ?? {
+  const match = host.failed.find(({ id }) => id === chosen)
+  const failure: ThemeLoadFailure = match?.failure ?? {
     code: 'missing',
   }
-  return { installed, chosen, failed: { id: chosen, failure }, ...pluginFailures }
+  return {
+    installed,
+    chosen,
+    failed: {
+      id: chosen,
+      failure,
+      ...(match?.marketplace ? { marketplace: match.marketplace } : {}),
+    },
+    ...pluginFailures,
+  }
 }
 
 function base64ToBytes(base64: string): Uint8Array {
@@ -214,8 +224,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
       return null
     },
     reveal: async (id) => deps.copyPath(await deps.admin('themes.path', { id })),
-    catalog: (refresh) => deps.admin('themes.catalog', { refresh }),
-    installCatalog: async (id) => installed(await deps.admin('themes.installCatalog', { id })),
+    installMarketplace: async (listingId, options) =>
+      installed(await deps.admin('themes.installMarketplace', { listingId, ...options })),
     readCss: async (id) => {
       if (!allowedIds().has(id)) return null
       return deps.admin('themes.css', { id })
