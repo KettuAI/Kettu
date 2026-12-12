@@ -240,6 +240,11 @@ function ProviderDetailBody({
     await actions.updateProvider(provider.id, { models: nextModels })
   }
 
+  const deleteModel = async (modelId: string) => {
+    const nextModels = provider.models.filter((m) => m.id !== modelId)
+    await actions.updateProvider(provider.id, { models: nextModels })
+  }
+
   const maskedKey = (() => {
     if (!provider.key.set) {
       return provider.isLocal
@@ -620,6 +625,7 @@ function ProviderDetailBody({
         defaultCurrency={currency}
         onOpenChange={(next) => setModelDialogTarget((prev) => ({ ...prev, open: next }))}
         onSave={upsertModel}
+        onDelete={deleteModel}
       />
 
       <RemoveProviderConfirmDialog

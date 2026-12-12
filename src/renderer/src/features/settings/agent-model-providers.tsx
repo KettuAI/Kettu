@@ -6,10 +6,14 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   Exchange01Icon,
   File01Icon,
+  MoreHorizontalIcon,
+  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
@@ -24,11 +28,23 @@ import {
   type AgentProvidersConfig,
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
-import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import type {
+  ModelProvider,
+  ProviderModel,
+  ProviderProtocol,
+  ProviderSyncModelsResult,
+} from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -46,6 +62,7 @@ import {
 } from '@renderer/stores/providers'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
 import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { openHostSettingsItem } from './host-sections'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import {
   QUICK_AGENT_PRESET_IDS,
@@ -53,7 +70,14 @@ import {
   formatNameList,
   presetDisplayName,
 } from './providers/helpers'
-import { UpdateKeyDialog } from './providers/provider-detail-dialogs'
+import { ModelFamilyPicker } from './providers/model-family-picker'
+import {
+  EditEndpointsDialog,
+  ModelMetaDialog,
+  RemoveProviderConfirmDialog,
+  SyncModelsDialog,
+  UpdateKeyDialog,
+} from './providers/provider-detail-dialogs'
 import { ProviderStatusDot } from './providers/providers-rows'
 import {
   DIALOG_FIELD,
@@ -120,6 +144,18 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   })
   const [importing, setImporting] = useState<DiscoveredConfigProvider | null>(null)
   const [keyTarget, setKeyTarget] = useState<ModelProvider | null>(null)
+  const [endpointsTarget, setEndpointsTarget] = useState<ModelProvider | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<ModelProvider | null>(null)
+  const [modelDialogTarget, setModelDialogTarget] = useState<{
+    provider: ModelProvider
+    model: ProviderModel | null
+  } | null>(null)
+  const [syncTarget, setSyncTarget] = useState<{
+    provider: ModelProvider
+    loading: boolean
+    preview: ProviderSyncModelsResult | null
+    error: string | null
+  } | null>(null)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -272,6 +308,66 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
       .finally(() => setRetryingId((cur) => (cur === provider.id ? null : cur)))
   }
 
+  const openSyncFor = (provider: ModelProvider) => {
+    setSyncTarget({ provider, loading: true, preview: null, error: null })
+    void providerActions
+      .syncModels(provider.id)
+      .then((preview) => {
+        setSyncTarget((cur) =>
+          cur && cur.provider.id === provider.id ? { ...cur, loading: false, preview } : cur,
+        )
+      })
+      .catch((e: unknown) => {
+        setSyncTarget((cur) =>
+          cur && cur.provider.id === provider.id
+            ? { ...cur, loading: false, error: errorMessage(e) }
+            : cur,
+        )
+      })
+  }
+
+  const toggleProviderModel = (provider: ModelProvider, modelId: string, enabled: boolean) => {
+    setError(null)
+    const nextModels = provider.models.map((m) =>
+      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
+    )
+    void providerActions
+      .updateProvider(provider.id, { models: nextModels })
+      .then(() => reloadHostProvidersList(hostId))
+      .catch((e: unknown) => setError(errorMessage(e)))
+  }
+
+  const batchSetProviderModels = (
+    provider: ModelProvider,
+    modelIds: readonly string[],
+    enabled: boolean,
+  ) => {
+    setError(null)
+    const target = new Set(modelIds)
+    const nextModels = provider.models.map((m) =>
+      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
+    )
+    void providerActions
+      .updateProvider(provider.id, { models: nextModels })
+      .then(() => reloadHostProvidersList(hostId))
+      .catch((e: unknown) => setError(errorMessage(e)))
+  }
+
+  const upsertProviderModel = async (provider: ModelProvider, nextModel: ProviderModel) => {
+    const exists = provider.models.some((m) => m.id === nextModel.id)
+    const nextModels = exists
+      ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
+      : [...provider.models, nextModel]
+    await providerActions.updateProvider(provider.id, { models: nextModels })
+    await reloadHostProvidersList(hostId)
+  }
+
+  const deleteProviderModel = async (provider: ModelProvider, modelId: string) => {
+    const nextModels = provider.models.filter((m) => m.id !== modelId)
+    await providerActions.updateProvider(provider.id, { models: nextModels })
+    await reloadHostProvidersList(hostId)
+  }
+
   const anyNeedsConversion = useMemo(
     () =>
       supported &&
@@ -381,7 +477,18 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                 const isUnavailable = route.kind === 'unavailable'
                 const isEnabled = Boolean(binding) && !isUnavailable
                 const isOpen = expandedId === provider.id
-                const enabledCount = enabledModelsCount(provider.models) || provider.models.length
+                const selectedCount = enabledModelsCount(provider.models)
+                const totalCount = provider.models.length
+                const enabledCount = selectedCount || totalCount
+                const previewModels = (
+                  selectedCount > 0 ? provider.models.filter((m) => m.enabled) : provider.models
+                )
+                  .slice(0, 3)
+                  .map((m) => m.name || m.id)
+                const modelsSummary =
+                  totalCount === 0
+                    ? t('agents.modelProviders.noModelsHint')
+                    : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
                 const balance = provider.isLocal ? null : formatProviderBalance(provider.balance)
                 const isAuthBad = provider.status.state === 'auth_error'
                 const isDown = provider.status.state === 'unreachable'
@@ -435,6 +542,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                         }
                       }}
                     >
+                      <span className="kmp-arow__chev" aria-hidden="true">
+                        <Icon icon={isOpen ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
+                      </span>
                       <ProviderMark
                         id={provider.icon || provider.presetId || provider.id}
                         name={provider.name}
@@ -449,8 +559,8 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                           {t('agents.modelProviders.convertedBadge')}
                         </span>
                       )}
-                      <span className="kmp-arow__models">
-                        {t('agents.modelProviders.modelCount', { count: enabledCount })}
+                      <span className="kmp-arow__models" title={modelsSummary}>
+                        {modelsSummary}
                       </span>
                       <span className="kmp-arow__end" onClick={(e) => e.stopPropagation()}>
                         {isAuthBad ? (
@@ -479,6 +589,57 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                         ) : balance ? (
                           <span className="kmp-num kmp-muted">{balance}</span>
                         ) : null}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                className="ui-buttonc kmp-arow__more"
+                                data-variant="ghost"
+                                data-size="sm"
+                                data-icon-only="true"
+                                aria-label={t('providers.detail.moreActions')}
+                              >
+                                <span className="ui-buttonc__icon" aria-hidden="true">
+                                  <Icon icon={MoreHorizontalIcon} size={15} />
+                                </span>
+                              </button>
+                            }
+                          />
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onClick={() => setModelDialogTarget({ provider, model: null })}
+                            >
+                              {t('providers.detail.models.addId')}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => openSyncFor(provider)}>
+                              {t('providers.detail.models.sync')}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem onClick={() => setEndpointsTarget(provider)}>
+                              {t('agents.modelProviders.editConnection')}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setKeyTarget(provider)}>
+                              {t(
+                                provider.key.set
+                                  ? 'agents.modelProviders.replaceApiKey'
+                                  : 'agents.modelProviders.setApiKey',
+                              )}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => openHostSettingsItem(hostId, 'providers', provider.id)}
+                            >
+                              {t('agents.modelProviders.openDetail')}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onClick={() => setRemoveTarget(provider)}
+                            >
+                              {t('providers.detail.remove.button')}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                         <SettingSwitch
                           label={provider.name}
                           checked={isEnabled}
@@ -494,6 +655,58 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
                     {isOpen && (
                       <div className="kmp-adv">
+                        <div className="kmp-adv__models">
+                          <div className="kmp-adv__models-h">
+                            <span>
+                              {t('providers.detail.models.group')}
+                              <small>
+                                {t('providers.models.inMenuCount', {
+                                  selected: selectedCount,
+                                  total: totalCount,
+                                })}
+                              </small>
+                            </span>
+                            <span className="kmp-adv__models-act">
+                              <SetButton
+                                variant="ghost"
+                                size="sm"
+                                icon={<Icon icon={RefreshIcon} size={13} />}
+                                onClick={() => openSyncFor(provider)}
+                              >
+                                {t('providers.detail.models.sync')}
+                              </SetButton>
+                              <SetButton
+                                variant="ghost"
+                                size="sm"
+                                icon={<Icon icon={Add01Icon} size={13} />}
+                                onClick={() => setModelDialogTarget({ provider, model: null })}
+                              >
+                                {t('providers.detail.models.addId')}
+                              </SetButton>
+                            </span>
+                          </div>
+                          {totalCount === 0 ? (
+                            <div className="kmp-adv__empty">
+                              <span>{t('agents.modelProviders.emptyModelsDesc')}</span>
+                            </div>
+                          ) : (
+                            <div className="kmp-adv__picker">
+                              <ModelFamilyPicker
+                                compact
+                                models={provider.models}
+                                defaultBrandKey={provider.icon || provider.presetId || null}
+                                onToggleModel={(modelId, next) =>
+                                  toggleProviderModel(provider, modelId, next)
+                                }
+                                onBatchSetEnabled={(modelIds, next) =>
+                                  batchSetProviderModels(provider, modelIds, next)
+                                }
+                                onEditModel={(model) => setModelDialogTarget({ provider, model })}
+                              />
+                            </div>
+                          )}
+                        </div>
+
                         <div
                           className={
                             showFastModel ? 'kmp-adv__grid' : 'kmp-adv__grid kmp-adv__grid--2'
@@ -591,6 +804,45 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                             </span>
                           </div>
                         ) : null}
+                        <div className="kmp-adv__foot">
+                          <span className="kmp-adv__foot-links">
+                            <button
+                              type="button"
+                              className="kmp-link"
+                              onClick={() => setEndpointsTarget(provider)}
+                            >
+                              {t('agents.modelProviders.editConnection')}
+                            </button>
+                            <span className="kmp-sep">·</span>
+                            <button
+                              type="button"
+                              className="kmp-link"
+                              onClick={() => setKeyTarget(provider)}
+                            >
+                              {t(
+                                provider.key.set
+                                  ? 'agents.modelProviders.replaceApiKey'
+                                  : 'agents.modelProviders.setApiKey',
+                              )}
+                            </button>
+                            <span className="kmp-sep">·</span>
+                            <button
+                              type="button"
+                              className="kmp-link"
+                              onClick={() => openHostSettingsItem(hostId, 'providers', provider.id)}
+                            >
+                              {t('agents.modelProviders.openDetail')}
+                              <Icon icon={ArrowUpRight01Icon} size={12} />
+                            </button>
+                          </span>
+                          <button
+                            type="button"
+                            className="kmp-adv__danger"
+                            onClick={() => setRemoveTarget(provider)}
+                          >
+                            {t('providers.detail.remove.button')}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -665,6 +917,80 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           onClearKey={async () => {
             await providerActions.clearKey(keyTarget.id)
             await reloadHostProvidersList(hostId)
+          }}
+        />
+      )}
+
+      {endpointsTarget && (
+        <EditEndpointsDialog
+          open
+          provider={endpointsTarget}
+          onOpenChange={(open) => {
+            if (!open) setEndpointsTarget(null)
+          }}
+          onSave={async (patch) => {
+            const id = endpointsTarget.id
+            await providerActions.updateProvider(id, patch)
+            await reloadHostProvidersList(hostId)
+            void providerActions
+              .test({ providerId: id })
+              .then(() => reloadHostProvidersList(hostId))
+          }}
+        />
+      )}
+
+      {modelDialogTarget && (
+        <ModelMetaDialog
+          open
+          model={modelDialogTarget.model}
+          defaultCurrency={
+            modelDialogTarget.provider.currency ??
+            modelDialogTarget.provider.balance?.currency ??
+            modelDialogTarget.provider.budget?.currency ??
+            'USD'
+          }
+          onOpenChange={(open) => {
+            if (!open) setModelDialogTarget(null)
+          }}
+          onSave={(nextModel) => upsertProviderModel(modelDialogTarget.provider, nextModel)}
+          onDelete={(modelId) => deleteProviderModel(modelDialogTarget.provider, modelId)}
+        />
+      )}
+
+      {syncTarget && (
+        <SyncModelsDialog
+          open
+          providerId={syncTarget.provider.id}
+          providerName={syncTarget.provider.name}
+          preview={syncTarget.preview}
+          loading={syncTarget.loading}
+          error={syncTarget.error}
+          onOpenChange={(open) => {
+            if (!open) setSyncTarget(null)
+          }}
+          onApply={async (input) => {
+            await providerActions.applyModelSync(input)
+            await reloadHostProvidersList(hostId)
+            toast(t('providers.toast.modelsSynced'))
+          }}
+        />
+      )}
+
+      {removeTarget && (
+        <RemoveProviderConfirmDialog
+          provider={removeTarget}
+          open
+          onOpenChange={(open) => {
+            if (!open) setRemoveTarget(null)
+          }}
+          onConfirm={async () => {
+            const removedId = removeTarget.id
+            await providerActions.removeProvider(removedId)
+            if (expandedId === removedId) setExpandedId(null)
+            await reloadHostProvidersList(hostId)
+            await reloadAgentProviderConfig(hostId, status.id)
+            void refreshDiscovered()
+            toast(t('providers.toast.providerRemoved'))
           }}
         />
       )}

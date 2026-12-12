@@ -391,3 +391,28 @@ export function defaultUses(read: ModelRead, all: readonly ModelRead[]): string 
   if (!id) return null
   return all.find((r) => !r.isDefault && (r.choice.modelId ?? r.value) === id)?.name ?? id
 }
+
+/**
+ * Display name for a Model API provider model: prefers a provider/user-supplied display name
+ * distinct from its id, then the harness's official catalog name for the same model id when
+ * available, and otherwise keeps the raw model id as-is without inventing one.
+ */
+export function resolveProviderModelName(
+  modelId: string,
+  modelName: string | undefined,
+  officialModels: readonly ModelRead[] | undefined,
+): string {
+  const trimmedName = modelName?.trim()
+  if (trimmedName && trimmedName !== modelId) return trimmedName
+  if (officialModels && officialModels.length > 0) {
+    const key = modelId.trim().toLowerCase()
+    const match = officialModels.find(
+      (read) =>
+        !read.isDefault &&
+        (read.value.toLowerCase() === key ||
+          (read.choice.modelId && read.choice.modelId.toLowerCase() === key)),
+    )
+    if (match) return match.name
+  }
+  return modelId
+}

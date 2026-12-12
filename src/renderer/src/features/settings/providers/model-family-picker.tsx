@@ -380,6 +380,7 @@ export function ModelFamilyPicker({
               {hovered.item.model.enabled
                 ? t('providers.models.tipClickRemove')
                 : t('providers.models.tipClickAdd')}
+              {onEditModel ? ` · ${t('providers.models.tipRightClickEdit')}` : ''}
             </span>
           </div>
         )}

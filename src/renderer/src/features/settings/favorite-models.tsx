@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { DragDropVerticalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { MAX_PINNED_MODELS, type AgentStatus } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
+import {
+  encodeProviderModelChoice,
+  formatContextTokens,
+  resolveProviderRoute,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import {
   modelLists,
+  resolveProviderModelName,
   splitQualifier,
-  type ModelRead,
 } from '@renderer/features/session/composer/model-list'
-import { ModelMark } from '@renderer/features/session/composer/model-mark'
+import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { errorMessage } from '@renderer/lib/host'
@@ -21,15 +26,25 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton, SettingSwitch } from './controls'
 import { FAVORITE_MODELS_ROW } from './host-sections'
 import { GroupLabel, RowGroup, RowShell } from './rows'
 
+interface FavoriteModelItem {
+  value: string
+  name: string
+  short: string
+  under: string
+  sourceKey: string
+  sourceLabel: string
+  icon: ReactNode
+}
+
 /**
  * An agent's favorite models, which lead its model menu's first page in the order dragged here:
- * every model it offers with a switch, the favorites first. Shown once its models are known, on
- * a host that sets them in order.
+ * every official and enabled Model API model it offers with a switch, the favorites first.
  */
 export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
@@ -37,6 +52,7 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
   const settable = useHostHas('pinnedModels') === true
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[status.id])
   const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
+  const { providers, config: providerConfig } = useAgentProviderConfig(hostId, status.id)
   // Another host's options are read when a connection to it opens; Settings may come before.
   useEffect(() => {
     if (hostId === null || loaded) return
@@ -56,13 +72,114 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
     () => (choices?.length ? modelLists(choices, undefined, { pinned }) : null),
     [choices, pinned],
   )
-  if (!settable || !lists || lists.all.length === 0) return null
 
-  const byValue = new Map(lists.all.map((read) => [read.value, read]))
+  const allItems = useMemo<FavoriteModelItem[]>(() => {
+    const items: FavoriteModelItem[] = []
+    const officialLabel =
+      status.account && status.account.kind !== 'none' && status.account.label
+        ? status.account.label
+        : t('agents.modelProviders.officialDefault')
+
+    const enabledProviders = supportsModelProviders(status.harnessId)
+      ? providerConfig.bindings
+          .map((binding) => {
+            const provider = providers.find((p) => p.id === binding.providerId)
+            if (!provider) return null
+            const route = resolveProviderRoute(status.harnessId, provider, binding)
+            if (route.kind === 'unavailable') return null
+            return { provider, binding }
+          })
+          .filter((item): item is NonNullable<typeof item> => item !== null)
+      : []
+
+    const hasOfficial = Boolean(lists && lists.all.length > 0)
+    const multiSource = (hasOfficial ? 1 : 0) + enabledProviders.length > 1
+
+    if (lists) {
+      for (const read of lists.all) {
+        const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
+        const sourcePart = multiSource ? officialLabel : lists.several ? read.provider : ''
+        const under = [qualifier, sourcePart].filter(Boolean).join(' · ')
+        items.push({
+          value: read.value,
+          name: read.name,
+          short,
+          under,
+          sourceKey: '__official__',
+          sourceLabel: officialLabel,
+          icon: <ModelMark read={read} agentId={status.id} />,
+        })
+      }
+    }
+
+    for (const { provider, binding } of enabledProviders) {
+      const enabled = provider.models.filter((m) => m.enabled)
+      const candidates = enabled.length > 0 ? [...enabled] : [...provider.models]
+      if (candidates.length === 0 && binding.mainModel?.trim()) {
+        candidates.push({
+          id: binding.mainModel.trim(),
+          name: binding.mainModel.trim(),
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        })
+      }
+      for (const model of candidates) {
+        const displayName = resolveProviderModelName(model.id, model.name, lists?.all)
+        const ctx = model.contextWindow ? formatContextTokens(model.contextWindow) : ''
+        const idNote = displayName !== model.id ? model.id : ''
+        const under = [provider.name, idNote, ctx].filter(Boolean).join(' · ')
+        items.push({
+          value: encodeProviderModelChoice(provider.id, model.id),
+          name: displayName,
+          short: displayName,
+          under,
+          sourceKey: provider.id,
+          sourceLabel: provider.name,
+          icon: (
+            <ProviderModelMark
+              modelId={model.id}
+              modelName={displayName}
+              providerName={provider.name}
+              providerIcon={provider.icon}
+              presetId={provider.presetId}
+              isLocal={provider.isLocal}
+              agentId={status.id}
+            />
+          ),
+        })
+      }
+    }
+
+    return items
+  }, [lists, providerConfig.bindings, providers, status.account, status.harnessId, status.id, t])
+
+  if (!settable || allItems.length === 0) return null
+
+  const byValue = new Map(allItems.map((item) => [item.value, item]))
   // A favorite the agent no longer offers is skipped, and dropped once the list is saved again.
   const favorites = (pinned ?? []).flatMap((v) => byValue.get(v) ?? []).slice(0, MAX_PINNED_MODELS)
-  const others = lists.all.filter((read) => !favorites.includes(read))
+  const favoriteSet = new Set(favorites.map((item) => item.value))
+  const others = allItems.filter((item) => !favoriteSet.has(item.value))
   const full = favorites.length >= MAX_PINNED_MODELS
+  const distinctSources = new Set(allItems.map((item) => item.sourceKey)).size
+  const showSourceHeaders = distinctSources > 1
+
+  const otherGroups: Array<{ key: string; label: string; items: FavoriteModelItem[] }> = []
+  if (showSourceHeaders) {
+    const bySource = new Map<string, { key: string; label: string; items: FavoriteModelItem[] }>()
+    for (const item of others) {
+      let group = bySource.get(item.sourceKey)
+      if (!group) {
+        group = { key: item.sourceKey, label: item.sourceLabel, items: [] }
+        bySource.set(item.sourceKey, group)
+        otherGroups.push(group)
+      }
+      group.items.push(item)
+    }
+  }
+
   const save = (next: string[]) => {
     setError(null)
     setSent({ over: stored, next })
@@ -71,7 +188,7 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
       setError(errorMessage(e))
     })
   }
-  const values = favorites.map((read) => read.value)
+  const values = favorites.map((item) => item.value)
   const move = (from: number, to: number) => {
     const next = [...values]
     const [value] = next.splice(from, 1)
@@ -100,10 +217,10 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
       <RowGroup>
         {favorites.length > 0 && (
           <SortableList className="k-sort-rows" onMove={move}>
-            {favorites.map((read, index) => (
+            {favorites.map((item, index) => (
               <SortableGroup
-                key={read.value}
-                id={read.value}
+                key={item.value}
+                id={item.value}
                 index={index}
                 disabled={false}
                 className="k-sort-row"
@@ -111,12 +228,10 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
                 {(handleRef) => (
                   <RowShell>
                     <ModelLine
-                      read={read}
-                      agentId={status.id}
-                      provider={lists.several}
+                      item={item}
                       on
                       handleRef={handleRef}
-                      onChange={() => save(values.filter((v) => v !== read.value))}
+                      onChange={() => save(values.filter((v) => v !== item.value))}
                     />
                   </RowShell>
                 )}
@@ -124,18 +239,35 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
             ))}
           </SortableList>
         )}
-        {others.map((read) => (
-          <RowShell key={read.value}>
-            <ModelLine
-              read={read}
-              agentId={status.id}
-              provider={lists.several}
-              on={false}
-              full={full}
-              onChange={() => save([...values, read.value])}
-            />
-          </RowShell>
-        ))}
+        {showSourceHeaders
+          ? otherGroups.map((group) => (
+              <div key={group.key} className="kmp-fav-group">
+                <div className="kmp-fav-group__h">
+                  <span>{group.label}</span>
+                  <small>{group.items.length}</small>
+                </div>
+                {group.items.map((item) => (
+                  <RowShell key={item.value}>
+                    <ModelLine
+                      item={item}
+                      on={false}
+                      full={full}
+                      onChange={() => save([...values, item.value])}
+                    />
+                  </RowShell>
+                ))}
+              </div>
+            ))
+          : others.map((item) => (
+              <RowShell key={item.value}>
+                <ModelLine
+                  item={item}
+                  on={false}
+                  full={full}
+                  onChange={() => save([...values, item.value])}
+                />
+              </RowShell>
+            ))}
       </RowGroup>
       {error && (
         <p role="alert" className="ui-sg-hint k-error" data-wrap="">
@@ -148,18 +280,13 @@ export function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
 
 /** A model's row: the handle of a favorite, the model's mark and name, and its switch. */
 function ModelLine({
-  read,
-  agentId,
-  provider,
+  item,
   on,
   full = false,
   handleRef,
   onChange,
 }: {
-  read: ModelRead
-  agentId: AgentId
-  /** Whether the agent's models come from several providers, which the row then names. */
-  provider: boolean
+  item: FavoriteModelItem
   on: boolean
   /** Whether the favorites are full, so this one cannot be added. */
   full?: boolean
@@ -167,12 +294,9 @@ function ModelLine({
   onChange: () => void
 }) {
   const { t } = useTranslation('settings')
-  const move = t('agents.favorites.move', { name: read.name })
-  // As the model menu names it: the model, and under it its qualifier or else its provider.
-  const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
-  const under = qualifier || (provider ? read.provider : '')
+  const move = t('agents.favorites.move', { name: item.name })
   const control = (
-    <SettingSwitch label={read.name} checked={on} disabled={full} onChange={onChange} />
+    <SettingSwitch label={item.name} checked={on} disabled={full} onChange={onChange} />
   )
   return (
     <div className="ui-sg-row k-sort-line">
@@ -190,11 +314,11 @@ function ModelLine({
         <span aria-hidden className="k-sort-gap" />
       )}
       <span className="k-sort-icon" aria-hidden>
-        <ModelMark read={read} agentId={agentId} />
+        {item.icon}
       </span>
       <span className="ui-sg-label">
-        <b>{short}</b>
-        {under && <small>{under}</small>}
+        <b>{item.short}</b>
+        {item.under && <small>{item.under}</small>}
       </span>
       <span className="ui-sg-control">
         {full ? (

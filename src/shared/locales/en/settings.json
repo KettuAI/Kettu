@@ -2183,6 +2183,12 @@
       "modelCount": "{{count}} models",
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
+      "noModelsHint": "0 models · click to add",
+      "emptyModelsDesc": "No models yet. Sync from the API or add a model ID manually.",
+      "openDetail": "Full settings",
+      "editConnection": "Edit connection",
+      "setApiKey": "Set API key",
+      "replaceApiKey": "Replace API key",
       "convertedBadge": "Converted",
       "conversionFootnote": "Converted: {{agent}} speaks {{agentProto}}, so Kettu converts locally. Thinking signatures do not carry across protocols, prompt caching uses the upstream cache, and provider-specific server tools are omitted.",
       "bridge": {
@@ -4509,7 +4515,8 @@
       "legendNew": "New on sync",
       "legendUnknownContext": "Context length unknown",
       "tipClickAdd": "Click to add to model menu",
-      "tipClickRemove": "Click to remove from model menu"
+      "tipClickRemove": "Click to remove from model menu",
+      "tipRightClickEdit": "Right-click to edit or delete"
     },
     "empty": {
       "title": "No model providers yet",
@@ -4757,6 +4764,9 @@
       "contextLengthLabel": "Context length",
       "contextCustomPlaceholder": "e.g. 128000",
       "reasoningLabel": "Reasoning model",
+      "reasoningLevelsLabel": "Reasoning effort levels",
+      "reasoningLevelsHint": "Leave empty to use the harness defaults",
+      "deleteModel": "Delete model",
       "inputPriceLabel": "Input price / 1M tokens",
       "outputPriceLabel": "Output price / 1M tokens",
       "pricePlaceholder": "Optional",

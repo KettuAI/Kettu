@@ -4,10 +4,12 @@ import { useId, useMemo, useState, type FormEvent } from 'react'
 import { Add01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  MODEL_REASONING_LEVELS,
   PROVIDER_PROTOCOLS,
   rewritePresetEndpointsBaseUrl,
   sharedEndpointsBaseAddress,
   type ModelProvider,
+  type ModelReasoningLevel,
   type ProviderAuthKind,
   type ProviderEndpoints,
   type ProviderModel,
@@ -348,18 +350,24 @@ export function UpdateKeyDialog({
   )
 }
 
+const EDITABLE_REASONING_LEVELS: readonly ModelReasoningLevel[] = MODEL_REASONING_LEVELS.filter(
+  (level) => level !== 'none',
+)
+
 export function ModelMetaDialog({
   open,
   model,
   defaultCurrency,
   onOpenChange,
   onSave,
+  onDelete,
 }: {
   open: boolean
   model: ProviderModel | null
   defaultCurrency: string
   onOpenChange: (open: boolean) => void
   onSave: (model: ProviderModel) => Promise<void>
+  onDelete?: (modelId: string) => Promise<void>
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const formId = useId()
@@ -374,6 +382,9 @@ export function ModelMetaDialog({
     model?.contextWindow ? String(model.contextWindow) : '128000',
   )
   const [reasoning, setReasoning] = useState(model?.reasoning === true)
+  const [reasoningLevels, setReasoningLevels] = useState<ModelReasoningLevel[]>(
+    model?.reasoningLevels ? [...model.reasoningLevels] : [],
+  )
   const [inputPrice, setInputPrice] = useState(model?.price ? String(model.price.input) : '')
   const [outputPrice, setOutputPrice] = useState(model?.price ? String(model.price.output) : '')
   const [currency, setCurrency] = useState(model?.price?.currency ?? defaultCurrency)
@@ -388,11 +399,19 @@ export function ModelMetaDialog({
       setModelId(model?.id ?? '')
       setContextInput(model?.contextWindow ? String(model.contextWindow) : '128000')
       setReasoning(model?.reasoning === true)
+      setReasoningLevels(model?.reasoningLevels ? [...model.reasoningLevels] : [])
       setInputPrice(model?.price ? String(model.price.input) : '')
       setOutputPrice(model?.price ? String(model.price.output) : '')
       setCurrency(model?.price?.currency ?? defaultCurrency)
       setError(null)
     }
+  }
+
+  const toggleReasoningLevel = (level: ModelReasoningLevel) => {
+    setReasoningLevels((prev) => {
+      if (prev.includes(level)) return prev.filter((item) => item !== level)
+      return EDITABLE_REASONING_LEVELS.filter((item) => item === level || prev.includes(item))
+    })
   }
 
   const parsedCtx = Number(contextInput.trim())
@@ -412,12 +431,13 @@ export function ModelMetaDialog({
     setBusy(true)
     setError(null)
     try {
-      await onSave({
+      const nextModel: ProviderModel = {
         ...(model ?? {}),
         id: modelId.trim(),
         enabled: model ? model.enabled : true,
         contextWindow: Math.round(parsedCtx),
         reasoning,
+        ...(reasoning && reasoningLevels.length > 0 ? { reasoningLevels } : {}),
         price: hasAnyPrice
           ? {
               ...(model?.price ?? {}),
@@ -428,7 +448,25 @@ export function ModelMetaDialog({
           : null,
         source: model?.source ?? 'custom',
         userModified: true,
-      })
+      }
+      if (!reasoning || reasoningLevels.length === 0) {
+        delete nextModel.reasoningLevels
+      }
+      await onSave(nextModel)
+      onOpenChange(false)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!isEdit || !onDelete || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onDelete(model.id)
       onOpenChange(false)
     } catch (e) {
       setError(errorMessage(e))
@@ -558,9 +596,43 @@ export function ModelMetaDialog({
               </SettingsField>
             </div>
 
+            {reasoning && (
+              <SettingsField
+                label={t('providers.dialogs.reasoningLevelsLabel')}
+                hint={t('providers.dialogs.reasoningLevelsHint')}
+              >
+                <div className="kmp-fam__chips">
+                  {EDITABLE_REASONING_LEVELS.map((level) => {
+                    const active = reasoningLevels.includes(level)
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        className="kmp-chip"
+                        aria-pressed={active}
+                        onClick={() => toggleReasoningLevel(level)}
+                      >
+                        {level}
+                      </button>
+                    )
+                  })}
+                </div>
+              </SettingsField>
+            )}
+
             <ControlError error={error} wrap />
           </SettingsDialogBody>
           <SettingsDialogFooter>
+            {isEdit && onDelete && (
+              <SetButton
+                variant="destructive"
+                onClick={() => void handleDelete()}
+                disabled={busy}
+                className="mr-auto"
+              >
+                {t('providers.dialogs.deleteModel')}
+              </SetButton>
+            )}
             <SetButton onClick={() => onOpenChange(false)} disabled={busy}>
               {t('common:actions.cancel')}
             </SetButton>

@@ -2170,6 +2170,12 @@
       "localTag": "本机反代",
       "modelCount": "{{count}} 个模型",
       "modelCount_other": "{{count}} 个模型",
+      "noModelsHint": "0 个模型 · 点击添加",
+      "emptyModelsDesc": "还没有模型，可点击「同步」自动拉取或「添加模型」手动填写。",
+      "openDetail": "完整设置",
+      "editConnection": "编辑连接",
+      "setApiKey": "填写 API Key",
+      "replaceApiKey": "更换 API Key",
       "convertedBadge": "经转换",
       "conversionFootnote": "经转换：{{agent}} 只接 {{agentProto}}，由 Kettu 在本机转换。思考签名不跨协议保留，缓存改用上游自动缓存，厂商内置服务端工具不发送。",
       "bridge": {
@@ -4442,7 +4448,8 @@
       "legendNew": "同步新出现",
       "legendUnknownContext": "上下文长度未知",
       "tipClickAdd": "点击加入模型菜单",
-      "tipClickRemove": "点击移出模型菜单"
+      "tipClickRemove": "点击移出模型菜单",
+      "tipRightClickEdit": "右键编辑或删除"
     },
     "empty": {
       "title": "还没有模型 API",
@@ -4690,6 +4697,9 @@
       "contextLengthLabel": "上下文长度",
       "contextCustomPlaceholder": "例如 128000",
       "reasoningLabel": "支持推理",
+      "reasoningLevelsLabel": "支持的推理强度",
+      "reasoningLevelsHint": "不选则按 Harness 默认档位提供",
+      "deleteModel": "删除模型",
       "inputPriceLabel": "输入价格 / 百万 token",
       "outputPriceLabel": "输出价格 / 百万 token",
       "pricePlaceholder": "可选",
