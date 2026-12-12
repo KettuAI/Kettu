@@ -63,7 +63,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SessionProviderView } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
@@ -137,6 +137,8 @@ export interface TaskStepStart {
   /** The worktree is new, so the session prepares it before its first message. */
   prepare: boolean
   options: Record<string, string | boolean>
+  /** Optional explicit model provider override (or null for official). */
+  provider?: SessionProviderView | null
   /** Task-level permission policy resolved at task start, applied safely to this step's harness. */
   permission?: TaskPermissionPolicy | null
   prompt: string
