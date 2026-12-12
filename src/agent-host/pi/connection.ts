@@ -40,7 +40,12 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
-import { addTokenTotals, type MapperContext, type MapperOutput } from '../session-updates'
+import {
+  addTokenTotals,
+  toolEntryId,
+  type MapperContext,
+  type MapperOutput,
+} from '../session-updates'
 import { compareVersions } from '../versions'
 import {
   autoCompactWord,
@@ -2034,7 +2039,7 @@ export class PiConnection implements AgentConnection {
       return
     }
     const callId = `pi-ui-${request.id}`
-    const entryId = `t:${callId}`
+    const entryId = toolEntryId(target.context(), callId)
     const entry: ToolEntry = {
       kind: 'tool',
       id: entryId,
@@ -2172,16 +2177,17 @@ export class PiConnection implements AgentConnection {
         }
         decisionSessionGrant = decision.sessionGrant
         const options = optionsWithPiSessionGrant(permission.options, decision.sessionGrant)
+        const ctx = target.context()
         const toolCallId = payload.toolCallId || `pi-gate-${request.id}`
-        const toolEntryId = `t:${toolCallId}`
-        const existing = target.context().thread.byId[toolEntryId]
+        const entryId = toolEntryId(ctx, toolCallId)
+        const existing = ctx.thread.byId[entryId]
         const output: MapperOutput =
           existing?.kind === 'tool'
             ? {
                 patches: [
                   {
                     op: 'entry.update',
-                    id: toolEntryId,
+                    id: entryId,
                     changes: {
                       title: permission.title,
                       toolKind: permission.toolKind,
@@ -2206,7 +2212,7 @@ export class PiConnection implements AgentConnection {
                     op: 'entry.add',
                     entry: {
                       kind: 'tool',
-                      id: toolEntryId,
+                      id: entryId,
                       status: 'pending',
                       permission: null,
                       permissionResult: null,
@@ -2231,7 +2237,7 @@ export class PiConnection implements AgentConnection {
         answer = await target.requestPermission(
           {
             toolCallId,
-            toolEntryId,
+            toolEntryId: entryId,
             output,
             options,
             risk: decision.risk,
@@ -2318,9 +2324,10 @@ export class PiConnection implements AgentConnection {
       proc.rpc.answer(request.id, { cancelled: true })
       return
     }
+    const ctx = target.context()
     const toolCallId = payload.toolCallId || `pi-plan-${request.id}`
-    const toolEntryId = `t:${toolCallId}`
-    const existing = target.context().thread.byId[toolEntryId]
+    const entryId = toolEntryId(ctx, toolCallId)
+    const existing = ctx.thread.byId[entryId]
     const output: MapperOutput =
       existing?.kind === 'tool'
         ? existing.content.length === 0
@@ -2328,7 +2335,7 @@ export class PiConnection implements AgentConnection {
               patches: [
                 {
                   op: 'entry.update',
-                  id: toolEntryId,
+                  id: entryId,
                   changes: { content: [{ type: 'markdown', markdown: payload.plan }] },
                 },
               ],
@@ -2341,7 +2348,7 @@ export class PiConnection implements AgentConnection {
                 op: 'entry.add',
                 entry: {
                   kind: 'tool',
-                  id: toolEntryId,
+                  id: entryId,
                   title: t('pi.plan.title'),
                   toolKind: 'switch_mode',
                   status: 'pending',
@@ -2364,7 +2371,7 @@ export class PiConnection implements AgentConnection {
       answer = await target.requestPermission(
         {
           toolCallId,
-          toolEntryId,
+          toolEntryId: entryId,
           output,
           options,
           plan: payload.plan,

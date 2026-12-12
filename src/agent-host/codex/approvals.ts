@@ -15,7 +15,7 @@ import type { OptionAnswer, PermissionAnswer, PermissionRequest } from '../conne
 import { formFields, isWebUrl } from '../elicitation'
 import { t } from '../i18n'
 import { answerWords } from '../question-answers'
-import type { MapperContext, MapperOutput } from '../session-updates'
+import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { commandFacts, type ThreadMapper } from './mapper'
 import type {
@@ -199,7 +199,7 @@ export function commandApproval(
       : []),
     ...permissionsText(params.additionalPermissions),
   ]
-  const started = ctx.thread.byId[`t:${params.itemId}`]?.kind === 'tool'
+  const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(started
       ? {}
@@ -238,7 +238,7 @@ export function fileChangeApproval(
   ctx: MapperContext,
 ): Approval {
   const out = output()
-  const started = ctx.thread.byId[`t:${params.itemId}`]?.kind === 'tool'
+  const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(started ? {} : { title: t('codex.tool.editFiles'), toolKind: 'edit', status: 'pending' }),
     ...(params.reason ? { description: params.reason } : {}),

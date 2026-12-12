@@ -34,17 +34,24 @@ import {
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findMessageEntryId,
+  findPlanEntryId,
+  findToolEntryId,
   firstUserMessage,
   isPreambleSummaryTitle,
   lastEntry,
   mergeConfig,
   messageEntryId,
+  planEntryId,
   rateLimitEffects,
   rawInputText,
   repeatsFirstMessage,
+  sessionMessageEntryId,
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperEffect,
@@ -344,8 +351,8 @@ function mapMessageChunk(
   kind: 'agent' | 'thought',
   chunk: acp.ContentChunk,
 ): void {
-  const targetId = messageEntryId(ctx, kind, chunk.messageId)
-  const existing = targetId ? ctx.thread.byId[targetId] : undefined
+  const existingId = findMessageEntryId(ctx, kind, chunk.messageId)
+  const existing = existingId ? ctx.thread.byId[existingId] : undefined
   const text = acp.ContentBlock.isText(chunk.content) ? chunk.content.text : null
   const isText = text !== null
 
@@ -370,7 +377,16 @@ function mapMessageChunk(
     return
   }
 
-  const id = targetId ?? ctx.nextId()
+  if (kind === 'thought' && !isText) {
+    out.effects.push({
+      kind: 'ignored',
+      variant: 'agent_thought_chunk',
+      detail: `${String(chunk.content.type)} content in a thought`,
+    })
+    return
+  }
+
+  const id = messageEntryId(ctx, kind, chunk.messageId) ?? ctx.nextId()
   const streaming = !ctx.replaying
   if (kind === 'agent') {
     addEntry(ctx, out, {
@@ -382,15 +398,7 @@ function mapMessageChunk(
       ...(streaming ? { at: ctx.now } : {}),
     })
   } else {
-    if (!isText) {
-      out.effects.push({
-        kind: 'ignored',
-        variant: 'agent_thought_chunk',
-        detail: `${String(chunk.content.type)} content in a thought`,
-      })
-      return
-    }
-    addEntry(ctx, out, { kind: 'thought', id, markdown: text, streaming })
+    addEntry(ctx, out, { kind: 'thought', id, markdown: text!, streaming })
     if (streaming) ctx.scope.thoughts.set(id, ctx.now)
   }
 }
@@ -465,9 +473,13 @@ function mapUserChunk(
   if (!ctx.replaying && options?.echoedUserMessages?.has(chunk.messageId)) return
   if (!ctx.replaying) return
 
-  const byId = messageEntryId(ctx, 'user', chunk.messageId)
+  const existingId = findMessageEntryId(ctx, 'user', chunk.messageId)
   const last = lastEntry(ctx.thread)
-  const target = byId ? ctx.thread.byId[byId] : last?.kind === 'user' ? last : undefined
+  const target = existingId
+    ? ctx.thread.byId[existingId]
+    : last?.kind === 'user' && !chunk.messageId
+      ? last
+      : undefined
   if (target?.kind === 'user') {
     const upgraded = acp.ContentBlock.isText(chunk.content)
       ? upgradeContext(target.content, chunk.content.text)
@@ -498,7 +510,7 @@ function mapUserChunk(
     content = { ...content, text }
   }
   ctx.scope.planId = null
-  const id = byId ?? ctx.nextId()
+  const id = messageEntryId(ctx, 'user', chunk.messageId) ?? ctx.nextId()
   const parts = acp.ContentBlock.isText(content)
     ? parseReplayedText(content.text, id, [], out)
     : mapV2ReplayedBlock(content, id, [], out)
@@ -562,7 +574,7 @@ function mapToolCallUpdate(
   options?: V2MapOptions,
   question?: string,
 ): string {
-  const id = `t:${update.toolCallId}`
+  const id = toolEntryId(ctx, update.toolCallId)
   const existing = ctx.thread.byId[id]
   const changes: Partial<Omit<ToolEntry, 'kind' | 'id'>> = {}
 
@@ -642,7 +654,7 @@ function mapToolCallContentChunk(
   chunk: acp.ToolCallContentChunk,
   options?: V2MapOptions,
 ): void {
-  const id = `t:${chunk.toolCallId}`
+  const id = toolEntryId(ctx, chunk.toolCallId)
   const existing = ctx.thread.byId[id]
   const item = mapV2ToolContent(chunk.content, chunk.toolCallId, ctx, options)
 
@@ -695,7 +707,7 @@ function mapPlanStatus(status: string): PlanItem['status'] {
 
 function mapPlanUpdate(ctx: MapperContext, out: Output, update: acp.PlanUpdate): void {
   const plan = update.plan
-  const id = `p:${plan.planId}`
+  const id = planEntryId(ctx, plan.planId)
   let items: PlanItem[]
   if (acp.PlanUpdateContent.isItems(plan)) {
     items = plan.entries.map((entry) => ({
@@ -725,12 +737,12 @@ function mapPlanUpdate(ctx: MapperContext, out: Output, update: acp.PlanUpdate):
 }
 
 function mapPlanRemoved(ctx: MapperContext, out: Output, update: acp.PlanRemoved): void {
-  const id = `p:${update.planId}`
-  const existing = ctx.thread.byId[id]
-  if (existing?.kind === 'plan') {
+  const id = findPlanEntryId(ctx, update.planId)
+  const existing = id ? ctx.thread.byId[id] : undefined
+  if (id && existing?.kind === 'plan') {
     out.patches.push({ op: 'entry.update', id, changes: { items: [] } })
   }
-  if (ctx.scope.planId === id) ctx.scope.planId = null
+  if (id && ctx.scope.planId === id) ctx.scope.planId = null
 }
 
 const CONFIG_CATEGORIES: ReadonlySet<string> = new Set([
@@ -928,7 +940,7 @@ const COMPACTION_STATUSES: ReadonlySet<string> = new Set([
 ])
 
 function mapCompaction(ctx: MapperContext, out: Output, update: acp.CompactionUpdate): void {
-  const id = `c:${update.compactionId}`
+  const id = compactionEntryId(ctx, update.compactionId)
   const existing = ctx.thread.byId[id]
   let status: CompactionStatus | null = null
   if (update.status === null) {
@@ -970,7 +982,7 @@ function mapSessionMessage(
   },
   chunk: acp.ContentBlock | null,
 ): void {
-  const id = `sm:${update.messageId}`
+  const id = sessionMessageEntryId(ctx, update.messageId)
   const existing = ctx.thread.byId[id]
   const sender =
     update.senderSessionId === null
@@ -1018,9 +1030,9 @@ function syncTerminalToTools(
   const state = terminals.get(sessionId, terminalId)
   if (!state || state.toolCallIds.size === 0) return
   for (const toolCallId of state.toolCallIds) {
-    const entryId = `t:${toolCallId}`
-    const existing = ctx.thread.byId[entryId]
-    if (existing?.kind !== 'tool') continue
+    const entryId = findToolEntryId(ctx, toolCallId)
+    const existing = entryId ? ctx.thread.byId[entryId] : undefined
+    if (!entryId || existing?.kind !== 'tool') continue
     if (appended !== null && appended !== '') {
       out.patches.push({ op: 'entry.appendOutput', id: entryId, text: appended })
     } else {
@@ -1183,7 +1195,7 @@ export function mapV2SessionUpdate(
     return out
   }
   if (acp.SessionUpdate.isCompactionSummaryChunk(update)) {
-    const id = `c:${update.compactionId}`
+    const id = compactionEntryId(ctx, update.compactionId)
     const text = acp.ContentBlock.isText(update.content) ? update.content.text : ''
     if (ctx.thread.byId[id]?.kind === 'compaction') {
       if (text !== '') out.patches.push({ op: 'entry.appendText', id, text })
@@ -1306,7 +1318,7 @@ export function mapV2PermissionRequest(
 
   // Absent or unknown subject: anchor the card on a synthetic tool entry showing prompt copy.
   const toolCallId = `perm-${ctx.nextId()}`
-  const entryId = `t:${toolCallId}`
+  const entryId = toolEntryId(ctx, toolCallId)
   addEntry(ctx, out, {
     kind: 'tool',
     id: entryId,

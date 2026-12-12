@@ -116,8 +116,68 @@ describe("agy's ask form", () => {
     ])
   })
 
-  it('reads no other shape', () => {
+  it('supports open-ended questions with only qN_other and mixed choice/open forms (#5214)', () => {
+    const openOnly = agyAsk({
+      type: 'object',
+      properties: {
+        q1_other: {
+          type: 'string',
+          title: 'Which release version should we tag?',
+        },
+      },
+    })
+    expect(openOnly?.questions).toEqual<PendingQuestion[]>([
+      {
+        header: '',
+        question: 'Which release version should we tag?',
+        multiSelect: false,
+        options: [],
+        allowsText: true,
+        secret: false,
+      },
+    ])
+    expect(askContent(openOnly!, [{ question: 0, choices: [], text: ' v0.1.64 ' }])).toEqual({
+      q1_other: 'v0.1.64',
+    })
+    expect(askContent(openOnly!, [{ question: 0, choices: [], text: '   ' }])).toEqual({})
+
     const { q1, q1_other } = SCHEMA.properties
+    const mixed = agyAsk({
+      type: 'object',
+      properties: {
+        q2_other: { type: 'string', title: 'Any extra notes?' },
+        q1,
+        q1_other,
+      },
+    })
+    expect(mixed?.questions).toEqual<PendingQuestion[]>([
+      {
+        header: '',
+        question: 'Which color do I prefer?',
+        multiSelect: false,
+        options: [{ label: 'Red' }, { label: 'Blue' }],
+        allowsText: true,
+        secret: false,
+      },
+      {
+        header: '',
+        question: 'Any extra notes?',
+        multiSelect: false,
+        options: [],
+        allowsText: true,
+        secret: false,
+      },
+    ])
+    expect(
+      askContent(mixed!, [
+        { question: 0, choices: [0] },
+        { question: 1, choices: [], text: 'Ship today' },
+      ]),
+    ).toEqual({ q1: '1', q2_other: 'Ship today' })
+  })
+
+  it('reads no other shape', () => {
+    const { q1 } = SCHEMA.properties
     const form = (properties: Record<string, unknown>, extra: object = {}) => ({
       type: 'object',
       properties,
@@ -126,7 +186,17 @@ describe("agy's ask form", () => {
     expect(agyAsk(null)).toBe(null)
     expect(agyAsk(form({}))).toBe(null)
     expect(agyAsk(form({ q1, token: { type: 'string', title: 'Token' } }))).toBe(null)
-    expect(agyAsk(form({ q1_other }))).toBe(null)
+    expect(agyAsk(form({ q1_other: { type: 'string' } }))).toBe(null)
+    expect(agyAsk(form({ q1_other: { type: 'string', title: '   ' } }))).toBe(null)
+    expect(agyAsk(form({ q1_other: { type: 'number', title: 'Count?' } }))).toBe(null)
+    expect(
+      agyAsk(
+        form({
+          q1_other: { type: 'string', title: 'A' },
+          q01_other: { type: 'string', title: 'B' },
+        }),
+      ),
+    ).toBe(null)
     expect(agyAsk(form({ q1 }, { required: ['q1'] }))).toBe(null)
     expect(agyAsk(form({ q1: { ...q1, oneOf: [] } }))).toBe(null)
     expect(agyAsk(form({ q1: { type: 'string', title: 'Which color do I prefer?' } }))).toBe(null)
@@ -164,15 +234,21 @@ describe("agy's ask form", () => {
 interface Seen {
   capabilities: ClientCapabilities
   responses: CreateElicitationResponse[]
+  errors: unknown[]
+  ignored: Array<{ sessionId: string | null; reason: string }>
+  logs: Array<{ level: string; message: string; data?: Record<string, unknown> }>
 }
 
-/** A fake agy that asks `SCHEMA` for the call `CALL` in its one turn, as 1.5.15 does. */
+/** A fake agy that asks `schema` for the call `CALL` in its one turn, as 1.5.15+ does. */
 function connect(
   version: string,
   agentId: 'antigravity' | 'gemini' = 'antigravity',
-  { givesUp = false } = {},
+  {
+    givesUp = false,
+    schema = SCHEMA as Record<string, unknown>,
+  }: { givesUp?: boolean; schema?: Record<string, unknown> } = {},
 ) {
-  const seen: Seen = { capabilities: {}, responses: [] }
+  const seen: Seen = { capabilities: {}, responses: [], errors: [], ignored: [], logs: [] }
   const turn = async (client: AgentContext, sessionId: string) => {
     const update = (value: object) => ({ sessionId, update: value as SessionUpdate })
     await client.notify(
@@ -183,8 +259,8 @@ function connect(
       sessionId,
       toolCallId: CALL.toolCallId,
       mode: 'form',
-      message: 'The agent has 2 questions.',
-      requestedSchema: SCHEMA,
+      message: 'The agent has questions.',
+      requestedSchema: schema,
     } as never)
     if (givesUp) {
       // What agy sent when a sub-agent's question was not answered in time: the call failed with
@@ -199,7 +275,11 @@ function connect(
       seen.responses.push(await asked)
       return
     }
-    seen.responses.push(await asked)
+    try {
+      seen.responses.push(await asked)
+    } catch (error) {
+      seen.errors.push(error)
+    }
     const done = { sessionUpdate: 'tool_call_update', ...CALL, status: 'completed' }
     await client.notify(methods.client.session.update, update(done))
   }
@@ -221,8 +301,12 @@ function connect(
   const hooks: ConnectionHooks = {
     traffic: () => {},
     account: () => {},
-    ignored: () => {},
-    log: () => {},
+    ignored: (sessionId, reason) => {
+      seen.ignored.push({ sessionId, reason })
+    },
+    log: (level, message, data) => {
+      seen.logs.push({ level, message, ...(data ? { data } : {}) })
+    },
   }
   const connection = AcpConnection.connect(inProcessTransport(app), { ...hooks, agentId })
   return { connection, seen }
@@ -288,7 +372,7 @@ function threadTarget(
 async function ask(
   version: string,
   answer: (request: PermissionRequest, signal: AbortSignal) => Promise<PermissionAnswer>,
-  options: { givesUp?: boolean } = {},
+  options: { givesUp?: boolean; schema?: Record<string, unknown> } = {},
 ) {
   const { connection, seen } = connect(version, 'antigravity', options)
   await connection.initialize('1.0.0')
@@ -336,9 +420,78 @@ describe("agy's questions in the question card", () => {
     })
   })
 
-  it('declines when nothing was answered, so agy asks in the chat', async () => {
+  it('declines and logs when nothing was answered', async () => {
     const { seen } = await ask('1.5.15', async () => ({ answers: [] }))
     expect(seen.responses).toEqual([{ action: 'decline' }])
+    expect(seen.logs).toContainEqual(
+      expect.objectContaining({
+        level: 'info',
+        message: expect.stringContaining('submitted without answers'),
+        data: { sessionId: 's-1' },
+      }),
+    )
+  })
+
+  it('shows open-ended qN_other-only questions in QuestionCard and submits the text answer (#5214)', async () => {
+    const openSchema = {
+      type: 'object',
+      properties: {
+        q1_other: {
+          type: 'string',
+          title: 'Which version should we release?',
+        },
+      },
+    }
+    const { seen, requests } = await ask(
+      '1.5.28',
+      async () => ({
+        answers: [{ question: 0, choices: [], text: 'v0.1.64' }],
+      }),
+      { schema: openSchema },
+    )
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.questions).toEqual<PendingQuestion[]>([
+      {
+        header: '',
+        question: 'Which version should we release?',
+        multiSelect: false,
+        options: [],
+        allowsText: true,
+        secret: false,
+      },
+    ])
+    expect(requests[0]!.options.map((o) => o.id)).toEqual(['other'])
+    expect(seen.responses).toEqual([{ action: 'accept', content: { q1_other: 'v0.1.64' } }])
+    expect(seen.ignored).toEqual([])
+  })
+
+  it('logs and returns an RPC error on an unrecognized agy tool form so agy can fall back to chat (#5214)', async () => {
+    const unknownSchema = {
+      type: 'object',
+      properties: {
+        unexpected_field: { type: 'string', title: 'Unsupported' },
+      },
+    }
+    const { seen, requests } = await ask('1.5.28', async () => ({ answers: [] }), {
+      schema: unknownSchema,
+    })
+    expect(requests).toEqual([])
+    expect(seen.responses).toEqual([])
+    expect(seen.errors).toHaveLength(1)
+    expect(seen.errors[0]).toMatchObject({ code: -32602 })
+    expect(seen.ignored).toEqual([
+      {
+        sessionId: 's-1',
+        reason: 'unrecognized agy form elicitation (toolCallId=call_1, keys=unexpected_field)',
+      },
+    ])
+    expect(seen.logs).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        message: 'unrecognized agy form elicitation (toolCallId=call_1, keys=unexpected_field)',
+        data: { sessionId: 's-1', toolCallId: 'call_1', keys: ['unexpected_field'] },
+      }),
+    )
   })
 
   it('answers the first question alone for a client that sends one option', async () => {

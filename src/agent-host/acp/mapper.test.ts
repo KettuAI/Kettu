@@ -73,6 +73,7 @@ interface RunOptions {
   thread?: ThreadState
   scope?: TurnScope
   session?: Partial<SessionView>
+  hasEntry?: (id: string) => boolean
 }
 
 /** Runs a fixture of updates and returns the final thread and every effect. */
@@ -93,6 +94,7 @@ function run(updates: SessionUpdate[], options: RunOptions = {}) {
       now,
       nextId: () => `e:${++counter}`,
       sessionIdFor: (id) => (id === 'acp-parent' ? 'parent' : null),
+      ...(options.hasEntry ? { hasEntry: options.hasEntry } : {}),
     })
     thread = applyPatches(thread, out.patches)
     effects.push(...out.effects)
@@ -2225,5 +2227,135 @@ describe('extensions and helpers', () => {
         { type: 'diff', path: '/repo/bad.ts', oldText: 'a\n', newText: 'b\n' },
       ])
     }
+  })
+})
+
+describe('entry ID collision isolation across turns and trimmed windows (#5221)', () => {
+  it('disambiguates repeated session-local step-N message IDs without corrupting settled history', () => {
+    // Historical turn already occupied both m:step-1 (thought) and m:step-1#agent (agent).
+    const history = threadFromSnapshot({
+      session: baseSession,
+      entries: [
+        { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'first' }] },
+        { kind: 'thought', id: 'm:step-1', markdown: 'old thought', streaming: false },
+        {
+          kind: 'agent',
+          id: 'm:step-1#agent',
+          markdown: 'old reply',
+          attachments: [],
+          streaming: false,
+        },
+        { kind: 'user', id: 'e:2', content: [{ type: 'text', text: 'second' }] },
+      ],
+      seq: 0,
+    })
+
+    const next = run(
+      [
+        {
+          sessionUpdate: 'agent_thought_chunk',
+          messageId: 'step-1',
+          content: { type: 'text', text: 'new thought ' },
+        },
+        {
+          sessionUpdate: 'agent_thought_chunk',
+          messageId: 'step-1',
+          content: { type: 'text', text: 'part 2' },
+        },
+        {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'step-1',
+          content: { type: 'text', text: 'new reply ' },
+        },
+        {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'step-1',
+          content: { type: 'text', text: 'part 2' },
+        },
+      ],
+      { thread: history, scope: newTurnScope() },
+    )
+
+    expect(next.entries.map((e) => e.id)).toEqual([
+      'e:1',
+      'm:step-1',
+      'm:step-1#agent',
+      'e:2',
+      'm:step-1#thought',
+      'm:step-1#agent#2',
+    ])
+    expect(next.thread.byId['m:step-1']).toMatchObject({ markdown: 'old thought' })
+    expect(next.thread.byId['m:step-1#agent']).toMatchObject({ markdown: 'old reply' })
+    expect(next.thread.byId['m:step-1#thought']).toMatchObject({ markdown: 'new thought part 2' })
+    expect(next.thread.byId['m:step-1#agent#2']).toMatchObject({ markdown: 'new reply part 2' })
+  })
+
+  it('avoids IDs already occupied outside the in-memory window via hasEntry', () => {
+    const trimmed = new Set(['m:step-0', 'm:step-0#agent', 't:call_1'])
+    const next = run(
+      [
+        text('fresh ', 'step-0'),
+        text('reply', 'step-0'),
+        { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'Read', status: 'in_progress' },
+        { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: 'completed' },
+      ],
+      { hasEntry: (id) => trimmed.has(id) },
+    )
+    expect(next.entries.map((e) => e.id)).toEqual(['m:step-0#agent#2', 't:call_1#2'])
+    expect(next.thread.byId['m:step-0#agent#2']).toMatchObject({ markdown: 'fresh reply' })
+    expect(next.thread.byId['t:call_1#2']).toMatchObject({ status: 'completed' })
+  })
+
+  it('preserves updates to an open tool call across turn scopes while disambiguating settled ones', () => {
+    const history = threadFromSnapshot({
+      session: baseSession,
+      entries: [
+        {
+          kind: 'tool',
+          id: 't:call_done',
+          title: 'Old command',
+          toolKind: 'execute',
+          status: 'completed',
+          content: [],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+        {
+          kind: 'tool',
+          id: 't:call_open',
+          title: 'Background command',
+          toolKind: 'execute',
+          status: 'in_progress',
+          content: [],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      ],
+      seq: 0,
+    })
+
+    const next = run(
+      [
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_done',
+          title: 'New command',
+          status: 'completed',
+        },
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_open',
+          status: 'completed',
+        },
+      ],
+      { thread: history, scope: newTurnScope() },
+    )
+
+    expect(next.entries.map((e) => e.id)).toEqual(['t:call_done', 't:call_open', 't:call_done#2'])
+    expect(next.thread.byId['t:call_done']).toMatchObject({ title: 'Old command' })
+    expect(next.thread.byId['t:call_done#2']).toMatchObject({ title: 'New command' })
+    expect(next.thread.byId['t:call_open']).toMatchObject({ status: 'completed' })
   })
 })

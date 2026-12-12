@@ -3179,7 +3179,7 @@ export function failedAfterTurnEnd(
 
 /** The id the agent gave a message, from its entry id (`m:<messageId>`); null when it gave none. */
 export function entryMessageId(id: string): string | null {
-  return id.startsWith('m:') ? id.slice(2).replace(/#(agent|thought|user)$/, '') : null
+  return id.startsWith('m:') ? id.slice(2).replace(/#(agent|thought|user)(?:#\d+)?$/, '') : null
 }
 
 /** Puts older entries before the thread's own, skipping any it already has. */

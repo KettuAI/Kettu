@@ -6,7 +6,12 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
-import type { MapperContext, MapperEffect, TurnScope } from '../session-updates'
+import {
+  findActiveToolEntryId,
+  type MapperContext,
+  type MapperEffect,
+  type TurnScope,
+} from '../session-updates'
 import { compareVersions } from '../versions'
 import { agyMcpOrigin, agyOwnKettuToolName, withAgyMcpOrigin } from './agy-tools'
 
@@ -146,7 +151,7 @@ export function ownCall<T extends acp.ToolCallUpdate>(
   if (naming === null) return update
   const call = release(ctx, update)
   // A call whose row the thread has, such as one that asked for permission, keeps it.
-  if (ctx.thread.byId[`t:${call.toolCallId}`]) return titled(call, naming)
+  if (findActiveToolEntryId(ctx, call.toolCallId) !== null) return titled(call, naming)
   const verdict = naming === 'code' ? codeVerdict(call) : directVerdict(call, naming)
   if (verdict === 'wait') {
     let calls = heldCalls.get(ctx.scope)

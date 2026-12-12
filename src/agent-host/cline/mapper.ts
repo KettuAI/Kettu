@@ -12,8 +12,11 @@ import { isRowWhenFailed, isRowlessCall } from '../plan-tool'
 import {
   addEntry,
   closeThoughts,
+  findActiveToolEntryId,
+  findToolEntryId,
   toLf,
   toolEffects,
+  toolEntryId,
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
@@ -371,7 +374,7 @@ export class SessionMapper {
   announce(toolCallId: string, name: string, input: unknown, ctx: MapperContext): MapperOutput {
     const out = output()
     this.calls.set(toolCallId, { name, input, printed: '' })
-    const id = `t:${toolCallId}`
+    const id = toolEntryId(ctx, toolCallId)
     if (ctx.thread.byId[id]) return out
     this.endText(ctx, out)
     addEntry(ctx, out, {
@@ -521,7 +524,7 @@ export class SessionMapper {
     if (toolName === SUBAGENT_TOOL) this.spawns.add(toolCallId)
     if (hidden(toolName)) return
     this.endText(ctx, out)
-    const id = `t:${toolCallId}`
+    const id = toolEntryId(ctx, toolCallId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'tool') {
       if (existing.status !== 'pending') return
@@ -551,8 +554,8 @@ export class SessionMapper {
     const chunk = str(record(event.update).chunk)
     if (!call || call.name !== SHELL_TOOL || !chunk) return
     call.printed += chunk
-    const id = `t:${event.toolCallId}`
-    if (ctx.thread.byId[id]?.kind !== 'tool') return
+    const id = event.toolCallId ? findToolEntryId(ctx, event.toolCallId) : null
+    if (!id || ctx.thread.byId[id]?.kind !== 'tool') return
     out.patches.push({
       op: 'entry.update',
       id,
@@ -574,11 +577,12 @@ export class SessionMapper {
     const text = event.error ? errorText(event.error) : outputText(event.output)
     // The card's answer already says the user denied the call.
     const denied = failed && text.includes(USER_REJECTED)
-    const id = `t:${toolCallId}`
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind !== 'tool') {
+    const existingId = findActiveToolEntryId(ctx, toolCallId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (!existingId || existing?.kind !== 'tool') {
       // A memory write that failed wrote nothing, so its call shows as a failed row.
       if (failed && rowWhenFailed(call.name)) {
+        const id = toolEntryId(ctx, toolCallId)
         const entry: ToolEntry = {
           kind: 'tool',
           id,
@@ -593,6 +597,7 @@ export class SessionMapper {
       }
       return
     }
+    const id = existingId
     // An edit that went through shows its diff; one that failed shows why.
     const content = denied
       ? []

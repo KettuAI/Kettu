@@ -41,6 +41,8 @@ import {
   addEntry,
   closeThoughts,
   commandDescription,
+  compactionEntryId,
+  findMessageEntryId,
   firstUserMessage,
   isPreambleSummaryTitle,
   lastEntry,
@@ -49,10 +51,12 @@ import {
   rateLimitEffects,
   rawInputText,
   repeatsFirstMessage,
+  sessionMessageEntryId,
   SYNTHETIC_MODE_ID,
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperEffect,
@@ -364,11 +368,12 @@ function mapMessageChunk(
   kind: 'agent' | 'thought',
   chunk: acp.ContentChunk,
 ): void {
-  const byId = messageEntryId(ctx, kind, chunk.messageId)
   // During a live turn, never append across tool/user boundaries or to an already-finalized reply
   // (e.g. after pausing to wait for background tasks); merge only within the active message run.
-  const targetId = byId ?? findContiguousMessageEntry(ctx, kind)?.id ?? null
-  const existing = targetId ? ctx.thread.byId[targetId] : undefined
+  const existingId = chunk.messageId
+    ? findMessageEntryId(ctx, kind, chunk.messageId)
+    : (findContiguousMessageEntry(ctx, kind)?.id ?? null)
+  const existing = existingId ? ctx.thread.byId[existingId] : undefined
   const isText = chunk.content.type === 'text'
   const text = chunk.content.type === 'text' ? chunk.content.text : ''
 
@@ -410,8 +415,16 @@ function mapMessageChunk(
   // Drop leading whitespace-only text chunks (e.g. bare "\n" between agy tool steps) so they do
   // not materialize blank bubbles or prematurely close an active thought block.
   if (isText && text.trim() === '') return
+  if (kind === 'thought' && !isText) {
+    out.effects.push({
+      kind: 'ignored',
+      variant: 'agent_thought_chunk',
+      detail: `${chunk.content.type} content in a thought`,
+    })
+    return
+  }
 
-  const id = targetId ?? ctx.nextId()
+  const id = messageEntryId(ctx, kind, chunk.messageId) ?? ctx.nextId()
   const streaming = !ctx.replaying
   if (kind === 'agent') {
     addEntry(ctx, out, {
@@ -423,14 +436,6 @@ function mapMessageChunk(
       ...(streaming ? { at: ctx.now } : {}),
     })
   } else {
-    if (!isText) {
-      out.effects.push({
-        kind: 'ignored',
-        variant: 'agent_thought_chunk',
-        detail: `${chunk.content.type} content in a thought`,
-      })
-      return
-    }
     addEntry(ctx, out, { kind: 'thought', id, markdown: text, streaming })
     if (streaming) {
       ctx.scope.thoughts.set(id, ctx.now)
@@ -442,10 +447,10 @@ function mapMessageChunk(
 function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk): void {
   // In a live turn the host already added the user entry when it sent the prompt.
   if (!ctx.replaying) return
-  const byId = messageEntryId(ctx, 'user', chunk.messageId)
+  const existingId = findMessageEntryId(ctx, 'user', chunk.messageId)
   const last = lastEntry(ctx.thread)
-  const target = byId
-    ? ctx.thread.byId[byId]
+  const target = existingId
+    ? ctx.thread.byId[existingId]
     : last?.kind === 'user' && !chunk.messageId
       ? last
       : undefined
@@ -480,7 +485,7 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
   }
   // Each replayed user message starts a turn, which scopes "current" plans.
   ctx.scope.planId = null
-  const id = byId ?? ctx.nextId()
+  const id = messageEntryId(ctx, 'user', chunk.messageId) ?? ctx.nextId()
   const parts =
     content.type === 'text'
       ? parseReplayedText(content.text, id, [], out)
@@ -559,7 +564,7 @@ function mapToolCall(
   update: acp.ToolCallUpdate,
   question?: string,
 ): string {
-  const id = `t:${update.toolCallId}`
+  const id = toolEntryId(ctx, update.toolCallId)
   const existing = ctx.thread.byId[id]
   const changes: Partial<Omit<ToolEntry, 'kind' | 'id'>> = {}
   if (update.title != null) changes.title = update.title
@@ -1004,7 +1009,7 @@ const COMPACTION_STATUSES: ReadonlySet<string> = new Set([
   'cancelled',
 ])
 function mapCompaction(ctx: MapperContext, out: Output, update: acp.CompactionUpdate): void {
-  const id = `c:${update.compactionId}`
+  const id = compactionEntryId(ctx, update.compactionId)
   const existing = ctx.thread.byId[id]
   const known = COMPACTION_STATUSES.has(update.status)
   const summary = update.summary != null ? blocksText(update.summary) : null
@@ -1064,7 +1069,7 @@ function mapSessionMessage(
   },
   chunk: acp.ContentBlock | null,
 ): void {
-  const id = `sm:${update.messageId}`
+  const id = sessionMessageEntryId(ctx, update.messageId)
   const existing = ctx.thread.byId[id]
   const sender = update.senderSessionId ? ctx.sessionIdFor(update.senderSessionId) : undefined
   if (existing?.kind === 'session_message') {
@@ -1222,7 +1227,7 @@ export function mapSessionUpdate(
       mapCompaction(ctx, out, update)
       break
     case 'compaction_summary_chunk': {
-      const id = `c:${update.compactionId}`
+      const id = compactionEntryId(ctx, update.compactionId)
       const text = update.content.type === 'text' ? update.content.text : ''
       if (ctx.thread.byId[id]?.kind === 'compaction') {
         if (text !== '') out.patches.push({ op: 'entry.appendText', id, text })
