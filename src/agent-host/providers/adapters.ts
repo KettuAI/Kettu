@@ -659,9 +659,7 @@ export function buildSessionProviderLaunch(
           // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
           GEMINI_API_KEY: token ?? '',
           GEMINI_MODEL: model,
-          // Takes the place of the sign-in saved in its settings for this process only; it applies
-          // to the settings loaded at start, which a new session reuses in the process's folder.
-          GEMINI_CLI_AUTH_OVERRIDE: 'gateway',
+          // Gateway auth comes from the settings of the home Kettu gives the process (gemini-home.ts).
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
       }

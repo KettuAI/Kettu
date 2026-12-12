@@ -576,7 +576,6 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       GOOGLE_GENAI_API_VERSION: 'v1beta',
       GEMINI_API_KEY: 'google-api-key-secret',
       GEMINI_MODEL: 'gemini-3-pro-preview',
-      GEMINI_CLI_AUTH_OVERRIDE: 'gateway',
       GEMINI_CLI_CUSTOM_HEADERS: 'X-Tenant: acme',
     })
 
@@ -595,7 +594,6 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       GOOGLE_GENAI_API_VERSION: 'v1beta',
       GEMINI_API_KEY: 'bridge-session-token',
       GEMINI_MODEL: 'deepseek-chat',
-      GEMINI_CLI_AUTH_OVERRIDE: 'gateway',
     })
 
     // A gateway without a key gets an empty one, so no key from the shell reaches it.
