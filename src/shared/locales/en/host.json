@@ -361,6 +361,10 @@
       "agentSignIn": "{{agent}} requires you to sign in before this session can continue.",
       "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
       "failed": "Automatic resume failed: {{reason}}"
+    },
+    "continueColdCachePaused": {
+      "title": "Automatic continue paused (prompt cache expired)",
+      "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
     }
   },
   "attention": {

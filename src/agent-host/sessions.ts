@@ -1181,6 +1181,8 @@ export interface SessionManagerDeps {
   portOpen(portId: string): boolean
   /** The paired device an open port serves, null for a window's; without it every port is one. */
   portDevice?(portId: string): PortDevice | null
+  /** Whether at least one full local desktop window port is connected to this host. */
+  hasLocalPort?(): boolean
   /** Where threads are stored; without it every session opens through its agent. */
   threads: ThreadStore | null
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
@@ -1977,6 +1979,12 @@ const CONTINUE_AFTER_START_MS = 10_000
 const CONTINUE_RETRY_MS = MINUTE
 /** How many times it reads again before it leaves the session to the user. */
 const CONTINUE_RETRIES = 5
+/** Minimum idle duration since the limit-stopped turn ended before treating the prompt cache as expired. */
+export const CONTINUE_COLD_CACHE_IDLE_MS = 10 * MINUTE
+/** Minimum context size (tokens) at which an expired prompt cache pauses automatic continue after a limit reset. */
+export const CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS = 150_000
+/** Minimum spacing between scheduled limit-reset continuations for sessions sharing the same agent. */
+export const CONTINUE_STAGGER_MS = 5_000
 
 /** What a session is sent to carry on once the window that stopped it has reset. */
 const CONTINUE_PROMPT =
@@ -3020,6 +3028,8 @@ export class SessionManager {
   private returned: (ReturnedFile['messages'][number] & { portId?: string })[] = []
   /** The timers that carry sessions on once the window that stopped them resets, by session. */
   private readonly continues = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Scheduled wake-up timestamps (epoch ms) for active continuation timers, by session. */
+  private readonly continueDue = new Map<string, number>()
   /** How many times a continuation re-armed because its window still read reached. */
   private readonly continueRetries = new Map<string, number>()
   /** 会话当前正在执行限额自动切号接力的并发防重入锁。 */
@@ -5735,7 +5745,7 @@ export class SessionManager {
       after: agentEntryBefore(live.thread),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
-    if (!this.inFront(live.id)) live.unread = true
+    if (!this.inFrontForUnread(live.id, live.sender)) live.unread = true
     this.touch(live.id)
     this.updateBadge()
   }
@@ -8507,7 +8517,10 @@ export class SessionManager {
     }
     if (live.thread.byId[entryId]?.kind !== 'bot_handoff') return
     this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
-    if ((changes.status === 'completed' || changes.status === 'failed') && !this.inFront(live.id)) {
+    if (
+      (changes.status === 'completed' || changes.status === 'failed') &&
+      !this.inFrontForUnread(live.id, live.sender)
+    ) {
       live.unread = true
       this.updateBadge()
     }
@@ -8549,7 +8562,7 @@ export class SessionManager {
         },
       },
     ])
-    if (!this.inFront(live.id)) {
+    if (!this.inFrontForUnread(live.id, live.sender)) {
       live.unread = true
       this.updateBadge()
     }
@@ -8722,7 +8735,7 @@ export class SessionManager {
         after: agentEntryBefore(live.thread),
       } as BotNoticeEntry | BotDeliveryEntry
       this.emit(live, [{ op: 'entry.add', entry }])
-      if (!this.inFront(live.id)) {
+      if (!this.inFrontForUnread(live.id, live.sender)) {
         live.unread = true
         this.updateBadge()
       }
@@ -14455,6 +14468,29 @@ export class SessionManager {
     return (this.deps.showingPorts?.(sessionId).length ?? 0) > 0
   }
 
+  /**
+   * Whether `sessionId` is actively viewed in front for unread suppression across multi-device
+   * sessions. A stale remote/mobile `shown` entry must not silently suppress desktop unread when
+   * the local desktop window (or the sending device) is away.
+   */
+  private inFrontForUnread(sessionId: string, sender?: TurnSender | null): boolean {
+    const ports = this.showing(sessionId)
+    if (ports.length === 0) return false
+    const portDevice = this.deps.portDevice
+    if (!portDevice) return true
+    const hasLocalShowing = ports.some((portId) => portDevice(portId) === null)
+    if (sender !== undefined && sender !== null) {
+      if (sender.device === null) return hasLocalShowing
+      if (hasLocalShowing) return true
+      const senderDeviceId = sender.device.id
+      return ports.some(
+        (portId) => portId === sender.portId || portDevice(portId)?.id === senderDeviceId,
+      )
+    }
+    if (this.deps.hasLocalPort?.()) return hasLocalShowing
+    return true
+  }
+
   watch(sessionId: string, portId: string): void {
     const { id } = this.recordOf(sessionId) // rejects an unknown session
     let ports = this.watchers.get(sessionId)
@@ -14556,7 +14592,7 @@ export class SessionManager {
       for (const id of next) {
         const record = this.recordOf(id)
         if (this.persistedUnread(record) || this.live.get(id)?.unread) {
-          this.syncShown(id)
+          this.syncShown(id, { markRead: true })
         }
       }
       return
@@ -14570,11 +14606,11 @@ export class SessionManager {
       if (previous?.has(id) && next.has(id)) {
         const record = this.recordOf(id)
         if (this.persistedUnread(record) || this.live.get(id)?.unread) {
-          this.syncShown(id)
+          this.syncShown(id, { markRead: true })
         }
         continue
       }
-      this.syncShown(id)
+      this.syncShown(id, { markRead: next.has(id) })
     }
     if (hadShown !== hasShown) {
       for (const live of this.live.values()) {
@@ -14585,16 +14621,13 @@ export class SessionManager {
   }
 
   /** Updates viewers, read timestamp, and idle timers when who shows `sessionId` changes. */
-  syncShown(sessionId: string): void {
+  syncShown(sessionId: string, options?: { markRead?: boolean }): void {
     if (!this.has(sessionId)) return
     const record = this.recordOf(sessionId)
     this.tellViewers(sessionId)
-    // 仅当会话进入前台展示（或存在未落盘未读状态）时执行已读同步，离开已读会话零写盘。
-    if (
-      this.inFront(sessionId) ||
-      this.persistedUnread(record) ||
-      this.live.get(sessionId)?.unread
-    ) {
+    // Mark viewed only when a client enters/stays in front (never when a stale port leaves/closes).
+    const shouldMarkViewed = options?.markRead ?? this.inFront(sessionId)
+    if (shouldMarkViewed) {
       this.markViewed(sessionId, record)
     }
     const live = this.live.get(sessionId)
@@ -14710,11 +14743,23 @@ export class SessionManager {
     for (const live of [slot?.current, slot?.next]) if (live) void this.dropPrepared(live)
     this.preparedSlots.delete(portId)
     const shown = this.shown.get(portId)
+    const hadShown = this.shown.size > 0
     this.shown.delete(portId)
+    const hasShown = this.shown.size > 0
     for (const [sessionId, ports] of this.watchers) {
       if (ports.delete(portId) && ports.size === 0) this.watchers.delete(sessionId)
     }
-    for (const sessionId of shown ?? []) if (this.has(sessionId)) this.tellViewers(sessionId)
+    const closedShown = new Set<string>()
+    for (const sessionId of shown ?? []) {
+      if (!this.has(sessionId)) continue
+      closedShown.add(sessionId)
+      this.syncShown(sessionId, { markRead: false })
+    }
+    if (hadShown !== hasShown) {
+      for (const live of this.live.values()) {
+        if (!closedShown.has(live.id)) this.syncPromptSuggestionsPaused(live)
+      }
+    }
     // What was given back to the port goes to whichever window or device asks next.
     const orphaned = new Set<string | null>()
     for (const message of this.returned) {
@@ -25861,20 +25906,73 @@ export class SessionManager {
   private scheduleContinue(sessionId: string, at: number): void {
     this.clearContinueTimer(sessionId)
     if (this.stopped) return
-    const delay = Math.min(Math.max(at - this.now(), 0), 2 ** 31 - 1)
+    const record = this.records.get(sessionId)
+    const scheduledAt = record ? this.staggerContinueAt(sessionId, record.agentId, at) : at
+    const delay = Math.min(Math.max(scheduledAt - this.now(), 0), 2 ** 31 - 1)
     const timer = setTimeout(() => {
       this.continues.delete(sessionId)
+      this.continueDue.delete(sessionId)
       void this.continueSession(sessionId)
     }, delay)
     timer.unref?.()
     this.continues.set(sessionId, timer)
+    this.continueDue.set(sessionId, scheduledAt)
+  }
+
+  /**
+   * Staggers continuation wake-ups for sessions sharing the same `agentId` so multiple waiting
+   * sessions never cold-start simultaneously at the exact quota reset second.
+   */
+  private staggerContinueAt(sessionId: string, agentId: AgentId, baseAt: number): number {
+    const existing: number[] = []
+    for (const [otherId, dueAt] of this.continueDue) {
+      if (otherId === sessionId) continue
+      if (this.records.get(otherId)?.agentId === agentId) existing.push(dueAt)
+    }
+    if (existing.length === 0) return baseAt
+    existing.sort((a, b) => a - b)
+    let candidate = Math.max(baseAt, this.now())
+    for (const otherDue of existing) {
+      if (
+        candidate >= otherDue - CONTINUE_STAGGER_MS &&
+        candidate < otherDue + CONTINUE_STAGGER_MS
+      ) {
+        candidate = otherDue + CONTINUE_STAGGER_MS
+      }
+    }
+    return candidate
+  }
+
+  /**
+   * Returns true when a waiting session has both an expired prompt cache (idle at least
+   * `CONTINUE_COLD_CACHE_IDLE_MS` and past any known cache TTL) and a heavy context
+   * (`>= CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS`), so automatic resume pauses instead of
+   * burning fresh quota on a cold-cache rewrite.
+   */
+  private shouldPauseContinueForColdCache(
+    live: Live,
+    lastTurnEndedAt: number,
+    usage: SessionView['usage'] | undefined,
+    now: number,
+  ): boolean {
+    const contextUsed = usage?.used ?? 0
+    if (contextUsed < CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS) return false
+    const idleMs = now - lastTurnEndedAt
+    if (idleMs < CONTINUE_COLD_CACHE_IDLE_MS) return false
+    const cache = usage?.cache ?? live.record.cache ?? null
+    if (cache && typeof cache.ttl === 'number' && cache.ttl > 0) {
+      return now >= cache.lastRequestAt + cache.ttl
+    }
+    return true
   }
 
   private clearContinueTimer(sessionId: string): void {
     const timer = this.continues.get(sessionId)
-    if (timer === undefined) return
-    clearTimeout(timer)
-    this.continues.delete(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.continues.delete(sessionId)
+    }
+    this.continueDue.delete(sessionId)
   }
 
   /**
@@ -25927,6 +26025,32 @@ export class SessionManager {
     const { status, queue, queuePaused } = live.thread.session
     if (!canSend(status)) {
       this.dropContinue(sessionId)
+      return
+    }
+    const usage = live.thread.session.usage ?? page?.session.usage ?? null
+    if (this.shouldPauseContinueForColdCache(live, current.endedAt, usage, this.now())) {
+      const contextUsed = usage?.used ?? 0
+      const contextK = `${Math.round(contextUsed / 1_000)}k`
+      if (queue.length > 0 && !queuePaused) {
+        this.update(live, { queuePaused: true })
+      }
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: this.nextId(live),
+            severity: 'warning',
+            title: t('notice.continueColdCachePaused.title'),
+            description: t('notice.continueColdCachePaused.description', { tokens: contextK }),
+            after: agentEntryBefore(live.thread),
+          },
+        },
+      ])
+      this.dropContinue(sessionId)
+      if (!this.inFrontForUnread(live.id, live.sender)) {
+        this.markUnread(live.id, true)
+      }
       return
     }
     // What waited in the queue goes first, such as what the user typed during the wait.
@@ -26163,7 +26287,7 @@ export class SessionManager {
       !nowWaiting &&
       !live.thread.session.error &&
       live.thread.session.status !== 'failed'
-    if (this.inFront(live.id) || suppressTurnEndUnread) {
+    if (this.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
       live.record.lastViewedAt = Math.max(now, live.thread.session.updatedAt, live.record.updatedAt)
       live.unread = false
     } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
@@ -29197,7 +29321,7 @@ export class SessionManager {
       if (
         changes.status !== 'stopped' &&
         this.sideEntry(live, entry.id) &&
-        !this.inFront(live.id)
+        !this.inFrontForUnread(live.id, live.sender)
       ) {
         this.markUnread(live.id, true)
       }
@@ -33120,7 +33244,7 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'entry.add', entry }])
     live.used = true
-    if (params.phase === 'report' && !this.inFront(live.id)) {
+    if (params.phase === 'report' && !this.inFrontForUnread(live.id, live.sender)) {
       live.unread = true
     }
     this.persist(live)
@@ -34380,7 +34504,7 @@ export class SessionManager {
       shown: true,
     }
     this.emit(live, [{ op: 'entry.add', entry }])
-    if (!this.inFront(live.id)) {
+    if (!this.inFrontForUnread(live.id, live.sender)) {
       live.unread = true
       this.updateBadge()
     }
@@ -36674,6 +36798,7 @@ export class SessionManager {
     this.cacheReads.clear()
     for (const timer of this.continues.values()) clearTimeout(timer)
     this.continues.clear()
+    this.continueDue.clear()
     this.continueRetries.clear()
     for (const sessionId of [...this.unqueuedUndo.keys()]) {
       void this.discardHeldUnqueued(sessionId)

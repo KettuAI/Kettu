@@ -365,6 +365,14 @@ export class PortHub {
     return this.devices.get(portId) ?? null
   }
 
+  /** Whether at least one full local desktop window port (non-device, non-panel) is connected. */
+  hasLocalWindowPort(): boolean {
+    for (const portId of this.ports.keys()) {
+      if (!this.devices.has(portId) && !this.takes.has(portId)) return true
+    }
+    return false
+  }
+
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */
   browserPort(deviceId: string): string | null {
     let found: string | null = null
