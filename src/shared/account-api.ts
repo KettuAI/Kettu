@@ -255,7 +255,9 @@ function record(value: unknown): Record<string, unknown> | null {
 function planOf(value: unknown): AccountPlan | null {
   const plan = record(value)
   if (!plan || !isText(plan.id) || !isText(plan.name)) return null
-  if (!isCount(plan.maxDevices) || !isCount(plan.storageBytes)) return null
+  if ((plan.maxDevices !== null && !isCount(plan.maxDevices)) || !isCount(plan.storageBytes)) {
+    return null
+  }
   return {
     id: plan.id,
     name: plan.name,

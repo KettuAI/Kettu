@@ -1474,7 +1474,8 @@ async function start(): Promise<void> {
       facts['account.subscription'] = status.subscription
       facts['account.points'] = status.points
       if (status.plan && status.usage) {
-        facts['account.devices'] = `${status.usage.devices} / ${status.plan.maxDevices}`
+        facts['account.devices'] =
+          `${status.usage.devices} / ${status.plan.maxDevices === null ? '∞' : status.plan.maxDevices}`
       }
     } else {
       facts['account.account'] = null

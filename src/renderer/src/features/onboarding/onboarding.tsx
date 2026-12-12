@@ -440,10 +440,27 @@ function SignIn({
           {plan && usage && (
             <div className="kob-account__row">
               <span className="grow">{t('signIn.devices')}</span>
-              <span>{t('signIn.devicesUsed', { used: usage.devices, max: plan.maxDevices })}</span>
+              <span>
+                {t('signIn.devicesUsed', {
+                  used: usage.devices,
+                  max: plan.maxDevices === null ? '∞' : plan.maxDevices,
+                })}
+              </span>
               <span className="kob-meter">
                 <i
-                  style={{ width: `${Math.min(100, (usage.devices / plan.maxDevices) * 100)}%` }}
+                  style={{
+                    width: `${
+                      plan.maxDevices === null
+                        ? usage.devices > 0
+                          ? 12
+                          : 0
+                        : plan.maxDevices > 0
+                          ? Math.min(100, (usage.devices / plan.maxDevices) * 100)
+                          : usage.devices > 0
+                            ? 100
+                            : 0
+                    }%`,
+                  }}
                 />
               </span>
             </div>
