@@ -358,7 +358,8 @@ async function makeTempDir(): Promise<string> {
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
-    await rm(dir, { recursive: true, force: true })
+    // A sync started before stop() can still be writing backups when the test ends.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

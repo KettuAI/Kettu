@@ -65,7 +65,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true })
+  // A sync the services started can still be writing when the test ends.
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 /** 内存云端密文库：仅保存密文与元数据，便于断言零明文密钥泄漏与验证删除墓碑。 */
