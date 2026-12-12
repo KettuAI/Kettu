@@ -10,7 +10,7 @@ export interface AutoArchiveSettings {
 }
 
 export const DEFAULT_AUTO_ARCHIVE_SETTINGS: AutoArchiveSettings = {
-  finishedSessions: false,
+  finishedSessions: true,
   finishedBotWork: false,
 }
 
@@ -78,7 +78,7 @@ export function autoArchiveRefusalMessage(
       )
     case 'user_session_disabled':
       return (
-        `Cannot auto-archive "${sessionTitle}" because auto-archiving finished sessions is turned off ` +
+        `Cannot archive "${sessionTitle}" because allowing agents to archive sessions is turned off ` +
         'in Settings > Conversation. Leave it in the sidebar for the user to archive manually.'
       )
   }

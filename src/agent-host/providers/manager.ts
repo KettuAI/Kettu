@@ -23,11 +23,13 @@ import {
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
   discoverConfigProviders,
+  inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   requireCompatibleProtocol,
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
+  type ClaudeNativeEndpointInfo,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
@@ -82,6 +84,9 @@ interface OpenCodeCachedEntry {
 export class AgentProviderManager {
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
+  private readonly changeListeners = new Set<
+    (agentId: AgentId, config: AgentProvidersConfig) => void
+  >()
   /** 按 OpenCode AgentId 缓存同步的 `OPENCODE_CONFIG_CONTENT` provider 列表，供同步 launchEnv 使用。 */
   private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
   /** 记录每个 OpenCode AgentId 上一次缓存的序列化摘要，用于检测真实变化。 */
@@ -99,9 +104,18 @@ export class AgentProviderManager {
     this.attachPortListeners()
   }
 
+  /** 订阅某智能体模型服务商绑定/默认选择的变更，返回取消订阅函数。 */
+  onChange(listener: (agentId: AgentId, config: AgentProvidersConfig) => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
   dispose(): void {
     this.unsubProviders?.()
     this.unsubProviders = null
+    this.changeListeners.clear()
   }
 
   private attachPortListeners(): void {
@@ -132,12 +146,27 @@ export class AgentProviderManager {
     return this.deps.persistence.read(agentId)
   }
 
+  /** 检查指定智能体的 Claude Code 原生 settings/环境是否指向非官方端点或配置了 `apiKeyHelper`。 */
+  inspectClaudeNativeEndpoint(agentId: AgentId): ClaudeNativeEndpointInfo {
+    if (this.deps.agents.harnessOf(agentId) !== 'claude-code') {
+      return { customBaseUrl: false, hasApiKeyHelper: false }
+    }
+    return inspectClaudeNativeEndpoint(this.terminalContext(agentId))
+  }
+
+  getProvider(providerId: string): Promise<ModelProvider | null> {
+    return this.port.getProvider(providerId).catch(() => null)
+  }
+
   private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
     }
     this.deps.onChange?.(agentId, next)
+    for (const listener of this.changeListeners) {
+      listener(agentId, next)
+    }
   }
 
   /**
@@ -266,8 +295,21 @@ export class AgentProviderManager {
     }
 
     let defaultSelection = current.defaultSelection ?? null
-    if (defaultSelection?.kind === 'provider' && !nextIds.has(defaultSelection.providerId)) {
-      defaultSelection = null
+    if (defaultSelection?.kind === 'provider') {
+      const defaultProviderId = defaultSelection.providerId
+      if (!nextIds.has(defaultProviderId)) {
+        defaultSelection = null
+      } else {
+        const matchedSel = selections.find((s) => s.providerId === defaultProviderId)
+        if (matchedSel && matchedSel.mainModel !== undefined) {
+          const updatedMain = nextBindings.find(
+            (b) => b.providerId === defaultProviderId,
+          )?.mainModel
+          defaultSelection = updatedMain
+            ? { kind: 'provider', providerId: defaultProviderId, model: updatedMain }
+            : { kind: 'provider', providerId: defaultProviderId }
+        }
+      }
     }
 
     const next: AgentProvidersConfig = {
@@ -373,9 +415,19 @@ export class AgentProviderManager {
       return b
     })
     const bindings = existing ? others : [...others, nextBinding]
+    let defaultSelection = current.defaultSelection
+    if (
+      defaultSelection?.kind === 'provider' &&
+      defaultSelection.providerId === input.providerId &&
+      input.mainModel !== undefined
+    ) {
+      defaultSelection = resolvedMainModel
+        ? { kind: 'provider', providerId: defaultSelection.providerId, model: resolvedMainModel }
+        : { kind: 'provider', providerId: defaultSelection.providerId }
+    }
     const next: AgentProvidersConfig = {
       bindings,
-      ...(current.defaultSelection ? { defaultSelection: current.defaultSelection } : {}),
+      ...(defaultSelection ? { defaultSelection } : {}),
     }
     await this.saveConfig(agentId, next)
     return next
@@ -552,6 +604,8 @@ export class AgentProviderManager {
     agentId: AgentId
     providerId: string
     model: string
+    /** Whether the session's folder is trusted (false applies folder hold on Gemini CLI 0.68+). */
+    projectTrusted?: boolean
   }): Promise<PreparedSessionProviderLaunch> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) {
@@ -599,6 +653,7 @@ export class AgentProviderManager {
           baseUrl: endpoint,
           apiKey,
         }),
+        params.projectTrusted,
       )
 
       // Refresh cached OpenCode provider mirror when a session picks a newly bound provider.
@@ -679,6 +734,7 @@ export class AgentProviderManager {
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
         }),
+        params.projectTrusted,
       )
     } catch (error) {
       lease.release()
@@ -706,18 +762,52 @@ export class AgentProviderManager {
     agentId: AgentId,
     harnessId: HarnessId,
     launch: SessionProviderLaunchSpec,
+    projectTrusted?: boolean,
   ): Promise<SessionProviderLaunchSpec> {
     if (harnessId !== 'gemini') return launch
     if (!this.deps.harnessHomes) {
       throw new Error('Gemini CLI cannot use a model provider on this host')
     }
+    const agentEnv = this.deps.agents.envOf(agentId)
     const userHome =
-      getEnv(this.deps.agents.envOf(agentId), 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
+      getEnv(agentEnv, 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
       this.deps.home ||
       os.homedir()
-    const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
-    const home = await geminiProviderHome(root, userHome)
-    return { ...launch, env: { ...launch.env, GEMINI_CLI_HOME: home } }
+    const held = projectTrusted === false
+    const safeAgentId = agentId.replace(/[^\w.~-]/g, '_')
+    const root = path.join(
+      this.deps.harnessHomes,
+      'gemini',
+      held ? `${safeAgentId}-held` : safeAgentId,
+    )
+    const home = await geminiProviderHome(
+      root,
+      userHome,
+      launch.env.GEMINI_MODEL,
+      held
+        ? { platform: this.deps.platform, ignoreLocalEnv: true, enforceFolderTrust: true }
+        : { platform: this.deps.platform },
+    )
+    // For trusted folders, point Gemini CLI directly at the user's real trustedFolders.json so
+    // trust updates apply immediately even on Windows where file symlinks fall back to copyFile.
+    // For untrusted (held) folders, leave GEMINI_CLI_TRUSTED_FOLDERS_PATH unset so folderConfigOff's
+    // empty trust list stays in effect.
+    const existingTrustedPath =
+      getEnv(launch.env, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim() ||
+      getEnv(agentEnv, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim()
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    return {
+      ...launch,
+      env: {
+        ...launch.env,
+        GEMINI_CLI_HOME: home,
+        ...(held || existingTrustedPath
+          ? {}
+          : {
+              GEMINI_CLI_TRUSTED_FOLDERS_PATH: p.join(userHome, '.gemini', 'trustedFolders.json'),
+            }),
+      },
+    }
   }
 
   private async enableTerminalForBinding(

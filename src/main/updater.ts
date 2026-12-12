@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { access, constants } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { app, autoUpdater as squirrel, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
 import { parse as parseYaml } from 'yaml'
@@ -16,6 +16,7 @@ import {
   parseReleaseVersion,
   releaseApiUrl,
   releaseUrl,
+  type ReleaseHighlightRequestOptions,
   type ReleaseNotes,
   type ReleaseNotesRange,
   type ReleaseNotesRangeRequestOptions,
@@ -37,6 +38,7 @@ import { t } from './i18n'
 import { createLogger } from './log'
 import { sessionProxy } from './proxy'
 import type { QuitRequestOptions, UpdateRestartPrepareResult } from './quit'
+import { RELEASE_HIGHLIGHT_CACHE_DIR, ReleaseNotesHighlightLoader } from './release-notes-highlight'
 import {
   RELEASE_NOTES_CACHE_FILE,
   RELEASE_NOTES_MAX_BYTES,
@@ -48,7 +50,7 @@ import {
   type CachedReleaseNotesEntry,
 } from './release-notes-cache'
 import type { SettingsSection } from './settings-schema'
-import { readBody } from './theme-catalog'
+import { readBody } from './read-body'
 import { cleanupStaleUpdateCache } from './update-cache'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'
@@ -336,6 +338,8 @@ export interface UpdaterDeps {
   fetchReleaseNotes?: (url: string, init: RequestInit) => Promise<Response>
   /** Path to the persisted per-version release notes cache file; defaults to userData. */
   releaseNotesCachePath?: string
+  /** Directory for cached release highlight screenshots; defaults beside the notes cache. */
+  releaseNotesHighlightCacheDir?: string
   /** Test seam for wall-clock time; defaults to `Date.now`. */
   now?: () => number
   /** Test seam for host platform; defaults to `process.platform`. */
@@ -422,6 +426,8 @@ export class Updater {
   private alreadyLaunchedInstaller = false
   /** Persistent bounded LRU cache of release notes keyed by normalized semver version. */
   private readonly releaseNotesCache: ReleaseNotesCache
+  /** Loader and bounded disk cache for release highlight screenshots. */
+  private readonly releaseNotesHighlightLoader: ReleaseNotesHighlightLoader
   /** In-flight release notes requests deduplicated by normalized semver version. */
   private readonly releaseNotesPending = new Map<string, Promise<ReleaseNotes>>()
   /** 跨版本区间拉取并发去重表。 */
@@ -437,10 +443,22 @@ export class Updater {
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
     this.now = deps.now ?? (() => Date.now())
-    this.releaseNotesCache = new ReleaseNotesCache(
-      deps.releaseNotesCachePath ?? join(app.getPath('userData'), RELEASE_NOTES_CACHE_FILE),
-      { now: this.now, log },
-    )
+    const releaseNotesCachePath =
+      deps.releaseNotesCachePath ?? join(app.getPath('userData'), RELEASE_NOTES_CACHE_FILE)
+    this.releaseNotesCache = new ReleaseNotesCache(releaseNotesCachePath, {
+      now: this.now,
+      log,
+    })
+    this.releaseNotesHighlightLoader = new ReleaseNotesHighlightLoader({
+      cacheDir:
+        deps.releaseNotesHighlightCacheDir ??
+        join(dirname(releaseNotesCachePath), RELEASE_HIGHLIGHT_CACHE_DIR),
+      resolveSources: () => this.releaseNotesHighlightSources(),
+      fetch: deps.fetchReleaseNotes,
+      userAgent: updaterUserAgent(current, this.platform, this.arch),
+      now: this.now,
+      log,
+    })
     this.mode = updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
     this.status = this.compose({
       state: offReason(app.isPackaged, this.platform, process.env) ?? {
@@ -1057,6 +1075,18 @@ export class Updater {
   }
 
   /**
+   * Fetches and caches the release highlight screenshot for `(version, lang, theme)` through the
+   * same source order as release notes (mirrors first, GitHub last), returning a `data:` URL or
+   * null when missing or invalid.
+   */
+  releaseNotesHighlight(
+    rawVersion: unknown,
+    options: ReleaseHighlightRequestOptions,
+  ): Promise<string | null> {
+    return this.releaseNotesHighlightLoader.load(rawVersion, options)
+  }
+
+  /**
    * 聚合获取 `(fromVersion, toVersion]` 区间内的发布日志（按版本号倒序排列，最新在前）。
    * - 单版本或相邻单个 patch 升级直接复用单版本缓存与高可用链路，零多余请求；
    * - 跨多版本优先通过一次 GitHub Releases 列表请求批量拉取并写入本地缓存；
@@ -1528,6 +1558,14 @@ export class Updater {
       etag: sameBody ? (existing?.etag ?? null) : null,
       source: sameBody && existing?.source === 'github' ? 'github' : 'manifest',
     })
+  }
+
+  private releaseNotesHighlightSources(): { sources: readonly UpdateSource[]; timeoutMs: number } {
+    if (this.sourceChoice() === 'github') {
+      return { sources: [GITHUB_SOURCE], timeoutMs: RELEASE_NOTES_TIMEOUT_MS }
+    }
+    const { sources: mirrors, timeoutMs } = this.releaseNotesMirrorSources()
+    return { sources: [...mirrors, GITHUB_SOURCE], timeoutMs }
   }
 
   private releaseNotesMirrorSources(): { sources: readonly UpdateSource[]; timeoutMs: number } {

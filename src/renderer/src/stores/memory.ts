@@ -25,9 +25,17 @@ export function useMemoryChanges(hostId: string | null): number {
   return useMemoryStore((s) => s.changes[keyOf(hostId)] ?? 0)
 }
 
+/** Sentinel stored in `project` when Settings > Memory shows entries across all projects. */
+export const ALL_MEMORY_PROJECTS = '*'
+
 /** The project Settings › Memory shows for the host, null until one is chosen. */
 export function useMemoryProject(hostId: string | null): string | null {
   return useMemoryStore((s) => s.project[keyOf(hostId)] ?? null)
+}
+
+/** Reads the host's current selected memory project without subscribing. */
+export function getMemoryProject(hostId: string | null): string | null {
+  return useMemoryStore.getState().project[keyOf(hostId)] ?? null
 }
 
 export function chooseMemoryProject(hostId: string | null, project: string): void {

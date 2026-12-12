@@ -229,6 +229,24 @@ export interface ReleaseNotesRequestOptions {
   revalidate?: boolean
 }
 
+export type ReleaseHighlightLang = 'zh' | 'en'
+export type ReleaseHighlightTheme = 'light' | 'dark'
+
+export interface ReleaseHighlightRequestOptions {
+  lang: ReleaseHighlightLang
+  theme: ReleaseHighlightTheme
+  /** Bypass negative miss cache when retrying. */
+  revalidate?: boolean
+}
+
+export function isReleaseHighlightLang(value: unknown): value is ReleaseHighlightLang {
+  return value === 'zh' || value === 'en'
+}
+
+export function isReleaseHighlightTheme(value: unknown): value is ReleaseHighlightTheme {
+  return value === 'light' || value === 'dark'
+}
+
 /** 跨版本区间聚合更新日志结果，按版本号倒序排列（最新在前）。 */
 export interface ReleaseNotesRange {
   /** 起始版本（不含）；单版本查看或未提供有效旧版本时为 null。 */

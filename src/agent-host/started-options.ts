@@ -4,6 +4,7 @@
 import type { AgentOptions } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import { modelHasNoSpeeds } from '@shared/speed-option'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { fallbackClaudeEffortOption, isKnownUnsupportedClaudeModel } from './claude/config'
 import { modelOption } from './workflow/host-agents'
@@ -72,8 +73,16 @@ function genericLevel(options: AgentOptions | null): ConfigOption | undefined {
   return options?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
 }
 
-function speedOptionOf(options: AgentOptions | null): ConfigOption | undefined {
+function speedOptionOf(
+  options: AgentOptions | null,
+  modelValue?: string | null,
+): ConfigOption | undefined {
   if (!options) return undefined
+  if (typeof modelValue === 'string' && modelValue !== '') {
+    if (modelHasNoSpeeds(options.noSpeeds, modelValue)) return undefined
+    const perModel = options.speeds?.[modelValue]
+    if (perModel) return perModel
+  }
   return (
     options.config.find((o) => o.category === 'model_config' && SPEED_OPTION_IDS.has(o.id)) ??
     options.config.find(
@@ -87,21 +96,27 @@ function speedOptionOf(options: AgentOptions | null): ConfigOption | undefined {
 }
 
 /** Extracts offered speed / service tiers and underlying option metadata from cached options. */
-export function offeredServiceTierMeta(options: AgentOptions | null): {
+export function offeredServiceTierMeta(
+  options: AgentOptions | null,
+  modelValue?: string | null,
+): {
   optionId: string
   type: 'select' | 'boolean'
   tiers: OfferedServiceTier[]
 } | null {
-  const option = speedOptionOf(options)
+  const option = speedOptionOf(options, modelValue)
   if (!option || (option.type !== 'select' && option.type !== 'boolean')) return null
-  const tiers = offeredServiceTiers(options)
+  const tiers = offeredServiceTiers(options, modelValue)
   if (!tiers || tiers.length === 0) return null
   return { optionId: option.id, type: option.type, tiers }
 }
 
 /** Extracts offered speed / service tiers from an agent's cached config options. */
-export function offeredServiceTiers(options: AgentOptions | null): OfferedServiceTier[] | null {
-  const option = speedOptionOf(options)
+export function offeredServiceTiers(
+  options: AgentOptions | null,
+  modelValue?: string | null,
+): OfferedServiceTier[] | null {
+  const option = speedOptionOf(options, modelValue)
   if (!option) return null
   if (option.type === 'boolean') {
     return [
@@ -335,8 +350,8 @@ export function pickedValues(
   }
 
   if (pick.serviceTier !== undefined) {
-    const speedOpt = speedOptionOf(options)
-    const tiers = offeredServiceTiers(options)
+    const speedOpt = speedOptionOf(options, modelValue)
+    const tiers = offeredServiceTiers(options, modelValue)
     if (!speedOpt || !tiers || tiers.length === 0) {
       return {
         error: `${agent.name} offers no choice of service_tier here. Leave service_tier out.`,

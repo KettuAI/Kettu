@@ -236,6 +236,14 @@ export function takesStartMode(id: AgentId): boolean {
   return START_MODE_HARNESSES.includes(harnessOf(id))
 }
 
+/** Harnesses whose Kettu-managed permission modes are opt-in (off by default to keep them native). */
+export const OPTIONAL_PERMISSION_MODE_HARNESSES: readonly HarnessId[] = ['pi']
+
+/** Whether the agent keeps Kettu-managed permission modes off until the user turns them on. */
+export function takesOptionalPermissionModes(id: AgentId): boolean {
+  return OPTIONAL_PERMISSION_MODE_HARNESSES.includes(harnessOf(id))
+}
+
 /** Whether `value` can be the agent's start mode: any mode id, full access included. */
 export function isStartMode(id: AgentId, value: unknown): value is string {
   return (

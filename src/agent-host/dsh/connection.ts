@@ -33,6 +33,7 @@ import { t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
 import {
   addTokenTotals,
+  toolEntryId,
   type MapperContext,
   type MapperOutput,
   type SubagentState,
@@ -1654,7 +1655,7 @@ export class DshConnection implements AgentConnection {
     if (!target || !params.callId) return 'cancelled'
     const request = {
       toolCallId: params.callId,
-      toolEntryId: `t:${params.callId}`,
+      toolEntryId: toolEntryId(target.context(), params.callId),
       output: { patches: [], effects: [] },
       options: [
         { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' as const },
@@ -1706,7 +1707,7 @@ export class DshConnection implements AgentConnection {
         const answer = await target.requestPermission(
           {
             toolCallId: callId,
-            toolEntryId: `t:${callId}`,
+            toolEntryId: toolEntryId(target.context(), callId),
             output: { patches: [], effects: [] },
             options: [
               {
@@ -1735,7 +1736,7 @@ export class DshConnection implements AgentConnection {
       const answer = await target.requestPermission(
         {
           toolCallId: callId,
-          toolEntryId: `t:${callId}`,
+          toolEntryId: toolEntryId(target.context(), callId),
           output: { patches: [], effects: [] },
           options: [
             ...(first.options ?? []).map((option, index) => ({

@@ -230,13 +230,17 @@ function isSessionActivelyExecuting(summary: SessionSummary): boolean {
  * 收集单个 Bot 当前真正运行中的去重键集合（覆盖 `bot_work`、未归档开放 `bot_main`、
  * 绑定该 Bot 的运行中 `routine` 会话以及尚未产出会话摘要的 `running`/`received` 请求）。
  */
+const EMPTY_BOT_SESSIONS: readonly SessionSummary[] = []
+
 function collectBotRunningKeys(
   bot: BotView,
   sessionsById: Record<string, SessionSummary>,
   requests: readonly BotRequest[],
+  botSessions?: readonly SessionSummary[],
 ): Set<string> {
   const keys = new Set<string>()
-  for (const summary of Object.values(sessionsById)) {
+  const candidates = botSessions ?? Object.values(sessionsById)
+  for (const summary of candidates) {
     if (summary.bot?.botId !== bot.id) continue
     if (!isSessionActivelyExecuting(summary)) continue
     if (summary.origin === 'bot_main') {
@@ -284,6 +288,7 @@ export function countHostRunningBots(params: {
   sessionsById: Record<string, SessionSummary>
   requestsById: Record<string, BotRequest>
   away?: boolean
+  activeBotSessionsByBot?: ReadonlyMap<string, readonly SessionSummary[]>
 }): HostBotsRunningSummary {
   if (params.away || params.bots.length === 0) {
     return { runningSessions: 0, runningBots: 0 }
@@ -292,7 +297,10 @@ export function countHostRunningBots(params: {
   const uniqueKeys = new Set<string>()
   let runningBots = 0
   for (const bot of params.bots) {
-    const keys = collectBotRunningKeys(bot, params.sessionsById, allRequests)
+    const botSessions = params.activeBotSessionsByBot
+      ? (params.activeBotSessionsByBot.get(bot.id) ?? EMPTY_BOT_SESSIONS)
+      : undefined
+    const keys = collectBotRunningKeys(bot, params.sessionsById, allRequests, botSessions)
     if (keys.size > 0) {
       runningBots++
       for (const key of keys) uniqueKeys.add(key)

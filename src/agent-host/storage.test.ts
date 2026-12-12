@@ -904,6 +904,31 @@ describe('the host files', () => {
     }
   })
 
+  it('keeps valid externalized prompt prefix refs and drops malformed values', () => {
+    const ref = { acpSessionId: 'acp-1', hash: 'a'.repeat(64) }
+    expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixRef: ref }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, promptPrefixRef: ref }],
+    })
+
+    for (const bad of [
+      null,
+      'invalid',
+      { acpSessionId: '', hash: 'a'.repeat(64) },
+      { acpSessionId: 'acp-1', hash: '' },
+      { acpSessionId: 'acp-1', hash: 'a'.repeat(63) },
+      { acpSessionId: 'acp-1', hash: 'a'.repeat(65) },
+      { acpSessionId: 'acp-1', hash: 'A'.repeat(64) },
+      { acpSessionId: 'acp-1', hash: '../' + 'a'.repeat(61) },
+      { acpSessionId: 'acp-1', hash: 123 },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixRef: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it('keeps valid persisted Antigravity suggestion routes and drops invalid values', () => {
     for (const suggestRoute of ['marker', 'tool', 'off'] as const) {
       const saved = { ...session, suggestRoute }

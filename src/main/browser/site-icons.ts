@@ -8,7 +8,7 @@ import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { JsonFileWriter, readJsonFile } from '../json-file'
 import { createLogger, describeError } from '../log'
-import { readBody } from '../theme-catalog'
+import { readBody } from '../read-body'
 import { originOf } from './origins'
 
 const log = createLogger('site-icons')

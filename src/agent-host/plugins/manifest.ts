@@ -7,6 +7,7 @@ import validRange from 'semver/ranges/valid'
 import {
   PLUGIN_API_VERSIONS,
   PLUGIN_FORMAT,
+  PLUGIN_METADATA_LIMITS,
   PLUGIN_NAME,
   PLUGIN_HOOK_EVENTS,
   PLUGIN_NAMESPACE,
@@ -15,6 +16,9 @@ import {
   PLUGIN_TOOL_NAME,
   isPluginHookEvent,
   isPluginPermission,
+  type PluginLocaleEntry,
+  type PluginLocales,
+  type PluginNativeDecl,
   type PluginSetting,
   type PluginTexts,
   type PluginTool,
@@ -77,12 +81,18 @@ const TOP_LEVEL = new Set([
   'repository',
   'license',
   'keywords',
+  'category',
+  'locales',
+  'i18n',
   'extensions',
 ])
 const KETTU_FIELDS = new Set([
   'format',
   'kettu',
   'category',
+  'tags',
+  'locales',
+  'native',
   'title',
   'description',
   'settings',
@@ -100,8 +110,12 @@ const KETTU_FIELDS = new Set([
   'syncBackend',
 ])
 const MAX_TEXT = 2_000
+const MAX_ABOUT = 4_000
 const MAX_LIST = 64
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
+// Reject control characters and bidi overrides that hide displayed text.
+const UNPRINTABLE_LINE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
+const UNPRINTABLE_TEXT = /(?![\t\n])[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
 const SETTING_TYPES = ['boolean', 'string', 'select', 'secret', 'url'] as const
 const SETTING_FIELDS = new Set([
   'key',
@@ -133,8 +147,14 @@ const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'
 export interface KettuEntry {
   /** The Kettu versions it supports, as a semver range; null when it says none. */
   kettu: string | null
-  /** 可选的 Marketplace 场景分类标识；未声明时为 null。 */
+  /** Optional Marketplace category identifier; null when undeclared. */
   category: string | null
+  /** Keyword tags declared for catalog discovery; empty when undeclared. */
+  tags: string[]
+  /** Localized metadata map keyed by BCP-47 language tag; empty when undeclared. */
+  locales: PluginLocales
+  /** Tier 3 native plugin declaration (boolean or non-empty object); null when undeclared. */
+  native: PluginNativeDecl | null
   titles: PluginTexts
   descriptions: PluginTexts
   settings: PluginSetting[]
@@ -156,7 +176,7 @@ export interface KettuEntry {
   channels: PluginChannelDecl[]
   /** Bidirectional Bot channels it declares; requires the `bots.bridge` permission. */
   botChannels: PluginBotChannelDecl[]
-  /** 可插拔 E2EE 云同步存储后端声明；未声明时为 null。 */
+  /** Pluggable E2EE cloud sync storage backend declaration; null when undeclared. */
   syncBackend: PluginSyncBackendDecl | null
 }
 
@@ -171,6 +191,12 @@ export interface PluginManifest {
   homepage: string | null
   repository: string | null
   license: string | null
+  /** Optional top-level category identifier; null when undeclared. */
+  category: string | null
+  /** Optional top-level localized metadata map; empty when undeclared. */
+  locales: PluginLocales
+  /** Optional top-level i18n localized metadata map; empty when undeclared. */
+  i18n: PluginLocales
   kettu: KettuEntry | null
   warnings: string[]
 }
@@ -193,6 +219,103 @@ function optionalText(o: Record<string, unknown>, key: string, where = key): str
   if (value === undefined) return null
   if (typeof value !== 'string' || value.length > MAX_TEXT) throw badField(where)
   return value
+}
+
+function parseCategory(o: Record<string, unknown>, key: string, where: string): string | null {
+  const value = optionalText(o, key, where)
+  if (value === null) return null
+  const trimmed = value.trim()
+  if (trimmed === '' || UNPRINTABLE_LINE.test(trimmed)) throw badField(where)
+  return trimmed
+}
+
+/** Validates and deduplicates `extensions["sh.kettu"].tags` within Marketplace API limits. */
+export function parseTags(value: unknown, where: string): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > PLUGIN_METADATA_LIMITS.tags) throw badField(where)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < value.length; i++) {
+    const raw = value[i]
+    if (typeof raw !== 'string') throw badField(`${where}[${i}]`)
+    const trimmed = raw.trim()
+    if (
+      trimmed === '' ||
+      trimmed.length > PLUGIN_METADATA_LIMITS.tagChars ||
+      UNPRINTABLE_LINE.test(trimmed)
+    ) {
+      throw badField(`${where}[${i}]`)
+    }
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+/** Validates a language-keyed localization map (`locales` or `i18n`). */
+export function parseLocales(value: unknown, where: string): PluginLocales {
+  if (value === undefined) return {}
+  if (!isRecord(value)) throw badField(where)
+  const entries = Object.entries(value)
+  if (entries.length > PLUGIN_METADATA_LIMITS.locales) throw badField(where)
+  const out: PluginLocales = {}
+  for (const [language, rawEntry] of entries) {
+    if (!LANGUAGE.test(language) || !isRecord(rawEntry)) {
+      throw badField(`${where}.${language.slice(0, 100)}`)
+    }
+    const fields = Object.entries(rawEntry)
+    if (fields.length > MAX_LIST) throw badField(`${where}.${language}`)
+    const entry: PluginLocaleEntry = {}
+    for (const [key, rawText] of fields) {
+      if (key.length === 0 || key.length > 64 || typeof rawText !== 'string') {
+        throw badField(`${where}.${language}.${key.slice(0, 100)}`)
+      }
+      const multiline = key === 'about' || key === 'description'
+      const maxChars = key === 'about' ? MAX_ABOUT : MAX_TEXT
+      const cleaned = multiline ? rawText.replace(/\r\n?/g, '\n').trim() : rawText.trim()
+      const unprintable = multiline ? UNPRINTABLE_TEXT : UNPRINTABLE_LINE
+      if (cleaned === '' || cleaned.length > maxChars || unprintable.test(cleaned)) {
+        throw badField(`${where}.${language}.${key}`)
+      }
+      entry[key] = cleaned
+    }
+    if (Object.keys(entry).length > 0) out[language] = entry
+  }
+  return out
+}
+
+/** Merges multiple locale maps; later sources override earlier ones per language and key. */
+export function mergePluginLocales(
+  ...sources: readonly (PluginLocales | null | undefined)[]
+): PluginLocales {
+  const out: PluginLocales = {}
+  for (const source of sources) {
+    if (!source) continue
+    for (const [language, entry] of Object.entries(source)) {
+      if (!LANGUAGE.test(language)) continue
+      if (
+        !Object.hasOwn(out, language) &&
+        Object.keys(out).length >= PLUGIN_METADATA_LIMITS.locales
+      ) {
+        continue
+      }
+      const next: PluginLocaleEntry = { ...(out[language] ?? {}), ...entry }
+      if (Object.keys(next).length > 0) out[language] = next
+    }
+  }
+  return out
+}
+
+/** Validates `extensions["sh.kettu"].native` as a boolean or a non-empty plain object. */
+export function parseNative(value: unknown, where: string): PluginNativeDecl | null {
+  if (value === undefined) return null
+  if (typeof value === 'boolean') return value
+  if (!isRecord(value)) throw badField(where)
+  const keys = Object.keys(value)
+  if (keys.length === 0 || keys.length > MAX_LIST) throw badField(where)
+  return { ...value }
 }
 
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
@@ -559,7 +682,7 @@ export function parseChannels(
   })
 }
 
-/** 校验并解析插件清单声明的可插拔 E2EE 云同步存储后端（`extensions["sh.kettu"].syncBackend`）。 */
+/** Validates and parses the pluggable E2EE cloud sync backend (`extensions["sh.kettu"].syncBackend`). */
 export function parseSyncBackend(
   value: unknown,
   where: string,
@@ -845,14 +968,10 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       throw refusal(t('plugins.kettuVersion', { range, version: appVersion }))
     }
   }
-  // 校验可选分类标识：提供时必须为非空字符串（裁剪首尾空白）。
-  const rawCategory = optionalText(raw, 'category', `${where}.category`)
-  let category: string | null = null
-  if (rawCategory !== null) {
-    const trimmed = rawCategory.trim()
-    if (trimmed === '') throw badField(`${where}.category`)
-    category = trimmed
-  }
+  const category = parseCategory(raw, 'category', `${where}.category`)
+  const tags = parseTags(raw.tags, `${where}.tags`)
+  const locales = parseLocales(raw.locales, `${where}.locales`)
+  const native = parseNative(raw.native, `${where}.native`)
   let script: string | null = null
   if (raw.script !== undefined) {
     script = packagePath(raw.script)
@@ -943,6 +1062,9 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   const entry: KettuEntry = {
     kettu: range,
     category,
+    tags,
+    locales,
+    native,
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
     settings: settings(raw.settings, `${where}.settings`, warnings),
@@ -1011,6 +1133,9 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
       throw badField('keywords')
     }
   }
+  const category = parseCategory(raw, 'category', 'category')
+  const locales = parseLocales(raw.locales, 'locales')
+  const i18n = parseLocales(raw.i18n, 'i18n')
   let kettu: KettuEntry | null = null
   if (raw.extensions !== undefined) {
     if (!isRecord(raw.extensions)) {
@@ -1033,6 +1158,9 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
     homepage: optionalText(raw, 'homepage'),
     repository: optionalText(raw, 'repository'),
     license: optionalText(raw, 'license'),
+    category,
+    locales,
+    i18n,
     kettu,
     warnings,
   }

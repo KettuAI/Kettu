@@ -88,7 +88,7 @@ export function UpdateNowDialog({
   const count = open ? runningSessions(agentId, hostId).length : 0
   const remoteHost = hostId !== null && hostName ? hostName : null
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

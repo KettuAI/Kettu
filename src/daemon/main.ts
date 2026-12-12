@@ -33,7 +33,7 @@ import { readJsonFile } from '../main/json-file'
 import { parseSettingsFile } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout } from './account'
-import { HELP, parseCommand, type Command } from './args'
+import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
 import {
   callControl,
   connectControl,
@@ -58,7 +58,8 @@ import { pairDevice, sshTarget } from './pair'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
-import { proxiedFetch } from './proxy'
+import { ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions } from './questions'
 import {
@@ -187,12 +188,18 @@ function relayPairingWarning(relay: RelayReport): string | null {
 
 function shortPairingConfig(
   proxy: ProxySettings,
+  ownRelayUrl: string | null = null,
 ): { base: string; fetch: ShortPairingFetch } | null {
   try {
     const base = accountBaseUrl(process.env)
     return {
       base,
-      fetch: (url, init) => proxiedFetch(() => proxy, process.env)(url, init ?? {}),
+      fetch: (url, init) =>
+        proxiedFetch(
+          () => proxy,
+          process.env,
+          () => ownRelayUrl,
+        )(url, init ?? {}),
     }
   } catch {
     return null
@@ -229,7 +236,9 @@ async function pair(
           }
         : null
     const settings = await readSettings(data)
-    const shortConfig = settings.cloud.enabled ? shortPairingConfig(settings.proxy) : null
+    const shortConfig = settings.cloud.enabled
+      ? shortPairingConfig(settings.proxy, ownRelayBypassUrl(settings))
+      : null
     return await pairDevice(
       client,
       { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
@@ -665,7 +674,8 @@ async function report(
         'Look through it before you share it: anyone can download a file attached to a public issue.\n',
     )
 
-    const signIn = daemonSignIn(data, (await readSettings(data)).proxy)
+    const reportSettings = await readSettings(data)
+    const signIn = daemonSignIn(data, reportSettings.proxy, ownRelayBypassUrl(reportSettings))
     let submit = command.submit
     if (!submit && questions) {
       if (!(await signIn.signedIn())) {
@@ -696,7 +706,11 @@ async function report(
 }
 
 /** The sign-in `kettu login` keeps, for the CLI's own requests. */
-function daemonSignIn(data: string, proxy: ProxySettings): DaemonSignIn {
+function daemonSignIn(
+  data: string,
+  proxy: ProxySettings,
+  ownRelayUrl: string | null = null,
+): DaemonSignIn {
   let base: string
   try {
     base = accountBaseUrl(process.env)
@@ -706,7 +720,11 @@ function daemonSignIn(data: string, proxy: ProxySettings): DaemonSignIn {
   return new DaemonSignIn(
     new AccountApi(
       base,
-      proxiedFetch(() => proxy, process.env),
+      proxiedFetch(
+        () => proxy,
+        process.env,
+        () => ownRelayUrl,
+      ),
     ),
     accountFile(data),
     NO_SYSTEM_ENCRYPTION,
@@ -783,7 +801,11 @@ async function account(kind: 'login' | 'logout', data: string, noQr = false): Pr
     const deps = {
       api: new AccountApi(
         base,
-        proxiedFetch(() => settings.proxy, process.env),
+        proxiedFetch(
+          () => settings.proxy,
+          process.env,
+          () => ownRelayBypassUrl(settings),
+        ),
       ),
       file,
       cipher: NO_SYSTEM_ENCRYPTION,
@@ -834,7 +856,26 @@ async function until<T>(check: () => Promise<T | null>, ms: number): Promise<T |
   }
 }
 
-async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage' | 'mcp' }>) {
+async function proxyCli(socket: string, data: string, command: ProxyCliCommand): Promise<number> {
+  try {
+    const { text } = await runProxyCommand({
+      socketPath: socket,
+      dataPath: data,
+      command,
+      env: process.env,
+      platform: process.platform,
+    })
+    out(text)
+    return 0
+  } catch (error) {
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  }
+}
+
+async function run(
+  command: Exclude<Command, { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' }>,
+) {
   const data = dataPath({
     platform: process.platform,
     home: os.homedir(),
@@ -981,6 +1022,12 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'relay-set':
       return relay(socket, command)
 
+    case 'proxy-status':
+    case 'proxy-set':
+    case 'proxy-clear':
+    case 'proxy-off':
+      return proxyCli(socket, data, command)
+
     case 'report':
       return report(socket, data, logDir, command)
 
@@ -1100,11 +1147,17 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
         cloudEnabled: settings.cloud.enabled,
         source: settings.updates.source,
       })
-      const updateFetch = proxiedFetch(() => settings.proxy, process.env)
+      const ownRelayUrl = ownRelayBypassUrl(settings)
+      const updateFetch = proxiedFetch(
+        () => settings.proxy,
+        process.env,
+        () => ownRelayUrl,
+      )
       const installBaseEnv = applyProxy(
         process.env,
         settings.proxy,
         process.platform === 'darwin' ? 'darwin' : 'linux',
+        ownRelayUrl ? { ownRelayUrl } : undefined,
       )
       return update({
         version,
@@ -1154,6 +1207,10 @@ async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
   if (command.kind === 'help') {
     out(HELP)
+    return 0
+  }
+  if (command.kind === 'proxy-help') {
+    out(PROXY_HELP)
     return 0
   }
   if (command.kind === 'version') {
@@ -1417,7 +1474,7 @@ async function remoteHosts(
           'Short pairing codes require Kettu cloud services; paste the full pairing link instead.',
         )
       }
-      const shortConfig = shortPairingConfig(settings.proxy)
+      const shortConfig = shortPairingConfig(settings.proxy, ownRelayBypassUrl(settings))
       if (!shortConfig) {
         client.close()
         throw new Failure('The Kettu account service URL is invalid.')

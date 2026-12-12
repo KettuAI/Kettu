@@ -141,7 +141,7 @@ export function McpInstallDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="k-mcp-dialog">
         {open && <McpInstallBody server={server} onClose={() => onOpenChange(false)} />}
       </SettingsDialogContent>
@@ -553,7 +553,7 @@ export function InstallReadyDialog({
   const connection = useConnection(server.id)
   const account = connection?.state === 'connected' ? connection.account : null
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="k-mcp-dialog">
         <SettingsDialogHeader title="" />
         <SettingsDialogBody>

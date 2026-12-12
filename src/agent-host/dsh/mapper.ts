@@ -18,8 +18,13 @@ import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findToolEntryId,
+  messageEntryId,
   toLf,
   toolEffects,
+  toolEntryId,
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
@@ -289,7 +294,8 @@ export class SessionMapper {
     let found: string | null = null
     for (const [callId, call] of this.calls) {
       if (call.name !== name) continue
-      const entry = ctx.thread.byId[`t:${callId}`]
+      const entryId = findToolEntryId(ctx, callId)
+      const entry = entryId ? ctx.thread.byId[entryId] : undefined
       if (entry?.kind === 'tool' && entry.status !== 'completed' && entry.status !== 'failed') {
         found = callId
       }
@@ -419,14 +425,14 @@ export class SessionMapper {
     const thought = blockText(message.content, 'reasoning')
     if (thought) {
       // Both come in one event, so each gets an id of its own up front.
-      const id = `m:${message.id}#thought`
+      const id = messageEntryId(ctx, 'thought', message.id, { preferSuffix: true })!
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, { kind: 'thought', id, markdown: thought, streaming: false })
       }
     }
     const text = blockText(message.content, 'text')
     if (text) {
-      const id = `m:${message.id}`
+      const id = messageEntryId(ctx, 'agent', message.id)!
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, {
           kind: 'agent',
@@ -468,7 +474,7 @@ export class SessionMapper {
     const args = parseArgs(data.arguments)
     this.calls.set(data.callId, { name: data.name, args })
     if (hidden(data.name) || SUBAGENT_TOOLS.has(data.name)) return
-    const id = `t:${data.callId}`
+    const id = toolEntryId(ctx, data.callId)
     if (ctx.thread.byId[id]) return
     const entry: ToolEntry = {
       kind: 'tool',
@@ -487,25 +493,30 @@ export class SessionMapper {
     if (!callId) return
     const call = this.calls.get(callId)
     if (!call) return
-    const id = `t:${callId}`
+    const existingId = findActiveToolEntryId(ctx, callId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const text = data.message.content
       .flatMap((block) => (block.type === 'text' ? [block.text] : []))
       .join('\n')
     const failed = data.message.isError === true
     if (hidden(call.name)) {
       // A memory write that failed wrote nothing, so its call shows as a failed row.
-      if (failed && isClaudeRowWhenFailed(call.name) && !ctx.thread.byId[id]) {
-        this.failedCall(ctx, out, callId, call, data, text)
+      if (failed && isClaudeRowWhenFailed(call.name) && !existing) {
+        const id = toolEntryId(ctx, callId)
+        this.failedCall(ctx, out, callId, id, call, data, text)
       }
       return
     }
     if (SUBAGENT_TOOLS.has(call.name)) {
       // No subagent started, so the call shows as a row with its reason.
-      if (failed && !ctx.thread.byId[id]) this.failedCall(ctx, out, callId, call, data, text)
+      if (failed && !existing) {
+        const id = toolEntryId(ctx, callId)
+        this.failedCall(ctx, out, callId, id, call, data, text)
+      }
       return
     }
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind !== 'tool') return
+    if (!existingId || existing?.kind !== 'tool') return
+    const id = existingId
     if (SHELL_TOOLS.has(call.name)) this.moved(out, text)
     const content: ToolContent[] = []
     const change = isFileChange(data.meta) ? data.meta : null
@@ -541,13 +552,14 @@ export class SessionMapper {
     ctx: MapperContext,
     out: MapperOutput,
     callId: string,
+    id: string,
     call: Call,
     data: EventData['tool/result'],
     text: string,
   ): void {
     const entry: ToolEntry = {
       kind: 'tool',
-      id: `t:${callId}`,
+      id,
       status: 'failed',
       permission: null,
       permissionResult: null,
@@ -574,7 +586,7 @@ export class SessionMapper {
     data: { compactionId: string },
     status: 'in_progress' | 'completed' | 'failed',
   ): void {
-    const id = `c:${data.compactionId}`
+    const id = compactionEntryId(ctx, data.compactionId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'compaction') {
       if (existing.status !== status)

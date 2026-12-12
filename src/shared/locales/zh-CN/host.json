@@ -247,6 +247,7 @@
     "turnFailed": "本轮对话失败",
     "protocolConversionFailed": "协议转换失败",
     "protocolBridgeDownloadFailed": "协议转换组件下载失败",
+    "protocolBridgeUpstreamFailed": "模型服务商返回错误",
     "protocolBridgeReason": {
       "network": "无法连接下载服务器。请检查网络或代理后重试。",
       "integrity": "下载的文件与签名校验值不一致，未安装。",
@@ -258,6 +259,7 @@
     },
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
+    "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
     "limitAutoSwitched": {
       "title": "已自动切换至 {{to}} 继续",
       "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
@@ -272,7 +274,7 @@
       "title": "{{agent}} 没有归档此会话",
       "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。",
       "inViewDescription": "它要求这一轮结束后归档，但你正在查看此会话，已为你保留在侧栏。",
-      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「自动归档已完成会话」，已为你保留在侧栏。"
+      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「允许智能体归档会话」，已为你保留在侧栏。"
     },
     "scheduledJobs_other": "{{count}} 个定时唤醒",
     "backgroundWork": "后台任务",
@@ -358,6 +360,10 @@
       "agentSignIn": "{{agent}} 需要先登录后才能继续此会话。",
       "heldOutside": "此会话正在外部终端中打开，请在外部退出后再手动继续。",
       "failed": "自动恢复失败：{{reason}}"
+    },
+    "continueColdCachePaused": {
+      "title": "已暂停自动继续（提示词缓存已过期）",
+      "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
     }
   },
   "attention": {
@@ -1387,7 +1393,8 @@
     "loginFailed": "ZCode 登录失败。",
     "loginCancelled": "ZCode 登录已取消。",
     "loginTimedOut": "ZCode 授权超时，请重试登录。",
-    "secureStorageUnavailable": "ZCode 无法访问系统凭据存储（CREDENTIAL_SECURE_STORAGE_UNAVAILABLE）。请先解锁系统钥匙串后重试，或配置 ZCODE_CREDENTIAL_SECRET_FILE，或在 Kettu 中新增隔离的 ZCode 实例。"
+    "secureStorageUnavailable": "ZCode 无法访问系统凭据存储（CREDENTIAL_SECURE_STORAGE_UNAVAILABLE）。请先解锁系统钥匙串后重试，或配置 ZCODE_CREDENTIAL_SECRET_FILE，或在 Kettu 中新增隔离的 ZCode 实例。",
+    "modelNotSelected": "ZCode 尚未选择默认模型。请重新登录 ZCode，或在 ZCode 中选择默认模型后重试。"
   },
   "opencode": {
     "option": {
@@ -1577,7 +1584,8 @@
       "missing": "找不到更新日志：无法定位 pi 的安装包。"
     },
     "permissions": {
-      "requiresExtension": "需要 Pi {{version}} 或更高版本，Kettu 才能强制执行工具权限。"
+      "requiresExtension": "需要 Pi {{version}} 或更高版本，Kettu 才能强制执行工具权限。",
+      "disabled": "Pi 的 Kettu 权限模式未开启。请在「设置 › 智能体 › Pi」中开启后再切换模式。"
     },
     "noAnswer": "pi 没有在 {{seconds}} 秒内响应 {{command}}",
     "refused": "pi 拒绝了这个请求"
@@ -2030,6 +2038,7 @@
     "link": "技能里有一个链接，Kettu 不会复制链接：{{path}}",
     "tooManyFiles": "技能的文件超过了 {{count}} 个",
     "tooLarge": "技能超过了 {{mb}} MB",
+    "tooLargeDetail": "技能大小为 {{size}}，超过了 {{mb}} MB 上限（最大文件：{{files}}）",
     "github": {
       "timeout": "GitHub 在 {{seconds}} 秒内没有响应",
       "unreachable": "连不上 GitHub：{{reason}}",

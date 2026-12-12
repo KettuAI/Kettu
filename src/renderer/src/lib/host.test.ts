@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  agentInboxHost,
   artifactHost,
   artifactRefOf,
   botHost,
   botWorkspaceHost,
+  dispatchShowOnHosts,
   forgetHostSessions,
   fromHost,
   fromHostEvent,
@@ -14,6 +16,7 @@ import {
   learnRoutineHost,
   routeOf,
   routineHost,
+  sessionHost,
   toHost,
 } from './host'
 import { onHost } from './host-paths'
@@ -1016,5 +1019,224 @@ describe('remote Bot memory and workspace routing', () => {
       }),
     ).toBe(HOST_B)
     expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
+})
+
+describe('dispatchShowOnHosts', () => {
+  it('propagates remote sessions.show failures instead of swallowing them and retries clearing failed remote hosts', async () => {
+    const shownHosts = new Set<string>()
+    const hostsBySession = new Map<string, string | null>([
+      ['local-1', null],
+      ['remote-a', HOST_A],
+    ])
+    const localCalls: string[][] = []
+    const remoteCalls: [string, string[]][] = []
+
+    // 1. Transient remote failure rejects so bootstrap does not commit shownSessions cache.
+    await expect(
+      dispatchShowOnHosts(['remote-a'], shownHosts, {
+        hostOf: (id) => hostsBySession.get(id) ?? null,
+        sendLocal: async (ids) => {
+          localCalls.push(ids)
+        },
+        sendRemote: async (hostId, ids) => {
+          remoteCalls.push([hostId, ids])
+          throw new Error('remote offline')
+        },
+      }),
+    ).rejects.toThrow('remote offline')
+    expect(localCalls).toEqual([[]])
+    expect(remoteCalls).toEqual([[HOST_A, ['remote-a']]])
+    expect(shownHosts.has(HOST_A)).toBe(true)
+
+    // 2. Subsequent sync succeeds when the remote host comes back.
+    await dispatchShowOnHosts(['remote-a'], shownHosts, {
+      hostOf: (id) => hostsBySession.get(id) ?? null,
+      sendLocal: async (ids) => {
+        localCalls.push(ids)
+      },
+      sendRemote: async (hostId, ids) => {
+        remoteCalls.push([hostId, ids])
+      },
+    })
+    expect(remoteCalls.at(-1)).toEqual([HOST_A, ['remote-a']])
+
+    // 3. Switching away to a local session while remote clear fails keeps HOST_A in shownHosts
+    // so the next sync retries telling HOST_A that none of its sessions are shown.
+    const sendRemote = vi
+      .fn<(hostId: string, ids: string[]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('clear failed'))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(
+      dispatchShowOnHosts(['local-1'], shownHosts, {
+        hostOf: (id) => hostsBySession.get(id) ?? null,
+        sendLocal: async () => {},
+        sendRemote,
+      }),
+    ).rejects.toThrow('clear failed')
+    expect(shownHosts.has(HOST_A)).toBe(true)
+
+    await dispatchShowOnHosts(['local-1'], shownHosts, {
+      hostOf: (id) => hostsBySession.get(id) ?? null,
+      sendLocal: async () => {},
+      sendRemote,
+    })
+    expect(sendRemote).toHaveBeenCalledTimes(2)
+    expect(sendRemote).toHaveBeenLastCalledWith(HOST_A, [])
+    expect(shownHosts.has(HOST_A)).toBe(false)
+  })
+})
+
+describe('remote Agent inbox routing and qualification', () => {
+  it('qualifies projectPath, routes agentInbox.* by item id, and never mistakes item id for sessionId', () => {
+    const remoteItem = {
+      id: 'ibx-remote000001',
+      sessionId: 'sess-remote-inbox-1',
+      projectPath: '/work/remote-repo',
+      agentId: 'claude-code' as const,
+      agentName: 'Claude Code',
+      harness: 'claude-code',
+      kind: 'report' as const,
+      renderKind: 'approval' as const,
+      title: 'Done',
+      taskTitle: 'Remote task',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      unread: true,
+      status: 'open' as const,
+      artifacts: [{ id: id(9), title: 'Spec', version: 1 }],
+    }
+
+    const listed = fromHost(HOST_A, 'agentInbox.list', {
+      items: [structuredClone(remoteItem)],
+    }) as { items: (typeof remoteItem)[] }
+
+    expect(listed.items[0]?.projectPath).toBe(onHost(HOST_A, '/work/remote-repo'))
+    expect(agentInboxHost(remoteItem.id)).toBe(HOST_A)
+    expect(sessionHost(remoteItem.sessionId)).toBe(HOST_A)
+    // Critical: item.id must NOT be registered as a sessionId even though item also carries agentId.
+    expect(sessionHost(remoteItem.id)).toBeNull()
+    expect(artifactHost(id(9))).toBe(HOST_A)
+
+    expect(routeOf('agentInbox.answer', { id: remoteItem.id, answer: 'archive' })).toBe(HOST_A)
+    expect(routeOf('agentInbox.markRead', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.later', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.reopen', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.archive', { id: remoteItem.id })).toBe(HOST_A)
+
+    // Event updates qualify and clear removedId cleanly
+    const changed = fromHostEvent(HOST_A, {
+      type: 'agentInbox.changed',
+      item: structuredClone({ ...remoteItem, id: 'ibx-remote000002' }),
+    })
+    expect(changed.type === 'agentInbox.changed' && changed.item?.projectPath).toBe(
+      onHost(HOST_A, '/work/remote-repo'),
+    )
+    expect(agentInboxHost('ibx-remote000002')).toBe(HOST_A)
+
+    fromHostEvent(HOST_A, { type: 'agentInbox.changed', removedId: 'ibx-remote000002' })
+    expect(agentInboxHost('ibx-remote000002')).toBeNull()
+
+    forgetHostSessions(HOST_A)
+    expect(agentInboxHost(remoteItem.id)).toBeNull()
+  })
+})
+
+describe('remote lazy archived session qualification and routing', () => {
+  it('qualifies archivedStats, listArchived, summary, and search hits and routes follow-ups', () => {
+    const stats = fromHost(HOST_A, 'sessions.archivedStats', {
+      total: 4,
+      topLevel: 3,
+      lastUserStartedAt: 1_500,
+      byProject: { '/work/repo': 3 },
+      byProjectTopLevel: { '/work/repo': 2 },
+      byBot: { bot1: { mainChats: 1, workSessions: 0 } },
+    }) as {
+      byProject: Record<string, number>
+      byProjectTopLevel: Record<string, number>
+    }
+    expect(stats.byProject).toEqual({ [onHost(HOST_A, '/work/repo')]: 3 })
+    expect(stats.byProjectTopLevel).toEqual({ [onHost(HOST_A, '/work/repo')]: 2 })
+
+    expect(
+      toHost('sessions.listArchived', { projectPath: onHost(HOST_A, '/work/repo'), limit: 20 }, 0),
+    ).toEqual({ projectPath: '/work/repo', limit: 20 })
+    expect(toHost('sessions.listArchived', { projectPath: null, limit: 20 }, 0)).toEqual({
+      projectPath: null,
+      limit: 20,
+    })
+
+    const page = fromHost(HOST_A, 'sessions.listArchived', {
+      items: [
+        {
+          summary: {
+            id: 'remote-arch-1',
+            agentId: 'codex',
+            projectPath: '/work/repo',
+            projectOwner: '/work/repo',
+            archivedAt: 2_000,
+          },
+          parentTitle: null,
+          subSessionCount: 1,
+        },
+      ],
+      nextCursor: '2000:remote-arch-1',
+      total: 2,
+      totalArchived: 2,
+      projectFacets: [
+        { projectPath: '/work/repo', count: 1 },
+        { projectPath: null, count: 1 },
+      ],
+      agentFacets: [{ agentId: 'codex', count: 2 }],
+    }) as {
+      items: Array<{ summary: { projectPath: string; projectOwner?: string } }>
+      projectFacets: Array<{ projectPath: string | null; count: number }>
+    }
+    expect(page.items[0]?.summary.projectPath).toBe(onHost(HOST_A, '/work/repo'))
+    expect(page.items[0]?.summary.projectOwner).toBe(onHost(HOST_A, '/work/repo'))
+    expect(page.projectFacets).toEqual([
+      { projectPath: onHost(HOST_A, '/work/repo'), count: 1 },
+      { projectPath: null, count: 1 },
+    ])
+    expect(sessionHost('remote-arch-1')).toBe(HOST_A)
+    expect(routeOf('sessions.unarchive', { sessionId: 'remote-arch-1' })).toBe(HOST_A)
+
+    const lookedUp = fromHost(HOST_A, 'sessions.summary', {
+      summary: { id: 'remote-arch-child', agentId: 'codex', projectPath: '/work/repo' },
+      related: [{ id: 'remote-arch-parent', agentId: 'codex', projectPath: '/work/repo' }],
+    }) as {
+      summary: { projectPath: string } | null
+      related?: Array<{ projectPath: string }>
+    }
+    expect(lookedUp.summary?.projectPath).toBe(onHost(HOST_A, '/work/repo'))
+    expect(lookedUp.related?.[0]?.projectPath).toBe(onHost(HOST_A, '/work/repo'))
+    expect(sessionHost('remote-arch-child')).toBe(HOST_A)
+    expect(sessionHost('remote-arch-parent')).toBe(HOST_A)
+
+    const searched = fromHost(HOST_A, 'sessions.search', {
+      hits: [
+        {
+          sessionId: 'remote-arch-hit',
+          entryId: 'e1',
+          pos: 0,
+          snippet: 'found text',
+          archived: true,
+          summary: {
+            id: 'remote-arch-hit',
+            agentId: 'codex',
+            projectPath: '/work/repo',
+            archivedAt: 3_000,
+          },
+        },
+      ],
+    }) as { hits: Array<{ summary?: { projectPath: string } }> }
+    expect(searched.hits[0]?.summary?.projectPath).toBe(onHost(HOST_A, '/work/repo'))
+    expect(sessionHost('remote-arch-hit')).toBe(HOST_A)
+
+    forgetHostSessions(HOST_A)
+    expect(sessionHost('remote-arch-1')).toBeNull()
+    expect(sessionHost('remote-arch-child')).toBeNull()
+    expect(sessionHost('remote-arch-hit')).toBeNull()
   })
 })

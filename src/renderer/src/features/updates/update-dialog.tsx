@@ -267,7 +267,7 @@ export function UpdateDialogView({
         : t('dialog.note')
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
         initialFocus={defaultButton}
         className="flex max-h-[min(82svh,640px)] flex-col gap-0 overflow-hidden px-0 pt-5 pb-4.5 data-[size=default]:sm:max-w-[520px]"

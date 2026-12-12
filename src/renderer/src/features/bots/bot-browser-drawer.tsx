@@ -22,7 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { addressText } from '@renderer/features/browser/address'
 import { SiteMark } from '@renderer/features/browser/site-mark'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
@@ -66,7 +66,9 @@ export function BotBrowserDrawer({
   const [sheetWidth, setSheetWidth] = useState(0)
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
-  const dragStartRef = useRef<{ x: number; width: number } | null>(null)
+  const drawerRef = useRef<HTMLElement>(null)
+  const liveDragWidthRef = useRef<number | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
 
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -92,6 +94,16 @@ export function BotBrowserDrawer({
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)
   const overlay = layout.overlay && !maximized
   const tabs = state?.tabs ?? []
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+  useEffect(() => {
+    if (maximized || overlay) dragCleanupRef.current?.()
+  }, [maximized, overlay])
+  useLayoutEffect(() => {
+    const live = liveDragWidthRef.current
+    if (live === null || !drawerRef.current) return
+    drawerRef.current.style.setProperty('--kbp-browser-w', `${live}px`)
+  })
   const selectedId = state?.selected ?? null
   const externalMode = externalState !== undefined && externalState.engine !== 'builtin'
   const activeControl = activeBrowserControl(state)
@@ -154,17 +166,18 @@ export function BotBrowserDrawer({
 
   const handleResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized || overlay) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    dragStartRef.current = { x: event.clientX, width: layout.width }
-    setResizing(true)
-    containerRef.current?.setAttribute('data-resizing', '')
-  }
+    dragCleanupRef.current?.()
+    const drawerEl = drawerRef.current
+    const container = containerRef.current
+    const handle = event.currentTarget
+    if (!drawerEl) return
 
-  const handleResizePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const start = dragStartRef.current
-    if (!start) return
-    const available = containerRef.current?.clientWidth || sheetWidth
+    const containerRect = container?.getBoundingClientRect()
+    const scale =
+      container && container.offsetWidth > 0 && containerRect && containerRect.width > 0
+        ? containerRect.width / container.offsetWidth
+        : 1
+    const available = container?.clientWidth || sheetWidth
     const maxRoom =
       available > 0
         ? Math.min(
@@ -172,20 +185,115 @@ export function BotBrowserDrawer({
             Math.max(MIN_BOT_BROWSER_WIDTH, available - MIN_BOT_BROWSER_CHAT_WIDTH),
           )
         : MAX_BOT_BROWSER_WIDTH
-    const next = Math.round(
-      Math.min(maxRoom, Math.max(MIN_BOT_BROWSER_WIDTH, start.width - (event.clientX - start.x))),
-    )
-    setPreferredWidth(next)
-  }
 
-  const finishResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragStartRef.current) return
-    dragStartRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    event.preventDefault()
+    event.stopPropagation()
+    const pointerId = event.pointerId
+    handle.setPointerCapture?.(pointerId)
+
+    const startX = event.clientX
+    const startWidth = layout.width
+    const releaseShellResize = beginShellResize(container ?? drawerEl)
+    container?.setAttribute('data-resizing', '')
+    setResizing(true)
+
+    let rafId = 0
+    let pendingWidth: number | null = null
+    let lastAppliedWidth = startWidth
+    let moved = false
+    let finished = false
+
+    const applyPreview = (width: number): void => {
+      if (width === lastAppliedWidth) return
+      moved = true
+      lastAppliedWidth = width
+      liveDragWidthRef.current = width
+      drawerEl.style.setProperty('--kbp-browser-w', `${width}px`)
+      handle.setAttribute('aria-valuenow', String(width))
     }
-    setResizing(false)
-    containerRef.current?.removeAttribute('data-resizing')
+
+    const finish = (commit: boolean): void => {
+      if (finished) return
+      finished = true
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      const queued = pendingWidth
+      pendingWidth = null
+
+      handle.removeEventListener('pointermove', onMove)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      window.removeEventListener('keydown', onEscape, true)
+      dragCleanupRef.current = null
+
+      if (handle.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture?.(pointerId)
+      }
+
+      if (commit && queued !== null) {
+        applyPreview(queued)
+      }
+
+      liveDragWidthRef.current = null
+
+      if (commit && moved) {
+        drawerEl.style.setProperty('--kbp-browser-w', `${lastAppliedWidth}px`)
+        setPreferredWidth(lastAppliedWidth)
+      } else if (!commit && moved) {
+        drawerEl.style.setProperty('--kbp-browser-w', `${startWidth}px`)
+        handle.setAttribute('aria-valuenow', String(startWidth))
+      }
+
+      container?.removeAttribute('data-resizing')
+      setResizing(false)
+      releaseShellResize()
+    }
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = Math.round(
+        Math.min(
+          maxRoom,
+          Math.max(MIN_BOT_BROWSER_WIDTH, startWidth - (moveEvent.clientX - startX) / scale),
+        ),
+      )
+      if (next === pendingWidth || (pendingWidth === null && next === lastAppliedWidth)) {
+        return
+      }
+      pendingWidth = next
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0
+          const queued = pendingWidth
+          pendingWidth = null
+          if (queued !== null) applyPreview(queued)
+        })
+      }
+    }
+
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+    const onEscape = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      finish(false)
+    }
+
+    dragCleanupRef.current = () => finish(false)
+    handle.addEventListener('pointermove', onMove)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
+    window.addEventListener('keydown', onEscape, true)
   }
 
   const drawerStyle = maximized
@@ -196,6 +304,7 @@ export function BotBrowserDrawer({
     <>
       {overlay && <div className="kbp-browser-backdrop" aria-hidden="true" onClick={onClose} />}
       <section
+        ref={drawerRef}
         aria-label={t('bots:browser.title')}
         data-bot-browser-drawer=""
         data-side-panel={sessionId}
@@ -214,13 +323,13 @@ export function BotBrowserDrawer({
             role="separator"
             aria-orientation="vertical"
             aria-label={t('bots:browser.resize')}
+            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
+            aria-valuemax={MAX_BOT_BROWSER_WIDTH}
+            aria-valuenow={layout.width}
             tabIndex={0}
             className="kbp-divider-handle"
             data-separator={resizing ? 'active' : undefined}
             onPointerDown={handleResizePointerDown}
-            onPointerMove={handleResizePointerMove}
-            onPointerUp={finishResize}
-            onPointerCancel={finishResize}
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
           />
         )}

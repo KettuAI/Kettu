@@ -1,17 +1,27 @@
-// Pure sidebar collapsed-project surfacing, row partitioning, and visible-order helpers.
+// Pure sidebar collapsed-folder status aggregation and visible-order helpers.
 
-import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
 import {
-  defaultHostOfPath,
+  isActivelyRunning,
+  isWaitingBackground,
+  type SessionSummary,
+  type StillRunning,
+} from './agent-host'
+import {
   hostGroupKey,
   noProjectGroupKey,
   projectsSubgroupKey,
   SIDEBAR_PINNED_GROUP,
 } from './sidebar-reveal'
 import type { TaskSummary } from './workflow'
-import { allTaskStepSessionIds, buildWorkflowStepRows } from './workflow-step-rows'
+import { buildWorkflowStepRows } from './workflow-step-rows'
 
-/** Minimal session summary fields needed to decide whether a session surfaces while collapsed. */
+/** Minimal background activity shape aggregated across sessions inside a folder. */
+export type CollapsedFolderBackground = Pick<
+  StillRunning,
+  'commands' | 'subagents' | 'monitors' | 'scheduled' | 'unnamed'
+>
+
+/** Minimal session summary fields needed by collapsed folder status and visible-order helpers. */
 export type CollapsedSessionSummary = Pick<
   SessionSummary,
   | 'id'
@@ -21,7 +31,7 @@ export type CollapsedSessionSummary = Pick<
   | 'phase'
   | 'attention'
   | 'permissionCount'
-  | 'directPermissionCount'
+  | 'interrupted'
   | 'stillRunning'
   | 'workPending'
 >
@@ -35,6 +45,10 @@ export interface CollapsedSessionNode<
   subagents: readonly CollapsedSessionSummary[]
   permissionCount: number
   running: boolean
+  own?: {
+    permissionCount: number
+    running: boolean
+  }
 }
 
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
@@ -42,87 +56,36 @@ export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSe
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
 
-/** Currently open session or task identifier(s): none, a single primary ID, or a set with splits. */
-export type OpenSidebarIds = string | ReadonlySet<string> | null
+export type CollapsedFolderIndicatorKind =
+  'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
 
-/** Result of splitting a project's sidebar rows into collapsed-surfaced and still-hidden sets. */
-export interface CollapsedRowPartition<
-  TNode extends CollapsedSessionNode,
-  TRow extends CollapsedSidebarRow<TNode>,
-> {
-  /** Rows rendered directly under a collapsed online project folder. */
-  surfaced: readonly TRow[]
-  /** Rows kept hidden inside the collapsed folder. */
-  hidden: readonly TRow[]
-  /** Hidden session trees (including origins adopted by hidden workflow tasks). */
-  hiddenNodes: readonly TNode[]
-  /** Hidden workflow tasks. */
-  hiddenTasks: readonly TaskSummary[]
-}
-
-const EMPTY_PARTITION: CollapsedRowPartition<CollapsedSessionNode, CollapsedSidebarRow> = {
-  surfaced: [],
-  hidden: [],
-  hiddenNodes: [],
-  hiddenTasks: [],
-}
-
-/** Extracts the active primary session or task ID from a main view descriptor. */
-export function primarySidebarId(main: {
-  kind: string
-  sessionId?: string
-  taskId?: string
-}): string | null {
-  if (main.kind === 'session' && main.sessionId) return main.sessionId
-  if (main.kind === 'task' && main.taskId) return main.taskId
-  return null
-}
-
-/** Whether `id` matches the active primary view or any visible split pane. */
-export function hasOpenSidebarId(shown: OpenSidebarIds | undefined, id: string): boolean {
-  if (typeof shown === 'string') return shown === id
-  return shown instanceof Set && shown.has(id)
-}
-
-/** Combines the primary open session/task ID with any additional visible split-pane session IDs. */
-export function resolveOpenSidebarIds(
-  primary: string | null,
-  extras?: readonly string[],
-): OpenSidebarIds {
-  if (!extras || extras.length === 0) return primary
-  const set = new Set<string>(extras)
-  if (primary !== null) set.add(primary)
-  return set.size === 0 ? null : set
-}
-
-/** Whether a session summary is actively running, starting, or awaiting approval/input. */
-export function isRunningSessionSummary(
-  summary: Pick<
-    SessionSummary,
-    'status' | 'phase' | 'attention' | 'permissionCount' | 'directPermissionCount' | 'archivedAt'
-  >,
-): boolean {
-  if (summary.archivedAt != null) return false
-  return (
-    isActivelyRunning(summary) ||
-    summary.status === 'starting' ||
-    summary.permissionCount > 0 ||
-    (summary.directPermissionCount ?? 0) > 0 ||
-    summary.attention === 'permission'
-  )
+export interface CollapsedFolderStatusCounts {
+  waiting: number
+  running: number
+  starting: number
+  background: number
+  failed: number
+  interrupted: number
+  unread: number
 }
 
 /**
- * Whether a session summary has active background work: waiting_background, workPending, or
- * listed/unnamed stillRunning tasks (commands, sub-agents, monitors, scheduled jobs).
+ * Priority order for collapsed project folder indicators: active running, starting, and background
+ * sessions always surface the nine-dot loading indicator ahead of historical failed, interrupted,
+ * or unread items; waiting approval sits at the top and renders alongside the nine-dot indicator
+ * whenever both are active simultaneously.
  */
-export function isBackgroundSessionSummary(
-  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning' | 'workPending' | 'archivedAt'>,
-): boolean {
-  if (summary.archivedAt != null || summary.status === 'failed') return false
-  if (isWaitingBackground(summary)) return true
-  if (summary.workPending === true) return true
-  const still = summary.stillRunning
+export const COLLAPSED_FOLDER_PRIORITY: readonly CollapsedFolderIndicatorKind[] = [
+  'waiting',
+  'running',
+  'starting',
+  'background',
+  'failed',
+  'interrupted',
+  'unread',
+]
+
+function hasActiveStillRunning(still: CollapsedFolderBackground | null | undefined): boolean {
   if (!still) return false
   return (
     still.commands > 0 ||
@@ -133,160 +96,227 @@ export function isBackgroundSessionSummary(
   )
 }
 
-/** Whether a non-failed, non-bot-work session has a newly completed unread reply waiting to be read. */
-export function isUnreadSessionSummary(
-  summary: Pick<SessionSummary, 'origin' | 'status' | 'attention' | 'archivedAt'>,
-): boolean {
-  return (
-    summary.archivedAt == null &&
-    summary.origin !== 'bot_work' &&
-    summary.attention === 'unread' &&
-    summary.status !== 'failed'
-  )
+function isFailedSummary(summary: Pick<SessionSummary, 'status' | 'attention'>): boolean {
+  return summary.attention === 'error' || summary.status === 'failed'
 }
 
-/** Whether a session summary stays visible while its project folder is collapsed. */
-export function isCollapsedVisibleSessionSummary(
+function isBackgroundRunningSummary(
   summary: Pick<
     SessionSummary,
-    | 'origin'
-    | 'status'
-    | 'phase'
-    | 'attention'
-    | 'permissionCount'
-    | 'directPermissionCount'
-    | 'stillRunning'
-    | 'workPending'
-    | 'archivedAt'
+    'status' | 'phase' | 'attention' | 'stillRunning' | 'workPending' | 'archivedAt'
   >,
 ): boolean {
+  if (summary.archivedAt != null || isFailedSummary(summary)) return false
   return (
-    isRunningSessionSummary(summary) ||
-    isBackgroundSessionSummary(summary) ||
-    isUnreadSessionSummary(summary)
+    isWaitingBackground(summary) ||
+    summary.workPending === true ||
+    hasActiveStillRunning(summary.stillRunning)
   )
 }
 
-/** Whether a session node has active, background, or unread work itself, in sub-sessions, or in sub-agents. */
-export function isCollapsedVisibleSessionNode(node: CollapsedSessionNode): boolean {
-  if (node.summary.archivedAt != null) return false
-  if (node.running || node.permissionCount > 0) return true
-  if (isCollapsedVisibleSessionSummary(node.summary)) return true
-  if (
-    node.subagents.some(
-      (agent) =>
-        agent.archivedAt == null &&
-        (isRunningSessionSummary(agent) || isBackgroundSessionSummary(agent)),
-    )
-  ) {
-    return true
-  }
-  return node.children.some(isCollapsedVisibleSessionNode)
+function isRunningSubagentWithoutWait(
+  agent: Pick<SessionSummary, 'archivedAt' | 'status' | 'phase' | 'attention' | 'permissionCount'>,
+): boolean {
+  return (
+    agent.archivedAt == null &&
+    agent.permissionCount === 0 &&
+    agent.attention !== 'permission' &&
+    agent.status !== 'awaiting_permission' &&
+    isActivelyRunning(agent)
+  )
 }
 
-/** Whether a session node (or any non-archived sub-session / sub-agent inside it) is currently open. */
-export function isOpenSessionNode(
+/** Joins `stillRunning` summaries across sessions, falling back to `unnamed` when needed. */
+export function joinCollapsedBackground(
+  items: readonly (CollapsedFolderBackground | null | undefined)[],
+  forceUnnamed = false,
+): CollapsedFolderBackground | null {
+  let commands = 0
+  let subagents = 0
+  let monitors = 0
+  let scheduled = 0
+  let unnamed = forceUnnamed
+  for (const item of items) {
+    commands += item?.commands ?? 0
+    subagents += item?.subagents ?? 0
+    monitors += item?.monitors ?? 0
+    scheduled += item?.scheduled ?? 0
+    if (item?.unnamed) unnamed = true
+  }
+  if (commands + subagents + monitors + scheduled > 0) {
+    return {
+      commands,
+      subagents,
+      ...(monitors > 0 ? { monitors } : {}),
+      ...(scheduled > 0 ? { scheduled } : {}),
+    }
+  }
+  return unnamed ? { commands: 0, subagents: 0, unnamed: true } : null
+}
+
+/** Classifies a single non-archived session node into its highest-priority collapsed folder bucket. */
+export function classifyCollapsedFolderSession(
   node: CollapsedSessionNode,
-  shown: OpenSidebarIds | undefined,
-): boolean {
-  if (!shown || node.summary.archivedAt != null) return false
-  if (hasOpenSidebarId(shown, node.summary.id)) return true
+): CollapsedFolderIndicatorKind | null {
+  const { summary } = node
+  if (summary.archivedAt != null) return null
+  const ownPermissionCount = node.own?.permissionCount ?? summary.permissionCount
+  const ownRunning = node.own?.running ?? isActivelyRunning(summary)
+  // Bot work sessions are read-only for users; their own permission prompts are handled by the Bot
+  // and count as running rather than waiting for user approval on the project folder.
   if (
-    node.subagents.some((agent) => agent.archivedAt == null && hasOpenSidebarId(shown, agent.id))
+    summary.origin !== 'bot_work' &&
+    (ownPermissionCount > 0 ||
+      summary.attention === 'permission' ||
+      summary.status === 'awaiting_permission')
   ) {
-    return true
+    return 'waiting'
   }
-  return node.children.some((child) => isOpenSessionNode(child, shown))
+  if (
+    ownRunning ||
+    isActivelyRunning(summary) ||
+    (summary.origin === 'bot_work' && ownPermissionCount > 0) ||
+    node.subagents.some(isRunningSubagentWithoutWait)
+  ) {
+    return 'running'
+  }
+  if (
+    summary.status === 'starting' ||
+    node.subagents.some((agent) => agent.archivedAt == null && agent.status === 'starting')
+  ) {
+    return 'starting'
+  }
+  if (isBackgroundRunningSummary(summary) || node.subagents.some(isBackgroundRunningSummary)) {
+    return 'background'
+  }
+  if (isFailedSummary(summary)) {
+    return 'failed'
+  }
+  if (summary.interrupted) {
+    return 'interrupted'
+  }
+  if (summary.origin !== 'bot_work' && summary.attention === 'unread') {
+    return 'unread'
+  }
+  return null
 }
 
-/** Whether a sidebar row (session tree or workflow task with steps/origin) is currently open. */
-export function isOpenSidebarRow(
-  row: CollapsedSidebarRow,
-  shown: OpenSidebarIds | undefined,
-): boolean {
-  if (!shown) return false
-  if (row.kind === 'session') return isOpenSessionNode(row.node, shown)
-  if (row.task.archivedAt != null) return false
-  if (hasOpenSidebarId(shown, row.task.id)) return true
-  if (row.origin !== undefined && isOpenSessionNode(row.origin, shown)) return true
-  return allTaskStepSessionIds(row.task).some((id) => hasOpenSidebarId(shown, id))
+/** Classifies a single non-archived workflow task into its highest-priority collapsed folder bucket. */
+export function classifyCollapsedFolderTask(
+  task: TaskSummary,
+): CollapsedFolderIndicatorKind | null {
+  if (task.archivedAt != null) return null
+  const live = task.status === 'running'
+  if (live && task.needsYou && !task.error) return 'waiting'
+  if (live && task.running) return 'running'
+  if (live && task.error) return 'failed'
+  if (task.unread) return 'unread'
+  return null
 }
 
-/** Whether a sidebar row stays visible directly beneath a collapsed online project folder. */
-export function isCollapsedVisibleRow(row: CollapsedSidebarRow, shown?: OpenSidebarIds): boolean {
-  if (isOpenSidebarRow(row, shown)) return true
-  if (row.kind === 'session') return isCollapsedVisibleSessionNode(row.node)
-  if (row.task.archivedAt != null) return false
-  if (
-    row.task.status === 'running' &&
-    (row.task.running || (row.task.needsYou && !row.task.error))
-  ) {
-    return true
-  }
-  if (!(row.task.status === 'running' && row.task.error) && row.task.unread) return true
-  return row.origin !== undefined && isCollapsedVisibleSessionNode(row.origin)
+export interface CollectedCollapsedFolderStatus {
+  kind: CollapsedFolderIndicatorKind
+  counts: CollapsedFolderStatusCounts
+  background: CollapsedFolderBackground | null
+  hasWaiting: boolean
+  hasRunning: boolean
+  /**
+   * True when at least one sub-agent is actively running concurrently behind a session whose own
+   * bucket is `waiting`, so the running nine-dot indicator is still surfaced alongside waiting.
+   */
+  hasConcurrentRunning: boolean
 }
 
 /**
- * Splits a project group's sorted rows into surfaced rows (shown beneath the collapsed header when
- * `!open && !away`) and hidden rows (passed to `collapsedFolderStatus` to avoid duplicate counting).
+ * Collects non-archived session, sub-session, sub-agent, and workflow task status counts inside a
+ * project folder. Returns null while its host is unreachable or when every item is idle.
  */
-export function partitionCollapsedRows<TNode extends CollapsedSessionNode>(
-  rows: readonly CollapsedSidebarRow<TNode>[],
+export function collectCollapsedFolderStatus(
+  nodes: readonly CollapsedSessionNode[],
   options: {
-    open: boolean
     away?: boolean
-    shown?: OpenSidebarIds
-  },
-): CollapsedRowPartition<TNode, CollapsedSidebarRow<TNode>> {
-  if (options.open) {
-    return EMPTY_PARTITION as unknown as CollapsedRowPartition<TNode, CollapsedSidebarRow<TNode>>
+    tasks?: readonly TaskSummary[]
+  } = {},
+): CollectedCollapsedFolderStatus | null {
+  if (options.away) return null
+
+  const counts: CollapsedFolderStatusCounts = {
+    waiting: 0,
+    running: 0,
+    starting: 0,
+    background: 0,
+    failed: 0,
+    interrupted: 0,
+    unread: 0,
+  }
+  const backgroundItems: (CollapsedFolderBackground | null | undefined)[] = []
+  let hasUnnamedBackground = false
+  let hasConcurrentRunning = false
+
+  const walk = (list: readonly CollapsedSessionNode[]) => {
+    for (const node of list) {
+      const { summary } = node
+      if (summary.archivedAt != null) continue
+      const kind = classifyCollapsedFolderSession(node)
+      if (kind) counts[kind]++
+
+      if (
+        kind === 'waiting' &&
+        (node.subagents.some(isRunningSubagentWithoutWait) ||
+          node.subagents.some(
+            (agent) =>
+              agent.archivedAt == null &&
+              (agent.status === 'starting' || isBackgroundRunningSummary(agent)),
+          ))
+      ) {
+        hasConcurrentRunning = true
+      }
+
+      if (!isFailedSummary(summary)) {
+        if (hasActiveStillRunning(summary.stillRunning)) {
+          backgroundItems.push(summary.stillRunning)
+        } else if (isWaitingBackground(summary) || summary.workPending === true) {
+          hasUnnamedBackground = true
+        }
+      }
+      for (const agent of node.subagents) {
+        if (agent.archivedAt != null || isFailedSummary(agent)) continue
+        if (hasActiveStillRunning(agent.stillRunning)) {
+          backgroundItems.push(agent.stillRunning)
+        } else if (isWaitingBackground(agent) || agent.workPending === true) {
+          hasUnnamedBackground = true
+        }
+      }
+
+      if (node.children.length > 0) walk(node.children)
+    }
+  }
+  walk(nodes)
+
+  for (const task of options.tasks ?? []) {
+    const kind = classifyCollapsedFolderTask(task)
+    if (kind) counts[kind]++
   }
 
-  const surfaced: CollapsedSidebarRow<TNode>[] = []
-  const hidden: CollapsedSidebarRow<TNode>[] = []
-  const hiddenNodes: TNode[] = []
-  const hiddenTasks: TaskSummary[] = []
-  const away = options.away === true
+  const kind = COLLAPSED_FOLDER_PRIORITY.find((item) => counts[item] > 0)
+  if (!kind) return null
 
-  for (const row of rows) {
-    if (!away && isCollapsedVisibleRow(row, options.shown)) {
-      surfaced.push(row)
-      continue
-    }
-    hidden.push(row)
-    if (row.kind === 'session') {
-      hiddenNodes.push(row.node)
-    } else {
-      hiddenTasks.push(row.task)
-      if (row.origin) hiddenNodes.push(row.origin)
-    }
+  const background =
+    counts.background > 0 || backgroundItems.length > 0 || hasUnnamedBackground
+      ? joinCollapsedBackground(backgroundItems, counts.background > 0 || hasUnnamedBackground)
+      : null
+  const hasWaiting = counts.waiting > 0
+  const hasRunning =
+    counts.running > 0 || counts.starting > 0 || counts.background > 0 || hasConcurrentRunning
+
+  return {
+    kind,
+    counts,
+    background,
+    hasWaiting,
+    hasRunning,
+    hasConcurrentRunning,
   }
-
-  return { surfaced, hidden, hiddenNodes, hiddenTasks }
-}
-
-/** Fast-path visibility check for a top-level session under its leaf project or No-project folder. */
-export function isCollapsedFolderSessionVisible(params: {
-  collapsed: boolean
-  away: boolean
-  isShown: boolean
-  summary: Pick<
-    SessionSummary,
-    | 'origin'
-    | 'status'
-    | 'phase'
-    | 'attention'
-    | 'permissionCount'
-    | 'directPermissionCount'
-    | 'stillRunning'
-    | 'workPending'
-    | 'archivedAt'
-  >
-}): boolean {
-  if (!params.collapsed) return true
-  if (params.away) return false
-  return params.isShown || isCollapsedVisibleSessionSummary(params.summary)
 }
 
 /** Flattens session trees into keyboard-navigation ID order honoring `expanded`. */
@@ -310,7 +340,6 @@ export interface VisibleOrderView {
   main: { kind: string; sessionId?: string; taskId?: string }
   collapsedProjects: Readonly<Record<string, true>>
   expandedParents: Readonly<Record<string, boolean>>
-  openSessionIds?: readonly string[]
   hosts?: readonly (string | null)[] | null
   away?: readonly string[]
 }
@@ -354,10 +383,9 @@ export interface VisibleOrderSources<
 
 /**
  * Computes the deduplicated visible sidebar row ID order across Needs you, Pinned, and each host's
- * No project, named project groups, and projects. Collapsed online project and No-project folders
- * keep their surfaced rows (running, waiting, background, open, or newly completed unread) in the
- * exact same order they render, while collapsed Pinned, host, Projects, and named project group
- * sections hide their contents.
+ * No project, named project groups, and projects. Any collapsed container (Pinned, host, Projects,
+ * named project group, project folder, No-project folder, parent session, or workflow task) hides
+ * all of its contents.
  */
 export function collectVisibleSidebarOrder<
   TProject extends { path: string },
@@ -365,18 +393,12 @@ export function collectVisibleSidebarOrder<
   TRow extends CollapsedSidebarRow<TNode>,
 >(view: VisibleOrderView, sources: VisibleOrderSources<TProject, TNode, TRow>): string[] {
   const expanded = (id: string) => view.expandedParents[id] ?? false
-  const shownIds = resolveOpenSidebarIds(primarySidebarId(view.main), view.openSessionIds)
   const hosts = view.hosts ?? [null]
   const hasHostHeadings = (view.hosts?.length ?? 0) > 1
-  const hostOfPath = sources.hostOfPath ?? defaultHostOfPath
   const pinnedGroup = sources.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey
   const getProjectsGroup = sources.keys?.projectsGroup ?? projectsSubgroupKey
-
-  const hostAway = (hostId: string | null) =>
-    hostId !== null && Boolean(view.away?.includes(hostId))
-  const reachable = (path: string) => !hostAway(hostOfPath(path))
 
   const flatten = (rows: readonly TRow[], open = true): string[] =>
     rows.flatMap((row) =>
@@ -393,19 +415,11 @@ export function collectVisibleSidebarOrder<
           ],
     )
 
-  const projectRows = (project: TProject): string[] => {
-    const collapsed = Boolean(view.collapsedProjects[project.path])
-    if (collapsed && !reachable(project.path)) return []
-    const rows = sources.projectRows(project)
-    return flatten(collapsed ? rows.filter((row) => isCollapsedVisibleRow(row, shownIds)) : rows)
-  }
+  const projectRows = (project: TProject): string[] =>
+    view.collapsedProjects[project.path] ? [] : flatten(sources.projectRows(project))
 
-  const noProjectRows = (hostId: string | null): string[] => {
-    const collapsed = Boolean(view.collapsedProjects[getNoProjectGroup(hostId)])
-    if (collapsed && hostAway(hostId)) return []
-    const rows = sources.noProjectRows(hostId)
-    return flatten(collapsed ? rows.filter((row) => isCollapsedVisibleRow(row, shownIds)) : rows)
-  }
+  const noProjectRows = (hostId: string | null): string[] =>
+    view.collapsedProjects[getNoProjectGroup(hostId)] ? [] : flatten(sources.noProjectRows(hostId))
 
   const folderRows = (folder: VisibleOrderPinnedFolder<TProject>): string[] =>
     folder.project ? projectRows(folder.project) : noProjectRows(folder.hostId)

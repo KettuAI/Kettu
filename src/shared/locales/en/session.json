@@ -136,6 +136,7 @@
     "send_message": "Send message",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
+    "post_inbox": "Post inbox message",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
@@ -887,6 +888,12 @@
       "noneWithNote": "None picked: {{note}}"
     },
     "decisionUndo": "Undid the last choice",
+    "inboxAnswer": {
+      "withLabel": "Replied from inbox: {{label}}",
+      "withLabelAndNote": "Replied from inbox: {{label}} — {{note}}",
+      "withNote": "Replied from inbox: {{note}}",
+      "bare": "Replied from inbox"
+    },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
   },
@@ -1061,7 +1068,6 @@
   },
   "workspace": {
     "title": "Workspace",
-    "chipShort": "Workspace",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
     "foldersTitle": "Directories",
@@ -1083,6 +1089,7 @@
     },
     "scripts": {
       "title": "Project scripts",
+      "manage": "Manage scripts…",
       "addShort": "Add",
       "addButton": "Add project script",
       "addTitle": "Add project script",
@@ -2492,7 +2499,8 @@
       "plugin": "Plugin",
       "mcp-server": "MCP server",
       "agent-plugin": "Plugin",
-      "workflow": "Workflow"
+      "workflow": "Workflow",
+      "theme": "Theme"
     },
     "visibility": {
       "public": "Everyone",

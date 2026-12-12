@@ -9,6 +9,7 @@ import {
   type PermissionDecision,
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { answeredBy } from '@renderer/features/session/entries/helpers'
@@ -91,7 +92,7 @@ function Request({ sessionId, entry }: { sessionId: string; entry: DeviceAccessE
         { allow: true, scope: always ? 'always' : 'timed', at: 0 }
 
   return (
-    <div className="kp-device-ask">
+    <ProtectedSurface surface="permission" scope="device" elevated={entry.decision === null}>
       <PermissionRequest
         className="ks-permission"
         agent={{
@@ -151,6 +152,6 @@ function Request({ sessionId, entry }: { sessionId: string; entry: DeviceAccessE
           revoke: t('request.revoke'),
         }}
       />
-    </div>
+    </ProtectedSurface>
   )
 }

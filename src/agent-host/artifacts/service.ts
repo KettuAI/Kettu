@@ -120,6 +120,7 @@ import {
   BOT_ASKING_TOOLS,
   BOT_TOOL_NAMES,
   BOT_TOOLS,
+  OPEN_BOT_CHAT,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
@@ -132,6 +133,7 @@ import {
   isDecisionToolName,
   type DecisionTools,
 } from '../decision/tools'
+import { INBOX_TOOL_NAMES, INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
 import {
   FILE_ACCESS_TOOL,
   FILE_ACCESS_TOOL_NAMES,
@@ -155,6 +157,7 @@ import {
   SessionTools,
   isSessionToolName,
   SESSION_TOOLS,
+  sessionRoleRestrictionNote,
   sessionToolsForRole,
   type SessionToolsDeps,
   type ToolSessionOrigin,
@@ -280,6 +283,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [DATA_TOOLS, 'artifacts'],
       [GENUI_TOOLS, 'genui'],
       [DECISION_TOOLS, 'sessions'],
+      [INBOX_TOOLS, 'sessions'],
       [FILE_ACCESS_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
@@ -354,6 +358,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
+  ...INBOX_TOOL_NAMES,
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
@@ -364,6 +369,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'escalate_work_request',
   'report_delivery',
   'handoff_to_bot',
+  OPEN_BOT_CHAT,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -479,6 +485,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   genui?: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
+  /** Non-blocking Agent inbox (`post_inbox`) tool group. */
+  inbox?: InboxTools
   /** macOS file access permission request (`request_file_access`) tool. */
   fileAccess?: FileAccessTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
@@ -673,6 +681,7 @@ function entry(
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
+        ...INBOX_TOOL_NAMES,
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
@@ -1371,6 +1380,7 @@ export class ArtifactService {
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
+      ...(this.deps.inbox ? INBOX_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
@@ -2386,9 +2396,11 @@ export class ArtifactService {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
     const instructions = serviceInstructions(this.guideFlags, effectivePlan, {
       skills: grant.skills,
       tiered: grant.tiered,
+      sessionScopeNote,
     })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
@@ -2413,10 +2425,30 @@ export class ArtifactService {
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
-        return findTools(query, [
-          ...this.allTools(grant, caller.sessionId).map((tool) => ({ server: null, tool })),
+        const visible = this.allTools(grant, caller.sessionId)
+        const found = findTools(query, [
+          ...visible.map((tool) => ({ server: null, tool })),
           ...(await this.gatedTools(grant)),
         ])
+        if (!found.isError && typeof query === 'string') {
+          const first = found.content[0]
+          const note = sessionRoleRestrictionNote(this.sessionRoleOf(caller.sessionId))
+          if (note && first?.type === 'text') {
+            const visibleNames = new Set(visible.map((tool) => tool.name))
+            const omitted = SESSION_TOOLS.filter((tool) => !visibleNames.has(tool.name))
+            const probe = findTools(
+              query,
+              omitted.map((tool) => ({ server: null, tool })),
+            )
+            const probeText = probe.content[0]?.type === 'text' ? probe.content[0].text : ''
+            if (!probe.isError && !probeText.startsWith('No tool has ')) {
+              return {
+                content: [{ type: 'text', text: `${first.text}\n\n${note}` }],
+              }
+            }
+          }
+        }
+        return found
       }
       return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
     })
@@ -2559,22 +2591,26 @@ export class ArtifactService {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!grant || !(grant.gateway || grant.tiered) || result.isError || group === undefined) {
-      return result
+    if (result.isError || topic === undefined) return result
+    const scopeNote =
+      topic === 'sessions' ? sessionRoleRestrictionNote(this.sessionRoleOf(callerSessionId)) : null
+    let extra = ''
+    if (grant && (grant.gateway || grant.tiered) && group !== undefined) {
+      const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
+      extra = topicTools(
+        this.allTools(grant, callerSessionId).filter(
+          (tool) =>
+            tool.name !== GUIDE_TOOL &&
+            TOOL_GROUPS.get(tool.name) === group &&
+            (grant.gateway ||
+              this.heldBack(grant, tool.name, callerSessionId) ||
+              (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
+        ),
+      )
     }
-    const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
-    const extra = topicTools(
-      this.allTools(grant, callerSessionId).filter(
-        (tool) =>
-          tool.name !== GUIDE_TOOL &&
-          TOOL_GROUPS.get(tool.name) === group &&
-          (grant.gateway ||
-            this.heldBack(grant, tool.name, callerSessionId) ||
-            (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
-      ),
-    )
-    if (!extra) return result
-    const text = `${result.structuredContent!.text as string}${extra}`
+    const suffix = `${scopeNote ? `\n\n${scopeNote}` : ''}${extra}`
+    if (!suffix) return result
+    const text = `${result.structuredContent!.text as string}${suffix}`
     return { content: [{ type: 'text', text }], structuredContent: { topic, text } }
   }
 
@@ -2779,6 +2815,15 @@ export class ArtifactService {
     if (decision && isDecisionToolName(name)) {
       try {
         return await decision.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const inbox = this.deps.inbox
+    if (inbox && isInboxToolName(name)) {
+      try {
+        return await inbox.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

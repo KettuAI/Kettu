@@ -84,6 +84,27 @@ import { BringSignInsOffer, SignInChip } from './sign-in-offer'
 const PAGE_PANEL = 'browser-page'
 const DEVTOOLS_PANEL = 'browser-devtools'
 
+interface ReportedBounds {
+  sessionId: string
+  x: number
+  y: number
+  width: number
+  height: number
+  radius: number
+}
+
+function sameReportedBounds(a: ReportedBounds | null, b: ReportedBounds): boolean {
+  return (
+    a !== null &&
+    a.sessionId === b.sessionId &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.radius === b.radius
+  )
+}
+
 /**
  * What a page's tab shows in the side panel: the context bar with its navigation and address,
  * and the selected tab's page, drawn by main over the page area.
@@ -259,21 +280,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     if (sessionId && !readOnly) void window.kettu.browser.navigate(sessionId, url)
   }
 
-  // 缓存上次上报给主进程的整数边界，避免同一帧内重复发送相同 IPC。
-  const lastReportedBounds = useRef<{
-    sessionId: string
-    x: number
-    y: number
-    width: number
-    height: number
-    radius: number
-  } | null>(null)
+  // Cache the last integer bounds sent to main so identical rounded frames skip IPC.
+  const lastReportedBounds = useRef<ReportedBounds | null>(null)
+  const lastReportedDevToolsBounds = useRef<ReportedBounds | null>(null)
+  const hasViewport = Boolean(state?.viewport)
 
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
     const element = page.current
-    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
     // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
     if (rect.width === 0 || rect.height === 0) return
@@ -281,9 +297,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     const width = Math.round(rect.width * zoom)
     const height = Math.round(rect.height * zoom)
     if (!isUsableBrowserFrame({ width, height })) return
-    setFrameSize((last) =>
-      last && last.width === width && last.height === height ? last : { width, height },
-    )
+    // Defer frameSize state updates during divider drags in fit mode to avoid per-frame React
+    // re-renders, while still updating letterboxed viewports and settling on drag end.
+    if (!isShellResizing(element) || hasViewport) {
+      setFrameSize((last) =>
+        last && last.width === width && last.height === height ? last : { width, height },
+      )
+    }
     const bounds = {
       x: Math.round(rect.left * zoom),
       y: Math.round(rect.top * zoom),
@@ -291,21 +311,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       height,
       radius: Math.round(radius * zoom),
     }
-    const prev = lastReportedBounds.current
-    if (
-      prev &&
-      prev.sessionId === sessionId &&
-      prev.x === bounds.x &&
-      prev.y === bounds.y &&
-      prev.width === bounds.width &&
-      prev.height === bounds.height &&
-      prev.radius === bounds.radius
-    ) {
+    const next: ReportedBounds = { sessionId, ...bounds }
+    if (sameReportedBounds(lastReportedBounds.current, next)) {
       return
     }
-    lastReportedBounds.current = { sessionId, ...bounds }
+    lastReportedBounds.current = next
     void window.kettu.browser.setBounds(sessionId, bounds)
-  }, [sessionId, zoom])
+  }, [sessionId, zoom, hasViewport])
 
   // An overlay that covers the page takes a still in its place: a web view is a native layer the
   // renderer cannot draw over. Whether one covers it depends on where the overlays and the page's
@@ -383,24 +395,36 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   const reportDevToolsBounds = useCallback(() => {
     const element = devtoolsBody.current
-    if (!element || !sessionId || isInGlidingSidePanel(element) || isShellResizing(element)) return
+    if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
     const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
-    void window.kettu.browser
-      .setDevToolsBounds(sessionId, {
-        x: Math.max(0, Math.round(rect.left * zoom)),
-        y: Math.max(0, Math.round(rect.top * zoom)),
-        width: Math.round(rect.width * zoom),
-        height: Math.round(rect.height * zoom),
-        radius: Math.max(0, Math.round(radius * zoom)),
-      })
-      .catch(() => {})
+    const bounds = {
+      x: Math.max(0, Math.round(rect.left * zoom)),
+      y: Math.max(0, Math.round(rect.top * zoom)),
+      width: Math.round(rect.width * zoom),
+      height: Math.round(rect.height * zoom),
+      radius: Math.max(0, Math.round(radius * zoom)),
+    }
+    const next: ReportedBounds = { sessionId, ...bounds }
+    if (sameReportedBounds(lastReportedDevToolsBounds.current, next)) {
+      return
+    }
+    lastReportedDevToolsBounds.current = next
+    void window.kettu.browser.setDevToolsBounds(sessionId, bounds).catch(() => {})
   }, [sessionId, zoom])
 
-  const onReportBounds = useEffectEvent(() => {
+  useEffect(() => {
+    if (!devtoolsDocked) lastReportedDevToolsBounds.current = null
+  }, [devtoolsDocked])
+
+  const syncBounds = useCallback(() => {
     report()
     if (devtoolsDocked) reportDevToolsBounds()
+  }, [report, reportDevToolsBounds, devtoolsDocked])
+
+  const onReportBounds = useEffectEvent(() => {
+    syncBounds()
   })
   const onCheckCover = useEffectEvent(() => checkCover())
 
@@ -417,6 +441,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       reportBounds: onReportBounds,
       show: () => {
         lastReportedBounds.current = null
+        lastReportedDevToolsBounds.current = null
         freezeOp.current += 1
         frozenSession.current = null
         freezingSession.current = null
@@ -432,23 +457,72 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       },
       checkCover: onCheckCover,
     })
-    const stopShellResize = observeShellResize(body.current, (resizing) => {
-      if (resizing) return
-      onReportBounds()
-      onCheckCover()
-    })
     return () => {
-      stopShellResize()
       controller.dispose()
     }
   }, [sessionId, agent, readOnly, externalMode])
 
-  const frameChanged = useCallback(() => {
-    report()
-    checkCover()
-  }, [report, checkCover])
+  // Keep an active native WebContentsView pixel-aligned with its DOM slot on every animation frame
+  // while any shell divider is dragged, then perform a final settled sync and cover check on end.
+  useEffect(() => {
+    if (!sessionId || externalMode || !showsPage) return
+    let dragRaf = 0
+    let settleRaf = 0
+    const stopDragSync = () => {
+      if (dragRaf !== 0) {
+        cancelAnimationFrame(dragRaf)
+        dragRaf = 0
+      }
+    }
+    const stopSettleSync = () => {
+      if (settleRaf !== 0) {
+        cancelAnimationFrame(settleRaf)
+        settleRaf = 0
+      }
+    }
+    const startDragSync = () => {
+      stopSettleSync()
+      if (dragRaf !== 0) return
+      const tick = () => {
+        dragRaf = 0
+        if (!isShellResizing(body.current)) return
+        onReportBounds()
+        dragRaf = requestAnimationFrame(tick)
+      }
+      dragRaf = requestAnimationFrame(tick)
+    }
+    const handleShellResize = (resizing: boolean) => {
+      if (resizing) {
+        startDragSync()
+        return
+      }
+      stopDragSync()
+      onReportBounds()
+      onCheckCover()
+      stopSettleSync()
+      settleRaf = requestAnimationFrame(() => {
+        settleRaf = 0
+        onReportBounds()
+        onCheckCover()
+      })
+    }
+    if (isShellResizing(body.current)) {
+      startDragSync()
+    }
+    const stopShellResize = observeShellResize(body.current, handleShellResize)
+    return () => {
+      stopDragSync()
+      stopSettleSync()
+      stopShellResize()
+    }
+  }, [sessionId, externalMode, showsPage])
 
-  // 仅在可能改变页面槽位置或尺寸的布局状态变化时同步上报，避免 setFrameSize 引起无条件同步重入循环。
+  const frameChanged = useCallback(() => {
+    syncBounds()
+    checkCover()
+  }, [syncBounds, checkCover])
+
+  // Sync bounds when layout-affecting pane state changes without re-running on frameSize updates.
   useLayoutEffect(frameChanged, [
     frameChanged,
     showsPage,
@@ -464,12 +538,16 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     state?.viewport,
   ])
 
-  // The frame is another element once the pane has a page.
+  // The frame is another element once the pane has a page. Also observe the enclosing main column
+  // so left-sidebar resizes that shift the browser slot's x-coordinate without changing its width
+  // still report updated bounds on the same frame.
   useLayoutEffect(() => {
     const element = page.current
     if (!element) return
     const observer = new ResizeObserver(frameChanged)
     observer.observe(element)
+    const main = element.closest('.ui-as-main')
+    if (main && main !== element) observer.observe(main)
     window.addEventListener('resize', frameChanged)
     return () => {
       observer.disconnect()

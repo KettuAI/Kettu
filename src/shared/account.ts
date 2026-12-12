@@ -44,8 +44,8 @@ export interface AccountPlan {
   id: string
   /** In the app's language. */
   name: string
-  /** How many clients may be signed in at once. */
-  maxDevices: number
+  /** How many clients may be signed in at once; null when unlimited. */
+  maxDevices: number | null
   storageBytes: number
 }
 

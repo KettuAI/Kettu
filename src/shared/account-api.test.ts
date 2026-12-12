@@ -277,4 +277,28 @@ describe('AccountApi client metadata and installation deviceId', () => {
       },
     ])
   })
+
+  it('parses plan.maxDevices = null as unlimited devices', async () => {
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          account: { id: 'u1', email: 'ada@example.com', name: 'Ada', avatarUrl: null },
+          subscription: { status: 'none' },
+          plan: { id: 'free', name: 'Free', maxDevices: null, storageBytes: 1073741824 },
+          usage: { devices: 7, storageBytes: 1024 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+
+    const api = new AccountApi('https://www.kettu.sh', fetchMock)
+    const me = await api.me('access-1')
+    expect(me.plan).toEqual({
+      id: 'free',
+      name: 'Free',
+      maxDevices: null,
+      storageBytes: 1073741824,
+    })
+    expect(me.usage).toEqual({ devices: 7, storageBytes: 1024 })
+  })
 })

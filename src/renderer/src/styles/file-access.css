@@ -32,33 +32,33 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   height: 22px;
   margin: 1px 0 0 12px;
   padding: 0 8px 0 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--attention-dot) 11%, transparent);
-  font-size: 12px;
+  font-size: var(--text-small);
   font-weight: 550;
   color: var(--attention);
   white-space: nowrap;
 }
 .fa-tag__dots {
   display: inline-flex;
-  gap: 2.5px;
+  gap: calc(2.5px * var(--spacing-scale));
 }
 .fa-tag__dots i {
   width: 3.5px;
   height: 3.5px;
   border-radius: 99px;
   background: var(--attention-dot);
-  animation: fa-wait 1.2s ease-in-out infinite;
+  animation: fa-wait calc(1.2s * var(--motion-scale)) ease-in-out infinite;
 }
 .fa-tag__dots i:nth-child(2) {
-  animation-delay: 0.16s;
+  animation-delay: calc(0.16s * var(--motion-scale));
 }
 .fa-tag__dots i:nth-child(3) {
-  animation-delay: 0.32s;
+  animation-delay: calc(0.32s * var(--motion-scale));
 }
 @keyframes fa-wait {
   0%,
@@ -73,19 +73,19 @@
 
 .fa-body {
   display: grid;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .fa-files {
   display: grid;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
 }
 .fa-file {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   min-width: 0;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
 }
@@ -95,7 +95,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: var(--bg-surface);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
   color: var(--text-secondary);
@@ -104,10 +104,10 @@
   display: grid;
   flex: 1;
   min-width: 0;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
 }
 .fa-file__text b {
-  font-size: 13px;
+  font-size: var(--ui-size);
   font-weight: 550;
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -119,8 +119,8 @@
 .fa-file__text small {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 12px;
+  gap: calc(3px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -136,27 +136,27 @@
 .fa-file__more {
   margin: 0;
   padding-left: 4px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .fa-chip {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 20px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-surface);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
   white-space: nowrap;
 }
 .fa-why {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
 }
@@ -167,23 +167,23 @@
 
 .fa-opts {
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .fa-opt {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   width: 100%;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-surface);
   text-align: left;
   cursor: pointer;
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
   transition:
-    background-color 0.12s,
-    box-shadow 0.12s;
+    background-color calc(0.12s * var(--motion-scale)),
+    box-shadow calc(0.12s * var(--motion-scale));
 }
 .fa-opt:hover {
   background: var(--bg-hover);
@@ -226,7 +226,7 @@
 }
 .fa-note-line {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--text-tertiary);
 }
@@ -235,11 +235,11 @@
 .fa-away {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-subtle);
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--text-primary);
 }
 .fa-away svg {
@@ -251,7 +251,7 @@
 .fa-steps {
   flex: 1;
   min-width: 0;
-  gap: 6px !important;
+  gap: calc(6px * var(--spacing-scale)) !important;
 }
 .fa-steps .ks-plan__label {
   margin-top: 0;
@@ -265,7 +265,7 @@
 }
 .fa-step-text {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
 }
@@ -275,7 +275,7 @@
 }
 .fa-step-note {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--text-tertiary);
 }
@@ -290,11 +290,11 @@
 .fa-drag {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: max-content;
   margin-top: 4px;
   padding: 5px 10px 5px 6px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-surface);
   cursor: grab;
   user-select: none;
@@ -308,23 +308,23 @@
 .fa-drag__grip {
   display: grid;
   grid-template-columns: repeat(2, 3px);
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   margin-right: 1px;
 }
 .fa-drag__grip i {
   width: 3px;
   height: 3px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: var(--text-tertiary);
   opacity: 0.7;
 }
 .fa-drag b {
-  font-size: 13px;
+  font-size: var(--ui-size);
   font-weight: 550;
   color: var(--text-primary);
 }
 .fa-drag small {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 
@@ -348,16 +348,16 @@
 .fa-done {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 20px;
   margin-left: 2px;
   padding: 0 7px 0 5px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
   font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
   white-space: nowrap;
   vertical-align: 1px;
@@ -375,9 +375,9 @@
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   padding: 12px 40px 12px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--bg-surface);
   box-shadow:
     inset 0 0 0 var(--hairline) var(--border-default),
@@ -389,7 +389,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-subtle);
   color: var(--text-secondary);
 }
@@ -400,7 +400,7 @@
   color: var(--text-primary);
 }
 .fa-hint__text {
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
 }
@@ -409,7 +409,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   margin-top: 8px;
 }
 .fa-hint__x {
@@ -420,7 +420,7 @@
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--text-tertiary);
   cursor: pointer;
 }
@@ -431,16 +431,16 @@
 .fa-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   height: 28px;
   padding: 0 11px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-surface);
   box-shadow:
     inset 0 0 0 var(--hairline) var(--border-default),
     var(--elevation-card);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
   white-space: nowrap;
   cursor: pointer;

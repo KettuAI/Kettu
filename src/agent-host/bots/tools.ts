@@ -10,6 +10,7 @@ import { isAgentId, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
+  BOT_CHAT_TITLE_CHARS,
   BOT_DESCRIPTION_CHARS,
   BOT_GRANT_LEVELS,
   BOT_MAX_CONCURRENT_MAX,
@@ -74,9 +75,15 @@ export const READ_BOT_WORK = 'read_bot_work'
 export const ANSWER_WORK_REQUEST = 'answer_work_request'
 export const ESCALATE_WORK_REQUEST = 'escalate_work_request'
 export const HANDOFF_TO_BOT = 'handoff_to_bot'
+export const OPEN_BOT_CHAT = 'open_bot_chat'
 export const CREATE_BOT = 'create_bot'
 export const UPDATE_BOT = 'update_bot'
 export const DELETE_BOT = 'delete_bot'
+
+/** Maximum number of sibling chats a Bot may open in a single user turn. */
+export const MAX_OPEN_BOT_CHATS_PER_TURN = 2
+/** Maximum character length of the handoff brief passed to `open_bot_chat`. */
+export const OPEN_BOT_CHAT_BRIEF_CHARS = 12_000
 
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
@@ -86,6 +93,7 @@ export const BOT_TOOL_NAMES = [
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   HANDOFF_TO_BOT,
+  OPEN_BOT_CHAT,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -120,6 +128,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
+  OPEN_BOT_CHAT,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
@@ -562,6 +571,44 @@ export const BOT_TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: OPEN_BOT_CHAT,
+    title: 'Open a sibling chat under this Bot',
+    description:
+      'Opens a new independent sibling conversation under this same Bot (sharing its ROLE.md, ' +
+      'memory, workspace and grants, with its own thread and work reports) to split out a focused ' +
+      'project or multi-turn topic without cluttering the current chat. Works ONLY during a ' +
+      'user-initiated turn in a personal Bot chat; never in work sessions, routines, webhooks, ' +
+      'external channels, handed-off turns, non-Bot sessions, or an auto-started opening turn. ' +
+      `At most ${MAX_OPEN_BOT_CHATS_PER_TURN} per user turn. By default (start_turn: false), ` +
+      'pre-seeds the handoff brief without spending an agent turn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: BOT_CHAT_TITLE_CHARS,
+          description: `Short, clear title for the new sibling chat (1-${BOT_CHAT_TITLE_CHARS} characters).`,
+        },
+        brief: {
+          type: 'string',
+          minLength: 1,
+          maxLength: OPEN_BOT_CHAT_BRIEF_CHARS,
+          description:
+            'Handoff context, summary, or opening prompt seeded into the new sibling chat.',
+        },
+        start_turn: {
+          type: 'boolean',
+          description:
+            'When false (default), pre-seeds the brief without running a turn; when true, immediately starts the opening turn with brief.',
+        },
+      },
+      required: ['title', 'brief'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: CREATE_BOT,
     title: 'Create a Bot',
     description:
@@ -812,6 +859,24 @@ export interface BotToolsDeps {
    * Bot main chat or top-level user session (gates `create_bot`).
    */
   canCreateBot?(sessionId: string): boolean
+  /**
+   * Whether `sessionId` is currently running a user-initiated turn inside a personal `bot_main`
+   * conversation (gates `open_bot_chat`; rejects `bot_work`, routines, webhooks, external channels,
+   * handed-off turns, non-Bot sessions, and auto-started sibling opening turns).
+   */
+  canOpenBotChat?(sessionId: string): boolean
+  /** Opens a sibling `bot_main` conversation under the same Bot as `callerSessionId`. */
+  openBotChat?(params: {
+    callerSessionId: string
+    title: string
+    brief: string
+    startTurn: boolean
+  }): Promise<{
+    sessionId: string
+    title: string
+    botId: string
+    started: boolean
+  }>
   /**
    * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
    * hold, and captures provenance (`createdBy`) for the create card and created Bot.
@@ -1146,15 +1211,18 @@ function parseOptionalHostIdArg(value: unknown): string | null {
 export class BotTools {
   private readonly jobs = new Map<string, CardJob>()
   private readonly targetJobs = new Map<string, TargetAccessJob>()
+  /** Number of sibling chats opened by `open_bot_chat` in each session's active turn. */
+  private readonly openChatTurnCounts = new Map<string, number>()
 
   constructor(private readonly deps: BotToolsDeps) {}
 
   /**
-   * The session's turn ended: any pending target authorization card stays open for its own wait
-   * window, and an outcome no call took is reported back to the session. A card already reported
-   * clears once the turn it woke ends.
+   * The session's turn ended: resets per-turn `open_bot_chat` quota, keeps any pending target
+   * authorization card open for its own wait window, and reports an unconsumed outcome back to
+   * the session. A card already reported clears once the turn it woke ends.
    */
   turnEnded(sessionId: string): void {
+    this.openChatTurnCounts.delete(sessionId)
     const job = this.targetJobs.get(sessionId)
     if (!job) return
     if (job.told) {
@@ -1185,6 +1253,8 @@ export class BotTools {
           return await this.escalateWorkRequest(caller, o)
         case HANDOFF_TO_BOT:
           return await this.handoff(caller, o)
+        case OPEN_BOT_CHAT:
+          return await this.openBotChat(caller, o)
         case CREATE_BOT:
           return await this.proposeCreate(caller, o)
         case UPDATE_BOT:
@@ -1963,6 +2033,74 @@ export class BotTools {
         'send_message to that session while it works; a new job is a new hand-off.',
       res,
     )
+  }
+
+  private async openBotChat(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    if (!this.deps.openBotChat) {
+      throw new Refusal('Opening a sibling Bot chat is unavailable in this session.')
+    }
+    if (!this.deps.canOpenBotChat || !this.deps.canOpenBotChat(caller.sessionId)) {
+      throw new Refusal(
+        'open_bot_chat only works during a user-initiated turn in a personal Bot chat; ' +
+          'work sessions, routines, webhooks, external channels, handed-off turns, non-Bot ' +
+          'sessions, and auto-started sibling opening turns cannot call it.',
+      )
+    }
+    if (typeof o.title !== 'string' || !o.title.trim()) {
+      throw new Refusal(`title must be a non-empty string (1-${BOT_CHAT_TITLE_CHARS} characters).`)
+    }
+    const title = o.title.trim().replace(/\s+/g, ' ')
+    if (title.length > BOT_CHAT_TITLE_CHARS) {
+      throw new Refusal(`title must be at most ${BOT_CHAT_TITLE_CHARS} characters.`)
+    }
+    if (typeof o.brief !== 'string' || !o.brief.trim()) {
+      throw new Refusal(
+        `brief must be a non-empty string (1-${OPEN_BOT_CHAT_BRIEF_CHARS} characters).`,
+      )
+    }
+    const brief = o.brief.trim()
+    if (brief.length > OPEN_BOT_CHAT_BRIEF_CHARS) {
+      throw new Refusal(`brief must be at most ${OPEN_BOT_CHAT_BRIEF_CHARS} characters.`)
+    }
+    if (o.start_turn !== undefined && typeof o.start_turn !== 'boolean') {
+      throw new Refusal('start_turn must be a boolean.')
+    }
+    const startTurn = o.start_turn === true
+
+    const used = this.openChatTurnCounts.get(caller.sessionId) ?? 0
+    if (used >= MAX_OPEN_BOT_CHATS_PER_TURN) {
+      throw new Refusal(
+        `open_bot_chat is limited to at most ${MAX_OPEN_BOT_CHATS_PER_TURN} sibling chats per ` +
+          'user turn. Wait for the user to send another message before opening more sibling chats.',
+      )
+    }
+    // Reserve synchronously before awaiting so parallel calls in one turn cannot exceed the cap.
+    this.openChatTurnCounts.set(caller.sessionId, used + 1)
+    let created: { sessionId: string; title: string; botId: string; started: boolean }
+    try {
+      created = await this.deps.openBotChat({
+        callerSessionId: caller.sessionId,
+        title,
+        brief,
+        startTurn,
+      })
+    } catch (error) {
+      const current = this.openChatTurnCounts.get(caller.sessionId) ?? 0
+      if (current <= 1) this.openChatTurnCounts.delete(caller.sessionId)
+      else this.openChatTurnCounts.set(caller.sessionId, current - 1)
+      throw error
+    }
+    const summary = created.started
+      ? `Opened sibling chat "${created.title}" (session_id=${created.sessionId}) under this Bot ` +
+        'and started its opening turn with the handoff brief.'
+      : `Opened sibling chat "${created.title}" (session_id=${created.sessionId}) under this Bot ` +
+        'with the handoff brief pre-seeded (no turn started yet).'
+    return okResult(summary, {
+      session_id: created.sessionId,
+      title: created.title,
+      bot_id: created.botId,
+      started: created.started,
+    })
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {

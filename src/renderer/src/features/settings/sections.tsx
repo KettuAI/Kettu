@@ -99,7 +99,13 @@ import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { openReport } from '@renderer/stores/report'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  archivedHostKey,
+  refreshArchivedStats,
+  refreshHostSessions,
+  useArchivedStatsStore,
+} from '@renderer/stores/archived-sessions'
+import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
 import { loadBrought } from '@renderer/stores/sign-ins'
 import { browserDevice } from '@renderer/web/device-name'
@@ -125,16 +131,7 @@ import {
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
-import {
-  BlockLine,
-  FlashMark,
-  GroupNote,
-  ItemLine,
-  Notice,
-  PendingItemRow,
-  RowLine,
-  Thing,
-} from './rows'
+import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
@@ -906,14 +903,13 @@ type ColorMode = SettingsFile['appearance']['theme']
 
 const COLOR_MODES: readonly ColorMode[] = ['system', 'light', 'dark']
 
-/** The color mode, at the end of the Theme group's label, where search finds it as its own row. */
+/** The color mode selector in Settings > Appearance. */
 export function ColorMode() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.theme
   const [apply, error] = useApply()
   return (
-    <span data-setting-row="color-mode" className="k-row k-end">
-      <FlashMark id="color-mode" />
+    <span className="k-end">
       <ControlError error={error} />
       <Segmented
         label={t('appearance.colorMode.name')}
@@ -2403,18 +2399,28 @@ export function RememberedSitesList({ label }: { label: ReactNode }) {
 export function RemoveAll() {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, request } = useHostScope()
-  const count = useSessionsStore(
-    (s) => Object.values(s.byId).filter((summary) => hostOfSession(summary) === hostId).length,
-  )
+  const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(hostId)] ?? null)
+  const count = useSessionsStore((s) => {
+    let total = 0
+    for (const summary of Object.values(s.byId)) {
+      if (hostOfSession(summary) !== hostId) continue
+      if (archivedStats !== null && sessionArchived(s.byId, summary.id)) continue
+      total += 1
+    }
+    return total + (archivedStats?.total ?? 0)
+  })
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void refreshArchivedStats(hostId)
+  }, [hostId, open])
   const remove = async () => {
     setBusy(true)
     setError(null)
     try {
       await request('sessions.removeAll', undefined)
-      useSessionsStore.getState().setAll(await request('sessions.list', {}), hostId)
+      await refreshHostSessions(hostId, { clearHydrated: true })
       toast(t('advanced.removeSessions.removed'))
     } catch (e) {
       setError(errorMessage(e))

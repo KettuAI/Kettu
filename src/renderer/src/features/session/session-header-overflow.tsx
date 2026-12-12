@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { GlideList } from '@renderer/components/glide-list'
 import {
   AiChat02Icon,
   Alert02Icon,
@@ -12,12 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import {
-  isMergeRequest,
-  pullRequestNumberPrefix,
-  type PullRequest,
-  type SessionWorktree,
-} from '@shared/git'
+import { isMergeRequest, pullRequestNumberPrefix, type PullRequest } from '@shared/git'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -25,7 +21,6 @@ import { PrIcon } from '@renderer/features/git/pr-icon'
 import { prStateText } from '@renderer/features/git/pr-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
-import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
 import { sessionLinkProps, useLinkSessionId } from './open-link'
@@ -41,7 +36,6 @@ import type { HeaderChipId } from './session-header-layout'
 import { SessionWorkspacePopoverContent } from './session-workspace-chip'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import type { SessionViewersState } from './use-session-viewers'
-import { WORKTREE_ICON } from './worktree/worktree-icon'
 
 type OverflowSubView = 'family' | 'branch' | 'workspace' | 'plan'
 
@@ -58,7 +52,6 @@ export interface SessionHeaderOverflowProps {
   family: SessionFamily | null
   branchState: BranchNavigatorState
   workspaceModel: SessionWorkspaceModel | null
-  worktree: SessionWorktree | null
   pr: PullRequest | null
   planState: SessionPlanState | null
   viewersState: SessionViewersState | null
@@ -75,7 +68,6 @@ export function SessionHeaderOverflow({
   family,
   branchState,
   workspaceModel,
-  worktree,
   pr,
   planState,
   viewersState,
@@ -199,7 +191,10 @@ export function SessionHeaderOverflow({
                 {t('headerOverflow.count', { count: hiddenIds.length })}
               </span>
             </div>
-            <div className="ks-overflow-list__rows">
+            <GlideList
+              rows=".ks-overflow-row:not(.ks-overflow-row--static)"
+              className="ks-overflow-list__rows"
+            >
               {hiddenIds.map((id) => {
                 if (id === 'swarm' && swarmState) {
                   const sub =
@@ -423,28 +418,6 @@ export function SessionHeaderOverflow({
                   )
                 }
 
-                if (id === 'worktree' && worktree) {
-                  return (
-                    <div
-                      key={id}
-                      className="ks-overflow-row ks-overflow-row--static"
-                      data-testid="header-overflow-worktree"
-                    >
-                      <span className="ks-overflow-row__icon">
-                        <Glyph icon={WORKTREE_ICON} size={14} />
-                      </span>
-                      <span className="ks-overflow-row__main">
-                        <span className="ks-overflow-row__label font-mono text-xs">
-                          {worktree.branch}
-                        </span>
-                        <span className="ks-overflow-row__sub font-mono">
-                          {hostPath(worktree.path)}
-                        </span>
-                      </span>
-                    </div>
-                  )
-                }
-
                 if (id === 'viewers' && viewersState) {
                   return (
                     <div
@@ -470,7 +443,7 @@ export function SessionHeaderOverflow({
 
                 return null
               })}
-            </div>
+            </GlideList>
           </div>
         ) : null}
       </PopoverContent>

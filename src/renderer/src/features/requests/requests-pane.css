@@ -4,7 +4,7 @@
   margin: 0;
   padding: 10px 16px 2px;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -39,7 +39,7 @@
 }
 .kr-mono {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 
 /* The session's totals in one card of five cells. */
@@ -59,7 +59,7 @@
   min-width: 0;
   padding: 0 8px;
   overflow: hidden;
-  border-left: 1px solid var(--border-subtle);
+  border-left: var(--border-width) solid var(--border-subtle);
 }
 .kr-totals > div:first-child {
   border-left: 0;
@@ -67,7 +67,7 @@
 .kr-totals small {
   display: block;
   overflow: hidden;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 16px;
   color: var(--text-tertiary);
   text-overflow: ellipsis;
@@ -79,7 +79,7 @@
   max-width: 100%;
   overflow: hidden;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   line-height: 20px;
   color: var(--text-primary);
   text-overflow: ellipsis;
@@ -89,7 +89,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  column-gap: 4px;
+  column-gap: var(--space-1);
   min-width: 0;
   max-width: 100%;
   white-space: normal;
@@ -103,9 +103,9 @@
 }
 .kr-totals em {
   flex: none;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-style: normal;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   line-height: 16px;
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -121,7 +121,7 @@
 .kr-system__head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   width: 100%;
   padding: 9px 12px 9px 10px;
   border-radius: inherit;
@@ -138,8 +138,8 @@
 }
 .kr-system__text b {
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   line-height: 18px;
   color: var(--text-primary);
   text-overflow: ellipsis;
@@ -147,7 +147,7 @@
 }
 .kr-system__text small {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--text-secondary);
   text-overflow: ellipsis;
@@ -167,7 +167,7 @@
 
 .kr-older {
   padding: 16px 6px 2px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 
@@ -180,19 +180,19 @@
 .kr-turn__head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   min-width: 0;
   padding: 14px 6px 6px;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   text-align: left;
   color: var(--text-tertiary);
   white-space: nowrap;
 }
 .kr-turn__head b {
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kr-turn__prompt {
@@ -222,14 +222,14 @@
   display: grid;
   grid-template-columns: 14px 56px minmax(96px, 1fr) 52px 48px 44px 64px;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: var(--kr-table-min-width);
   padding: 0 8px 0 6px;
 }
 .kr-cols {
   padding-top: 2px;
   padding-bottom: 4px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
 .kr-cols > span {
@@ -243,7 +243,7 @@
   width: 100%;
   height: 32px;
   border-radius: var(--radius-md);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   text-align: left;
   color: var(--text-secondary);
 }
@@ -262,14 +262,14 @@
   transform: rotate(90deg);
 }
 .kr-row__time {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
 .kr-row__what {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
@@ -278,7 +278,7 @@
 .kr-glyphs {
   display: inline-flex;
   flex: none;
-  gap: 3px;
+  gap: calc(3px * var(--spacing-scale));
   color: var(--text-tertiary);
 }
 .kr-row__words {
@@ -289,13 +289,13 @@
 .kr-more {
   flex: none;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   background: var(--bg-subtle);
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
 .kr-num {
-  font-size: 12px;
+  font-size: var(--text-small);
   text-align: right;
   white-space: nowrap;
 }
@@ -322,7 +322,7 @@
 .kr-detail {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
   margin: 2px 2px 8px 26px;
   padding: 12px;
@@ -343,12 +343,12 @@
 .kr-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
 }
 .kr-fact {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   max-width: 100%;
   height: 22px;
   padding: 0 7px;
@@ -356,34 +356,34 @@
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kr-fact b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kr-error {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   padding: 7px 9px;
   border-radius: var(--radius-md);
   background: var(--danger-tint);
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--danger);
 }
 
 .kr-tokens {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .kr-bar {
   display: flex;
-  gap: 1.5px;
+  gap: calc(1.5px * var(--spacing-scale));
   height: 6px;
   overflow: hidden;
   border-radius: 99px;
@@ -408,7 +408,7 @@
 .kr-split {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin: 0;
 }
 .kr-split > div {
@@ -417,41 +417,41 @@
 .kr-split dt {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 16px;
   color: var(--text-tertiary);
 }
 .kr-split dt i {
   width: 7px;
   height: 7px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
 }
 .kr-split dd {
   margin: 0;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kr-split em {
   margin-left: 4px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-style: normal;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   color: var(--text-tertiary);
 }
 
 .kr-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
 }
 .kr-section__label {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  font-size: 11px;
-  font-weight: 600;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-tertiary);
@@ -460,8 +460,8 @@
   margin-left: auto;
   min-width: 0;
   overflow: hidden;
-  font-size: 11.5px;
-  font-weight: 400;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-normal);
   letter-spacing: 0;
   text-overflow: ellipsis;
   text-transform: none;
@@ -470,12 +470,12 @@
 .kr-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 9px;
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-subtle);
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 .kr-line svg {
@@ -484,7 +484,7 @@
 }
 .kr-line b {
   flex: none;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kr-line__text {
@@ -502,7 +502,7 @@
   color: var(--danger);
 }
 .kr-none {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .kr-raw {
@@ -526,13 +526,13 @@
 /* An ACP session's note: what it can show and why. */
 .kr-note {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 2px 2px 12px;
   padding: 9px 11px;
   border-radius: var(--radius-card);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-subtle);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 18px;
   color: var(--text-secondary);
 }
@@ -554,7 +554,7 @@
     border-left: 0;
   }
   .kr-totals > div:nth-child(n + 4) {
-    border-top: 1px solid var(--border-subtle);
+    border-top: var(--border-width) solid var(--border-subtle);
   }
   .kr-totals > div:nth-child(5) {
     grid-column: span 2;
@@ -582,13 +582,13 @@
   }
   .kr-totals > div:nth-child(n) {
     border-top: 0;
-    border-left: 1px solid var(--border-subtle);
+    border-left: var(--border-width) solid var(--border-subtle);
   }
   .kr-totals > div:nth-child(odd) {
     border-left: 0;
   }
   .kr-totals > div:nth-child(n + 3) {
-    border-top: 1px solid var(--border-subtle);
+    border-top: var(--border-width) solid var(--border-subtle);
   }
   .kr-totals > div:nth-child(5) {
     grid-column: 1 / -1;

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   LISTING_ID,
+  isPublishableKind,
   type MarketProblem,
   type PublishDraft,
   type PublishOrigin,
@@ -24,7 +25,6 @@ const MAX_DRAFTS = 100
 // An account has at most 100 listings, each with its versions.
 const MAX_ORIGINS = 200
 const MAX_ORIGIN_VERSIONS = 500
-const KINDS = new Set(['skill', 'workflow', 'plugin', 'mcp-server', 'agent-plugin'])
 
 function isDraft(value: unknown): value is PublishDraft {
   if (typeof value !== 'object' || value === null) return false
@@ -37,7 +37,7 @@ function isDraft(value: unknown): value is PublishDraft {
     manifest !== null &&
     typeof manifest.slug === 'string' &&
     typeof manifest.name === 'string' &&
-    KINDS.has(manifest.kind as string) &&
+    isPublishableKind(manifest.kind) &&
     typeof manifest.version === 'string' &&
     (draft.listingId === null || typeof draft.listingId === 'string') &&
     (draft.sessionId === null || typeof draft.sessionId === 'string') &&

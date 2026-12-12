@@ -407,5 +407,9 @@ function MainAreaContent() {
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */
 function PageSheet({ children }: { children: ReactNode }) {
-  return <div className={cn('h-full', SHEET)}>{children}</div>
+  return (
+    <div data-kettu-region="sheet" className={cn('h-full', SHEET)}>
+      {children}
+    </div>
+  )
 }

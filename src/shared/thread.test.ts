@@ -1432,7 +1432,10 @@ describe('entryMessageId', () => {
   it("gives the agent's message id of a message entry", () => {
     expect(entryMessageId('m:msg_1')).toBe('msg_1')
     expect(entryMessageId('m:msg_1#agent')).toBe('msg_1')
+    expect(entryMessageId('m:msg_1#agent#2')).toBe('msg_1')
     expect(entryMessageId('m:item-3#thought')).toBe('item-3')
+    expect(entryMessageId('m:item-3#thought#3')).toBe('item-3')
+    expect(entryMessageId('m:step-1#user#2')).toBe('step-1')
   })
 
   it('gives null for an entry without one', () => {

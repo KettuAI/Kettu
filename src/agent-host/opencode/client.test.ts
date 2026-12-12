@@ -126,7 +126,17 @@ describe('OpenCodeClient.providers', () => {
         },
         { id: 'moonshotai', name: 'Moonshot AI', methods: [KEY], connections: [] },
       ],
-      native: run(JSON.stringify({ location: { directory: '/tmp' }, data: null })),
+      native: run(
+        JSON.stringify({
+          location: { directory: '/tmp' },
+          data: {
+            workspace: { id: 'ws_1' },
+            go: {
+              rolling: { percent: 15, resetsAt: '2026-11-03T12:00:00Z' },
+            },
+          },
+        }),
+      ),
     })
     const { fetch } = fetcher({
       'https://opencode.ai/zen/go/v1/usage': () =>
@@ -161,7 +171,12 @@ describe('OpenCodeClient.providers', () => {
       name: 'OpenCode Console',
       methods: [{ type: 'oauth', label: 'OpenCode Console account' }],
       accounts: [{ id: 'cred_oc', label: 'Personal', method: 'oauth', needsAuth: false }],
-      usage: { state: 'unsupported', observedAt: 100, error: null },
+      usage: {
+        state: 'ready',
+        limits: [expect.objectContaining({ window: 'rolling', usedPercent: 15 })],
+        observedAt: 100,
+        error: null,
+      },
     })
     expect(providers[1]?.methods).toEqual([
       { type: 'key', label: 'API key' },
@@ -300,6 +315,193 @@ describe('OpenCodeClient.providers', () => {
     }).providers()
     expect(providers[0]?.usage).toMatchObject({ state: 'unsupported' })
     expect(calls).toHaveLength(0)
+  })
+
+  it('falls back to the Go usage endpoint with an API key alone when native usage returns null', async () => {
+    const routes = runner({
+      integrations: [
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          methods: [OAUTH, KEY],
+          connections: [{ type: 'credential', id: 'cred_key', label: 'API key', method: 'key' }],
+        },
+      ],
+      native: run(JSON.stringify({ location: { directory: '/tmp' }, data: null })),
+      credentials: [
+        {
+          id: 'cred_key',
+          integrationID: 'opencode',
+          label: 'API key',
+          active: true,
+          value: { type: 'key', key: 'sk-go-only' },
+        },
+      ],
+    })
+    const { fetch, calls } = fetcher({
+      'https://opencode.ai/zen/go/v1/usage': () =>
+        json({
+          usage: {
+            rolling: { status: 'ok', percent: 25, resetsAt: '2026-11-03T12:00:00Z' },
+            weekly: { status: 'ok', percent: 40, resetsAt: '2026-11-10T00:00:00Z' },
+          },
+        }),
+    })
+    const providers = await new OpenCodeClient({
+      program: '/bin/opencode',
+      env: {},
+      platform: 'darwin',
+      runProgram: routes.run,
+      fetch,
+      now: () => 200,
+    }).providers()
+    expect(providers[0]?.usage).toMatchObject({
+      state: 'ready',
+      observedAt: 200,
+      limits: [
+        expect.objectContaining({ window: 'rolling', usedPercent: 25 }),
+        expect.objectContaining({ window: 'weekly', usedPercent: 40 }),
+      ],
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.url).toBe('https://opencode.ai/zen/go/v1/usage')
+    const headers = calls[0]?.init.headers as Record<string, string>
+    expect(headers).toMatchObject({
+      authorization: 'Bearer sk-go-only',
+      'user-agent': expect.stringMatching(/^opencode\//),
+    })
+    expect(headers['x-opencode-org-id']).toBeUndefined()
+    expect(JSON.stringify(providers)).not.toContain('sk-go-only')
+  })
+
+  it('falls back to the Go usage endpoint with an env API key when native usage returns null', async () => {
+    const routes = runner({
+      integrations: [
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          methods: [ENV('OPENCODE_API_KEY')],
+          connections: [{ type: 'env', name: 'OPENCODE_API_KEY' }],
+        },
+      ],
+      native: run(JSON.stringify({ location: { directory: '/tmp' }, data: null })),
+    })
+    const { fetch, calls } = fetcher({
+      'https://opencode.ai/zen/go/v1/usage': () =>
+        json({
+          usage: {
+            rolling: { status: 'ok', percent: 12, resetsAt: '2026-11-03T12:00:00Z' },
+          },
+        }),
+    })
+    const providers = await new OpenCodeClient({
+      program: '/bin/opencode',
+      env: { OPENCODE_API_KEY: 'sk-env-go' },
+      platform: 'darwin',
+      runProgram: routes.run,
+      fetch,
+      now: () => 205,
+    }).providers()
+    expect(providers[0]?.usage).toMatchObject({
+      state: 'ready',
+      observedAt: 205,
+      limits: [expect.objectContaining({ window: 'rolling', usedPercent: 12 })],
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.init.headers).toMatchObject({
+      authorization: 'Bearer sk-env-go',
+      'user-agent': expect.stringMatching(/^opencode\//),
+    })
+    expect(routes.calls.map((call) => call.args)).not.toContainEqual([
+      'api',
+      'get',
+      '/api/credential',
+    ])
+  })
+
+  it('treats a 403 from the Go fallback endpoint as unsupported rather than an error', async () => {
+    const routes = runner({
+      integrations: [
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          methods: [KEY],
+          connections: [{ type: 'credential', id: 'cred_key', label: 'API key', method: 'key' }],
+        },
+      ],
+      native: run(JSON.stringify({ location: { directory: '/tmp' }, data: null })),
+      credentials: [
+        {
+          id: 'cred_key',
+          integrationID: 'opencode',
+          label: 'API key',
+          active: true,
+          value: { type: 'key', key: 'sk-non-go' },
+        },
+      ],
+    })
+    const { fetch } = fetcher({
+      'https://opencode.ai/zen/go/v1/usage': () => new Response('Forbidden', { status: 403 }),
+    })
+    const providers = await new OpenCodeClient({
+      program: '/bin/opencode',
+      env: {},
+      platform: 'darwin',
+      runProgram: routes.run,
+      fetch,
+      now: () => 210,
+    }).providers()
+    expect(providers[0]?.usage).toEqual({
+      state: 'unsupported',
+      limits: [],
+      balances: [],
+      observedAt: 210,
+      error: null,
+    })
+  })
+
+  it('sends x-opencode-org-id when falling back with official Console OAuth credentials', async () => {
+    const routes = runner({
+      integrations: [OPENCODE],
+      native: run(JSON.stringify({ location: { directory: '/tmp' }, data: null })),
+      credentials: [
+        {
+          id: 'cred_oc',
+          integrationID: 'opencode',
+          label: 'Personal',
+          active: true,
+          value: {
+            type: 'oauth',
+            access: 'oauth-token',
+            metadata: { server: 'https://opencode.ai', orgID: 'org_42' },
+          },
+        },
+      ],
+    })
+    const { fetch, calls } = fetcher({
+      'https://opencode.ai/zen/go/v1/usage': () =>
+        json({
+          usage: {
+            rolling: { status: 'ok', percent: 55, resetsAt: '2026-11-03T12:00:00Z' },
+          },
+        }),
+    })
+    const providers = await new OpenCodeClient({
+      program: '/bin/opencode',
+      env: {},
+      platform: 'darwin',
+      runProgram: routes.run,
+      fetch,
+      now: () => 220,
+    }).providers()
+    expect(providers[0]?.usage).toMatchObject({
+      state: 'ready',
+      limits: [expect.objectContaining({ window: 'rolling', usedPercent: 55 })],
+    })
+    expect(calls[0]?.init.headers).toMatchObject({
+      authorization: 'Bearer oauth-token',
+      'x-opencode-org-id': 'org_42',
+    })
   })
 
   it('reports the provider list failing, with nothing from the tool in the message', async () => {

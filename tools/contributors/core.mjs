@@ -696,9 +696,115 @@ export function formatAttribution(refs, credits, locale) {
 }
 
 /**
- * 渲染兼容桌面端更新弹窗解析器的平铺双语 GitHub Release Notes 草稿：
- * 英文区块与中文区块平铺展示（不使用 `<details>` 折叠），正文条目内保留 `@login` 致谢，
- * 不在文末重复拼接手写 `## Contributors` 头像块（由 GitHub Releases 原生 Contributors 栏统一展示）。
+ * Classifies a Conventional Commit PR/issue title into New, Improved, or Fixed.
+ *
+ * @param {string} title
+ * @returns {'new' | 'improved' | 'fixed'}
+ */
+function classifyReleaseEntry(title) {
+  const match = /^([a-z]+)(?:\([^)]+\))?!?:\s*/i.exec(title.trim())
+  const type = match?.[1]?.toLowerCase() ?? ''
+  if (type === 'feat') return 'new'
+  if (type === 'fix' || type === 'bugfix' || type === 'hotfix') return 'fixed'
+  return 'improved'
+}
+
+/**
+ * Infers the product area label in EN and ZH from a Conventional Commit scope.
+ *
+ * @param {string} title
+ * @returns {{ en: string, zh: string }}
+ */
+function inferReleaseArea(title) {
+  const match = /^[a-z]+\(([^)]+)\)!?:\s*/i.exec(title.trim())
+  const scopes = (match?.[1] ?? '')
+    .split(/[,/\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+
+  for (const scope of scopes) {
+    if (
+      scope === 'provider' ||
+      scope === 'providers' ||
+      scope === 'model-api' ||
+      scope === 'bridge'
+    ) {
+      return { en: 'Model API', zh: '模型 API' }
+    }
+    if (
+      scope === 'agent' ||
+      scope === 'agents' ||
+      scope === 'composer' ||
+      scope === 'model-picker' ||
+      scope === 'claude' ||
+      scope === 'codex' ||
+      scope === 'gemini' ||
+      scope === 'opencode' ||
+      scope === 'pi'
+    ) {
+      return { en: 'Agents', zh: '智能体' }
+    }
+    if (scope === 'settings' || scope === 'config' || scope === 'sync') {
+      return { en: 'Settings', zh: '设置' }
+    }
+    if (
+      scope === 'remote' ||
+      scope === 'relay' ||
+      scope === 'ssh' ||
+      scope === 'daemon' ||
+      scope === 'host' ||
+      scope === 'hosts'
+    ) {
+      return { en: 'Remote', zh: '远程' }
+    }
+    if (scope === 'update' || scope === 'updates' || scope === 'updater' || scope === 'release') {
+      return { en: 'Updates', zh: '更新' }
+    }
+    if (scope === 'harness' || scope === 'harnesses') {
+      return { en: 'Harness', zh: 'Harness' }
+    }
+    if (
+      scope === 'theme' ||
+      scope === 'themes' ||
+      scope === 'appearance' ||
+      scope === 'onboarding' ||
+      scope === 'tray'
+    ) {
+      return { en: 'Appearance', zh: '外观' }
+    }
+  }
+  return { en: 'Area', zh: '区域' }
+}
+
+/**
+ * Formats a structured release note bullet for one entry.
+ *
+ * @param {ReleaseEntry} entry
+ * @param {'new' | 'improved' | 'fixed'} bucket
+ * @param {'en' | 'zh-CN'} locale
+ * @returns {string}
+ */
+function formatStructuredBullet(entry, bucket, locale) {
+  const refs = entry.linkedIssues.length > 0 ? entry.linkedIssues : [entry.number]
+  const suffix = formatAttribution(refs, entry.credits, locale)
+  const area = inferReleaseArea(entry.title)
+  const areaLabel = locale === 'zh-CN' ? area.zh : area.en
+  const summary =
+    cleanTitle(entry.title) ||
+    (locale === 'zh-CN' ? `变更 #${entry.number}` : `Change #${entry.number}`)
+  const body =
+    bucket === 'fixed'
+      ? summary
+      : locale === 'zh-CN'
+        ? `${summary}：<!-- 一句话说明 -->`
+        : `${summary}: <!-- one sentence -->`
+  return suffix ? `- **${areaLabel}** ${body} ${suffix}` : `- **${areaLabel}** ${body}`
+}
+
+/**
+ * Renders a structured bilingual GitHub Release Notes draft matching the desktop release notes
+ * dialog parser (`### Highlight` / `### New` / `### Improved` / `### Fixed` and Chinese
+ * equivalents). Keeps `@login` credits inline so GitHub's native Contributors rail picks them up.
  *
  * @param {{
  *   entries: ReadonlyArray<ReleaseEntry>
@@ -707,29 +813,64 @@ export function formatAttribution(refs, credits, locale) {
  * @returns {string}
  */
 export function renderReleaseNotesTemplate({ entries }) {
-  const enBullets = entries.map((entry) => {
-    const refs = entry.linkedIssues.length > 0 ? entry.linkedIssues : [entry.number]
-    const suffix = formatAttribution(refs, entry.credits, 'en')
-    const summary = cleanTitle(entry.title) || `Change #${entry.number}`
-    return suffix ? `- ${summary} ${suffix}` : `- ${summary}`
-  })
+  /** @type {{ new: ReleaseEntry[], improved: ReleaseEntry[], fixed: ReleaseEntry[] }} */
+  const buckets = { new: [], improved: [], fixed: [] }
+  for (const entry of entries) {
+    buckets[classifyReleaseEntry(entry.title)].push(entry)
+  }
 
-  const zhBullets = entries.map((entry) => {
-    const refs = entry.linkedIssues.length > 0 ? entry.linkedIssues : [entry.number]
-    const suffix = formatAttribution(refs, entry.credits, 'zh-CN')
-    const summary = cleanTitle(entry.title) || `变更 #${entry.number}`
-    return suffix ? `- ${summary} ${suffix}` : `- ${summary}`
-  })
+  /** @param {'en' | 'zh-CN'} locale */
+  const renderBlock = (locale) => {
+    const zh = locale === 'zh-CN'
+    /** @type {string[]} */
+    const lines = [zh ? '## 中文' : '## What changed', '']
 
-  const sections = [
-    '## What changed',
-    '',
-    ...(enBullets.length > 0 ? enBullets : ['- <!-- Summarize notable changes here. -->']),
-    '',
-    '## 中文',
-    '',
-    ...(zhBullets.length > 0 ? zhBullets : ['- <!-- 在此处填写中文更新说明。 -->']),
-  ]
+    if (buckets.new.length > 0 || entries.length === 0) {
+      lines.push(
+        zh ? '### 本次重点' : '### Highlight',
+        zh
+          ? '<!-- 可选：有值得单拎出来的重点时保留，小版本可删去此节；如有附图请同时上传 highlight-{zh,en}-{light,dark}.{png,webp} -->'
+          : '<!-- Optional: keep for headline releases or remove for patch releases; upload highlight-{zh,en}-{light,dark}.{png,webp} if illustrated. -->',
+        zh ? '**一句话标题**' : '**One-sentence title**',
+        zh ? '一句话说明。' : 'One line of text.',
+        '',
+      )
+    }
 
-  return `${sections.join('\n')}\n`
+    /** @type {Array<['new' | 'improved' | 'fixed', string, string]>} */
+    const specs = zh
+      ? [
+          ['new', '### 新功能', '- **模型 API** 功能名称：一句话说明 (#123)'],
+          ['improved', '### 改进', '- **智能体** 改进名称：一句话说明 (#124)'],
+          ['fixed', '### 修复', '- **模型 API** 一句话说明修好了什么 (#125)'],
+        ]
+      : [
+          ['new', '### New', '- **Model API** Entry name: one sentence (#123)'],
+          ['improved', '### Improved', '- **Agents** Entry name: one sentence (#124)'],
+          [
+            'fixed',
+            '### Fixed',
+            '- **Model API** One sentence describing what no longer goes wrong (#125)',
+          ],
+        ]
+
+    for (const [bucket, heading, placeholder] of specs) {
+      const list = buckets[bucket]
+      if (entries.length > 0 && list.length === 0) continue
+      lines.push(heading)
+      if (list.length > 0) {
+        for (const entry of list) {
+          lines.push(formatStructuredBullet(entry, bucket, locale))
+        }
+      } else {
+        lines.push(placeholder)
+      }
+      lines.push('')
+    }
+
+    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    return lines.join('\n')
+  }
+
+  return `${renderBlock('en')}\n\n${renderBlock('zh-CN')}\n`
 }

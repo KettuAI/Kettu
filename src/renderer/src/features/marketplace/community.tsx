@@ -42,6 +42,7 @@ import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey, communityScopeKey } from '@renderer/stores/marketplace'
+import { useThemesStore } from '@renderer/stores/themes'
 import {
   openMarketplace,
   openSettings,
@@ -87,6 +88,7 @@ import { PluginListingAction, PluginControls } from './plugin-ui'
 import { usePluginOfListing } from './plugin-hooks'
 import { addsTags, pluginTitle } from './plugin-model'
 import { communitySubject } from './tile-art'
+import { ThemeListingPage } from './theme-listing'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow } from './workflow-actions'
 import { FlowSkeleton } from './workflow-flow'
@@ -102,6 +104,7 @@ const KIND = {
   plugin: 'plugin',
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
+  theme: 'theme',
 } as const satisfies Record<PublishKind, ItemKind>
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
@@ -232,6 +235,7 @@ export function CommunityListingPage({
         server={page.listing.server}
         bundle={page.listing.bundle}
         icon={page.listing.icon ?? null}
+        themeImage={page.listing.themeImage ?? null}
         tab={tab}
         back={back}
       />
@@ -304,6 +308,7 @@ export function CommunityPreviewPage({ id, tab }: { id: string; tab: Marketplace
       server={page.listing.server}
       bundle={page.listing.bundle}
       icon={page.listing.icon ?? null}
+      themeImage={page.listing.themeImage ?? null}
       tab={tab}
       back={own}
       preview
@@ -345,6 +350,7 @@ function Gone({ title, text }: { title: string; text?: string }) {
 /** Install as others would see it, drawn but off, since the owner previews and installs elsewhere. */
 function PreviewInstall({ listing }: { listing: MarketListing }) {
   const { t } = useTranslation('marketplace')
+  if (listing.kind === 'plugin' || listing.installable === false) return null
   return (
     <Tooltip>
       <TooltipTrigger render={<span tabIndex={0} />}>
@@ -395,11 +401,14 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
   const skill = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === key))
   const server = useSettingsStore((s) => s.settings.marketplace.mcp.find((x) => x.id === key))
   const plugin = usePluginOfListing(id)
+  const theme = useThemesStore((s) =>
+    s.state.installed.find((x) => x.marketplace?.listingId === id),
+  )
   const name = skill
     ? displayTitle(skill.name)
     : plugin
       ? pluginTitle(plugin.contents, i18n.language)
-      : (server?.title ?? null)
+      : (server?.title ?? theme?.theme.name ?? null)
   return (
     <>
       <ListingProblem
@@ -412,7 +421,7 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
               : t('community.gone')
         }
       />
-      {(skill || server || plugin) && (
+      {(skill || server || plugin || theme) && (
         <div className="k-mkt-head__act k-mkt-unlisted">
           {plugin && <PluginControls plugin={plugin} onRemoved={back} />}
           {skill && <KeptSkillControls skill={skill} onRemoved={back} />}
@@ -422,6 +431,15 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
             ) : (
               <KeptControls server={server} onUninstalled={back} />
             ))}
+          {theme && (
+            <Button
+              size="md"
+              variant="secondary"
+              onClick={() => openMarketplace({ tab: 'installed', subtab: 'themes', hostId: null })}
+            >
+              {t('themes.manageInstalled')}
+            </Button>
+          )}
         </div>
       )}
     </>
@@ -454,6 +472,7 @@ function Listed({
   server,
   bundle,
   icon,
+  themeImage = null,
   tab,
   back,
   preview = false,
@@ -463,9 +482,52 @@ function Listed({
   bundle: BundleRef | null
   /** A plugin's icon as the host's data URL. */
   icon: string | null
+  /** A theme listing's preview image as the host's data URL. */
+  themeImage?: string | null
   tab: MarketplaceTab
   back: () => void
   /** As others see it: no sign of the owner, nothing installed here, Install and Report off. */
+  preview?: boolean
+}) {
+  if (listing.kind === 'theme') {
+    return (
+      <ThemeListingPage
+        listing={listing}
+        themeImage={themeImage}
+        tab={tab}
+        back={back}
+        preview={preview}
+      />
+    )
+  }
+  return (
+    <ListedOther
+      listing={listing}
+      server={server}
+      bundle={bundle}
+      icon={icon}
+      tab={tab}
+      back={back}
+      preview={preview}
+    />
+  )
+}
+
+function ListedOther({
+  listing,
+  server,
+  bundle,
+  icon,
+  tab,
+  back,
+  preview = false,
+}: {
+  listing: MarketListing
+  server: CatalogServer | null
+  bundle: BundleRef | null
+  icon: string | null
+  tab: MarketplaceTab
+  back: () => void
   preview?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
@@ -601,6 +663,18 @@ function Listed({
       return [
         { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
         { label: t('redesign.item.runs'), value: t('redesign.skill.textOnly') },
+        {
+          label: t('listing.facts.version'),
+          value: <span className="mx-mono">{listing.version}</span>,
+        },
+        ...(!Number.isNaN(updated)
+          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          : []),
+      ]
+    }
+
+    if (listing.kind === 'plugin') {
+      return [
         {
           label: t('listing.facts.version'),
           value: <span className="mx-mono">{listing.version}</span>,
@@ -1045,6 +1119,7 @@ function Actions({
     versions: listing.versions,
   }
 
+  if (listing.kind === 'plugin' || listing.installable === false) return null
   if (listing.kind === 'agent-plugin') return <PluginListingAction listing={listing} back={back} />
 
   if (listing.kind === 'skill') {
@@ -1093,6 +1168,7 @@ function Actions({
     )
   }
 
+  if (listing.kind !== 'mcp-server') return null
   if (!server && bundle) {
     if (!kept) return <BundleInstallButton listing={listing} />
     const update = updateFor(standing, kept.version)

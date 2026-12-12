@@ -738,6 +738,13 @@ export function isBotPrivate(bot: { collab?: Partial<BotCollab> | null }): boole
   return bot.collab?.private === true
 }
 
+/** Whether a Bot's project work sessions appear under their projects; defaults to true when absent. */
+export function botShowsWorkInProjects(
+  bot: Pick<Bot, 'showWorkInProjects'> | null | undefined,
+): boolean {
+  return bot?.showWorkInProjects !== false
+}
+
 /** Where the work a Bot holds began: the user in person, the user's own Routine, or outside. */
 export type BotWorkOrigin = 'owner' | 'routine' | 'outside'
 
@@ -1387,6 +1394,8 @@ export interface Bot {
   notify?: BotNotify
   /** Hand-offs from other Bots and privacy; absent means the defaults. */
   collab?: BotCollab
+  /** Whether project work sessions appear under their projects in the sidebar; defaults to true when absent. */
+  showWorkInProjects?: boolean
   /** When ROLE.md was last changed; absent on a Bot saved before it was recorded. */
   roleChangedAt?: number
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
@@ -1535,6 +1544,8 @@ export interface BotDraft {
   createdBy?: BotCreatedBy
   /** The level new chats start at. */
   chatLevel?: BotGrantLevel
+  /** Whether project work sessions appear under their projects in the sidebar; defaults to true. */
+  showWorkInProjects?: boolean
 }
 
 /** Partial update payload for an existing Bot. */
@@ -1566,6 +1577,8 @@ export interface BotChanges {
   notify?: Partial<BotNotify>
   /** The collaboration switches given replace the kept ones. */
   collab?: Partial<BotCollab>
+  /** Whether project work sessions appear under their projects in the sidebar; true restores the default. */
+  showWorkInProjects?: boolean
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */

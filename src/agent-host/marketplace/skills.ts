@@ -1959,18 +1959,44 @@ async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
   }
 }
 
+const TOP_OVERSIZED_FILES = 3
+const BYTES_PER_MB = 1024 * 1024
+
+function formatSkillBytes(bytes: number, minDisplayMb?: number): string {
+  if (bytes >= BYTES_PER_MB) {
+    const mb = bytes / BYTES_PER_MB
+    const fixed = mb.toFixed(1)
+    if (minDisplayMb !== undefined && Number(fixed) <= minDisplayMb) {
+      return `${(Math.ceil(mb * 10) / 10).toFixed(1)} MB`
+    }
+    return `${fixed} MB`
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`
+  }
+  return `${bytes} B`
+}
+
 /** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
 async function readFolder(root: string): Promise<SkillFiles> {
   const files: SkillFiles = []
+  const sized: { path: string; bytes: number }[] = []
   let bytes = 0
+  let totalBytes = 0
+  let fileCount = 0
+  let exceededBytes = false
+  let truncated = false
+
   const walk = async (dir: string, prefix: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true })
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
+      if (truncated) return
       if (isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isSymbolicLink()) {
+        if (exceededBytes) continue
         throw new HostError('invalid_params', t('marketSkills.link', { path: relative }))
       }
       if (entry.isDirectory()) {
@@ -1980,33 +2006,59 @@ async function readFolder(root: string): Promise<SkillFiles> {
       if (!entry.isFile()) continue
       const info = await lstat(full)
       if (info.isSymbolicLink()) {
+        if (exceededBytes) continue
         throw new HostError('invalid_params', t('marketSkills.link', { path: relative }))
       }
       if (!info.isFile()) continue
-      if (files.length >= SKILL_LIMITS.files) {
+      if (fileCount >= SKILL_LIMITS.files) {
+        if (exceededBytes) {
+          truncated = true
+          return
+        }
         throw new HostError(
           'invalid_params',
           t('marketSkills.tooManyFiles', { count: SKILL_LIMITS.files }),
         )
       }
-      if (bytes + info.size > SKILL_LIMITS.bytes) {
-        throw new HostError(
-          'invalid_params',
-          t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
-        )
+      fileCount++
+      if (exceededBytes || bytes + info.size > SKILL_LIMITS.bytes) {
+        if (!exceededBytes) {
+          exceededBytes = true
+          files.length = 0
+        }
+        totalBytes += info.size
+        sized.push({ path: relative, bytes: info.size })
+        continue
       }
       const data = await readFile(full)
       bytes += data.byteLength
+      totalBytes += data.byteLength
+      sized.push({ path: relative, bytes: data.byteLength })
       if (bytes > SKILL_LIMITS.bytes) {
-        throw new HostError(
-          'invalid_params',
-          t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
-        )
+        exceededBytes = true
+        files.length = 0
+        continue
       }
       files.push({ path: relative, data, mode: info.mode })
     }
   }
   await walk(root, '')
+  if (exceededBytes) {
+    const limitMb = SKILL_LIMITS.bytes / BYTES_PER_MB
+    const largest = sized
+      .filter((entry) => entry.bytes > 0)
+      .sort((a, b) => b.bytes - a.bytes || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+      .slice(0, TOP_OVERSIZED_FILES)
+      .map((entry) => `${entry.path} (${formatSkillBytes(entry.bytes)})`)
+      .join(', ')
+    const sizeText = `${formatSkillBytes(totalBytes, limitMb)}${truncated ? '+' : ''}`
+    throw new HostError(
+      'invalid_params',
+      largest
+        ? t('marketSkills.tooLargeDetail', { size: sizeText, mb: limitMb, files: largest })
+        : t('marketSkills.tooLarge', { mb: limitMb }),
+    )
+  }
   return files
 }
 

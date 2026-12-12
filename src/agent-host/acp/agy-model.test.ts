@@ -3,7 +3,9 @@ import type { ConfigOption } from '@shared/thread'
 import { needsRestore } from './agy-access'
 import {
   agyModelOptionOf,
+  hasEmptyAgyModelTable,
   isAgyModelOptionId,
+  isAgyPoisonedModelError,
   isValidAgyModelId,
   pickFallbackAgyModel,
   sanitizeAgyModelChoices,
@@ -147,5 +149,76 @@ describe('agy-model', () => {
         choices: [],
       }),
     ).toBe(true)
+  })
+
+  it('detects poisoned agy model errors and empty startup model tables (#5190)', () => {
+    expect(
+      isAgyPoisonedModelError('unknown model key MODEL_PLACEHOLDER_M532: model not found'),
+    ).toBe(true)
+    expect(isAgyPoisonedModelError(new Error('Unknown model ID: gemini-4-neon'))).toBe(true)
+    expect(
+      isAgyPoisonedModelError(
+        'failed to construct executor: plan model not specified; you must specify a valid model',
+      ),
+    ).toBe(true)
+    expect(isAgyPoisonedModelError('could not restore omitted model: Unknown model ID')).toBe(true)
+    expect(isAgyPoisonedModelError('FetchAvailableModels failed: dial tcp timeout')).toBe(true)
+    expect(isAgyPoisonedModelError('failed to get model config')).toBe(true)
+    expect(isAgyPoisonedModelError('Antigravity 尚未指定有效模型')).toBe(true)
+    expect(isAgyPoisonedModelError('There was a network issue connecting to the server')).toBe(
+      false,
+    )
+    expect(isAgyPoisonedModelError(null)).toBe(false)
+
+    expect(hasEmptyAgyModelTable([])).toBe(true)
+    expect(
+      hasEmptyAgyModelTable([
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: '',
+          choices: [{ value: 'MODEL_PLACEHOLDER_M999', name: 'Broken' }],
+        },
+      ]),
+    ).toBe(true)
+    // Healthy session/resume omitting model (mode-only config, #3387) is not flagged as empty table.
+    expect(
+      hasEmptyAgyModelTable([
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        },
+      ]),
+    ).toBe(false)
+    expect(
+      hasEmptyAgyModelTable([
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'MODEL_PLACEHOLDER_M532',
+          choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        },
+      ]),
+    ).toBe(false)
+    expect(
+      hasEmptyAgyModelTable([
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gemini-4-neon',
+          choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        },
+      ]),
+    ).toBe(false)
   })
 })

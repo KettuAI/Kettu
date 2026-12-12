@@ -192,8 +192,9 @@ export function parseAttention(value: unknown): Attention | null {
     }
   }
   if (typeof front === 'object' && front !== null) {
-    const { any, devices } = front as Record<string, unknown>
+    const { any, local, devices } = front as Record<string, unknown>
     attention.inFront = any === true
+    if (typeof local === 'boolean') attention.localInFront = local
     if (Array.isArray(devices)) {
       attention.devices = devices.slice(0, MAX_FRONT_DEVICES).filter(isId)
     }

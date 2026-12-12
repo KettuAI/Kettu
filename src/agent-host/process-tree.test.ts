@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawnAgent } from './agent-process'
 import {
   findCommandRoots,
+  findUniqueDirectChild,
   parseCimWithCommand,
   parsePsWithCommand,
   processControl,
@@ -671,5 +672,252 @@ describe('targeted background command termination in agent process tree', () => 
       expect(failed.pids).toEqual([910, 911])
       expect(failed.failures[0]?.error).toContain('Operation not permitted')
     }
+  })
+
+  it('matches and stops Maven (mvn/mvnw -> plexus-classworlds) and Volta (volta run npm run ...) launcher trees without touching siblings (#5202)', async () => {
+    const now = 1_000_000
+    const root = { pid: 61882, startedAt: now - 60_000 }
+
+    const rows: ProcessRow[] = [
+      { pid: 61882, ppid: 1, pgid: 61882, startedAt: now - 60_000, command: 'agy acp' },
+      // 1. Maven `mvn spring-boot:run` 经过壳脚本 exec 后的真实进程树
+      {
+        pid: 62193,
+        ppid: 61882,
+        pgid: 62193,
+        startedAt: now - 2_000,
+        command:
+          '/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home/bin/java -classpath /opt/apache-maven-3.5.0/boot/plexus-classworlds-2.5.2.jar -Dclassworlds.conf=/opt/apache-maven-3.5.0/bin/m2.conf -Dmaven.home=/opt/apache-maven-3.5.0 -Dmaven.multiModuleProjectDirectory=/Users/dev/My App org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run',
+      },
+      {
+        pid: 62216,
+        ppid: 62193,
+        pgid: 62193,
+        startedAt: now - 1_500,
+        command:
+          '/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home/bin/java -cp /app com.example.DemoApplication',
+      },
+      // 另一个不同目标的 Maven 兄弟进程，绝不可误匹配
+      {
+        pid: 62199,
+        ppid: 61882,
+        pgid: 62199,
+        startedAt: now - 2_000,
+        command:
+          '/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home/bin/java -classpath /opt/apache-maven-3.5.0/boot/plexus-classworlds-2.5.2.jar org.codehaus.plexus.classworlds.launcher.Launcher test',
+      },
+      // 2. Volta shim 包装的 `npm run dev` 真实进程树
+      {
+        pid: 62222,
+        ppid: 61882,
+        pgid: 62222,
+        startedAt: now - 2_000,
+        command: '/opt/homebrew/Cellar/volta/2.0.2/libexec/bin/volta run npm run dev',
+      },
+      {
+        pid: 62226,
+        ppid: 62222,
+        pgid: 62222,
+        startedAt: now - 1_800,
+        command: 'npm',
+      },
+      {
+        pid: 62229,
+        ppid: 62226,
+        pgid: 62222,
+        startedAt: now - 1_500,
+        command: 'node /repo/node_modules/.bin/vue-cli-service serve',
+      },
+      // 另一个不同脚本的 Volta 兄弟进程，绝不可误匹配
+      {
+        pid: 62230,
+        ppid: 61882,
+        pgid: 62230,
+        startedAt: now - 2_000,
+        command: '/opt/homebrew/Cellar/volta/2.0.2/libexec/bin/volta run npm run preview',
+      },
+      // 3. 树外的无关 Volta 进程（ppid=1），绝不可被选中
+      {
+        pid: 99999,
+        ppid: 1,
+        pgid: 99999,
+        startedAt: now - 2_000,
+        command: '/opt/homebrew/Cellar/volta/2.0.2/libexec/bin/volta run npm run dev',
+      },
+    ]
+
+    expect(
+      findCommandRoots(rows, root, 'darwin', 'mvn spring-boot:run', now - 2_000).map((r) => r.pid),
+    ).toEqual([62193])
+    expect(
+      findCommandRoots(rows, root, 'darwin', './mvnw spring-boot:run', now - 2_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([62193])
+    expect(
+      findCommandRoots(rows, root, 'darwin', 'cd /repo && npm run dev', now - 2_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([62222])
+    expect(
+      findCommandRoots(rows, root, 'darwin', 'volta run --node 20 npm run dev', now - 2_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([62222])
+
+    // 验证 stopCommandInTree 完整停止 Maven 子树与 Volta 子树，且完全不触碰根进程或兄弟进程
+    const alivePids = new Set(rows.map((r) => r.pid))
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const control: ProcessControl = {
+      platform: 'darwin',
+      list: async () => rows.filter((r) => alivePids.has(r.pid)),
+      listWithCommand: async () => rows.filter((r) => alivePids.has(r.pid)),
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        if (signal === 0) {
+          if (!alivePids.has(target)) {
+            throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+          }
+          return
+        }
+        if (target < 0) {
+          const pgid = -target
+          for (const r of rows) {
+            if (r.pgid === pgid) alivePids.delete(r.pid)
+          }
+        } else {
+          alivePids.delete(target)
+        }
+      },
+      taskkill: async () => {},
+      delay: async () => {},
+    }
+
+    const mvnRes = await stopCommandInTree(control, root, 'mvn spring-boot:run', now - 2_000, 100)
+    expect(mvnRes).toEqual({ status: 'stopped', pids: [62193, 62216], failures: [] })
+    expect(alivePids.has(61882)).toBe(true)
+    expect(alivePids.has(62199)).toBe(true)
+    expect(alivePids.has(62222)).toBe(true)
+
+    const voltaRes = await stopCommandInTree(control, root, 'npm run dev', now - 2_000, 100)
+    expect(voltaRes).toEqual({ status: 'stopped', pids: [62222, 62226, 62229], failures: [] })
+    expect(alivePids.has(61882)).toBe(true)
+    expect(alivePids.has(62230)).toBe(true)
+    expect(alivePids.has(99999)).toBe(true)
+  })
+
+  it('supports Windows spaced Java paths for Maven/Gradle and other version managers (mise/fnm/asdf)', () => {
+    const now = 1_100_000
+    const root = { pid: 100, startedAt: now - 60_000 }
+
+    const winRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy.exe acp' },
+      {
+        pid: 201,
+        ppid: 100,
+        pgid: 201,
+        startedAt: now - 1_000,
+        command:
+          'C:\\Program Files\\Java\\jdk-17\\bin\\java.exe -classpath C:\\maven\\boot\\plexus-classworlds-2.7.0.jar org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run',
+      },
+      {
+        pid: 202,
+        ppid: 100,
+        pgid: 202,
+        startedAt: now - 1_000,
+        command:
+          'C:\\Program Files\\Java\\jdk-17\\bin\\java.exe -cp C:\\repo\\gradle\\wrapper\\gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain bootRun',
+      },
+    ]
+    expect(
+      findCommandRoots(winRows, root, 'win32', 'mvn.cmd spring-boot:run', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([201])
+    expect(
+      findCommandRoots(winRows, root, 'win32', 'gradlew.bat bootRun', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([202])
+
+    const unixRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      {
+        pid: 301,
+        ppid: 100,
+        pgid: 301,
+        startedAt: now - 1_000,
+        command: '/opt/homebrew/bin/fnm exec --using 20 npm run dev',
+      },
+      {
+        pid: 302,
+        ppid: 100,
+        pgid: 302,
+        startedAt: now - 1_000,
+        command: '/opt/homebrew/bin/mise exec node@20 -- pnpm dev --port 4000',
+      },
+      {
+        pid: 303,
+        ppid: 100,
+        pgid: 303,
+        startedAt: now - 1_000,
+        command: '/opt/homebrew/bin/asdf exec bundle exec rails server',
+      },
+    ]
+    expect(
+      findCommandRoots(unixRows, root, 'darwin', 'npm run dev', now - 1_000).map((r) => r.pid),
+    ).toEqual([301])
+    expect(
+      findCommandRoots(unixRows, root, 'darwin', 'pnpm dev --port 4000', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([302])
+    expect(
+      findCommandRoots(unixRows, root, 'darwin', 'bundle exec rails server', now - 1_000).map(
+        (r) => r.pid,
+      ),
+    ).toEqual([303])
+  })
+
+  it('conservatively binds only a unique newly spawned direct child inside the startup window (#5202)', () => {
+    const now = 1_200_000
+    const root = { pid: 100, startedAt: now - 60_000 }
+    const taskStartedAt = now - 1_000
+
+    const rows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: now - 60_000, command: 'agy acp' },
+      // 早已存在的老子进程（不在启动时间窗内）
+      { pid: 101, ppid: 100, pgid: 101, startedAt: now - 50_000, command: 'mcp-server' },
+      // 已被其他任务绑定的直接子进程
+      { pid: 102, ppid: 100, pgid: 102, startedAt: taskStartedAt, command: 'already-bound' },
+      // 唯一未绑定的新建直接子进程
+      {
+        pid: 103,
+        ppid: 100,
+        pgid: 103,
+        startedAt: taskStartedAt + 500,
+        command: '/usr/bin/custom-daemon --cfg x',
+      },
+      // 其孙子进程（ppid !== root.pid，不应参与直接子进程计数）
+      { pid: 104, ppid: 103, pgid: 103, startedAt: taskStartedAt + 700, command: 'worker' },
+      // 进程树外的同时间窗进程（ppid=1），绝不可被绑定
+      { pid: 105, ppid: 1, pgid: 105, startedAt: taskStartedAt + 200, command: 'external-app' },
+    ]
+
+    const unique = findUniqueDirectChild(rows, root, 'darwin', taskStartedAt, [
+      { pid: 102, startedAt: taskStartedAt },
+    ])
+    expect(unique?.pid).toBe(103)
+
+    // 未排除 102 时，时间窗内存在 2 个直接子进程 -> 保守返回 null
+    expect(findUniqueDirectChild(rows, root, 'darwin', taskStartedAt, [])).toBeNull()
+
+    // 所有直接子进程均已排除 -> 返回 null
+    expect(
+      findUniqueDirectChild(rows, root, 'darwin', taskStartedAt, [
+        { pid: 102, startedAt: taskStartedAt },
+        { pid: 103, startedAt: taskStartedAt + 500 },
+      ]),
+    ).toBeNull()
   })
 })

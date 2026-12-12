@@ -3,22 +3,20 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { AppShell } from '@renderer/components/affect/app-shell'
 import { Toaster, useToastArea } from '@renderer/components/ui/toast'
+import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { ArtifactDialogs } from '@renderer/features/artifacts/artifact-dialogs'
-import { AutoPublishNotice } from '@renderer/features/artifacts/auto-publish-notice'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
-import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
-import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
-import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
+import { useBoardStore } from '@renderer/stores/board'
+import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
-import { MediaViewer } from '@renderer/features/session/media/media-viewer'
+import { useViewerStore } from '@renderer/stores/viewer'
+import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
 import { MainArea } from '@renderer/features/shell/main-area'
-import { ShortcutsDialog } from '@renderer/features/shell/shortcuts-dialog'
-import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import {
   CornerControls,
   CornerDragHole,
@@ -34,22 +32,17 @@ import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
-import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
+import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
-import { ReleaseNotesDialog } from '@renderer/features/updates/release-notes-dialog'
-import { UpdateDialog } from '@renderer/features/updates/update-dialog'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
-import { ArchiveConfirmDialog } from '@renderer/features/sidebar/archive-confirm'
-import { CloseAllTerminalsDialog } from '@renderer/features/terminal/close-all-terminals'
-import { RemoveWorktreeDialog } from '@renderer/features/worktrees/remove-worktree-dialog'
-import { WorktreeSettingsDialog } from '@renderer/features/worktrees/worktree-settings-dialog'
-import { SearchDialog } from '@renderer/features/search/search-dialog'
-import { ReportDialog } from '@renderer/features/report/report-dialog'
-import { SignInsDialog } from '@renderer/features/browser/sign-ins-dialog'
+import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
+import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
+import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
+import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { hasBand, isWeb } from '@renderer/lib/platform'
@@ -62,8 +55,16 @@ import {
 } from '@renderer/lib/toolbar-fold'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import { useSharingStore } from '@renderer/stores/sharing'
+import { useSignInsStore } from '@renderer/stores/sign-ins'
+import { loadSiteIcons } from '@renderer/stores/site-icons'
+import { useThemesStore } from '@renderer/stores/themes'
+import { useUpdatesStore } from '@renderer/stores/updates'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -79,6 +80,90 @@ const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
 const Onboarding = lazy(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
 const InstallWindow = lazy(() => import('@renderer/features/settings/install-window'))
+// Global modals and drag overlays stay out of the startup bundle until first triggered.
+const UpdateDialog = lazy(() =>
+  import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
+)
+const ReleaseNotesDialog = lazy(() =>
+  import('@renderer/features/updates/release-notes-dialog').then((m) => ({
+    default: m.ReleaseNotesDialog,
+  })),
+)
+const CommandConfirmDialog = lazy(() =>
+  import('@renderer/features/updates/command-confirm').then((m) => ({
+    default: m.CommandConfirmDialog,
+  })),
+)
+const ArtifactDialogs = lazy(() =>
+  import('@renderer/features/artifacts/artifact-dialogs').then((m) => ({
+    default: m.ArtifactDialogs,
+  })),
+)
+const AutoPublishNotice = lazy(() =>
+  import('@renderer/features/artifacts/auto-publish-notice').then((m) => ({
+    default: m.AutoPublishNotice,
+  })),
+)
+const MediaViewer = lazy(() =>
+  import('@renderer/features/session/media/media-viewer').then((m) => ({ default: m.MediaViewer })),
+)
+const ShortcutsDialog = lazy(() =>
+  import('@renderer/features/shell/shortcuts-dialog').then((m) => ({
+    default: m.ShortcutsDialog,
+  })),
+)
+const SearchDialog = lazy(() =>
+  import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
+)
+const ArchiveConfirmDialog = lazy(() =>
+  import('@renderer/features/sidebar/archive-confirm').then((m) => ({
+    default: m.ArchiveConfirmDialog,
+  })),
+)
+const CloseAllTerminalsDialog = lazy(() =>
+  import('@renderer/features/terminal/close-all-terminals').then((m) => ({
+    default: m.CloseAllTerminalsDialog,
+  })),
+)
+const RemoveWorktreeDialog = lazy(() =>
+  import('@renderer/features/worktrees/remove-worktree-dialog').then((m) => ({
+    default: m.RemoveWorktreeDialog,
+  })),
+)
+const WorktreeSettingsDialog = lazy(() =>
+  import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
+    default: m.WorktreeSettingsDialog,
+  })),
+)
+const ReportDialog = lazy(() =>
+  import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
+)
+const SignInsDialog = lazy(() =>
+  import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
+)
+const GitDialogsHost = lazy(() =>
+  import('@renderer/features/git/git-dialogs').then((m) => ({ default: m.GitDialogsHost })),
+)
+const BoardDragOverlay = lazy(() =>
+  import('@renderer/features/board/drag-overlay').then((m) => ({ default: m.BoardDragOverlay })),
+)
+const FileDragOverlay = lazy(() =>
+  import('@renderer/features/files/file-drag-overlay').then((m) => ({
+    default: m.FileDragOverlay,
+  })),
+)
+const ThemeFailureNotice = lazy(() =>
+  import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
+    default: m.ThemeFailureNotice,
+  })),
+)
+
+/** Latches true once active so lazy dialogs stay mounted through their close transitions. */
+function useMountedOnce(active: boolean): boolean {
+  const [mounted, setMounted] = useState(active)
+  if (active && !mounted) setMounted(true)
+  return mounted
+}
 
 export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
@@ -92,13 +177,37 @@ export function App() {
     setWasOnboarding(onboarding)
     if (!onboarding && !prefersReducedMotion()) setArriving(true)
   }
-  // Settings stays mounted once loaded, so it closes with its own exit.
-  const [settingsLoaded, setSettingsLoaded] = useState(false)
-  if (settingsOpen && !settingsLoaded) setSettingsLoaded(true)
-  const pathAsked = usePathRequest((s) => s.asked !== null)
+  // Settings and global modals stay mounted once loaded, so they close with their own exits.
+  const settingsLoaded = useMountedOnce(settingsOpen)
+  const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
-  const [pathPicker, setPathPicker] = useState(false)
-  if (pathAsked && !pathPicker) setPathPicker(true)
+  const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
+  const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
+  const commandConfirmMounted = useMountedOnce(useCommandQuestion((s) => s.question !== null))
+  const artifactDialogsMounted = useMountedOnce(useArtifactsStore((s) => s.dialog !== null))
+  const autoPublishMounted = useMountedOnce(
+    useSharingStore((s) => cloud && s.status?.auto.notice === true),
+  )
+  const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
+  const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
+  const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
+  const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const closeTerminalsMounted = useMountedOnce(
+    useCloseAllTerminalsQuestion((s) => s.question !== null),
+  )
+  const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
+  const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
+  const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
+  const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
+  const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
+  const boardDragMounted = useMountedOnce(
+    useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
+  )
+  const fileDragMounted = useMountedOnce(
+    useFileDragStore((s) => s.dragging !== null || s.settling !== null),
+  )
+  const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  useEffect(loadSiteIcons, [])
   useKeyboardShortcuts()
   useAppCommands()
   useAttentionNotices()
@@ -108,9 +217,10 @@ export function App() {
 
   return (
     <TooltipProvider delay={500}>
-      <div className="h-svh min-h-0 overflow-hidden">
+      <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
+        <ThemeRegionBackground region="window" />
         <div className="relative flex h-full w-full flex-col">
-          <HostBanner />
+          <ThemeRecoveryBanner />
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}
             <div
@@ -146,28 +256,84 @@ export function App() {
         </AnimatePresence>
         <LaunchCover />
         <QuitConfirm />
-        <UpdateDialog />
-        <ReleaseNotesDialog />
-        <CommandConfirmDialog />
+        {updateDialogMounted && (
+          <Suspense fallback={null}>
+            <UpdateDialog />
+          </Suspense>
+        )}
+        {releaseNotesMounted && (
+          <Suspense fallback={null}>
+            <ReleaseNotesDialog />
+          </Suspense>
+        )}
+        {commandConfirmMounted && (
+          <Suspense fallback={null}>
+            <CommandConfirmDialog />
+          </Suspense>
+        )}
         {installMounted && (
           <Suspense fallback={null}>
             <InstallWindow />
           </Suspense>
         )}
         {!isWeb && <DebugRestartDialog />}
-        <ArtifactDialogs />
+        {artifactDialogsMounted && (
+          <Suspense fallback={null}>
+            <ArtifactDialogs />
+          </Suspense>
+        )}
         <ArtifactConsentDialog />
-        {cloud && <AutoPublishNotice />}
-        <MediaViewer />
-        <ShortcutsDialog />
-        <SearchDialog />
-        <ArchiveConfirmDialog />
-        <CloseAllTerminalsDialog />
-        <RemoveWorktreeDialog />
-        <WorktreeSettingsDialog />
-        <ReportDialog />
+        {cloud && autoPublishMounted && (
+          <Suspense fallback={null}>
+            <AutoPublishNotice />
+          </Suspense>
+        )}
+        {mediaViewerMounted && (
+          <Suspense fallback={null}>
+            <MediaViewer />
+          </Suspense>
+        )}
+        {shortcutsMounted && (
+          <Suspense fallback={null}>
+            <ShortcutsDialog />
+          </Suspense>
+        )}
+        {searchMounted && (
+          <Suspense fallback={null}>
+            <SearchDialog />
+          </Suspense>
+        )}
+        {archiveConfirmMounted && (
+          <Suspense fallback={null}>
+            <ArchiveConfirmDialog />
+          </Suspense>
+        )}
+        {closeTerminalsMounted && (
+          <Suspense fallback={null}>
+            <CloseAllTerminalsDialog />
+          </Suspense>
+        )}
+        {removeWorktreeMounted && (
+          <Suspense fallback={null}>
+            <RemoveWorktreeDialog />
+          </Suspense>
+        )}
+        {worktreeSettingsMounted && (
+          <Suspense fallback={null}>
+            <WorktreeSettingsDialog />
+          </Suspense>
+        )}
+        {reportDialogMounted && (
+          <Suspense fallback={null}>
+            <ReportDialog />
+          </Suspense>
+        )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
-        {!isWeb && <SignInsDialog />}
+        {!isWeb && signInsMounted && (
+          <Suspense fallback={null}>
+            <SignInsDialog />
+          </Suspense>
+        )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
         <DiscoveryRequestDialog />
         {pathPicker && (
@@ -175,13 +341,33 @@ export function App() {
             <HostPathDialog />
           </Suspense>
         )}
-        <GitDialogsHost />
+        {gitDialogsMounted && (
+          <Suspense fallback={null}>
+            <GitDialogsHost />
+          </Suspense>
+        )}
         <LinkConfirmHost />
-        <BoardDragOverlay />
-        <FileDragOverlay />
+        {boardDragMounted && (
+          <Suspense fallback={null}>
+            <BoardDragOverlay />
+          </Suspense>
+        )}
+        {fileDragMounted && (
+          <Suspense fallback={null}>
+            <FileDragOverlay />
+          </Suspense>
+        )}
         <TransferTray />
+        {themeFailureMounted && (
+          <Suspense fallback={null}>
+            <ThemeFailureNotice />
+          </Suspense>
+        )}
         <Toaster />
         <QuitHint />
+        {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
+            (TitleBand, TopBar, LaunchCover) never override the banner's no-drag hit area. */}
+        <HostBanner />
       </div>
     </TooltipProvider>
   )
@@ -234,7 +420,7 @@ function Workbench() {
     [],
   )
   return (
-    <div ref={frame} className="relative h-full">
+    <div ref={frame} data-kettu-region="workbench" className="relative h-full">
       <TitleBand />
       <AppShell
         className={cn(
@@ -356,7 +542,11 @@ function MainFrame() {
   }, [collapsed])
 
   return (
-    <div ref={frame} className="kettu-slide relative flex h-full justify-end rounded-card">
+    <div
+      ref={frame}
+      data-kettu-region="main"
+      className="kettu-slide relative flex h-full justify-end rounded-card"
+    >
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>

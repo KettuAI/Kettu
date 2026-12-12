@@ -1,5 +1,9 @@
 appId: sh.kettu.app
 productName: Kettu
+protocols:
+  - name: Kettu
+    schemes:
+      - kettu
 directories:
   buildResources: build
   output: dist

@@ -74,7 +74,11 @@ export function ArtifactConsentDialog() {
     : ''
   const agent = ask?.agent ?? t('consent.yourAgent')
   return (
-    <AlertDialog open={ask !== null} onOpenChange={(open) => !open && void answer(false)}>
+    <AlertDialog
+      surface="permission"
+      open={ask !== null}
+      onOpenChange={(open) => !open && void answer(false)}
+    >
       <AlertDialogContent>
         {ask && (
           <>

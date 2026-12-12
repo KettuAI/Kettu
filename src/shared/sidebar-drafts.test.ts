@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Project, SessionSummary } from './agent-host'
 import {
   collectVisibleSidebarOrder,
-  partitionCollapsedRows,
   type CollapsedSessionNode,
   type CollapsedSidebarRow,
 } from './sidebar-collapsed'
@@ -640,37 +639,17 @@ describe('keepInSight, rowInSight, and limitSidebarRows', () => {
 })
 
 describe('composition with collapsed project headers and visibleOrder (#4018)', () => {
-  it('avoids duplicate draft cue when the drafted row is already surfaced beneath a collapsed folder', () => {
+  it('counts all non-archived drafted rows hidden inside a collapsed folder', () => {
     const rows: FullRow[] = [
       sessionRow(makeNode({ id: 'active-draft', status: 'running' })),
       sessionRow(makeNode({ id: 'idle-plain', status: 'ready' })),
-    ]
-    const drafted = new Set(['active-draft'])
-
-    const partitioned = partitionCollapsedRows(rows, { open: false, away: false, shown: null })
-    expect(partitioned.surfaced.map((r) => r.id)).toEqual(['active-draft'])
-    expect(countDraftedRows(partitioned.hidden, drafted)).toBe(0)
-
-    // When an idle drafted row is hidden inside the collapsed folder, countDraftedRows reports it.
-    const withHiddenDraft: FullRow[] = [
-      ...rows,
       sessionRow(makeNode({ id: 'idle-draft', status: 'ready' })),
     ]
-    const partitioned2 = partitionCollapsedRows(withHiddenDraft, {
-      open: false,
-      away: false,
-      shown: null,
-    })
-    expect(partitioned2.surfaced.map((r) => r.id)).toEqual(['active-draft'])
-    expect(countDraftedRows(partitioned2.hidden, new Set(['active-draft', 'idle-draft']))).toBe(1)
-
-    // On an away (offline) host, all rows stay hidden and local drafts still cue on the folder header.
-    const awayPartition = partitionCollapsedRows(rows, { open: false, away: true, shown: null })
-    expect(awayPartition.surfaced).toEqual([])
-    expect(countDraftedRows(awayPartition.hidden, drafted)).toBe(1)
+    expect(countDraftedRows(rows, new Set(['active-draft']))).toBe(1)
+    expect(countDraftedRows(rows, new Set(['active-draft', 'idle-draft']))).toBe(2)
   })
 
-  it('keeps collectVisibleSidebarOrder aligned with prioritized draft order in open and collapsed folders', () => {
+  it('keeps collectVisibleSidebarOrder aligned with prioritized draft order in open folders and empty when collapsed', () => {
     const project = makeProject({ path: '/work/a', sessionSort: 'activity' })
     const rawRows: FullRow[] = [
       sessionRow(makeNode({ id: 'p1', pinnedAt: 10, pinScope: 'project', status: 'running' })),
@@ -698,7 +677,7 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
       ),
     ).toEqual(['p1', 'd-run', 'd-idle', 'u-run', 'u-idle'])
 
-    // Collapsed project: surfaced active rows keep prioritized order; idle drafted row stays hidden.
+    // Collapsed project: all rows fold away completely.
     expect(
       collectVisibleSidebarOrder<Project, FullNode, FullRow>(
         {
@@ -716,7 +695,7 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
           isTaskExpanded: () => false,
         },
       ),
-    ).toEqual(['p1', 'd-run', 'u-run'])
+    ).toEqual([])
   })
 
   it('computes a narrow project-scoped draft key unaffected by drafts in other projects', () => {

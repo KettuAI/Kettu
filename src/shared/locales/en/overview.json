@@ -1,68 +1,11 @@
 {
-  "title": "Overview",
-  "description_one": "{{count}} task or session has something for you to see",
-  "description_other": "{{count}} tasks and sessions have something for you to see",
-  "subtitleRecent_one": "Nothing pending or running · {{count}} recent session",
-  "subtitleRecent_other": "Nothing pending or running · {{count}} recent sessions",
+  "title": "Home",
   "separator": " · ",
   "noPlan": "No plan",
   "nothingYet": "Nothing yet",
   "allDone": "all done",
   "idle": "Idle",
   "more": "+{{count}}",
-  "expand": "Show sub-sessions",
-  "collapse": "Hide sub-sessions",
-  "subSessions_one": "{{count}} sub-session",
-  "subSessions_other": "{{count}} sub-sessions",
-  "views": {
-    "label": "View",
-    "inbox": "Inbox",
-    "flow": "Flow",
-    "timeline": "Timeline"
-  },
-  "groupBy": {
-    "label": "Group by",
-    "state": "By state",
-    "project": "By project"
-  },
-  "filter": {
-    "label": "State",
-    "all": "All",
-    "none": "Nothing in this state."
-  },
-  "statusFilters": {
-    "label": "Filter by status",
-    "all": "All",
-    "pending": "Pending",
-    "running": "Running",
-    "recent": "Recent",
-    "showAll": "Show all",
-    "emptyPending": "Nothing needs your attention right now.",
-    "emptyRunning": "Nothing is running right now.",
-    "emptyRecent": "No other recent sessions yet."
-  },
-  "states": {
-    "ready": "Ready to deliver",
-    "you": "Needs you",
-    "running": "Running",
-    "waiting": "Waiting",
-    "stopped": "Stopped",
-    "recent": "Recent sessions"
-  },
-  "stateNotes": {
-    "ready": "Finished, and you have not looked yet",
-    "you": "Waiting for your answer",
-    "running": "",
-    "waiting": "Waiting on background tasks",
-    "stopped": "Failed or stuck",
-    "recent": "Recently active or finished"
-  },
-  "columns": {
-    "name": "Task or session",
-    "steps": "Steps",
-    "now": "Now",
-    "output": "Output"
-  },
   "now": {
     "step": "{{step}} · {{state}}",
     "requests_one": "{{count}} request is waiting for your answer",
@@ -74,59 +17,129 @@
     "interrupted": "Interrupted",
     "finished": "Finished"
   },
-  "recent": {
-    "showMore_one": "Show more ({{count}} more)",
-    "showMore_other": "Show more ({{count}} more)"
-  },
-  "timeline": {
-    "now": "Now",
-    "earlier": "Earlier than this"
+  "home": {
+    "tabsLabel": "Show",
+    "tabs": {
+      "open": "Open",
+      "done": "Done"
+    },
+    "groups": {
+      "blocking": "Needs you",
+      "messages": "Messages"
+    },
+    "tags": {
+      "confirmPlan": "Confirm plan",
+      "hand_off": "Your turn",
+      "default_chosen": "Picked a default",
+      "report": "Done",
+      "failed": "Failed"
+    },
+    "markAllRead": "Mark all read",
+    "batchSelectSafe": "Select safe",
+    "recommended": "Recommended",
+    "suggestions": "Suggestions",
+    "defaultChosenHint": "The agent already continued with the recommended default. Leave it as is, or pick another option to redirect it.",
+    "enlargeCompare": "Compare larger",
+    "exitEnlarge": "Back",
+    "sinceThen": "Since then",
+    "sentTitle": "Sent – it'll take it from here",
+    "sentKeptDefault": "Kept the default",
+    "sentArchived": "Archived",
+    "replySentToast": "Sent follow-up note to session",
+    "movedToEnd": "Moved to the end of the list",
+    "nudgeWriteAnswer": "Write an answer first",
+    "nudgePickOption": "Pick an option first",
+    "nudgeOnlyOne": "It's the only one left",
+    "listEmptyOpen": "Nothing waiting on you",
+    "listEmptyDone": "Nothing done yet",
+    "caughtUp": "You're all caught up",
+    "caughtUpRunning_one": "{{count}} task keeps running in the background",
+    "caughtUpRunning_other": "{{count}} tasks keep running in the background",
+    "caughtUpQuiet": "When an agent needs a decision, approval, or hands something back, it lands here.",
+    "viewRunningNow": "View running now",
+    "emptyDoneTitle": "Nothing done yet",
+    "emptyDoneText": "What you answer or archive shows up here, with what you chose.",
+    "placeholder": {
+      "reply": "Or tell it something else…",
+      "answer": "Write your answer…"
+    },
+    "actions": {
+      "send": "Send",
+      "approve": "Approve",
+      "decline": "Decline",
+      "later": "Later",
+      "reopen": "Reopen",
+      "archive": "Archive",
+      "keepDefault": "Keep default"
+    },
+    "facts": {
+      "command": "Command",
+      "directory": "Directory",
+      "target": "Target",
+      "host": "Computer"
+    },
+    "runningNow": {
+      "title": "Running now",
+      "running": "running",
+      "needsYou": "need you",
+      "needsYouOne": "needs you",
+      "needsYouBadge": "Needs you",
+      "waitingOnYou": "Waiting on you",
+      "paused": "Paused",
+      "pausedCount": "paused",
+      "done": "Done",
+      "pause": "Pause",
+      "resume": "Resume",
+      "open": "Open",
+      "openAll": "View activity",
+      "empty": "Nothing running right now",
+      "idle": "No tasks running"
+    },
+    "task": {
+      "panelAria": "Task panel",
+      "tabTitle": "Task",
+      "closeTab": "Close {{title}}",
+      "hidePanel": "Hide task panel",
+      "showPanel": "Show task panel",
+      "emptyTitle": "No task open",
+      "emptyText": "The task behind the item you pick shows up here.",
+      "statusLabel": "Status",
+      "projectLabel": "Project",
+      "startedLabel": "Started",
+      "stepsLabel": "Steps",
+      "artifactsLabel": "Artifacts",
+      "decidedLabel": "Decided",
+      "needsYouStep": "Needs you",
+      "todayAt": "Today {{time}}",
+      "status": {
+        "waiting": "Waiting on you",
+        "running": "Running",
+        "paused": "Paused",
+        "done": "Done"
+      }
+    }
   },
   "inbox": {
     "clear": "Nothing needs you right now.",
-    "activeClear": "Nothing pending or running",
-    "kindFilterLabel": "Request kind",
-    "filterNone": "No waiting requests in this category.",
-    "subBoth": "{{waiting}} waiting · {{ready}} ready to deliver",
-    "subWaiting_one": "{{count}} item needs you",
-    "subWaiting_other": "{{count}} items need you",
-    "subReady_one": "{{count}} ready to deliver",
-    "subReady_other": "{{count}} ready to deliver",
     "waitingFor": "Waiting {{time}}",
     "justNow": "Just now",
-    "itJustSaid": "It just said",
+    "itJustSaid": "What it just said",
     "destructiveHint": "Destructive permissions cannot be batch-allowed.",
     "loadingCard": "Loading request…",
     "loadFailed": "Could not load this request.",
     "retry": "Retry",
-    "kinds": {
-      "all": "All",
-      "permission": "Permissions",
-      "decision": "Decisions",
-      "question": "Questions",
-      "plan": "Plans",
-      "form": "Forms",
-      "workflow": "Workflows",
-      "task": "Tasks"
-    },
     "rowKind": {
       "permission": "Permission",
       "permissionRisky": "Permission · Risky",
       "permissionDestructive": "Permission · Destructive",
       "decision": "Decision",
       "question": "Question",
-      "plan": "Plan",
+      "plan": "Confirm plan",
       "form": "Form",
       "workflow": "Workflow",
       "access": "Access",
       "step": "Step",
       "task": "Task"
-    },
-    "keys": {
-      "move": "move",
-      "primary": "primary",
-      "enlarge": "enlarge",
-      "open": "open"
     },
     "batch": {
       "selectAllSafe": "Select all safe permissions",
@@ -164,9 +177,7 @@
   },
   "badge": {
     "waiting_one": "{{count}} item needs you",
-    "waiting_other": "{{count}} items need you",
-    "ready_one": "{{count}} ready to deliver",
-    "ready_other": "{{count}} ready to deliver"
+    "waiting_other": "{{count}} items need you"
   },
   "source": {
     "routine": "Routine",
@@ -177,15 +188,11 @@
     "botNamed": "Bot · {{name}}"
   },
   "detail": {
-    "outputs": "To take",
+    "outputs": "Artifacts",
     "pullRequest": "Pull request",
     "artifact": "Artifact",
     "subSessions": "Sub-sessions",
     "openTask": "Open task",
     "openSession": "Open session"
-  },
-  "empty": {
-    "title": "All quiet",
-    "text": "Pending and running work stays pinned at the top, with your recent sessions right below."
   }
 }

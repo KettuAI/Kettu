@@ -1,8 +1,16 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { File01Icon, Folder01Icon, FolderOpenIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { resolveThemeFileIcon } from '@shared/theme-icons'
+import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
+import { resolveEffectiveTheme } from '@shared/theme-tweaks'
+import { resolveThemeIcons } from '@shared/themes'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { useDark } from '@renderer/hooks/use-dark'
+import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { cn } from '@renderer/lib/utils'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useThemesStore } from '@renderer/stores/themes'
 import { iconId } from './file-icons'
 
 type Theme = typeof import('./file-icon-theme')
@@ -26,8 +34,8 @@ function subscribe(listener: () => void): () => void {
 }
 
 /**
- * A file's or folder's icon by its type, in the theme's own colors. A plain line icon stands in
- * while the theme loads.
+ * A file's or folder's icon by its type, from the active theme's file icon pack (or mixed pack)
+ * when matched, falling back to the built-in Material Icon Theme or a plain line icon.
  */
 export function FileTypeIcon({
   path,
@@ -40,12 +48,48 @@ export function FileTypeIcon({
   open?: boolean
   className?: string
 }) {
+  const protectedContainer = useProtectedContainer()
   const loaded = useSyncExternalStore(
     subscribe,
     () => theme,
     () => theme,
   )
   const dark = useDark()
+  const mode = dark ? 'dark' : 'light'
+  const themesState = useThemesStore((s) => s.state)
+  const revision = useThemesStore((s) => s.revision)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+
+  const safeMode = themesState.safeMode?.active === true
+  const installedIds = themesState.installed.map((entry) => entry.id)
+  const mix = readThemeMix(appearance)
+  const owner =
+    protectedContainer !== null || safeMode
+      ? null
+      : resolveMixOwner(themesState.chosen, mix.fileIcons, installedIds)
+  const packTheme = owner
+    ? resolveEffectiveTheme(themesState, owner.id, { includeTweaks: owner.useTweaks })
+    : null
+  const packIcons = packTheme ? resolveThemeIcons(packTheme, mode) : undefined
+  const themeAsset = packIcons
+    ? resolveThemeFileIcon(packIcons, path, folder ? 'folder' : 'file', open)
+    : null
+  const themeUrl = useThemeAssetUrl(themeAsset && owner ? owner.id : null, themeAsset, revision)
+  const [failedThemeUrl, setFailedThemeUrl] = useState<string | null>(null)
+
+  if (themeUrl && failedThemeUrl !== themeUrl) {
+    return (
+      <img
+        src={themeUrl}
+        alt=""
+        aria-hidden
+        draggable={false}
+        onError={() => setFailedThemeUrl(themeUrl)}
+        className={cn('shrink-0 select-none', className)}
+      />
+    )
+  }
+
   const url = loaded?.iconUrl(
     iconId(loaded.manifest, path, folder ? 'folder' : 'file', { open, light: !dark }),
   )

@@ -30,6 +30,10 @@ import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import {
   addEntry,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findMessageEntryId,
+  findToolEntryId,
   firstUserMessage,
   messageEntryId,
   rawInputText,
@@ -37,6 +41,7 @@ import {
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperEffect,
@@ -444,6 +449,8 @@ export class ThreadMapper {
   private readonly summarized = new Set<string>()
   /** Deduplication keys for config warnings already emitted in this thread. */
   private readonly seenConfigWarnings = new Set<string>()
+  /** Subagent thread ids that already received a fallback or formal title on this parent thread. */
+  private readonly titledSubagents = new Set<string>()
   /** Context used to label known config file layers (e.g. `codexHome` vs thread `cwd`). */
   private configContext: CodexConfigWarningContext
   /** When the thread last sent the model something: a message, a tool's result, a request's end. */
@@ -451,8 +458,32 @@ export class ThreadMapper {
   /** When the request running now first showed output, if it has. */
   private firstOutputAt: number | null = null
 
-  constructor(configContext: CodexConfigWarningContext = {}) {
+  constructor(
+    configContext: CodexConfigWarningContext = {},
+    private readonly isSubagentTitled?: (sessionId: string) => boolean,
+  ) {
     this.configContext = { ...configContext }
+  }
+
+  /** Marks a child subagent thread as already having a title so later fallback items keep it. */
+  noteSubagentTitled(sessionId: string): void {
+    this.titledSubagents.add(sessionId)
+  }
+
+  /** Whether this mapper (or its connection) already emitted a title for `sessionId`. */
+  hasSubagentTitle(sessionId: string): boolean {
+    return this.titledSubagents.has(sessionId) || this.isSubagentTitled?.(sessionId) === true
+  }
+
+  /** Clears local fallback-title tracking before replaying a thread's history from scratch. */
+  resetSubagentFallbackTitles(): void {
+    this.titledSubagents.clear()
+  }
+
+  private claimSubagentFallbackTitle(sessionId: string, candidate: string | null): string | null {
+    if (!candidate || this.hasSubagentTitle(sessionId)) return null
+    this.titledSubagents.add(sessionId)
+    return candidate
   }
 
   /** Updates the `codexHome` and `cwd` metadata used when formatting config warnings. */
@@ -633,7 +664,7 @@ export class ThreadMapper {
                 item.result?.structuredContent,
               )
             : undefined
-        this.tool(ctx, out, item.id, {
+        const entryId = this.tool(ctx, out, item.id, {
           title: t('codex.tool.mcp', { server: item.server, tool: item.tool }),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
@@ -642,13 +673,13 @@ export class ThreadMapper {
           ...(own ? { structured: own } : {}),
         })
         if (!ctx.replaying && isSleepMcpTool(item.server, item.tool)) {
-          out.effects.push({ kind: 'interruptibleWait', id: `t:${item.id}`, active: !done })
+          out.effects.push({ kind: 'interruptibleWait', id: entryId, active: !done })
         }
         break
       }
       case 'dynamicToolCall': {
         const raw = rawInputText(item.arguments)
-        this.tool(ctx, out, item.id, {
+        const entryId = this.tool(ctx, out, item.id, {
           title: item.tool,
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
@@ -656,31 +687,44 @@ export class ThreadMapper {
           ...(raw !== undefined ? { rawInput: raw } : {}),
         })
         if (!ctx.replaying && isSleepToolName(item.tool)) {
-          out.effects.push({ kind: 'interruptibleWait', id: `t:${item.id}`, active: !done })
+          out.effects.push({ kind: 'interruptibleWait', id: entryId, active: !done })
         }
         break
       }
-      case 'collabAgentToolCall':
+      case 'collabAgentToolCall': {
+        const description = item.prompt ? oneLine(item.prompt) : ''
+        const fallbackTitle = normalizeSubagentTitle(item.prompt)
         this.tool(ctx, out, item.id, {
           title: agentToolTitle(item.tool),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
-          ...(item.prompt ? { description: oneLine(item.prompt) } : {}),
+          ...(description ? { description } : {}),
         })
         for (const sessionId of item.receiverThreadIds) {
+          const title = this.claimSubagentFallbackTitle(sessionId, fallbackTitle)
           out.effects.push({
             kind: 'subagent',
             sessionId,
             canCancel: true,
-            ...(item.tool === 'spawnAgent' && item.prompt
-              ? { description: oneLine(item.prompt) }
-              : {}),
+            ...(title ? { title } : {}),
+            ...(item.tool === 'spawnAgent' && description ? { description } : {}),
           })
         }
         break
-      case 'subAgentActivity':
-        out.effects.push({ kind: 'subagent', sessionId: item.agentThreadId, canCancel: true })
+      }
+      case 'subAgentActivity': {
+        const title = this.claimSubagentFallbackTitle(
+          item.agentThreadId,
+          subagentPathTitle(item.agentPath),
+        )
+        out.effects.push({
+          kind: 'subagent',
+          sessionId: item.agentThreadId,
+          canCancel: true,
+          ...(title ? { title } : {}),
+        })
         break
+      }
       case 'webSearch':
         this.tool(ctx, out, item.id, {
           ...webSearchFacts(item),
@@ -775,8 +819,8 @@ export class ThreadMapper {
     for (const reply of replies)
       byItem.set(reply.itemId, [...(byItem.get(reply.itemId) ?? []), reply])
     for (const [itemId, answers] of byItem) {
-      const id = `t:${itemId}`
-      if (ctx.thread.byId[id]?.kind !== 'tool') continue
+      const id = findToolEntryId(ctx, itemId)
+      if (!id || ctx.thread.byId[id]?.kind !== 'tool') continue
       out.patches.push({
         op: 'entry.update',
         id,
@@ -802,19 +846,22 @@ export class ThreadMapper {
     text: string,
     done: boolean,
   ): void {
-    const id = messageEntryId(ctx, 'agent', itemId)!
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind === 'agent') {
+    const existingId = findMessageEntryId(ctx, 'agent', itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (existingId && existing?.kind === 'agent') {
       const changes: EntryChanges = {}
       if (done && text !== '' && existing.markdown !== text) {
         Object.assign(changes, { markdown: text })
       }
       if (done && existing.streaming) Object.assign(changes, { streaming: false })
-      if (Object.keys(changes).length > 0) out.patches.push({ op: 'entry.update', id, changes })
+      if (Object.keys(changes).length > 0) {
+        out.patches.push({ op: 'entry.update', id: existingId, changes })
+      }
       return
     }
     // A message starts empty, and a review's own messages never get past that.
     if (text === '') return
+    const id = messageEntryId(ctx, 'agent', itemId)!
     const streaming = !ctx.replaying && !done
     addEntry(ctx, out, {
       kind: 'agent',
@@ -852,8 +899,8 @@ export class ThreadMapper {
     text: string,
     done: boolean,
   ): void {
-    const id = `t:${itemId}`
-    const existing = ctx.thread.byId[id]
+    const existingId = findActiveToolEntryId(ctx, itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const status = done ? 'completed' : 'in_progress'
     if (existing?.kind === 'tool') {
       const markdown = text !== '' ? text : planMarkdown(existing)
@@ -861,6 +908,7 @@ export class ThreadMapper {
       return
     }
     if (text === '') return
+    const id = toolEntryId(ctx, itemId)
     this.tool(ctx, out, itemId, {
       title: t('codex.plan.title'),
       toolKind: 'switch_mode',
@@ -872,7 +920,8 @@ export class ThreadMapper {
 
   private appendPlan(ctx: MapperContext, out: MapperOutput, itemId: string, delta: string): void {
     if (!delta) return
-    const existing = ctx.thread.byId[`t:${itemId}`]
+    const existingId = findActiveToolEntryId(ctx, itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const text = existing?.kind === 'tool' ? planMarkdown(existing) + delta : delta
     this.proposedPlan(ctx, out, itemId, text, false)
   }
@@ -937,7 +986,10 @@ export class ThreadMapper {
   /** The first part keeps the item's entry id, so a thought of one part keeps the id it always had. */
   private partId(ctx: MapperContext, itemId: string, n: number): string {
     const base = messageEntryId(ctx, 'thought', itemId)!
-    return n === 0 ? base : `${base}#part${n}`
+    if (n === 0) return base
+    const id = `${base}#part${n}`
+    ctx.scope?.claimed?.add(id)
+    return id
   }
 
   private closePart(ctx: MapperContext, out: MapperOutput, id: string): void {
@@ -1001,7 +1053,8 @@ export class ThreadMapper {
     const normalized = toLf(delta)
     const printed = cut((this.outputs.get(itemId) ?? '') + normalized)
     this.outputs.set(itemId, printed)
-    const entry = ctx.thread.byId[`t:${itemId}`]
+    const entryId = findActiveToolEntryId(ctx, itemId)
+    const entry = entryId ? ctx.thread.byId[entryId] : undefined
     if (entry?.kind !== 'tool' || entry.toolKind === 'read') return
     // 仅下发本次增量片段，由新客户端本地维护 64 KiB 围栏尾窗，避免每块重发整段输出。
     out.patches.push({
@@ -1013,7 +1066,7 @@ export class ThreadMapper {
 
   /** Adds or updates the tool entry of item `itemId`; returns its entry id. */
   tool(ctx: MapperContext, out: MapperOutput, itemId: string, changes: ToolChanges): string {
-    const id = `t:${itemId}`
+    const id = toolEntryId(ctx, itemId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'tool') {
       const next: ToolChanges = {}
@@ -1056,7 +1109,7 @@ export class ThreadMapper {
     itemId: string,
     changes: ToolChanges,
   ): void {
-    if (ctx.thread.byId[`t:${itemId}`]?.kind !== 'tool') return
+    if (!findActiveToolEntryId(ctx, itemId)) return
     this.tool(ctx, out, itemId, changes)
   }
 
@@ -1082,7 +1135,7 @@ export class ThreadMapper {
   }
 
   private compaction(ctx: MapperContext, out: MapperOutput, itemId: string, done: boolean): void {
-    const id = `c:${itemId}`
+    const id = compactionEntryId(ctx, itemId)
     const existing = ctx.thread.byId[id]
     const status = done ? 'completed' : 'in_progress'
     if (existing?.kind === 'compaction') {
@@ -1185,6 +1238,34 @@ export class ThreadMapper {
     out.patches.push({ op: 'session.update', changes: { title: cleaned, updatedAt: ctx.now } })
     out.effects.push({ kind: 'title', title: cleaned })
   }
+}
+
+const SUBAGENT_TITLE_LIMIT = 80
+
+/** Collapses a raw subagent label or prompt snippet into a concise single-line title. */
+export function normalizeSubagentTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = titleWithoutAhead(
+    unwrapSubagentNotification(titleWithoutAhead(unwrapSubagentNotification(raw))),
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned === '') return null
+  const chars = [...cleaned]
+  return chars.length > SUBAGENT_TITLE_LIMIT
+    ? `${chars.slice(0, SUBAGENT_TITLE_LIMIT).join('').trimEnd()}…`
+    : cleaned
+}
+
+/** Extracts a concise fallback title from a Codex subagent path such as `/root/scout`. */
+export function subagentPathTitle(agentPath: string | null | undefined): string | null {
+  if (typeof agentPath !== 'string') return null
+  const segments = agentPath
+    .split(/[/\\]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const leaf = segments.at(-1)
+  return leaf ? normalizeSubagentTitle(leaf) : null
 }
 
 function oneLine(text: string): string {

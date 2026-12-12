@@ -3,8 +3,18 @@
 // its project settings (plugins, hooks, commands, environment, providers), which wait for the same
 // answer. Only names, commands and addresses are shown on the card; values never are.
 
-import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { parse as parseToml } from '@decimalturn/toml-patch'
@@ -221,6 +231,40 @@ export async function grokTrusted(
   return false
 }
 
+/** Resolves Gemini CLI's `.gemini` directory honoring `GEMINI_CLI_HOME`. */
+export function geminiConfigDir(
+  home: string,
+  variable: (name: string) => string | undefined,
+  platform: Platform = process.platform as Platform,
+): string {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const base = variable('GEMINI_CLI_HOME')?.trim() || home
+  return p.join(base, '.gemini')
+}
+
+/** Resolves Gemini CLI's `trustedFolders.json` path honoring `GEMINI_CLI_TRUSTED_FOLDERS_PATH` and `GEMINI_CLI_HOME`. */
+export function geminiTrustListPath(
+  home: string,
+  variable: (name: string) => string | undefined,
+  platform: Platform = process.platform as Platform,
+): string {
+  const explicit = variable('GEMINI_CLI_TRUSTED_FOLDERS_PATH')?.trim()
+  if (explicit) return explicit
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.join(geminiConfigDir(home, variable, platform), 'trustedFolders.json')
+}
+
+/** Returns the environment variable forcing Gemini CLI into untrusted mode, if any. */
+export function geminiForcedUntrustedEnv(
+  variable: (name: string) => string | undefined,
+): string | null {
+  if (variable('GEMINI_RESTRICTED_MODE')?.trim() === 'true') return 'GEMINI_RESTRICTED_MODE=true'
+  if (variable('GEMINI_CLI_TRUST_WORKSPACE')?.trim() === 'false') {
+    return 'GEMINI_CLI_TRUST_WORKSPACE=false'
+  }
+  return null
+}
+
 /**
  * Whether the user's own Gemini CLI trusts `cwd`, as it decides: the user's variables first, then
  * its folder trust being off in the user's settings, then the most specific rule of its trust
@@ -230,6 +274,7 @@ export async function geminiTrusted(
   files: { trustList: string; settings: string },
   cwd: string,
   variable: (name: string) => string | undefined,
+  platform: Platform = process.platform as Platform,
 ): Promise<boolean> {
   if (variable('GEMINI_RESTRICTED_MODE') === 'true') return false
   const workspace = variable('GEMINI_CLI_TRUST_WORKSPACE')
@@ -245,19 +290,75 @@ export async function geminiTrusted(
   if (text === null) return false
   const rules: unknown = parseJsonc(text, [], { allowTrailingComma: true })
   if (!isRecord(rules)) return false
-  const real = async (folder: string) => path.resolve(await realpath(folder).catch(() => folder))
-  const location = await real(cwd)
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const real = async (folder: string) => p.resolve(await realpath(folder).catch(() => folder))
+  const norm = (folder: string) => (platform === 'win32' ? folder.toLowerCase() : folder)
+  const location = norm(await real(cwd))
   let longest = -1
   let level: unknown
   for (const [rule, trust] of Object.entries(rules)) {
-    const effective = await real(trust === 'TRUST_PARENT' ? path.dirname(rule) : rule)
-    const inside = location === effective || location.startsWith(effective + path.sep)
+    const effective = norm(await real(trust === 'TRUST_PARENT' ? p.dirname(rule) : rule))
+    const prefix = effective.endsWith(p.sep) ? effective : effective + p.sep
+    const inside = location === effective || location.startsWith(prefix)
     if (inside && rule.length > longest) {
       longest = rule.length
       level = trust
     }
   }
   return level === 'TRUST_FOLDER' || level === 'TRUST_PARENT'
+}
+
+/**
+ * Adds `folder` as `TRUST_FOLDER` in Gemini CLI's `trustedFolders.json` atomically, preserving all
+ * existing entries. Returns the resolved path written as the trust rule key.
+ */
+export async function trustGeminiFolder(
+  trustListFile: string,
+  folder: string,
+  platform: Platform = process.platform as Platform,
+): Promise<string> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const resolved = p.resolve(await realpath(folder).catch(() => folder))
+  const norm = (value: string) => (platform === 'win32' ? value.toLowerCase() : value)
+
+  let rules: Record<string, unknown> = {}
+  let existingText: string | null = null
+  try {
+    existingText = await readFile(trustListFile, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error
+  }
+  if (existingText !== null && existingText.trim() !== '') {
+    const parsed: unknown = parseJsonc(existingText, [], { allowTrailingComma: true })
+    if (!isRecord(parsed)) {
+      throw new Error(`Invalid Gemini CLI trustedFolders.json: ${trustListFile}`)
+    }
+    rules = { ...parsed }
+  }
+
+  // On Windows, reuse an existing case-equivalent key so we don't leave conflicting duplicates.
+  const targetNorm = norm(resolved)
+  let ruleKey = resolved
+  if (platform === 'win32') {
+    for (const existingKey of Object.keys(rules)) {
+      if (norm(p.resolve(existingKey)) === targetNorm) {
+        ruleKey = existingKey
+        break
+      }
+    }
+  }
+  rules[ruleKey] = 'TRUST_FOLDER'
+
+  await mkdir(p.dirname(trustListFile), { recursive: true, mode: 0o700 })
+  const temp = `${trustListFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  await writeFile(temp, `${JSON.stringify(rules, null, 2)}\n`, { mode: 0o600 })
+  try {
+    await rename(temp, trustListFile)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+  return ruleKey
 }
 
 async function exists(file: string): Promise<boolean> {

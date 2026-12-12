@@ -304,6 +304,7 @@ describe('a paired device', () => {
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
+        'archived-sessions-lazy',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -558,6 +559,7 @@ describe("a device's notifications", () => {
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
+        'archived-sessions-lazy',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -601,6 +603,7 @@ describe("a device's notifications", () => {
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
+        'archived-sessions-lazy',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -621,6 +624,7 @@ describe("a device's notifications", () => {
         'tool-output-append',
         'structured-diff',
         'session-list-delta',
+        'archived-sessions-lazy',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -718,6 +722,58 @@ describe("a device's notifications", () => {
     device.close()
     await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
     expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears host sessions.show promptly when a remote device backgrounds or disconnects, and restores on foreground (#5160)', async () => {
+    const t = await setup({ push: true, withAgent: true })
+    const desktopKey = await generateKeyPair()
+    await t.devices.add({
+      publicKey: base64(desktopKey.publicKey),
+      name: 'MacBook',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: 'MacBook Pro',
+    })
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const desktop = await t.connect(desktopKey, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await Promise.all([device.first, desktop.first])
+
+    const session = await device.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+    })
+    await device.port.open(session.id)
+    expect(t.server.showing(t.phone.id, session.id)).toBe(true)
+
+    const latestViewers = (): string[] | undefined => {
+      for (let i = desktop.port.events.length - 1; i >= 0; i--) {
+        const event = desktop.port.events[i]
+        if (event && event.type === 'session.viewers' && event.sessionId === session.id) {
+          return event.viewers.map((viewer) => (viewer.kind === 'device' ? viewer.id : 'host'))
+        }
+      }
+      return undefined
+    }
+
+    await desktop.port.request('sessions.watch', { sessionId: session.id })
+    await expect.poll(latestViewers).toEqual([t.phone.id])
+
+    // Backgrounding the phone immediately clears its `shown` entry on agent-host while keeping focusedSessions for Live Activity.
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(false)
+    await expect.poll(latestViewers).toEqual([])
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
+
+    // Returning to foreground restores its `shown` entry on agent-host.
+    await device.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(true)
+    await expect.poll(latestViewers).toEqual([t.phone.id])
+
+    // Dropping the connection (entering resumable away state) promptly clears `shown` on agent-host.
+    device.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    await expect.poll(latestViewers).toEqual([])
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
   })
 })
 
@@ -2311,7 +2367,9 @@ describe('control lane file.read and file.archive', () => {
     const t = await setup()
     const device = await t.connect()
     const welcome = (await device.first) as { features?: string[] }
-    expect(welcome.features).toEqual(expect.arrayContaining(['file-transfer', 'host-fs']))
+    expect(welcome.features).toEqual(
+      expect.arrayContaining(['file-transfer', 'host-fs', 'archived-sessions-lazy']),
+    )
 
     const testDir = await tempFolder('kettu-file-read-')
     const samplePath = path.join(testDir, 'sample.bin')

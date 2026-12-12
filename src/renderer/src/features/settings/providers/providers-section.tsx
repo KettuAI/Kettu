@@ -12,8 +12,10 @@ import { agentName } from '@renderer/stores/agents'
 import { reloadAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
+  clearPendingProviderImport,
   loadHostProviders,
   useHostProviders,
+  usePendingProviderImport,
   useProvidersActions,
 } from '@renderer/stores/providers'
 import { openProviderSettings, useViewStore } from '@renderer/stores/view'
@@ -69,10 +71,18 @@ export function useProvidersSection(): SectionDef {
     open: false,
     start: { kind: 'pick' },
   })
+  const pendingImport = usePendingProviderImport()
+  const activeImport =
+    active && hostId === null && state.loaded && pendingImport ? pendingImport : null
+  const dialogOpen = activeImport ? true : addState.open
+  const dialogStart: AddProviderStart = activeImport
+    ? { kind: 'import', draft: activeImport.draft, nonce: activeImport.nonce }
+    : addState.start
 
   const presets = state.presets?.presets ?? []
 
   const openAdd = (start: AddProviderStart = { kind: 'pick' }) => {
+    if (pendingImport) clearPendingProviderImport(pendingImport.nonce)
     setAddState({ open: true, start })
   }
 
@@ -113,11 +123,14 @@ export function useProvidersSection(): SectionDef {
   const dialogs = (
     <>
       <AddProviderDialog
-        open={addState.open}
-        start={addState.start}
+        open={dialogOpen}
+        start={dialogStart}
         presets={presets}
         existingProviders={state.providers}
-        onOpenChange={(next) => setAddState((prev) => ({ ...prev, open: next }))}
+        onOpenChange={(next) => {
+          if (!next && activeImport) clearPendingProviderImport(activeImport.nonce)
+          setAddState((prev) => ({ ...prev, open: next }))
+        }}
         onTest={actions.test}
         onCreate={async (input) => {
           const added = await actions.createProvider(input)

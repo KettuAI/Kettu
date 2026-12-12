@@ -373,4 +373,221 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     expect(updated.bindings[0]?.convert).toBe(false)
   })
+
+  it('syncs legacy defaultSelection.model when updateBinding or setSelectedProviders changes mainModel', async () => {
+    const root = await makeTempDir()
+    const customProvider = makeProvider({
+      id: 'magpie',
+      name: 'Magpie',
+      kind: 'local',
+      isLocal: true,
+      endpoints: { responses: 'http://127.0.0.1:3425/v1' },
+      models: [
+        {
+          id: 'codex/model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'codex/model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [{ providerId: 'magpie', mainModel: 'codex/model-a' }],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'magpie',
+          model: 'codex/model-a',
+        },
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [customProvider],
+        getProvider: async (id) => (id === 'magpie' ? customProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'magpie-token',
+        importProvider: async () => customProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Updating mainModel via updateBinding keeps legacy defaultSelection.model in sync.
+    const afterUpdate = await manager.updateBinding('codex', {
+      providerId: 'magpie',
+      mainModel: 'codex/model-b',
+    })
+    expect(afterUpdate.bindings[0]?.mainModel).toBe('codex/model-b')
+    expect(afterUpdate.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+      model: 'codex/model-b',
+    })
+
+    // Clearing mainModel drops the stale model from defaultSelection so fallback logic applies.
+    const afterClear = await manager.updateBinding('codex', {
+      providerId: 'magpie',
+      mainModel: '',
+    })
+    expect(afterClear.bindings[0]?.mainModel).toBeUndefined()
+    expect(afterClear.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+    })
+
+    // Updating mainModel through setSelectedProviders also syncs defaultSelection.model.
+    const afterSelect = await manager.setSelectedProviders('codex', [
+      { providerId: 'magpie', mainModel: 'codex/model-a' },
+    ])
+    expect(afterSelect.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+      model: 'codex/model-a',
+    })
+  })
+
+  it('passes GEMINI_CLI_TRUSTED_FOLDERS_PATH pointing to the user home when launching Gemini CLI on a provider', async () => {
+    const root = await makeTempDir()
+    const userHome = path.join(root, 'user-home')
+    const harnessHomes = path.join(root, 'harness-homes')
+    await mkdir(path.join(userHome, '.gemini'), { recursive: true })
+    await writeFile(
+      path.join(userHome, '.gemini', 'trustedFolders.json'),
+      JSON.stringify({ '/repo/dmp': 'TRUST_FOLDER' }),
+    )
+
+    const geminiProvider = makeProvider({
+      id: 'tokgate',
+      name: 'tokgate',
+      kind: 'custom',
+      isLocal: false,
+      authKind: 'x-api-key',
+      endpoints: { gemini: 'https://tokgate.example/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'gemini-4-hydrogen',
+          contextWindow: 1_000_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      gemini: {
+        bindings: [{ providerId: 'tokgate', mainModel: 'gemini-4-hydrogen' }],
+      },
+    }
+    const key = randomBytes(32)
+    let agentEnv: Record<string, string | undefined> = {}
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'gemini' ? 'gemini' : null),
+        nameOf: () => 'Gemini CLI',
+        envOf: () => agentEnv,
+        configDirOf: () => null,
+        listAgentIds: () => ['gemini'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: userHome,
+      harnessHomes,
+      port: {
+        listProviders: async () => [geminiProvider],
+        getProvider: async (id) => (id === 'tokgate' ? geminiProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'tokgate-key',
+        importProvider: async () => geminiProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const resolved = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+    })
+    expect(resolved.launch.env.GEMINI_CLI_HOME).toBe(path.join(harnessHomes, 'gemini', 'gemini'))
+    expect(resolved.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBe(
+      path.join(userHome, '.gemini', 'trustedFolders.json'),
+    )
+
+    // Explicit user GEMINI_CLI_TRUSTED_FOLDERS_PATH is preserved rather than overwritten.
+    agentEnv = { GEMINI_CLI_TRUSTED_FOLDERS_PATH: '/custom/trusted.json' }
+    const resolvedCustom = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+    })
+    expect(resolvedCustom.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBeUndefined()
+
+    // Untrusted (held) folder uses a separate held provider home with ignoreLocalEnv + folderTrust
+    // enabled and omits GEMINI_CLI_TRUSTED_FOLDERS_PATH so folderConfigOff's empty trust list wins.
+    agentEnv = {}
+    const resolvedHeld = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+      projectTrusted: false,
+    })
+    expect(resolvedHeld.launch.env.GEMINI_CLI_HOME).toBe(
+      path.join(harnessHomes, 'gemini', 'gemini-held'),
+    )
+    expect(resolvedHeld.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBeUndefined()
+    const heldSettings = JSON.parse(
+      await readFile(
+        path.join(resolvedHeld.launch.env.GEMINI_CLI_HOME!, '.gemini', 'settings.json'),
+        'utf8',
+      ),
+    ) as Record<string, unknown>
+    expect(heldSettings).toEqual({
+      security: { auth: { selectedType: 'gateway' }, folderTrust: { enabled: true } },
+      model: { name: 'gemini-4-hydrogen' },
+      advanced: { ignoreLocalEnv: true },
+    })
+  })
 })

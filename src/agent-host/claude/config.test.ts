@@ -360,4 +360,22 @@ describe('Claude model effort levels and fallbacks', () => {
       }),
     ).toBeUndefined()
   })
+
+  it('exposes custom effort levels for third-party provider models in buildConfig', () => {
+    const custom = buildConfig(
+      [],
+      { ...choices('deepseek-reasoner'), effort: 'high' },
+      ['default'],
+      null,
+      {},
+      ['low', 'medium', 'high', 'max'],
+    ).find((o) => o.id === 'effort')
+    expect(custom?.value).toBe('high')
+    expect(custom?.choices?.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+
+    const disabled = buildConfig([], choices('deepseek-chat'), ['default'], null, {}, []).find(
+      (o) => o.id === 'effort',
+    )
+    expect(disabled).toBeUndefined()
+  })
 })

@@ -5,7 +5,10 @@ import {
   isLoopbackUrl,
   maskKeyLast4,
   modelProtocols,
+  presetBaseAddress,
   providerProtocols,
+  rewritePresetEndpointsBaseUrl,
+  sharedEndpointsBaseAddress,
 } from './providers'
 
 describe('provider shared helpers', () => {
@@ -59,5 +62,84 @@ describe('provider shared helpers', () => {
     expect(maskKeyLast4('short')).toBeNull()
     expect(maskKeyLast4('1234567')).toBeNull()
     expect(maskKeyLast4('sk-12345678907f3a')).toBe('7f3a')
+  })
+
+  it('extracts and rewrites local preset base addresses across protocol endpoints', () => {
+    const magpie = {
+      anthropic: 'http://127.0.0.1:3425',
+      chat: 'http://127.0.0.1:3425/v1',
+    }
+    const cliProxy = {
+      anthropic: 'http://127.0.0.1:8317',
+      chat: 'http://127.0.0.1:8317/v1',
+      responses: 'http://127.0.0.1:8317/v1',
+    }
+    const vllm = {
+      chat: 'http://127.0.0.1:8000/v1',
+      responses: 'http://127.0.0.1:8000/v1',
+    }
+
+    expect(presetBaseAddress(magpie)).toBe('http://127.0.0.1:3425')
+    expect(presetBaseAddress(vllm)).toBe('http://127.0.0.1:8000')
+
+    expect(rewritePresetEndpointsBaseUrl(magpie, 'http://127.0.0.1:4425')).toEqual({
+      anthropic: 'http://127.0.0.1:4425',
+      chat: 'http://127.0.0.1:4425/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(cliProxy, 'http://localhost:9000')).toEqual({
+      anthropic: 'http://localhost:9000',
+      chat: 'http://localhost:9000/v1',
+      responses: 'http://localhost:9000/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(vllm, 'http://192.168.1.50:8080')).toEqual({
+      chat: 'http://192.168.1.50:8080/v1',
+      responses: 'http://192.168.1.50:8080/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(magpie, 'http://127.0.0.1:4425/v1/')).toEqual({
+      anthropic: 'http://127.0.0.1:4425',
+      chat: 'http://127.0.0.1:4425/v1',
+    })
+    expect(
+      rewritePresetEndpointsBaseUrl(magpie, 'http://127.0.0.1:4425/v1/chat/completions'),
+    ).toEqual({
+      anthropic: 'http://127.0.0.1:4425',
+      chat: 'http://127.0.0.1:4425/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(magpie, 'https://proxy.example.com/llm')).toEqual({
+      anthropic: 'https://proxy.example.com/llm',
+      chat: 'https://proxy.example.com/llm/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(magpie, '   ')).toEqual({
+      anthropic: '',
+      chat: '',
+    })
+
+    const deepseek = {
+      anthropic: 'https://api.deepseek.com/anthropic',
+      chat: 'https://api.deepseek.com/v1',
+    }
+    expect(sharedEndpointsBaseAddress(magpie)).toBe('http://127.0.0.1:3425')
+    expect(sharedEndpointsBaseAddress(vllm)).toBe('http://127.0.0.1:8000')
+    expect(sharedEndpointsBaseAddress(deepseek)).toBe('https://api.deepseek.com')
+    expect(
+      sharedEndpointsBaseAddress({
+        anthropic: 'https://proxy.example.com/llm',
+        chat: 'https://proxy.example.com/llm/v1',
+      }),
+    ).toBe('https://proxy.example.com/llm')
+    expect(
+      sharedEndpointsBaseAddress({
+        anthropic: 'https://api.anthropic.com',
+        chat: 'https://api.openai.com/v1',
+      }),
+    ).toBeNull()
+    expect(rewritePresetEndpointsBaseUrl(deepseek, 'http://127.0.0.1:8080')).toEqual({
+      anthropic: 'http://127.0.0.1:8080/anthropic',
+      chat: 'http://127.0.0.1:8080/v1',
+    })
+    expect(rewritePresetEndpointsBaseUrl(deepseek, 'http://127.0.0.1:8080/v1')).toEqual({
+      anthropic: 'http://127.0.0.1:8080/anthropic',
+      chat: 'http://127.0.0.1:8080/v1',
+    })
   })
 })

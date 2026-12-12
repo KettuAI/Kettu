@@ -2,7 +2,7 @@
 
 import type { PermissionScope, RoutineRef } from '@shared/routines'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import type { AgentId, StopReason, TokenTotals } from '@shared/thread'
+import type { AgentId, SessionProviderView, StopReason, TokenTotals } from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotSessionRef } from '@shared/bots'
 
@@ -39,6 +39,8 @@ export interface RoutineSessionStart {
   agentId: AgentId
   projectPath: string // an existing folder: the routine's project or its scratch folder
   options: Record<string, string | boolean>
+  /** Optional explicit model provider override (or null for official). */
+  provider?: SessionProviderView | null
   prompt: string
   routine: RoutineRef
   /** What the run may do without asking. */

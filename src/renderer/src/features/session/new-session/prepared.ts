@@ -19,7 +19,7 @@ import {
   type PreparedState,
 } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { carryEffortPicks } from './start-options'
+import { carryEffortPicks, carrySpeedPicks } from './start-options'
 
 export interface PrepareTarget {
   /** The host the session will be on, null for this computer. */
@@ -141,19 +141,23 @@ function flushPicks(
   const pickedModel = modelId ? pending[modelId] : undefined
   let reconciled = pending
   if (sourceConfig && typeof pickedModel === 'string') {
-    reconciled = carryEffortPicks(
+    reconciled = carrySpeedPicks(
       sourceConfig,
-      entry?.levels ?? {},
-      pending,
+      entry?.speeds,
+      carryEffortPicks(sourceConfig, entry?.levels ?? {}, pending, pickedModel, entry?.noLevels),
       pickedModel,
-      entry?.noLevels,
+      entry?.noSpeeds,
     )
-    for (const [id, effort] of entries) {
+    const keys = new Set([...Object.keys(pending), ...Object.keys(reconciled)])
+    for (const id of keys) {
+      const prev = pending[id]
       const carried = reconciled[id]
-      if (carried === effort) continue
+      if (carried === prev) continue
       if (carried === undefined) {
-        cancelQueuedOption(hostId, agentId, id)
-        settlePick(hostId, agentId, id, effort)
+        if (prev !== undefined) {
+          cancelQueuedOption(hostId, agentId, id)
+          settlePick(hostId, agentId, id, prev)
+        }
       } else {
         pickOption(hostId, agentId, id, carried)
       }
@@ -385,13 +389,23 @@ export function setOption(
   pickOption(hostId, agentId, optionId, value)
   sendOption(hostId, agentId, optionId, value)
   if (!config || !isModel || typeof value !== 'string') return
-  const after = carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels)
-  for (const [id, effort] of Object.entries(before)) {
+  const after = carrySpeedPicks(
+    config,
+    entry?.speeds,
+    carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels),
+    value,
+    entry?.noSpeeds,
+  )
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+  for (const id of keys) {
+    const prev = before[id]
     const carried = after[id]
-    if (carried === effort) continue
+    if (carried === prev) continue
     if (carried === undefined) {
-      cancelQueuedOption(hostId, agentId, id)
-      settlePick(hostId, agentId, id, effort)
+      if (prev !== undefined) {
+        cancelQueuedOption(hostId, agentId, id)
+        settlePick(hostId, agentId, id, prev)
+      }
     } else {
       pickOption(hostId, agentId, id, carried)
       sendOption(hostId, agentId, id, carried)

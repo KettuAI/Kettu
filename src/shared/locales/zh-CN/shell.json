@@ -11,7 +11,7 @@
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
     "reconnecting": "正在重连电脑…",
     "stopped": "智能体后台进程已停止，且无法重启。",
-    "windowRevoked": "当前窗口已断开连接，需要重新加载窗口。",
+    "windowRevoked": "当前窗口已断开连接，后台任务仍在运行，重新加载窗口即可恢复。",
     "reloadWindow": "重新加载窗口",
     "restart": "重启",
     "reportProblem": "报告问题"
@@ -92,7 +92,7 @@
       "search": "搜索",
       "activity": "活动",
       "new-session": "新建会话",
-      "overview": "总览",
+      "overview": "首页",
       "all-history": "历史记录",
       "terminal": "终端",
       "settings": "设置"
@@ -111,7 +111,7 @@
     },
     "places": {
       "newSession": "新建会话",
-      "overview": "总览",
+      "overview": "首页",
       "usage": "用量",
       "routines": "定时任务",
       "newRoutine": "新建定时任务",

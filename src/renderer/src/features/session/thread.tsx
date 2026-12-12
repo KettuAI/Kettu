@@ -23,6 +23,7 @@ import {
   useMessageScrollerScrollable,
   MessageScrollerViewport,
 } from '@renderer/components/ui/message-scroller'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
@@ -31,6 +32,7 @@ import { findSwarmReceiptAnchor } from '@renderer/features/swarm/swarm-model'
 import { SwarmReceiptCard } from '@renderer/features/swarm/swarm-receipt-card'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -194,6 +196,7 @@ interface ThreadItemProps {
   virtualizedHeight: number | null
   isTail: boolean
   isLatestRun: boolean
+  isReturnTarget: boolean
 }
 
 function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
@@ -208,6 +211,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.virtualizedHeight === b.virtualizedHeight &&
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
+    a.isReturnTarget === b.isReturnTarget &&
     sameItem(a.item, b.item)
   )
 }
@@ -224,6 +228,7 @@ const ThreadItem = memo(function ThreadItem({
   virtualizedHeight,
   isTail,
   isLatestRun,
+  isReturnTarget,
 }: ThreadItemProps) {
   if (gapPlaceholder) {
     return (
@@ -247,6 +252,7 @@ const ThreadItem = memo(function ThreadItem({
     <MessageScrollerItem
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
+      data-return-item={isReturnTarget ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
         // content-visibility's paint containment clips at the item's edge, but fold
@@ -800,6 +806,7 @@ export const Thread = memo(function Thread({
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
+  const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
   const windowConfig = windowConfigForPanes(paneCount, isWebClient())
@@ -1190,7 +1197,11 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
-      <MessageScroller className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay">
+      <MessageScroller
+        data-kettu-region="thread"
+        className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
+      >
+        <ThemeRegionBackground region="thread" />
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}
@@ -1207,6 +1218,7 @@ export const Thread = memo(function Thread({
           <div className="ks-thread__slot min-h-full w-full">
             <MessageScrollerContent
               ref={content}
+              data-find-active={findActive ? '' : undefined}
               className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
               onPointerOver={onContentPointerOver}
               onPointerLeave={onContentPointerLeave}
@@ -1231,6 +1243,7 @@ export const Thread = memo(function Thread({
                 const isTail =
                   index === items.length - 1 || (statusLast && index === items.length - 2)
                 const isLatestRun = statusLast && index === items.length - 2
+                const isReturnTarget = returnTo !== null && returnAt === index
                 return (
                   <Fragment key={item.key}>
                     <ThreadItem
@@ -1245,6 +1258,7 @@ export const Thread = memo(function Thread({
                       virtualizedHeight={virtualizedHeight}
                       isTail={isTail}
                       isLatestRun={isLatestRun}
+                      isReturnTarget={isReturnTarget}
                     />
                     {swarmReceiptInline && index === swarmReceiptItemIndex && swarmSnapshot && (
                       <div className="pt-3.5">

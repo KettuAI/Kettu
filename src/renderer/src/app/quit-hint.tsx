@@ -28,7 +28,7 @@ export function QuitHint() {
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.18 } }}
             transition={springs.card}
-            className="grid justify-items-center gap-2.5 rounded-2xl bg-hud px-6 pt-4.5 pb-3.5 shadow-hud backdrop-blur-xl backdrop-saturate-150"
+            className="grid justify-items-center gap-2.5 rounded-2xl bg-hud px-6 pt-4.5 pb-3.5 shadow-hud backdrop-blur-[calc(var(--blur-strong)*4/3)] backdrop-saturate-150"
           >
             <span className="sr-only">{t('quit.pressAgain', { shortcut: label })}</span>
             <span aria-hidden className="flex gap-1.5">

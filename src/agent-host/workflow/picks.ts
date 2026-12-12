@@ -207,10 +207,18 @@ export function resolveStepPick(
     }
   }
 
+  const fast =
+    pick.fast !== undefined
+      ? pick.fast
+      : sameAgent && typeof inherited.fast === 'boolean'
+        ? inherited.fast
+        : undefined
+
   return {
     agentId: pick.agentId,
     model,
     effort,
+    ...(fast !== undefined ? { fast } : {}),
     ...(pick.host !== undefined ? { host: pick.host } : {}),
     ...(pick.project !== undefined ? { project: pick.project } : {}),
     ...(pick.permissionMode !== undefined ? { permissionMode: pick.permissionMode } : {}),

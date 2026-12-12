@@ -19,6 +19,7 @@ import {
 import { ownCalls, type PluginOwnDeps } from './own-api'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
+import { usageCalls, type PluginUsageDeps } from './usage-api'
 import { wsCalls, type PluginWebSockets } from './ws'
 
 /** The events delivered to the plugins that are loaded, each as its call's value changes. */
@@ -78,6 +79,8 @@ export interface PluginApiDeps {
   connector?: PluginConnectorDeps
   /** Tier 2 插件远程数据原语（`remote.hosts` / `remote.forward` / `remote.inbox` / `remote.stream`）。 */
   remote?: PluginRemoteDeps
+  /** Read-only cached per-account subscription quota snapshots (`usage.limits.list`). */
+  usage?: PluginUsageDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -149,5 +152,6 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...botCalls,
     ...connectorCalls,
     ...remoteCalls(deps.remote),
+    ...usageCalls(deps.usage),
   })
 }

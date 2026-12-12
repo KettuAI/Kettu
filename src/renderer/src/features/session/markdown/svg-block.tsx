@@ -22,6 +22,7 @@ import { openPicture } from './open-picture'
 interface Picture {
   url: string
   xml: string
+  width: number | null
   title: string | null
   needsPaper: boolean
 }
@@ -109,38 +110,80 @@ function needsDarkPaper(svg: SVGSVGElement): boolean {
 function pictureOf(code: string): Picture | null {
   const svg = new DOMParser().parseFromString(code, 'text/html').querySelector('svg')
   if (!svg) return null
-  sizeOf(svg)
+  const width = sizeOf(svg)
   const needsPaper = needsDarkPaper(svg)
   const xml = new XMLSerializer().serializeToString(svg)
   return {
     url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`,
     xml,
+    width,
     title: svg.querySelector('title')?.textContent?.trim() || null,
     needsPaper,
   }
 }
 
+const CSS_LENGTH_RE = /^\s*(\d+\.?\d*|\.\d+)\s*([a-z]*)\s*$/i
+
 /** Whether an attribute gives an image a size of its own: a length, never a percentage. */
 function isLength(value: string | null): boolean {
-  return (
-    value !== null && /^\s*(\d+\.?\d*|\.\d+)\s*[a-z]*\s*$/i.test(value) && parseFloat(value) > 0
-  )
+  return value !== null && CSS_LENGTH_RE.test(value) && parseFloat(value) > 0
+}
+
+/** Converts an absolute CSS length attribute to CSS pixels, or returns null for relative units. */
+function parseCssLengthPx(value: string | null): number | null {
+  if (value === null) return null
+  const match = CSS_LENGTH_RE.exec(value)
+  if (!match) return null
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount <= 0) return null
+  switch (match[2]!.toLowerCase()) {
+    case '':
+    case 'px':
+      return amount
+    case 'pt':
+      return (amount * 96) / 72
+    case 'pc':
+      return amount * 16
+    case 'in':
+      return amount * 96
+    case 'cm':
+      return (amount * 96) / 2.54
+    case 'mm':
+      return (amount * 96) / 25.4
+    case 'q':
+      return (amount * 96) / 101.6
+    default:
+      return null
+  }
 }
 
 /**
  * Gives an `<svg>` with neither a width nor a height the size of its view box, or a browser's 300
  * by 150 without one: as an image it would otherwise have no size and shrink to nothing in a box
- * that takes the picture's width. With one of them, the image takes the other from the view box.
+ * that takes the picture's width. Returns the resolved intrinsic CSS pixel width when known.
  */
-function sizeOf(svg: SVGSVGElement): void {
-  if (isLength(svg.getAttribute('width')) || isLength(svg.getAttribute('height'))) return
-  const [, , width = 0, height = 0] = (svg.getAttribute('viewBox') ?? '')
+function sizeOf(svg: SVGSVGElement): number | null {
+  const [, , viewWidth = 0, viewHeight = 0] = (svg.getAttribute('viewBox') ?? '')
     .trim()
     .split(/[\s,]+/)
     .map(Number)
-  const boxed = width > 0 && height > 0
-  svg.setAttribute('width', String(boxed ? width : 300))
-  svg.setAttribute('height', String(boxed ? height : 150))
+  const rawWidth = svg.getAttribute('width')
+  const rawHeight = svg.getAttribute('height')
+  if (!isLength(rawWidth) && !isLength(rawHeight)) {
+    const boxed = viewWidth > 0 && viewHeight > 0
+    const width = boxed ? viewWidth : 300
+    const height = boxed ? viewHeight : 150
+    svg.setAttribute('width', String(width))
+    svg.setAttribute('height', String(height))
+    return width
+  }
+  const widthPx = parseCssLengthPx(rawWidth)
+  if (widthPx !== null) return widthPx
+  const heightPx = parseCssLengthPx(rawHeight)
+  if (heightPx !== null && viewWidth > 0 && viewHeight > 0) {
+    return (heightPx * viewWidth) / viewHeight
+  }
+  return null
 }
 
 /**
@@ -220,6 +263,7 @@ export function SvgBlock(props: BlockProps) {
     return (
       <BlockPicture
         src={picture.url}
+        naturalWidth={picture.width ?? undefined}
         alt={picture.title ?? t('svg.alt')}
         data-viewer-key={key}
         paper={paperOn}

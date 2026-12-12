@@ -16,11 +16,11 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   height: 32px;
   padding: 0 8px 0 14px;
   border-bottom: var(--hairline) solid var(--border-subtle);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-tertiary);
 }
 .kpv-bar[data-back] {
@@ -43,7 +43,7 @@
   content: '·';
 }
 .kpv-refresh[data-busy] svg {
-  animation: kpv-turn 0.9s linear infinite;
+  animation: kpv-turn calc(0.9s * var(--motion-scale)) linear infinite;
 }
 @keyframes kpv-turn {
   to {
@@ -56,20 +56,20 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: var(--scrollbar-width);
 }
 
 /* The foot: the view's buttons */
 .kpv-foot {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 12px 14px 16px;
 }
 .kpv-note {
   margin: 0;
   padding: 10px 14px 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 
@@ -77,13 +77,13 @@
 .kpv-skel {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: calc(18px * var(--spacing-scale));
   padding: 16px 14px;
 }
 .kpv-skel > div {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 /* A state that is not the view: it failed, or it has nothing to show */
@@ -112,7 +112,7 @@
 .kpv-row__main {
   display: flex;
   flex: 1;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   align-items: flex-start;
   min-width: 0;
   padding: 10px 14px;
@@ -138,16 +138,16 @@ button.kpv-row__main:disabled {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
   min-width: 0;
 }
 .kpv-row__title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 0;
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   line-height: 20px;
 }
 .kpv-row__title > span:first-child {
@@ -157,7 +157,7 @@ button.kpv-row__main:disabled {
 }
 .kpv-row__sub {
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
   color: var(--text-tertiary);
   text-overflow: ellipsis;
@@ -165,7 +165,7 @@ button.kpv-row__main:disabled {
 }
 .kpv-row__sub[data-mono] {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 /* A subtitle with line breaks keeps them, up to three lines; one without stays a single line. */
 .kpv-row__sub[data-lines] {
@@ -178,7 +178,7 @@ button.kpv-row__main:disabled {
 .kpv-row__end {
   flex: none;
   align-self: center;
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -192,12 +192,12 @@ button.kpv-row__main:disabled {
 .kpv-detail {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 16px 14px 8px;
 }
 .kpv-detail__head {
   display: flex;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   align-items: flex-start;
 }
 .kpv-detail__head .kpv-icon {
@@ -207,22 +207,22 @@ button.kpv-row__main:disabled {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .kpv-detail__title {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 8px;
+  gap: calc(6px * var(--spacing-scale)) var(--space-2);
   align-items: center;
   font-family: var(--font-heading);
-  font-size: 17px;
-  font-weight: 500;
+  font-size: calc(17px * var(--type-scale-heading));
+  font-weight: var(--weight-medium);
   line-height: 24px;
   overflow-wrap: anywhere;
 }
 .kpv-detail__sub {
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -230,9 +230,9 @@ button.kpv-row__main:disabled {
 .kpv-facts {
   display: grid;
   grid-template-columns: minmax(80px, 32%) minmax(0, 1fr);
-  gap: 8px 16px;
+  gap: var(--space-2) var(--space-4);
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 18px;
 }
 .kpv-facts dt {
@@ -245,7 +245,7 @@ button.kpv-row__main:disabled {
 }
 .kpv-facts dd[data-mono] {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .kpv-prose {
   font-size: 14px;
@@ -267,7 +267,7 @@ button.kpv-row__main:disabled {
 }
 .kpv-field {
   display: flex;
-  gap: 16px;
+  gap: var(--space-4);
   align-items: center;
   justify-content: space-between;
   padding: 11px 14px;
@@ -277,22 +277,22 @@ button.kpv-row__main:disabled {
 }
 .kpv-field[data-block] {
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: stretch;
 }
 .kpv-field__label {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
   min-width: 0;
 }
 .kpv-field__label b {
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   line-height: 20px;
 }
 .kpv-field__label small {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 17px;
   color: var(--text-tertiary);
 }
@@ -309,7 +309,7 @@ button.kpv-row__main:disabled {
 @container (max-width: 420px) {
   .kpv-field:not([data-switch]) {
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-2);
     align-items: stretch;
   }
   .kpv-field__control[data-choice] {
@@ -317,7 +317,7 @@ button.kpv-row__main:disabled {
   }
   .kpv-facts {
     grid-template-columns: minmax(0, 1fr);
-    gap: 2px 0;
+    gap: calc(2px * var(--spacing-scale)) 0;
   }
   .kpv-facts dd {
     margin-bottom: 8px;
@@ -328,19 +328,19 @@ button.kpv-row__main:disabled {
 .kpv-actions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 14px;
 }
 .kpv-actions__text {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 18px;
   color: var(--text-secondary);
   white-space: pre-line;
 }
 .kpv-arow {
   display: flex;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   align-items: flex-start;
   width: 100%;
   padding: 10px 12px;
@@ -371,16 +371,16 @@ button.kpv-row__main:disabled {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
   min-width: 0;
 }
 .kpv-arow__text b {
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   line-height: 20px;
 }
 .kpv-arow__text small {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 17px;
   color: var(--text-tertiary);
 }

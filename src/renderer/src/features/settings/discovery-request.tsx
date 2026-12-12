@@ -194,6 +194,8 @@ export function DiscoveryRequestDialog() {
 
   return (
     <Dialog
+      protected
+      surface="permission"
       open={shown !== null}
       onOpenChange={(next, details) => {
         if (next) return

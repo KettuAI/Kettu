@@ -554,6 +554,22 @@ export function groupModelsByVendor(
   return groups
 }
 
+export type ModelPickerFilterTab = 'all' | 'sel' | 'new'
+
+export function filterProviderModels(
+  models: readonly ProviderModel[],
+  query: string,
+  tab: ModelPickerFilterTab,
+): ProviderModel[] {
+  const q = query.trim().toLowerCase()
+  return models.filter((m) => {
+    if (tab === 'sel' && !m.enabled) return false
+    if (tab === 'new' && !m.isNew) return false
+    if (!q) return true
+    return m.id.toLowerCase().includes(q) || (m.name?.toLowerCase().includes(q) ?? false)
+  })
+}
+
 /** Opens an external provider console or dashboard URL in the user's browser. */
 export function openExternalUrl(url: string): void {
   if (!url) return

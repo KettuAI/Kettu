@@ -555,6 +555,28 @@ export function shownBotChatSession(botId: string): string | null {
   return (chat ? chat.sessionId : bot.mainSessionId) ?? null
 }
 
+/** Stable signature of Bot IDs whose project work sessions are hidden from the project sidebar. */
+export function hiddenProjectBotIdsKey(
+  byId: Readonly<Record<string, Pick<BotView, 'showWorkInProjects'>>>,
+): string {
+  let ids: string[] | null = null
+  for (const id in byId) {
+    if (!Object.hasOwn(byId, id)) continue
+    if (byId[id]?.showWorkInProjects === false) {
+      ids ??= []
+      ids.push(id)
+    }
+  }
+  if (!ids) return ''
+  ids.sort()
+  return ids.join('\0')
+}
+
+/** Parses `hiddenProjectBotIdsKey` back into a set, returning undefined when every Bot is shown. */
+export function parseHiddenProjectBotIds(key: string): ReadonlySet<string> | undefined {
+  return key ? new Set(key.split('\0')) : undefined
+}
+
 export function normalizeBotView(raw: BotView): BotView {
   const avatarNormalized = normalizeBotAvatar(raw.avatar)
   const avatarChanged =

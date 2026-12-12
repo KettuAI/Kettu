@@ -157,7 +157,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
     (s) => s.loaded && Object.values(s.others).every((other) => other.loaded),
   )
   const loadError = useRoutinesStore((s) => s.error)
-  const unseen = routine?.unseen.ended ?? 0
+  const unseen = routine ? routine.unseen.ended + routine.unseen.failed : 0
 
   useBackOnEscape()
   useEffect(() => {
@@ -350,7 +350,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
       <Notice
         key="waiting"
         tone="amber"
-        mark={<span className="k-rs__dot" />}
+        mark={<span data-kettu-slot="status-dot" className="k-rs__dot" />}
         title={t('routine.waitingTitle')}
         action={
           routine.activeRun?.sessionId && (
@@ -422,7 +422,14 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
               <RunningBadge status={state.status} since={state.since} />
             ) : (
               <>
-                {state.kind === 'waiting' && <span aria-hidden className="k-rs__dot" />}
+                {state.kind === 'waiting' && (
+                  <span
+                    aria-hidden
+                    data-kettu-slot="status-dot"
+                    data-status="waiting"
+                    className="k-rs__dot"
+                  />
+                )}
                 <span>{stateText(routine, now)}</span>
               </>
             )}

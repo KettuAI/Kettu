@@ -123,6 +123,12 @@ export const SETTINGS_TOOLS: Tool[] = [
             properties: {
               id: { type: 'string', minLength: 1, maxLength: ID_CHARS },
               value: {
+                anyOf: [
+                  { type: 'boolean' },
+                  { type: 'number' },
+                  { type: 'string' },
+                  { type: 'null' },
+                ],
                 description:
                   'One of the values find_settings lists for the row: true or false for a ' +
                   'switch, a choice’s value, a whole number or a text; null for a choice’s ' +

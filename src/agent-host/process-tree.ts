@@ -578,6 +578,23 @@ const VERSIONED_RUNTIME_FAMILIES: readonly { family: string; pattern: RegExp }[]
   { family: 'perl', pattern: /^perl(?:\d+(?:\.\d+)*)?$/ },
   { family: 'php', pattern: /^php(?:\d+(?:\.\d+)*)?$/ },
 ]
+/** 通过壳包装脚本直接 `exec` 展开为 `java ... <MainClass> "$@"` 的 JVM 构建工具映射表。 */
+const JVM_LAUNCHER_CLASSES: Readonly<Record<string, readonly string[]>> = {
+  mvn: [
+    'org.codehaus.plexus.classworlds.launcher.Launcher',
+    'org.apache.maven.wrapper.MavenWrapperMain',
+  ],
+  mvnw: [
+    'org.codehaus.plexus.classworlds.launcher.Launcher',
+    'org.apache.maven.wrapper.MavenWrapperMain',
+  ],
+  mvndebug: [
+    'org.codehaus.plexus.classworlds.launcher.Launcher',
+    'org.apache.maven.wrapper.MavenWrapperMain',
+  ],
+  gradle: ['org.gradle.launcher.GradleMain', 'org.gradle.wrapper.GradleWrapperMain'],
+  gradlew: ['org.gradle.launcher.GradleMain', 'org.gradle.wrapper.GradleWrapperMain'],
+}
 const POSIX_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh', 'fish'])
 const KNOWN_SCRIPT_RUNTIMES = new Set([
   'node',
@@ -1145,7 +1162,17 @@ function stripUnquotedRedirections(tokens: readonly ShellToken[]): ShellToken[] 
   return out
 }
 
-/** 剥离常见一次性启动器包装（`uv run`、`npx`、`pnpm exec`、`yarn exec`、`poetry run`、`pipenv run`、`bundle exec`）。 */
+/** 判断一条调用是否为透明的版本管理器包装器（如 `volta run` / `asdf exec` / `fnm exec` / `mise exec`）。 */
+function isTransparentVersionManagerWrapper(invocation: ParsedInvocation): boolean {
+  const binNorm = normalizeExecutableName(invocation.bin)
+  const first = invocation.args[0]
+  if (binNorm === 'volta' && first === 'run') return true
+  if ((binNorm === 'asdf' || binNorm === 'fnm') && first === 'exec') return true
+  if (binNorm === 'mise' && (first === 'exec' || first === 'x')) return true
+  return false
+}
+
+/** 剥离常见一次性启动器与版本管理器包装（`volta run`、`asdf/fnm/mise exec`、`uv run`、`npx`、`pnpm exec`、`yarn exec`、`poetry run`、`pipenv run`、`bundle exec`）。 */
 function unwrapRunnerInvocation(invocation: ParsedInvocation): ParsedInvocation | null {
   const binNorm = normalizeExecutableName(invocation.bin)
   const args = invocation.args
@@ -1169,6 +1196,57 @@ function unwrapRunnerInvocation(invocation: ParsedInvocation): ParsedInvocation 
       }
       break
     }
+    innerStart = i
+  } else if (binNorm === 'volta' && args[0] === 'run') {
+    let i = 1
+    while (i < args.length) {
+      const arg = args[i]!
+      if (arg === '--') {
+        i++
+        break
+      }
+      if (
+        arg === '--node' ||
+        arg === '--npm' ||
+        arg === '--pnpm' ||
+        arg === '--yarn' ||
+        arg === '--env'
+      ) {
+        i += 2
+        continue
+      }
+      if (arg.startsWith('-')) {
+        i++
+        continue
+      }
+      break
+    }
+    innerStart = i
+  } else if (binNorm === 'fnm' && args[0] === 'exec') {
+    let i = 1
+    while (i < args.length) {
+      const arg = args[i]!
+      if (arg === '--') {
+        i++
+        break
+      }
+      if (arg === '--using') {
+        i += 2
+        continue
+      }
+      if (arg.startsWith('-')) {
+        i++
+        continue
+      }
+      break
+    }
+    innerStart = i
+  } else if (binNorm === 'mise' && (args[0] === 'exec' || args[0] === 'x')) {
+    const sep = args.indexOf('--', 1)
+    if (sep >= 1) innerStart = sep + 1
+  } else if (binNorm === 'asdf' && args[0] === 'exec') {
+    let i = 1
+    if (args[i] === '--') i++
     innerStart = i
   } else if (
     (binNorm === 'uv' || binNorm === 'poetry' || binNorm === 'pipenv') &&
@@ -1389,7 +1467,42 @@ function matchesSpacedExecutablePath(
   return executableMatches(target.bin, candidateBin, allowAlias)
 }
 
-/** 判断一条解析后的目标命令是否精确匹配候选进程（支持解释器路径展开、别名与 Runtime+Script 展开）。 */
+/** 判断候选进程是否由 JVM（`java`/`javaw`，兼容含空格绝对路径）启动。 */
+function isJavaInvocation(candidate: ParsedInvocation, classIdx: number): boolean {
+  const norm = normalizeExecutableName(candidate.bin)
+  if (norm === 'java' || norm === 'javaw') return true
+  // 兼容未加引号且含空格的绝对路径（如 `C:\Program Files\Java\jdk-17\bin\java.exe -classpath ...`）。
+  const looksAbsolute = candidate.bin.startsWith('/') || WINDOWS_DRIVE_PATH.test(candidate.bin)
+  if (!looksAbsolute) return false
+  const prefixTokens = [candidate.bin]
+  for (let i = 0; i < classIdx; i++) {
+    const tok = candidate.args[i]!
+    if (tok.startsWith('-')) break
+    prefixTokens.push(tok)
+    const merged = prefixTokens.join(' ')
+    const mergedNorm = normalizeExecutableName(merged)
+    if (mergedNorm === 'java' || mergedNorm === 'javaw') return true
+  }
+  return false
+}
+
+/**
+ * 匹配 `mvn`/`mvnw`/`gradle`/`gradlew` 等壳脚本 `exec` 展开后的 JVM 启动器进程：
+ * 要求进程为 `java`/`javaw`、参数中出现对应官方主类（如 `org.codehaus.plexus.classworlds.launcher.Launcher`），
+ * 且主类之后透传的参数序列与原始命令参数完全一致。
+ */
+function matchesJvmLauncher(target: ParsedInvocation, candidate: ParsedInvocation): boolean {
+  const targetNorm = normalizeExecutableName(target.bin)
+  const launcherClasses = JVM_LAUNCHER_CLASSES[targetNorm]
+  if (!launcherClasses) return false
+  const classIdx = candidate.args.findIndex((arg) => launcherClasses.includes(arg))
+  if (classIdx < 0) return false
+  if (!isJavaInvocation(candidate, classIdx)) return false
+  const forwardedArgs = normalizeCommandLine(candidate.args.slice(classIdx + 1).join(' '))
+  return forwardedArgs === target.flatArgs
+}
+
+/** 判断一条解析后的目标命令是否精确匹配候选进程（支持解释器路径展开、别名、JVM 启动器与 Runtime+Script 展开）。 */
 function invocationMatches(
   target: ParsedInvocation,
   candidate: ParsedInvocation,
@@ -1414,7 +1527,12 @@ function invocationMatches(
     if (candidateScriptArgs === target.flatArgs) return true
   }
 
-  // 3. `ps` / CIM 无引号输出中含空格的绝对可执行路径兜底。
+  // 3. JVM 构建工具壳脚本 `exec` 展开（如 `mvn spring-boot:run` ↔ `java ... org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run`）。
+  if (matchesJvmLauncher(target, candidate)) {
+    return true
+  }
+
+  // 4. `ps` / CIM 无引号输出中含空格的绝对可执行路径兜底。
   if (matchesSpacedExecutablePath(target, candidate.normalizedLine, allowAlias)) {
     return true
   }
@@ -1494,24 +1612,41 @@ export function findCommandRoots(
 
   let matched = tier1
 
-  // Tier 2：结构化主体命令匹配（解释器路径展开 / 别名 / Runtime+Script / 壳与前导环境剥离）。
+  // Tier 2：结构化主体命令匹配（解释器路径展开 / 别名 / Runtime+Script / JVM 启动器 / 透明版本管理器包装 / 壳与前导环境剥离）。
   if (matched.length === 0 && target.primary) {
     matched = parsedCandidates
       .filter(({ view }) => {
         if (!view.primary || hasContextConflict(target, view)) return false
-        return invocationMatches(target.primary!, view.primary, true)
+        if (invocationMatches(target.primary!, view.primary, true)) return true
+        // 透明版本管理器 shim 包装（如直接执行 `npm run dev` 时由 Volta 启动为 `volta run npm run dev`）：
+        // 在 Tier 2 即可直接命中顶层包装进程，便于连同其整个子树一并终止。
+        if (
+          view.unwrappedRunner &&
+          isTransparentVersionManagerWrapper(view.primary) &&
+          invocationMatches(target.primary!, view.unwrappedRunner, true)
+        ) {
+          return true
+        }
+        return false
       })
       .map(({ row }) => row)
   }
 
-  // Tier 3：启动器包装降级匹配（如 `uv run` / `npx` 已 exec 替换或仅剩内层服务进程存活）。
+  // Tier 3：启动器包装降级匹配（如 `uv run` / `npx` / `volta run` 已 exec 替换或两边带不同包装参数）。
   if (matched.length === 0 && target.unwrappedRunner) {
     // 若内层命令没有任何参数，则禁用宽泛解释器别名，只允许精确可执行名匹配以防误杀。
     const allowAlias = target.unwrappedRunner.flatArgs !== ''
     matched = parsedCandidates
       .filter(({ view }) => {
         if (!view.primary || hasContextConflict(target, view)) return false
-        return invocationMatches(target.unwrappedRunner!, view.primary, allowAlias)
+        if (invocationMatches(target.unwrappedRunner!, view.primary, allowAlias)) return true
+        if (
+          view.unwrappedRunner &&
+          invocationMatches(target.unwrappedRunner!, view.unwrappedRunner, allowAlias)
+        ) {
+          return true
+        }
+        return false
       })
       .map(({ row }) => row)
   }
@@ -1525,6 +1660,33 @@ export function findCommandRoots(
       row.startedAt > 0 && Math.abs(row.startedAt - startedAt) <= COMMAND_DISAMBIGUATE_WINDOW_MS,
   )
   return nearStart.length === 1 ? nearStart : topLevel
+}
+
+/**
+ * 保守兜底绑定：当 `findCommandRoots` 因包装脚本 `exec` 改写 argv 而未命中时，
+ * 仅在智能体根进程 `root.pid` 下恰好存在唯一一个位于 `[startedAt - START_SLACK_MS, startedAt + COMMAND_DISAMBIGUATE_WINDOW_MS]`
+ * 时间窗内且尚未绑定给其他任务的直接子进程（`ppid === root.pid`）时返回该进程；
+ * 存在 0 个或多个候选时一律返回 `null`，绝不误绑定或误杀无关进程。
+ */
+export function findUniqueDirectChild(
+  rows: ProcessRow[],
+  root: TreeRoot,
+  platform: Platform,
+  startedAt: number,
+  excludedProcesses: readonly ProcessId[] = [],
+): ProcessRow | null {
+  if (startedAt <= 0) return null
+  const tree = treeOf(rows, root, platform)
+  const earliest = startedAt - START_SLACK_MS
+  const latest = startedAt + COMMAND_DISAMBIGUATE_WINDOW_MS
+  const candidates = tree.filter((row) => {
+    if (row.pid === root.pid || row.pid === process.pid) return false
+    if (row.ppid !== root.pid) return false
+    if (row.startedAt <= 0 || row.startedAt < earliest || row.startedAt > latest) return false
+    if (excludedProcesses.some((proc) => isProcess(row, proc))) return false
+    return true
+  })
+  return candidates.length === 1 ? candidates[0]! : null
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   AgentRequestError,
   type AgentConnection,
   type AgentInit,
+  type CollectedTurn,
   type ForkPoint,
   type ListedSession,
   type OpenedSession,
@@ -31,6 +32,7 @@ import {
   type AcpTransport,
 } from './connection'
 import { formatRpcErrorMessage } from './rpc-error'
+import { geminiOAuthAuthError, inspectGeminiSavedAuth } from './gemini-auth'
 import { AcpV2Connection, v2ClientCapabilities } from './v2/connection'
 
 const UNSUPPORTED_PROTOCOL_VERSION = -32022
@@ -372,6 +374,14 @@ export class DualAcpConnection implements AgentConnection {
     if (this.delegate) {
       return this.delegate.initialize(appVersion, signal)
     }
+    if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'gemini') {
+      const auth = await inspectGeminiSavedAuth({
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+      })
+      if (!auth.ok) throw geminiOAuthAuthError(auth.reason)
+    }
     const negotiated = await this.probeInitialize(appVersion, signal)
     let localInitId: string | number | null = null
     let suppressedOut = false
@@ -642,6 +652,23 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().collect(sessionId, prompt)
   }
 
+  collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const delegate = this.requireDelegate()
+    if (delegate.collectWithUsage) return delegate.collectWithUsage(sessionId, prompt)
+    const startedAt = performance.now()
+    return delegate.collect(sessionId, prompt).then((texts) => ({
+      texts,
+      tokens: null,
+      model: null,
+      models: [],
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      coldStartMs: null,
+    }))
+  }
+
   steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
@@ -664,6 +691,10 @@ export class DualAcpConnection implements AgentConnection {
     value: string | boolean,
   ): Promise<ConfigOption[]> {
     return this.requireDelegate().setConfigOption(sessionId, optionId, value)
+  }
+
+  isAgySessionPoisoned(sessionId: string): boolean {
+    return this.delegate?.isAgySessionPoisoned?.(sessionId) === true
   }
 
   request<T>(method: string, params?: unknown): Promise<T> {

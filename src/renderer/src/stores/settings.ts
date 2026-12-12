@@ -7,6 +7,7 @@ import {
 } from '@shared/settings'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
 import { useSettingsStore, type SettingsStore } from './settings-store'
 import { setThreadWidth } from './thread-width'
@@ -102,19 +103,31 @@ export async function initSettings(): Promise<void> {
   applyLanguage(settings.general.language)
 }
 
-/** 当前是否启用了减少动态效果（应用设置或操作系统偏好）。 */
-export function prefersReducedMotion(): boolean {
+/** Whether the active theme requested no motion via the --motion-none token. */
+function themeNoMotion(): boolean {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return false
   return (
-    useSettingsStore.getState().settings.appearance.reduceMotion === 'always' ||
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    getComputedStyle(document.documentElement).getPropertyValue('--motion-none').trim() === 'on'
   )
 }
 
-/** 响应式订阅减少动态效果状态（合并应用内设置与系统 `prefers-reduced-motion`）。 */
+/** Whether reduced motion is active via app settings, OS preference, or the active theme. */
+export function prefersReducedMotion(): boolean {
+  return (
+    useSettingsStore.getState().settings.appearance.reduceMotion === 'always' ||
+    (typeof document !== 'undefined' &&
+      document.documentElement?.dataset?.reduceMotion === 'always') ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
+    themeNoMotion()
+  )
+}
+
+/** Subscribes to reduced motion (app setting, OS prefers-reduced-motion, or theme no-motion). */
 export function usePrefersReducedMotion(): boolean {
   const always = useSettingsStore((s) => s.settings.appearance.reduceMotion === 'always')
   const osReduced = useSyncExternalStore(subscribeOsReducedMotion, getOsReducedMotion, () => false)
-  return always || osReduced
+  const themeReduced = useSyncExternalStore(onThemeStyleChange, themeNoMotion, () => false)
+  return always || osReduced || themeReduced
 }

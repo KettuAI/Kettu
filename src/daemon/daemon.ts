@@ -24,10 +24,12 @@ import {
 } from '@shared/log/process-log'
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
-import type { MarketAccount } from '@shared/market-publish'
+import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
+import { deviceId } from '@shared/remote/device'
+import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import {
@@ -55,12 +57,19 @@ import {
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
+import { findAccounts } from '../main/sharing/cloudflare'
+import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
-import { ThemeCatalog } from '../main/theme-catalog'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -82,6 +91,7 @@ import {
   type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
+  type ProxyReport,
   type TerminalReport,
   type WebAdminReport,
 } from './control'
@@ -99,7 +109,8 @@ import {
   NO_SYSTEM_ENCRYPTION,
   prepareDataFolder,
 } from './key'
-import { proxiedFetch } from './proxy'
+import { applyDaemonProcessProxy, ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
@@ -467,6 +478,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: remotePatch })
       return running.relayReport()
     },
+    'proxy.get': async () => {
+      starting()
+      return proxyReport()
+    },
+    'proxy.set': async ({ proxy }) => {
+      starting()
+      changeSettings({ proxy })
+      syncProcessProxy()
+      await settings.flush()
+      return proxyReport()
+    },
     'report.build': async ({ request }) =>
       daemonReport(
         starting(),
@@ -594,8 +616,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   // The text main's modules write follows the daemon's language, as its hosts' does.
   const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
   setLocale(resolveLocale(settings.get().general.language, systemLocale))
+  const syncProcessProxy = (): void => {
+    const current = settings.get()
+    applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrl(current))
+  }
+  syncProcessProxy()
   settings.onChange((next, changed) => {
     if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
+    if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
   })
   try {
     relayKey = await loadRelayHostKey(options.dataPath)
@@ -652,7 +680,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       file: accountFile(options.dataPath),
       api: new AccountApi(
         accountBase,
-        proxiedFetch(() => settings.get().proxy, options.env),
+        proxiedFetch(
+          () => settings.get().proxy,
+          options.env,
+          () => ownRelayBypassUrl(settings.get()),
+        ),
       ),
       client: DAEMON_CLIENT,
       cipher: NO_SYSTEM_ENCRYPTION,
@@ -774,6 +806,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return undefined
     }
   })()
+  const daemonMarketCall = (call: MarketCall) => {
+    const signed = account
+    if (!accountBase) {
+      return Promise.resolve({
+        error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
+      })
+    }
+    return runMarketCall(call, {
+      base: accountBase,
+      fetch: proxiedFetch(
+        () => settings.get().proxy,
+        options.env,
+        () => ownRelayBypassUrl(settings.get()),
+      ),
+      withToken: (run) =>
+        signed
+          ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
+          : Promise.reject(new NotSignedIn()),
+      signedOut: (error) => error instanceof NotSignedIn,
+      allowAnonymous: () => settings.get().cloud.enabled,
+    })
+  }
   const running = new Hosts({
     bundleDir: options.bundleDir,
     dataPath: options.dataPath,
@@ -848,24 +902,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           'advanced.data-folder': options.dataPath,
         }),
       }),
-    marketCall: (call) => {
-      const signed = account
-      if (!accountBase) {
-        return Promise.resolve({
-          error: { code: 'signed_out', status: null, message: t('daemon.noAccount') },
-        })
-      }
-      return runMarketCall(call, {
-        base: accountBase,
-        fetch: proxiedFetch(() => settings.get().proxy, options.env),
-        withToken: (run) =>
-          signed
-            ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
-            : Promise.reject(new NotSignedIn()),
-        signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => settings.get().cloud.enabled,
-      })
-    },
+    marketCall: daemonMarketCall,
     hostName: os.hostname(),
     env: hostEnv,
     inspector: (name, url) => debugPorts?.setInspector(name, url),
@@ -926,25 +963,48 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return checked
       },
     })
-  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
+  const updaterFetch = proxiedFetch(
+    () => settings.get().proxy,
+    options.env,
+    () => ownRelayBypassUrl(settings.get()),
+  )
   const themesDir = path.join(options.dataPath, 'themes')
+  const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
   const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
   const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+  const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
+    readThemeFolder(themesDir),
+    readThemeSources(sourcesFile),
+    readPluginThemes(pluginThemesFile),
+  ])
+  const daemonThemeTweaks = await readThemeTweaksFolder(
+    themeTweaksDir,
+    (id) =>
+      daemonThemeFolder.installed.find((item) => item.id === id) ??
+      daemonPluginThemes.installed.find((item) => item.id === id) ??
+      null,
+  )
   const themes = new ThemeStore(
-    await readThemeFolder(themesDir),
-    await readThemeSources(sourcesFile),
-    await readPluginThemes(pluginThemesFile),
+    daemonThemeFolder,
+    daemonThemeSources,
+    daemonPluginThemes,
     BUILTIN_THEME_ID,
     {
       dir: themesDir,
+      tweaksDir: themeTweaksDir,
+      initialTweaks: daemonThemeTweaks,
       sourcesFile,
       pluginFile: pluginThemesFile,
-      catalog: new ThemeCatalog(updaterFetch),
+      market: { call: daemonMarketCall, cloudEnabled: () => settings.get().cloud.enabled },
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},
       changed: () => admin?.themesChanged(themes.hostThemes()),
     },
   )
+  const sharingStore = await SharingStore.load(options.dataPath, {
+    encrypt: async (text) => text,
+    decrypt: async (encoded) => encoded,
+  })
   const configSyncLog = createLogger('config-sync')
   const resolvedDaemonDeviceId =
     (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
@@ -989,13 +1049,91 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ownRelayKey: {
         read: async () => accessKey,
         write: async (key) => {
-          if (key) {
-            await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
-            accessKey = key
-          } else {
-            accessKey = null
-          }
+          const normalized = key && key.trim().length > 0 ? key : null
+          await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, normalized)
+          accessKey = normalized
           running.relayChanged()
+        },
+      },
+      cloudflareToken: {
+        read: async () => {
+          const stored = sharingStore.account()
+          if (!stored) return null
+          if (!stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be decrypted in daemon mode')
+          }
+          return sharingStore.token()
+        },
+        write: async (token) => {
+          const stored = sharingStore.account()
+          if (stored && !stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be modified in daemon mode')
+          }
+          const trimmed = typeof token === 'string' ? token.trim() : ''
+          if (!trimmed) {
+            if (stored) {
+              sharingStore.removeAccount()
+              await sharingStore.flush()
+            }
+            return
+          }
+          const currentToken = stored ? await sharingStore.token().catch(() => null) : null
+          if (currentToken === trimmed) return
+          const accounts = await findAccounts(configSyncFetch, trimmed)
+          const preferred =
+            (stored
+              ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
+              : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
+          if (!preferred?.subdomain) {
+            configSyncLog.warn(
+              'Synced Cloudflare token matched no account with a workers.dev subdomain',
+            )
+            return
+          }
+          await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
+          await sharingStore.flush()
+        },
+      },
+      hostAliases: {
+        list: () => {
+          const known = running.knownHostsSnapshot()
+          if (known === null) return null
+          return known
+            .filter(
+              (host) =>
+                !host.removed &&
+                (host.displayName !== undefined ||
+                  (host.relayRoute !== undefined && host.relayRoute !== 'auto')),
+            )
+            .map((host) => ({
+              hostId: host.id,
+              ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
+              ...(host.relayRoute !== undefined && host.relayRoute !== 'auto'
+                ? { relayRoute: host.relayRoute }
+                : {}),
+            }))
+        },
+        apply: async (alias) => {
+          if (alias.displayName !== undefined) {
+            if (!running.setHostDisplayName(alias.hostId, alias.displayName)) {
+              const pub = running.publicKey()
+              const bytes = pub ? Buffer.from(pub, 'base64') : null
+              if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
+                const normalized = normalizeHostDisplayName(alias.displayName)
+                const next = normalized === null || normalized === os.hostname() ? null : normalized
+                if (next !== settings.get().remote.name) {
+                  settings.update({ remote: { name: next } })
+                }
+              }
+            }
+          }
+          if (alias.relayRoute !== undefined) {
+            running.setHostRelayRoute(alias.hostId, alias.relayRoute)
+          }
+        },
+        remove: (hostId) => {
+          running.setHostDisplayName(hostId, null)
+          running.setHostRelayRoute(hostId, 'auto')
         },
       },
       agentHost: {
@@ -1067,6 +1205,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
     proxy: () => settings.get().proxy,
+    ownRelayUrl: () => ownRelayBypassUrl(settings.get()),
     logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
@@ -1258,6 +1397,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return { port, web, own: addresses, status: starting().directStatus() }
   }
 
+  function proxyReport(): ProxyReport {
+    const current = settings.get()
+    return buildProxyReport(current.proxy, options.env, ownRelayBypassUrl(current), true)
+  }
+
   /** Applies a change to the settings, refused with the store's reason when it is not valid. */
   function changeSettings(patch: unknown): void {
     try {
@@ -1281,7 +1425,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         relayToken?.stop()
         account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])
-        await Promise.all([settings.flush(), marketKeys.flush(), sshAudit.flush()])
+        await Promise.all([
+          settings.flush(),
+          marketKeys.flush(),
+          sshAudit.flush(),
+          sharingStore.flush(),
+        ])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
         await release(server, options.controlSocket)
         log.info('Stopped')

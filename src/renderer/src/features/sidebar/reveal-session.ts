@@ -13,17 +13,17 @@ import { draftedIds } from '@renderer/features/session/composer/drafts'
 import { isNarrowWindow, useNarrowWindow } from '@renderer/features/shell/narrow'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { awayHosts, shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
+import { shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
+import {
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { hostGroup, noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
-import {
-  openSplitSessionIds,
-  PINNED_GROUP,
-  projectsGroupKey,
-  useViewStore,
-} from '@renderer/stores/view'
+import { PINNED_GROUP, projectsGroupKey, useViewStore } from '@renderer/stores/view'
 
 export type RevealSessionSource = 'manual' | 'auto'
 
@@ -177,12 +177,7 @@ export function revealSession(
   const sessionsState = useSessionsStore.getState()
   const projectsState = useProjectsStore.getState()
   const tasksState = useTasksStore.getState()
-  const viewState = useViewStore.getState()
   const hosts = sidebarHosts()
-  const away = awayHosts()
-  const isOpen =
-    (viewState.main.kind === 'session' && viewState.main.sessionId === sessionId) ||
-    openSplitSessionIds(viewState).includes(sessionId)
 
   const plan = computeSessionRevealPlan({
     sessionId,
@@ -192,10 +187,8 @@ export function revealSession(
     noProjects: projectsState.noProjects,
     projectGroups: projectsState.projectGroups,
     hosts,
-    away,
-    collapsedProjects: viewState.collapsedProjects,
-    preserveCollapsedFolder: isOpen,
     draftedIds: draftedIds(),
+    hiddenBotIds: parseHiddenProjectBotIds(hiddenProjectBotIdsKey(useBotsStore.getState().byId)),
     fallbackTitle: i18n.t('app:newSession'),
     locale: i18n.language || undefined,
     hostOfPath,
@@ -293,6 +286,8 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
     () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
     [others, hostFilter, hostOrder],
   )
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   const availability = useSessionsStore((s): SidebarRevealAvailability | 'no-session' => {
     if (!sessionId) return 'no-session'
     return checkSessionRevealAvailability({
@@ -301,6 +296,7 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
       projects,
       tasks,
       hosts,
+      hiddenBotIds,
       hostOfPath,
       keys: SIDEBAR_REVEAL_KEYS,
     })

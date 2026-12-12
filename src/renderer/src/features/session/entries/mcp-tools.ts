@@ -54,6 +54,7 @@ const TARGETS = {
   send_message: [{ session: 'id' }],
   stop_session: [{ session: 'id' }],
   request_decision: ['title'],
+  post_inbox: ['title'],
   request_file_access: [],
   set_plan: [],
   report_problem: ['title'],

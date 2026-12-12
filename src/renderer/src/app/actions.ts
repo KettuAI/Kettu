@@ -112,6 +112,11 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import {
+  hostSupportsArchivedLazy,
+  hydrateSessionSummary,
+  scheduleArchivedStatsRefresh,
+} from '@renderer/stores/archived-sessions'
+import {
   hostOfSession,
   isScratchFolder,
   listedSubSessions,
@@ -876,7 +881,9 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
 }
 
 export async function unarchiveSession(sessionId: string): Promise<void> {
+  const targetHost = sessionHost(sessionId)
   await host('sessions.unarchive', { sessionId })
+  scheduleArchivedStatsRefresh(targetHost)
 }
 
 /**
@@ -976,6 +983,7 @@ export async function deleteSession(
   sessionId: string,
   options?: { onRestore?: () => void },
 ): Promise<void> {
+  const targetHost = sessionHost(sessionId)
   const removed = treeIds(sessionId)
   const settle = useSessionsStore.getState().deleteNow(sessionId)
   try {
@@ -986,6 +994,7 @@ export async function deleteSession(
     throw error
   }
   settle(true)
+  scheduleArchivedStatsRefresh(targetHost)
   for (const id of removed) {
     forgetSession(id)
     clearFloatingBoardAutoHidden(id)
@@ -1036,8 +1045,24 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
       waiting.delete(view.sessionId)
       continue
     }
-    if (!hostListed(hostId) && goneHosts([hostId], hosts).length === 0) continue
+    const gone = goneHosts([hostId], hosts).length > 0
+    if (!hostListed(hostId) && !gone) continue
     waiting.delete(view.sessionId)
+    if (!gone && hostSupportsArchivedLazy(hostId)) {
+      const paneId = pane.id
+      const targetSessionId = view.sessionId
+      void hydrateSessionSummary(targetSessionId, hostId, { includeFamily: true }).then((found) => {
+        if (found || useSessionsStore.getState().byId[targetSessionId]) return
+        forgetSessionHost(targetSessionId)
+        const { layout, main } = useViewStore.getState()
+        if (isSplit(layout)) {
+          if (allPanes(layout).some((p) => p.id === paneId)) closeSplitPane(paneId)
+        } else if (main.kind === 'session' && main.sessionId === targetSessionId) {
+          newSessionInPlace()
+        }
+      })
+      continue
+    }
     forgetSessionHost(view.sessionId)
     const { layout, main } = useViewStore.getState()
     if (isSplit(layout)) closeSplitPane(pane.id)

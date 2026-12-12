@@ -286,6 +286,28 @@ export function KettuEventLine({
       </div>
     )
   }
+  if (event.kind === 'inbox_answer') {
+    const text = event.label
+      ? event.note
+        ? t('kettuEvent.inboxAnswer.withLabelAndNote', { label: event.label, note: event.note })
+        : t('kettuEvent.inboxAnswer.withLabel', { label: event.label })
+      : event.note
+        ? t('kettuEvent.inboxAnswer.withNote', { note: event.note })
+        : t('kettuEvent.inboxAnswer.bare')
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon
+          icon={CheckmarkCircle02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3.5"
+        />
+        <span className="min-w-0 truncate" title={text}>
+          {text}
+        </span>
+      </div>
+    )
+  }
   const title = sender?.title ?? from.title
   const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
   const icon =

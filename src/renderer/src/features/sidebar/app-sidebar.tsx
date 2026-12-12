@@ -98,13 +98,11 @@ import {
   hostsWithNoProjectSessions,
   keepSameNodes,
   noProjectGroup,
-  partitionCollapsedRows,
   pinnedSummaries,
   pinnedTree,
   projectGroupSummaries,
   groupSessionTree,
   reorderRowIds,
-  resolveOpenSidebarIds,
   sidebarTabStop,
   sortedSidebarRows,
   type SessionNode,
@@ -114,13 +112,15 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
-import { useBotsStore } from '@renderer/stores/bots'
 import {
-  EMPTY_OPEN_SESSIONS,
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
+import {
   isProjectsGroupOpen,
   openAgentSettings,
   openSettings,
-  openSplitSessionIds,
   PINNED_GROUP,
   projectsGroupKey,
   setProjectSort,
@@ -168,8 +168,7 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
 import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
-import { hasSessionIndicator } from './row-status'
-import { RowEnd, SessionIndicator } from './session-indicator'
+import { CollapsedFolderIndicator, RowEnd } from './session-indicator'
 import { SessionRow } from './session-row'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
@@ -197,7 +196,6 @@ export function SidebarList() {
   // list follows its Tab stop, and each group follows its own sessions.
   const tasks = useTasksStore((s) => s.summaries)
   const main = useViewStore((s) => s.main)
-  const openSessionIds = useViewStore(useShallow(openSplitSessionIds))
   const sidebarView = useViewStore((s) => s.sidebarView)
   const collapsedProjects = useViewStore((s) => s.collapsedProjects)
   const projectSort = useViewStore((s) => s.projectSort)
@@ -214,11 +212,13 @@ export function SidebarList() {
     () => others.filter((host) => isAway(host.connection)).map((host) => host.id),
     [others],
   )
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   // The list has one Tab stop, chosen from the store so a hidden shown row leaves it to a header.
   const stopKey = useSessionsStore((s) =>
     tabStopKey(
       sidebarTabStop(
-        { main, collapsedProjects, expandedParents, openSessionIds, hosts, away, projectSort },
+        { main, collapsedProjects, expandedParents, hosts, away, projectSort, hiddenBotIds },
         s.byId,
         projects,
         tasks,
@@ -278,11 +278,11 @@ export function SidebarList() {
         ) : !loaded ? (
           // A group's label and its rows at their real sizes, so nothing moves as they arrive.
           <div className="ui-as-side__group">
-            <span className="ui-as-side__label">
+            <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
               <Skeleton className="h-3 w-16" />
             </span>
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex h-[30px] items-center gap-2 px-1.5">
+              <div key={i} className="flex h-(--sidebar-row-height) items-center gap-2 px-1.5">
                 <Skeleton className="size-4 rounded-sm" />
                 <Skeleton className="h-3" style={{ width: `${55 + ((i * 17) % 30)}%` }} />
               </div>
@@ -519,6 +519,8 @@ function ActivityHostProjectList({
 }) {
   const allProjects = useProjectsStore((s) => s.projects)
   const tasks = useTasksStore((s) => s.summaries)
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   const orderTokens = useSessionsStore(
     useShallow((s) =>
       encodeHostSidebarOrder(
@@ -532,6 +534,7 @@ function ActivityHostProjectList({
           away,
           byId: s.byId,
           tasks,
+          hiddenBotIds,
         }),
       ),
     ),
@@ -782,6 +785,7 @@ function SingleHostProjects({
   const hasContextMenu = showSortControl || canManageGroups
   const headerBar = (
     <div
+      data-kettu-slot="sidebar-group"
       className="ui-as-side__label kettu-projects-label"
       data-menu={sortOpen || labelMenuOpen || undefined}
     >
@@ -1102,15 +1106,6 @@ function ProjectGroup({
   const shownId = useViewStore((s) =>
     s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null,
   )
-  const splitOpenIds = useViewStore(
-    useShallow((s) =>
-      !s.collapsedProjects[key] || away ? EMPTY_OPEN_SESSIONS : openSplitSessionIds(s),
-    ),
-  )
-  const openIds = useMemo(
-    () => resolveOpenSidebarIds(shownId, splitOpenIds),
-    [shownId, splitOpenIds],
-  )
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -1132,13 +1127,15 @@ function ProjectGroup({
     !away && (project ? canSortProjectSessions(project) : canSortNoProjectSessions(noProject))
   const projectPath = project?.path ?? null
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
   const tree = useKeptNodes(
     useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects),
-      [summaries, project, allProjects, hostId],
+      () => groupSessionTree(summaries, project, hostId, allProjects, hiddenBotIds),
+      [summaries, project, allProjects, hostId, hiddenBotIds],
     ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
@@ -1270,22 +1267,13 @@ function ProjectGroup({
     registerSidebarSortGroup(key, { element, onReorder: handleReorder })
     return () => registerSidebarSortGroup(key, null)
   }, [key, open, canSort, rows.length, handleReorder])
-  const collapsedPartition = useMemo(
-    () => partitionCollapsedRows(rows, { open, away, shown: openIds }),
-    [rows, open, away, openIds],
-  )
   const folderSummary = useMemo(
-    () =>
-      collapsedFolderStatus(collapsedPartition.hiddenNodes, {
-        collapsed: !open,
-        away,
-        tasks: collapsedPartition.hiddenTasks,
-      }),
-    [collapsedPartition.hiddenNodes, collapsedPartition.hiddenTasks, open, away],
+    () => collapsedFolderStatus(tree, { collapsed: !open, away, tasks }),
+    [tree, open, away, tasks],
   )
   const hiddenDraftCount = useMemo(
-    () => (open ? 0 : countDraftedRows(collapsedPartition.hidden, projectDraftedIds)),
-    [open, collapsedPartition.hidden, projectDraftedIds],
+    () => (open ? 0 : countDraftedRows(rows, projectDraftedIds)),
+    [open, rows, projectDraftedIds],
   )
   const hasHiddenDraft = hiddenDraftCount > 0
   const folderLabel = useMemo(() => {
@@ -1298,7 +1286,6 @@ function ProjectGroup({
   const keepRow = (row: SidebarRow) => rowInSight(row, shownId, projectDraftedIds)
   const limited = limitRows(rows, allShown, keepRow)
   const collapsible = allShown ? limitRows(rows, false, keepRow).hidden > 0 : limited.hidden > 0
-  const shownRows = open ? limited.rows : collapsedPartition.surfaced
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
   const tabStopId = stop?.kind === 'session' ? stop.id : null
@@ -1308,7 +1295,7 @@ function ProjectGroup({
     hasHiddenDraft ||
     Boolean(remoteHostPill) ||
     (multiRepo && Boolean(project)) ||
-    Boolean(folderSummary && hasSessionIndicator(folderSummary.row, null))
+    Boolean(folderSummary)
 
   const row = (
     <button
@@ -1332,6 +1319,7 @@ function ProjectGroup({
         } else if (event.key === 'ArrowRight' && !open) toggle()
         else if (event.key === 'ArrowLeft' && open) toggle()
       }}
+      data-kettu-slot="sidebar-item"
       className={cn(
         'ui-as-side__item ui-as-chat-folder',
         (project?.missing || away) && 'text-(--faint)!',
@@ -1370,9 +1358,8 @@ function ProjectGroup({
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {multiRepo && project && <ProjectRepoSummaryBadge project={project} />}
         {folderSummary && (
-          <SessionIndicator
-            status={folderSummary.row}
-            expiring={null}
+          <CollapsedFolderIndicator
+            folder={folderSummary}
             label={folderLabel}
             collapseEmpty={
               hasHiddenDraft || Boolean(remoteHostPill) || (multiRepo && Boolean(project))
@@ -1579,29 +1566,26 @@ function ProjectGroup({
           )}
         </span>
       </div>
-      {shownRows.length > 0 && (
-        <ul
-          ref={listRef}
-          className="ui-as-chat-folder__chats"
-          data-collapsed-running={!open ? '' : undefined}
-        >
+      {open && rows.length > 0 && (
+        <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
-              {shownRows.map((row) => (
+              {limited.rows.map((row) => (
                 <GroupRow
                   key={row.id}
                   row={row}
                   tabStopId={tabStopId}
                   indent
-                  sortGroupKey={open && canSort && rows.length > 1 ? key : undefined}
+                  sortGroupKey={canSort && rows.length > 1 ? key : undefined}
                 />
               ))}
             </AnimatePresence>
           </RenameScope>
-          {open && collapsible && rows.length > ROWS_SHOWN && (
+          {collapsible && rows.length > ROWS_SHOWN && (
             <li className="flex">
               <button
                 type="button"
+                data-kettu-slot="sidebar-item"
                 data-sidebar-row=""
                 tabIndex={-1}
                 onClick={() => showAllRows(key, !allShown)}
@@ -1853,6 +1837,7 @@ function PinnedGroup({
         if (event.key === 'ArrowRight' && !open) toggle()
         else if (event.key === 'ArrowLeft' && open) toggle()
       }}
+      data-kettu-slot="sidebar-group"
       className="ui-as-side__label kettu-side-label"
     >
       {t('pinned.label')}

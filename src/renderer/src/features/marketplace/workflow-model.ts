@@ -18,6 +18,7 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { applyFastOption, explicitFastFromValues, fastValueFromConfig } from '@shared/workflow-fast'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { i18n } from '@renderer/lib/i18n'
 import type { OptionValues } from '@renderer/stores/agent-options'
@@ -293,7 +294,7 @@ function levelOption(entry: AgentOptions, model: string | null): ConfigOption | 
   return own ?? entry.config.find((o) => o.category === 'thought_level' && o.type === 'select')
 }
 
-/** The agent menu's values for a pin: its model and effort under the agent's option ids. */
+/** The agent menu's values for a pin: its model, effort and optional fast mode under the agent's option ids. */
 export function pinValues(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
   if (!entry) return {}
   const values: OptionValues = {}
@@ -301,12 +302,13 @@ export function pinValues(entry: AgentOptions | undefined, pick: StepPick): Opti
   if (model && pick.model !== null) values[model.id] = pick.model
   const level = levelOption(entry, pick.model)
   if (level && pick.effort !== null) values[level.id] = pick.effort
+  applyFastOption(values, entry.config, pick.fast)
   return values
 }
 
 /**
- * The pin the menu's values stand for, with the model and effort the step would start with
- * written out, so the pin says what it runs rather than following the agent's defaults.
+ * The pin the menu's values stand for, with the model, effort and fast mode the step would start
+ * with written out, so the pin says what it runs rather than following the agent's defaults.
  */
 export function pinOf(
   entry: AgentOptions | undefined,
@@ -314,14 +316,24 @@ export function pinOf(
   values: OptionValues,
   model: string | null = null,
 ): StepPick {
-  if (!entry) return { agentId, model, effort: null }
+  if (!entry) {
+    const explicitFast = explicitFastFromValues(values)
+    return {
+      agentId,
+      model,
+      effort: null,
+      ...(explicitFast !== undefined ? { fast: explicitFast } : {}),
+    }
+  }
   const config = startConfig(entry, values)
   const chosen = config.find((o) => o.category === 'model' && o.type === 'select')?.value
   const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')?.value
+  const fast = fastValueFromConfig(config)
   return {
     agentId,
     model: typeof chosen === 'string' ? chosen : model,
     effort: typeof level === 'string' ? level : null,
+    ...(fast !== undefined ? { fast } : {}),
   }
 }
 

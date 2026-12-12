@@ -19,6 +19,7 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Button } from '@renderer/components/ui/button'
 import { useComments } from '@renderer/features/artifacts/use-comments'
 import { Clamp } from '@renderer/features/session/clamp'
@@ -134,68 +135,70 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
       <p className="mb-1.5 px-1 text-hint text-(--thread-muted)">
         {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
       </p>
-      <ApprovalCard
-        title={t('review.title', { step })}
-        description={t('review.reported', { agent, outcome })}
-        icon={<Glyph icon={FileEditIcon} size={15} />}
-        approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
-        denyLabel={t('review.sendBack')}
-        allowAlways={false}
-        shortcuts
-        status="pending"
-        onApprove={async () => {
-          if (busy || !(await answer(true))) throw new Error('not sent')
-        }}
-        onDeny={() => {
-          if (busy) return
-          // A send back must give the next round something to fix.
-          if (!note.trim() && comments === 0) {
-            setEmpty(true)
-            return
-          }
-          void answer(false)
-        }}
-        preview={
-          <div className="flex flex-col gap-2.5">
-            {reportedNote && (
-              <div className="flex min-w-0 flex-col" data-selectable="">
-                <MarkdownNote text={reportedNote} maxHeight={200} />
-              </div>
-            )}
-            {round.document && (
-              <DocumentChip
-                taskId={view.id}
-                artifactId={round.document.artifactId}
-                label={round.document.title}
-                className="w-full rounded-[10px] px-3 py-2"
-              >
-                <span className="flex min-w-0 flex-col text-left">
-                  <span className="truncate text-small font-medium">{round.document.title}</span>
-                  <span className="truncate text-hint text-(--thread-muted)">
-                    {t('review.version', { version: round.document.version })}
+      <ProtectedSurface surface="permission" elevated>
+        <ApprovalCard
+          title={t('review.title', { step })}
+          description={t('review.reported', { agent, outcome })}
+          icon={<Glyph icon={FileEditIcon} size={15} />}
+          approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
+          denyLabel={t('review.sendBack')}
+          allowAlways={false}
+          shortcuts
+          status="pending"
+          onApprove={async () => {
+            if (busy || !(await answer(true))) throw new Error('not sent')
+          }}
+          onDeny={() => {
+            if (busy) return
+            // A send back must give the next round something to fix.
+            if (!note.trim() && comments === 0) {
+              setEmpty(true)
+              return
+            }
+            void answer(false)
+          }}
+          preview={
+            <div className="flex flex-col gap-2.5">
+              {reportedNote && (
+                <div className="flex min-w-0 flex-col" data-selectable="">
+                  <MarkdownNote text={reportedNote} maxHeight={200} />
+                </div>
+              )}
+              {round.document && (
+                <DocumentChip
+                  taskId={view.id}
+                  artifactId={round.document.artifactId}
+                  label={round.document.title}
+                  className="w-full rounded-[10px] px-3 py-2"
+                >
+                  <span className="flex min-w-0 flex-col text-left">
+                    <span className="truncate text-small font-medium">{round.document.title}</span>
+                    <span className="truncate text-hint text-(--thread-muted)">
+                      {t('review.version', { version: round.document.version })}
+                    </span>
                   </span>
+                </DocumentChip>
+              )}
+              {comments > 0 && (
+                <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
+                  <Glyph icon={Comment01Icon} size={13} />
+                  {t('review.comments', { count: comments, agent })}
                 </span>
-              </DocumentChip>
-            )}
-            {comments > 0 && (
-              <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
-                <Glyph icon={Comment01Icon} size={13} />
-                {t('review.comments', { count: comments, agent })}
-              </span>
-            )}
-            <NoteField
-              value={note}
-              onChange={(value) => {
-                setNote(value)
-                setEmpty(false)
-              }}
-              placeholder={t('review.notePlaceholder', { agent })}
-            />
-          </div>
-        }
-      />
-      {empty && <CardError text={t('review.sendBackEmpty')} />}
-      {error && <CardError text={error} />}
+              )}
+              <NoteField
+                value={note}
+                onChange={(value) => {
+                  setNote(value)
+                  setEmpty(false)
+                }}
+                placeholder={t('review.notePlaceholder', { agent })}
+              />
+            </div>
+          }
+        />
+        {empty && <CardError text={t('review.sendBackEmpty')} />}
+        {error && <CardError text={error} />}
+      </ProtectedSurface>
     </div>
   )
 }

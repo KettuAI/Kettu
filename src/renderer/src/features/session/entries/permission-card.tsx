@@ -32,8 +32,10 @@ import {
   type PermissionScope,
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -304,7 +306,7 @@ export function PermissionEntry({
     if (!option || !permission || busy) return
     // An answer from the card's own buttons would leave the focus on nothing once the card folds;
     // after a denial the user says what to do instead in the composer.
-    const focused = !!root.current?.contains(document.activeElement)
+    const focused = containsActiveElement(root.current)
     const sent = await send(option.id, () =>
       respondToPermission(targetSessionId, permission.requestId, option.id),
     )
@@ -487,65 +489,67 @@ export function PermissionEntry({
       className={cn('flex min-w-0 flex-col gap-3.5', className)}
     >
       <div ref={root} className="min-w-0">
-        <PermissionRequest
-          className="ks-permission"
-          agent={{
-            name: agentName,
-            avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
-          }}
-          action={action}
-          target={target ?? undefined}
-          toolIcon={<Icon icon={KIND_GLYPH[entry.toolKind]} size={12} />}
-          risk={risk}
-          reason={reasonNode}
-          previewTitle={t('permission.card.touches')}
-          preview={preview}
-          scopes={[first ?? 'once']}
-          decision={decision}
-          onDecisionChange={(next) => {
-            if (!next) return
-            void respond(next.allow ? answers.allows[next.scope] : answers.deny)
-          }}
-          revocable={false}
-          disabled={busy}
-          actions={others.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className="ui-prc__btn ks-permission__other"
-              disabled={busy}
-              title={option.description}
-              onClick={() => void respond(option)}
-            >
-              {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-                ? t('permission.card.allowBotMcp')
-                : option.id === KETTU_ALLOW_SESSION_OPTION_ID
-                  ? t('permission.card.allowSession')
-                  : plainName(option.name)}
-            </button>
-          ))}
-          trailingActions={rest.map((s) => (
-            <button
-              key={s}
-              type="button"
-              className="ui-prc__btn ks-permission__always"
-              disabled={busy}
-              title={allowNote(s)}
-              onClick={() => void respond(answers.allows[s])}
-            >
-              <Icon icon={TickDouble02Icon} size={14} />
-              {allowWords(s)}
-            </button>
-          ))}
-          labels={labels}
-        >
-          {more.length > 0 ? more : undefined}
-        </PermissionRequest>
-        {error && permission && (
-          <p role="alert" className="ks-card-error">
-            {error}
-          </p>
-        )}
+        <ProtectedSurface surface="permission" scope="thread" elevated={Boolean(permission)}>
+          <PermissionRequest
+            className="ks-permission"
+            agent={{
+              name: agentName,
+              avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
+            }}
+            action={action}
+            target={target ?? undefined}
+            toolIcon={<Icon icon={KIND_GLYPH[entry.toolKind]} size={12} />}
+            risk={risk}
+            reason={reasonNode}
+            previewTitle={t('permission.card.touches')}
+            preview={preview}
+            scopes={[first ?? 'once']}
+            decision={decision}
+            onDecisionChange={(next) => {
+              if (!next) return
+              void respond(next.allow ? answers.allows[next.scope] : answers.deny)
+            }}
+            revocable={false}
+            disabled={busy}
+            actions={others.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className="ui-prc__btn ks-permission__other"
+                disabled={busy}
+                title={option.description}
+                onClick={() => void respond(option)}
+              >
+                {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
+                  ? t('permission.card.allowBotMcp')
+                  : option.id === KETTU_ALLOW_SESSION_OPTION_ID
+                    ? t('permission.card.allowSession')
+                    : plainName(option.name)}
+              </button>
+            ))}
+            trailingActions={rest.map((s) => (
+              <button
+                key={s}
+                type="button"
+                className="ui-prc__btn ks-permission__always"
+                disabled={busy}
+                title={allowNote(s)}
+                onClick={() => void respond(answers.allows[s])}
+              >
+                <Icon icon={TickDouble02Icon} size={14} />
+                {allowWords(s)}
+              </button>
+            ))}
+            labels={labels}
+          >
+            {more.length > 0 ? more : undefined}
+          </PermissionRequest>
+          {error && permission && (
+            <p role="alert" className="ks-card-error">
+              {error}
+            </p>
+          )}
+        </ProtectedSurface>
       </div>
       {!hideStepCard && facts && (
         <StepCard

@@ -1103,7 +1103,7 @@ function DagViewport({
       )}
     >
       <div
-        className="relative shrink-0 origin-top transition-transform duration-150 ease-out"
+        className="relative shrink-0 origin-top transition-transform duration-(--duration-fast) ease-out"
         style={{
           width: layout.width,
           height: layout.height,

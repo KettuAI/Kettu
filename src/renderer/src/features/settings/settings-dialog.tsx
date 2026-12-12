@@ -72,6 +72,7 @@ export function SettingsDialogFrame({
             return false
           }}
           aria-labelledby={titleId}
+          data-kettu-region="settings"
           data-overlay-layer=""
           data-settings-dialog=""
           className="ui-as kettu-settings app-region-no-drag"

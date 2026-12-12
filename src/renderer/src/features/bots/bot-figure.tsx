@@ -5,6 +5,7 @@
 import { memo, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { BotAvatarPreset } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import { BOT_FIGURES, type Figure, type FigureNode } from './bot-figures'
 import './bot-figure.css'
 
@@ -200,8 +201,7 @@ function held(): boolean {
   return (
     root.hasAttribute('data-page-hidden') ||
     root.hasAttribute('data-window-blurred') ||
-    root.dataset.reduceMotion === 'always' ||
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    prefersReducedMotion()
   )
 }
 

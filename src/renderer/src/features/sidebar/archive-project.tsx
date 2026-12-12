@@ -17,8 +17,13 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import {
+  archivedHostKey,
+  refreshArchivedStats,
+  useArchivedStatsStore,
+} from '@renderer/stores/archived-sessions'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { projectGroupSummaries, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
 import { workAtStake, type WorkItem } from './running-work'
 import { RunningWorkList } from './running-work-list'
@@ -41,14 +46,19 @@ export function ArchiveProjectDialog({
   const hostId = hostOfPath(project.path)
   const hostName = useHostLabel(hostId)
   const projects = useProjectsStore((s) => s.projects)
-  const [sessions, running, sessionIdsKey] = useSessionsStore(
+  const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(hostId)] ?? null)
+  useEffect(() => {
+    if (open) void refreshArchivedStats(hostId)
+  }, [open, hostId])
+  const [activeSessions, running, sessionIdsKey] = useSessionsStore(
     useShallow((s) => {
-      const own = Object.values(s.byId).filter(
+      const own = projectGroupSummaries(s.byId, project, hostId, projects).filter(
         (x) =>
           !x.scratch &&
           x.origin !== 'subagent' &&
           !x.prepared &&
-          findProjectForSession(projects, x)?.path === project.path,
+          findProjectForSession(projects, x)?.path === project.path &&
+          (archivedStats === null || !sessionArchived(s.byId, x.id)),
       )
       // Return only primitives so useShallow's top-level comparison stays stable across renders.
       return [
@@ -61,6 +71,7 @@ export function ArchiveProjectDialog({
       ] as const
     }),
   )
+  const sessions = activeSessions + (archivedStats?.byProject[project.path] ?? 0)
   const [workState, setWorkState] = useState<{ key: string; items: WorkItem[] }>({
     key: '',
     items: [],

@@ -28,6 +28,7 @@ import {
   pluginViewRevision,
   type InstalledKettuPlugin,
   type PluginState,
+  type PluginTemplateSummary,
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -65,6 +66,7 @@ import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugi
 import {
   channelText,
   contentsRows,
+  mergeTemplateRows,
   missingWords,
   permissionRows,
   pluginDescription,
@@ -357,7 +359,36 @@ function PluginBody({
   const scope = useHostScope()
   const { entries: workflows } = useWorkflows()
   const [removing, setRemoving] = useState(false)
+  const [loadedTemplates, setLoadedTemplates] = useState<{
+    key: string
+    items: PluginTemplateSummary[]
+  } | null>(null)
   const { contents } = plugin
+  const templateKey =
+    plugin.enabled && contents.templates.length > 0
+      ? `${scope.hostId ?? 'local'}:${plugin.id}:${plugin.updatedAt}`
+      : null
+  useEffect(() => {
+    if (!templateKey) return
+    let live = true
+    scope
+      .request('plugins.templates', undefined)
+      .then((res) => {
+        if (!live) return
+        setLoadedTemplates({
+          key: templateKey,
+          items: res.templates.filter((tpl) => tpl.pluginId === plugin.id),
+        })
+      })
+      .catch(() => {
+        if (live) setLoadedTemplates({ key: templateKey, items: [] })
+      })
+    return () => {
+      live = false
+    }
+  }, [scope, plugin.id, templateKey])
+  const liveTemplates =
+    templateKey && loadedTemplates?.key === templateKey ? loadedTemplates.items : []
   const title = pluginTitle(contents, currentLocale())
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
@@ -384,11 +415,15 @@ function PluginBody({
       }
       return () => setMarketplaceTab('installed', 'workflows')
     }
+    if (row.kind === 'theme') {
+      return () => setMarketplaceTab('installed', 'themes')
+    }
     return null
   }
   const allItemRows = contentsRows(contents)
-  const nonCommandRoleRows = allItemRows.filter(
-    (row) => row.kind !== 'command' && row.kind !== 'role',
+  const nonCommandRoleRows = mergeTemplateRows(
+    allItemRows.filter((row) => row.kind !== 'command' && row.kind !== 'role'),
+    liveTemplates,
   )
   const manifestCmdRoleRows = allItemRows.filter(
     (row) => row.kind === 'command' || row.kind === 'role',

@@ -41,6 +41,7 @@
     "levelsHint": "Higher effort thinks longer and uses more of your plan. <shortcut>{{shortcut}}</shortcut> cycles it.",
     "moreModels": "More models",
     "defaultTag": "Default",
+    "currentTag": "Current",
     "defaultUses": "Uses {{model}}",
     "searchModels": "Search models",
     "cyclesModes": "cycles modes",
@@ -214,13 +215,10 @@
     "cache": {
       "title": "Prompt cache",
       "expired": "Expired",
-      "expiredShort": "Expired",
       "likelyExpired": "Probably expired",
       "notice": "Prompt cache expired",
       "noticeLikely": "Prompt cache probably expired",
       "dontShowAgain": "Don’t show again",
-      "about": "about {{time}}",
-      "aboutShort": "~{{time}}",
       "costExpired": "The next message reads about {{tokens}} tokens again at full price.",
       "ifExpired": "If it has expired, the next message reads about {{tokens}} tokens again at full price.",
       "button": "Prompt cache: {{time}}",
@@ -239,18 +237,10 @@
       "leftLine": "<time>{{time}}</time> left · {{tokens}} tokens cached",
       "leftLineAbout": "About <time>{{time}}</time> left · {{tokens}} tokens cached",
       "hitShort": "<word>Cache </word>{{percent}}%",
-      "hitButton": "Prompt cache: {{percent}}% hit",
-      "hitTtlButton": "Prompt cache: {{percent}}% hit, {{status}}",
-      "hitLine": "<hit>{{percent}}%</hit> hit · {{cached}} of {{total}} input tokens",
-      "turnHitLine": "<hit>{{percent}}%</hit> this turn · {{cached}} of {{total}} input tokens",
       "lastHit": "Last hit",
       "turnHit": "This turn",
       "lastStepHit": "Last request",
       "uncachedInput": "Uncached input",
-      "dynamicNote": "This model’s cache lifetime is managed dynamically by the server, with no fixed countdown.",
-      "estimateNote": "Retention is the provider’s documented minimum, so no live countdown is shown on the bar.",
-      "lastRequest": "Last request {{time}}",
-      "dynamicLifetime": "Dynamic lifetime",
       "dropNotice": {
         "title": "Prompt cache hit dropped",
         "change": "{{before}}% → {{after}}% ({{cached}} of {{total}} input tokens cached).",
@@ -799,5 +789,14 @@
     "restore": "Restore",
     "attachmentsSkipped_one": "{{count}} attachment couldn’t be restored",
     "attachmentsSkipped_other": "{{count}} attachments couldn’t be restored"
+  },
+  "geminiTrust": {
+    "title": "Folder isn’t trusted by Gemini CLI",
+    "body": "“{{folder}}” isn’t in Gemini CLI’s trusted folders list, so switching to {{mode}} is blocked. Trusting it adds this folder to Gemini CLI’s trustedFolders.json and reconnects.",
+    "action": "Trust folder & switch",
+    "busy": "Trusting & reconnecting…",
+    "trustedSwitched": "Folder trusted and switched to {{mode}}",
+    "trustedPending": "Folder trusted · reconnects after the current turn finishes",
+    "trusted": "Folder trusted in Gemini CLI"
   }
 }

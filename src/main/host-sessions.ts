@@ -518,6 +518,38 @@ export class HostSessions {
       }
       return
     }
+    if (method === 'sessions.listArchived') {
+      const items = (result as { items?: unknown } | null)?.items
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          const id = (item as { summary?: { id?: unknown } } | null)?.summary?.id
+          if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+        }
+      }
+      return
+    }
+    if (method === 'sessions.summary') {
+      const record = result as { summary?: { id?: unknown } | null; related?: unknown } | null
+      const id = record?.summary?.id
+      if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+      if (Array.isArray(record?.related)) {
+        for (const item of record.related) {
+          const relId = (item as { id?: unknown } | null)?.id
+          if (typeof relId === 'string' && relId.length > 0) this.remoteSessions.set(relId, hostId)
+        }
+      }
+      return
+    }
+    if (method === 'sessions.search') {
+      const hits = (result as { hits?: unknown } | null)?.hits
+      if (Array.isArray(hits)) {
+        for (const hit of hits) {
+          const id = (hit as { sessionId?: unknown } | null)?.sessionId
+          if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+        }
+      }
+      return
+    }
     if (
       method === 'sessions.create' ||
       method === 'sessions.fork' ||

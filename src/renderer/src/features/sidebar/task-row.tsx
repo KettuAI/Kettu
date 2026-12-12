@@ -436,7 +436,7 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? '' : undefined}
+        data-has-tools={!rename.renaming ? '2' : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
@@ -994,7 +994,7 @@ function NestedSessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools=""
+        data-has-tools="1"
       >
         <TreeLine last={last} left={base + 7} />
         <ContextMenu

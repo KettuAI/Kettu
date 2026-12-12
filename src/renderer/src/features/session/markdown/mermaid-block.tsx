@@ -137,6 +137,7 @@ export default function MermaidBlock(props: BlockProps) {
       <BlockPicture
         src={drawn.url}
         width={drawn.width}
+        naturalWidth={drawn.width}
         alt={t('block.diagram')}
         data-viewer-key={key}
         open={{

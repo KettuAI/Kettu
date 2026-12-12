@@ -96,6 +96,8 @@ export interface KnownHost {
   /** Its X25519 public key, in base64. */
   publicKey: string
   name: string
+  /** Optional OS hostname reported by the host in its latest welcome, separate from custom `name`. */
+  systemName?: string
   /** Optional local display name (alias) shown for this host in this computer's UI. */
   displayName?: string
   platform: Platform
@@ -468,6 +470,39 @@ export function hostDisplayName(host: Pick<KnownHost, 'name' | 'displayName'>): 
   return host.displayName ?? host.name
 }
 
+/**
+ * Original OS hostname (or reported host name under a legacy local alias) when distinct from the
+ * host's effective UI display name, or null when not renamed.
+ */
+export function hostOriginalName(
+  host: Pick<KnownHost, 'name' | 'displayName' | 'systemName'>,
+): string | null {
+  const shown = hostDisplayName(host)
+  const system = host.systemName?.trim()
+  if (system && system !== shown) return system
+  return host.displayName && host.displayName !== host.name ? host.name : null
+}
+
+/**
+ * Computes the next canonical `remote.name` patch for a paired host from user input:
+ * clears back to `null` (falling back to the host's OS hostname) when blank or equal to
+ * `host.systemName`, and marks `changed` whenever either the canonical name differs or a legacy
+ * local `displayName` override still needs clearing.
+ */
+export function nextRemoteHostName(
+  host: Pick<KnownHost, 'name' | 'displayName' | 'systemName'>,
+  draft: string,
+): { changed: boolean; value: string | null } {
+  const normalized = normalizeHostDisplayName(draft)
+  const system = host.systemName?.trim() || null
+  const value =
+    normalized === null || (system !== null && normalized === system) ? null : normalized
+  const targetName = value ?? system
+  const canonicalDiffers = targetName === null ? true : targetName !== host.name
+  const hasStaleAlias = host.displayName !== undefined
+  return { changed: canonicalDiffers || hasStaleAlias, value }
+}
+
 /** Minimal hosts snapshot needed to resolve a live UI label for any host id. */
 export interface HostLabelSource {
   self?: Pick<HostsStatus['self'], 'name'> | null
@@ -627,6 +662,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   const v = value as Record<string, unknown>
   if (typeof v.id !== 'string' || !DEVICE_ID.test(v.id)) return null
   if (!isText(v.publicKey, 64) || !isText(v.name, 256)) return null
+  if (v.systemName !== undefined && !isHostAlias(v.systemName)) return null
   if (v.displayName !== undefined && !isHostDisplayName(v.displayName)) return null
   if (!isText(v.platform, 64) || !isText(v.version, 64)) return null
   if (!isDeviceName(v.deviceName) || !isTime(v.addedAt)) return null
@@ -652,6 +688,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     id: v.id,
     publicKey: v.publicKey,
     name: v.name,
+    ...(v.systemName !== undefined ? { systemName: v.systemName } : {}),
     ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
     platform: v.platform as Platform,
     version: v.version,

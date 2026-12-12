@@ -89,8 +89,9 @@ function emptyBox(placeholder: string, suggestion: string | null): Extension {
   text.className = 'cm-suggestion-text'
   text.textContent = suggestionPreviewText(suggestion)
   const key = document.createElement('kbd')
+  // Keep border inside the 18px box without upward offset so the 4-line clamp never clips it.
   key.className =
-    'cm-suggestion-key relative -top-px mr-0.5 ml-2 inline-flex h-5 min-w-5 flex-none items-center justify-center rounded-tile bg-card px-1.5 align-middle font-sans text-xs font-medium text-secondary shadow-outline'
+    'cm-suggestion-key mr-0.5 ml-2 inline-flex h-4.5 min-w-4.5 flex-none items-center justify-center rounded-tile border border-default bg-card px-1.5 align-middle font-sans text-key leading-none font-medium text-secondary shadow-xs'
   key.textContent = 'Tab'
   wrap.append(text, key)
   return [suggestionOf.of(suggestion), placeholderText(wrap)]
@@ -125,12 +126,15 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
 // 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高。
 const theme = EditorView.theme({
   '&': {
+    flex: '0 1 auto',
+    minHeight: 'var(--box-min-height)',
     height: 'var(--box-height, auto)',
     maxHeight: 'var(--box-height, min(40svh, 24rem))',
     color: 'var(--text-primary)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
+    minHeight: '0',
     overflow: 'auto',
     fontFamily: 'var(--font-sans)',
     lineHeight: 'var(--box-line-height, 1.55)',
@@ -138,7 +142,8 @@ const theme = EditorView.theme({
   '.cm-content': {
     padding: 'var(--box-padding)',
     // Fills a fixed box, so a press anywhere in it lands in the text.
-    minHeight: 'var(--box-height, var(--box-min-height))',
+    minHeight: 'var(--box-min-height)',
+    alignSelf: 'stretch',
     fontSize: 'var(--thread-prose-size, 14px)',
     caretColor: 'var(--control-on)',
     // Otherwise the content grows to its longest line, and the placeholder's 100% would be its
@@ -490,7 +495,7 @@ export function ComposerEditor({
   return (
     <div
       ref={host}
-      className="min-w-0"
+      className="flex min-h-0 min-w-0 shrink flex-col"
       onContextMenuCapture={() => focusOnContextMenu(view.current)}
       style={
         {

@@ -4,7 +4,8 @@ import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
+import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { AgentColorDot, AgentDotWrap } from '@renderer/components/agents/agent-mark'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
@@ -37,11 +38,16 @@ import {
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { isSelect } from '@renderer/features/session/composer/options'
+import { startConfig } from '@renderer/features/session/new-session/start-options'
+import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
-import { botEmptyStartKey, useBotsStore } from '@renderer/stores/bots'
+import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
@@ -60,6 +66,7 @@ import {
   planCards,
   popoverCards,
   resolvePlanRingCard,
+  ringSummaryFor,
   type PlanCard,
   type RingCardRef,
 } from './model'
@@ -137,10 +144,11 @@ function expiredWindowKey(card: PlanCard | null, now: number): string | null {
  * The window's hosts' accounts with plan limits, an account once however many hosts it is on.
  * Unidentified multi-host harnesses focus onto the active host in compact surfaces.
  */
-function useAccountsWithLimits(): AccountAgent[] {
+function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
   const shown = useShownHostAgents()
   const readings = usePlanReadings()
   const activeHost = useActiveHostId()
+  const targetHost = focusHost !== undefined ? focusHost : activeHost
   return useMemo(() => {
     const withLimits = accountAgents(shown, readings).filter(
       (a) =>
@@ -148,12 +156,20 @@ function useAccountsWithLimits(): AccountAgent[] {
         (a.agent.balances?.length ?? 0) > 0 ||
         (a.agent.providers?.some((p) => (p.usage?.limits.length ?? 0) > 0) ?? false),
     )
-    return focusUnidentifiedAccounts(withLimits, activeHost)
-  }, [shown, readings, activeHost])
+    return focusUnidentifiedAccounts(withLimits, targetHost)
+  }, [shown, readings, targetHost])
 }
 
-/** 解析当前聚焦会话、Bot 对话或新建会话对应的目标 Agent，以及当前视图是否面向某个 Agent。 */
-function useShownAgent(): ShownAgentTarget {
+interface ShownPlanTarget extends ShownAgentTarget {
+  key: string | null
+  model: ConfigOption | undefined
+}
+
+/**
+ * Resolves the viewed session, Bot chat, or New session's target agent, account card key, and
+ * active model option so the sidebar PlanRing stays aligned with the composer tray.
+ */
+function useShownPlanTarget(): ShownPlanTarget {
   const main = useViewStore((s) => s.main)
   const projectPath = useViewStore((s) => s.projectPath)
   const bot = useBotsStore((s) => (main.kind === 'bot' ? s.byId[main.botId] : undefined))
@@ -168,16 +184,20 @@ function useShownAgent(): ShownAgentTarget {
     main.kind === 'bot' && bot && botChat.emptyChatId
       ? botEmptyStartKey(bot.id, botChat.emptyChatId)
       : null
-  const botEmptyAgentId = useBotsStore((s) =>
-    emptyStartKey ? (s.emptyStart?.[emptyStartKey]?.agentId ?? null) : null,
+  const emptyStart = useBotsStore((s) =>
+    emptyStartKey ? (s.emptyStart?.[emptyStartKey] ?? null) : null,
   )
   const targetSessionId = resolveShownSessionId(main, botChat)
   const summary = useSessionsStore((s) => (targetSessionId ? s.byId[targetSessionId] : undefined))
-  const pendingAgentId = useAgentSwitchStore((s) =>
-    targetSessionId ? (s.pending[targetSessionId]?.agentId ?? null) : null,
+  const threadSession = useThreadsStore((s) =>
+    targetSessionId ? s.replicas[targetSessionId]?.state?.session : undefined,
+  )
+  const pendingSwitch = useAgentSwitchStore((s) =>
+    targetSessionId ? (s.pending[targetSessionId] ?? null) : null,
   )
   const botHostId = main.kind === 'bot' ? (botHome ?? botHost(main.botId)) : null
-  return useMemo(
+
+  const target = useMemo(
     () =>
       resolveShownAgent({
         main,
@@ -185,25 +205,88 @@ function useShownAgent(): ShownAgentTarget {
         bot,
         botHostId,
         botChat,
-        botEmptyAgentId,
+        botEmptyAgentId: emptyStart?.agentId ?? null,
         summary,
-        pendingAgentId,
+        threadSession,
+        pendingSwitch,
       }),
-    [main, projectPath, bot, botHostId, botChat, botEmptyAgentId, summary, pendingAgentId],
+    [
+      main,
+      projectPath,
+      bot,
+      botHostId,
+      botChat,
+      emptyStart?.agentId,
+      summary,
+      threadSession,
+      pendingSwitch,
+    ],
   )
-}
 
-/** The card key of the shown agent's account, and whether the view targets an agent at all. */
-function useShownAccount(): { hasAgent: boolean; key: string | null } {
-  const { hasAgent, agent } = useShownAgent()
   const key = useAgentsStore((s) => {
-    if (!agent) return null
-    const status = agentsOn(s, agent.hostId).byId[agent.agentId]
+    if (!target.agent || target.customProvider) return null
+    const status = agentsOn(s, target.agent.hostId).byId[target.agent.agentId]
     if (!status) return null
     const account = accountKey(status)
-    return account === null ? ownKey(agent.hostId, agent.agentId) : accountCardKey(account)
+    return account === null
+      ? ownKey(target.agent.hostId, target.agent.agentId)
+      : accountCardKey(account)
   })
-  return { hasAgent, key }
+
+  const cachedEntry = useAgentOptionsStore((s) =>
+    target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
+  )
+  const newSessionConfig = useStartConfig(
+    main.kind === 'new' && target.agent ? target.agent.agentId : null,
+    undefined,
+    target.agent?.hostId ?? null,
+  )
+
+  const model = useMemo<ConfigOption | undefined>(() => {
+    if (!target.agent || target.customProvider) return undefined
+    const cachedModel = cachedEntry?.config.find((o) => o.category === 'model' && isSelect(o))
+    if (main.kind === 'new') {
+      return newSessionConfig?.find((o) => o.category === 'model' && isSelect(o)) ?? cachedModel
+    }
+    if (main.kind === 'bot' && bot && botChat.activeChat && botChat.activeChat.sessionId === null) {
+      const resolvedEmpty = resolveBotEmptyStart(bot, emptyStart)
+      return resolvedEmpty.model
+        ? modelOptionForValue(cachedModel, resolvedEmpty.model)
+        : cachedModel
+    }
+    if (pendingSwitch) {
+      const pendingConfig = cachedEntry
+        ? startConfig(cachedEntry, pendingSwitch.values, { startMode: true })
+        : []
+      const pendingModel = pendingConfig.find((o) => o.category === 'model' && isSelect(o))
+      if (pendingModel) return pendingModel
+      const pickedModel =
+        typeof pendingSwitch.values.model === 'string' ? pendingSwitch.values.model : null
+      return modelOptionForValue(cachedModel, pickedModel)
+    }
+    const liveModel = threadSession?.config.find((o) => o.category === 'model' && isSelect(o))
+    if (liveModel) {
+      const pendingValue =
+        typeof liveModel.pending?.value === 'string' ? liveModel.pending.value.trim() : ''
+      return pendingValue ? modelOptionForValue(liveModel, pendingValue) : liveModel
+    }
+    const fallbackModelValue = summary?.model ?? (main.kind === 'bot' ? (bot?.model ?? null) : null)
+    return modelOptionForValue(cachedModel, fallbackModelValue)
+  }, [
+    target.agent,
+    target.customProvider,
+    cachedEntry,
+    main.kind,
+    newSessionConfig,
+    bot,
+    botChat.activeChat,
+    emptyStart,
+    pendingSwitch,
+    threadSession?.config,
+    summary?.model,
+  ])
+
+  return { ...target, key, model }
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -232,19 +315,27 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
 export function PlanRing() {
   const { t } = useTranslation(['sidebar', 'composer', 'usage'])
   const now = useNow()
-  const cards = planCards(useAccountsWithLimits(), now)
-  const { hasAgent, key: shownKey } = useShownAccount()
+  const shownTarget = useShownPlanTarget()
+  const { hasAgent, key: shownKey, agent: shownAgent, model: activeModel } = shownTarget
+  const activeModelValue = typeof activeModel?.value === 'string' ? activeModel.value : null
+  const cards = planCards(useAccountsWithLimits(shownAgent ? shownAgent.hostId : undefined), now)
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [kept, setKept] = useState<RingCardRef | null>(
-    () => resolvePlanRingCard(cards, shownKey, null, hasAgent).kept,
+    () => resolvePlanRingCard(cards, shownKey, null, hasAgent, activeModelValue).kept,
   )
   useOverlayPresence(open, { dismissible: true })
 
-  const { card, kept: nextKept } = resolvePlanRingCard(cards, shownKey, kept, hasAgent)
+  const { card, kept: nextKept } = resolvePlanRingCard(
+    cards,
+    shownKey,
+    kept,
+    hasAgent,
+    activeModelValue,
+  )
   if (!sameRingCardRef(kept, nextKept)) setKept(nextKept)
   const keptKey = card?.key ?? null
 
@@ -268,9 +359,28 @@ export function PlanRing() {
     }
   }, [expiredKey, keptKey, cardRefreshable])
 
-  const cardDot = useAgentDot(card?.agentId ?? null, card?.hostId ?? null)
-  const windows = card?.ringWindows ?? []
-  const exhaustedSecondary = card?.exhaustedSecondary ?? []
+  const matchesShownAgent =
+    card !== null &&
+    shownAgent !== null &&
+    shownKey !== null &&
+    (card.key === shownKey || card.key.startsWith(`${shownKey}:`))
+  const cardDot = useAgentDot(
+    matchesShownAgent ? shownAgent.agentId : (card?.agentId ?? null),
+    matchesShownAgent ? shownAgent.hostId : (card?.hostId ?? null),
+  )
+  const activeRingSummary =
+    card && matchesShownAgent && activeModel && card.harnessId !== 'opencode'
+      ? ringSummaryFor(card.harnessId, card.limits, card.windows, now, activeModel)
+      : null
+  const activeHolding =
+    card && matchesShownAgent && activeModel && card.harnessId !== 'opencode'
+      ? limitsForModel(card.limits, activeModel)
+      : undefined
+  const windows = activeRingSummary?.ringWindows ?? card?.ringWindows ?? []
+  const poolLabel = activeRingSummary
+    ? activeRingSummary.ringPoolLabel
+    : (card?.ringPoolLabel ?? null)
+  const exhaustedSecondary = activeRingSummary?.exhaustedSecondary ?? card?.exhaustedSecondary ?? []
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
@@ -341,6 +451,7 @@ export function PlanRing() {
               className={cn(
                 'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
                 balance && 'kettu-plan-ring__button--amount',
+                !balance && poolLabel && 'kettu-plan-ring__button--labeled',
               )}
             />
           }
@@ -351,22 +462,29 @@ export function PlanRing() {
               <span>{balanceText(balance, units)}</span>
             </span>
           ) : (
-            <span className="kettu-plan-ring__wrap">
-              <AgentDotWrap color={cardDot} size={20}>
-                <PlanRings
-                  rings={[...windows].reverse().map((w) => ({
-                    id: w.id,
-                    percent: shownPercent(w.percent, view),
-                    level: w.level,
-                  }))}
-                  size={20}
-                  {...ringSizes(windows.length)}
-                  track="neutral"
-                  className="size-5"
-                />
-              </AgentDotWrap>
-              {secondaryNote && <span aria-hidden className="kettu-plan-ring__pool-dot" />}
-            </span>
+            <>
+              <span className="kettu-plan-ring__wrap">
+                <AgentDotWrap color={cardDot} size={20}>
+                  <PlanRings
+                    rings={[...windows].reverse().map((w) => ({
+                      id: w.id,
+                      percent: shownPercent(w.percent, view),
+                      level: w.level,
+                    }))}
+                    size={20}
+                    {...ringSizes(windows.length)}
+                    track="neutral"
+                    className="size-5"
+                  />
+                </AgentDotWrap>
+                {secondaryNote && <span aria-hidden className="kettu-plan-ring__pool-dot" />}
+              </span>
+              {poolLabel && (
+                <span aria-hidden className="kettu-plan-ring__pool-label">
+                  {poolLabel}
+                </span>
+              )}
+            </>
           )}
         </HoverCardTrigger>
         <HoverCardContent
@@ -377,7 +495,7 @@ export function PlanRing() {
           collisionPadding={8}
           className="w-77 max-w-[calc(100vw-16px)] p-3"
         >
-          <PlanLimitCardDetails card={card} />
+          <PlanLimitCardDetails card={card} holding={activeHolding} />
         </HoverCardContent>
       </HoverCard>
       <Popover

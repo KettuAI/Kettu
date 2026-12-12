@@ -149,13 +149,25 @@ function syncFontFamily(): void {
   })
 }
 
+function readCursorStyle(): 'bar' | 'block' | 'underline' {
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue('--terminal-cursor-style')
+    .trim()
+  if (raw === 'block' || raw === 'underline') return raw
+  return 'bar'
+}
+
 /** Follows the colors, the font and removed terminals for every instance. */
 function watchOnce(): void {
   if (watching) return
   watching = true
   onColorsChange(() => {
     const theme = readTheme()
-    for (const instance of ready.values()) instance.term.options.theme = theme
+    const cursorStyle = readCursorStyle()
+    for (const instance of ready.values()) {
+      instance.term.options.theme = theme
+      instance.term.options.cursorStyle = cursorStyle
+    }
     // A theme may name another face for code.
     syncFontFamily()
   })
@@ -230,7 +242,7 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     rescaleOverlappingGlyphs: true,
     smoothScrollDuration: 100,
     overviewRuler: { width: 8 },
-    cursorStyle: 'bar',
+    cursorStyle: readCursorStyle(),
     cursorWidth: 2,
     cursorBlink: true,
     cursorInactiveStyle: 'outline',

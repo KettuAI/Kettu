@@ -3,6 +3,7 @@
 // `sh.kettu`: that entry of the manifest's `extensions`, and the top-level `sh.kettu/` folder.
 
 import type { AgentId } from './agents'
+import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
@@ -40,6 +41,8 @@ export const PLUGIN_TOOL_LIMITS = {
 } as const
 /** What a plugin's own storage may hold: the JSON of its values in all, the keys and each key. */
 export const PLUGIN_STORAGE_LIMITS = { bytes: 256 * 1024, keys: 1_000, keyChars: 128 } as const
+/** Bounds for manifest catalog metadata (`tags` and `locales`/`i18n`), matching the Marketplace API. */
+export const PLUGIN_METADATA_LIMITS = { tags: 12, tagChars: 32, locales: 12 } as const
 /** A text setting's length at most, and a secret's size in bytes. */
 export const PLUGIN_SETTING_CHARS = 2_048
 export const PLUGIN_SECRET_BYTES = 8_192
@@ -89,6 +92,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.hosts',
   'remote.stream',
   'remote.forward',
+  'usage.read',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -155,6 +159,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.hosts': 'normal',
   'remote.stream': 'high',
   'remote.forward': 'high',
+  'usage.read': 'normal',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -178,6 +183,7 @@ const PERMISSION_TEXT = {
   'remote.hosts': 'remoteHosts',
   'remote.stream': 'remoteStream',
   'remote.forward': 'remoteForward',
+  'usage.read': 'usageRead',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
@@ -236,6 +242,8 @@ export interface PluginItem {
   /** The name its own file gives it, when it gives one. */
   title?: string
   description: string
+  /** For an artifact template: the built-in artifact type (`document`, `slides`, or `sheet`). */
+  artifactType?: ArtifactTypeName
   /** The file that defines it, inside the package, with `/` between its parts. */
   path: string
 }
@@ -397,6 +405,35 @@ export function toolTrigger(tool: string): string {
 /** A text by language tag, such as `en` and `zh-CN`. */
 export type PluginTexts = Record<string, string>
 
+/** Localized metadata for one language tag in a plugin manifest (`locales` or `i18n`). */
+export type PluginLocaleEntry = Record<string, string> & {
+  name?: string
+  title?: string
+  description?: string
+  summary?: string
+  about?: string
+}
+
+/** Localized metadata entries keyed by BCP-47 language tag (such as `en` or `zh-CN`). */
+export type PluginLocales = Record<string, PluginLocaleEntry>
+
+/** Tier 3 native plugin declaration under `extensions["sh.kettu"].native`. */
+export type PluginNativeDecl = boolean | Record<string, unknown>
+
+/** Summary of a validated plugin artifact template exposed to the renderer. */
+export interface PluginTemplateSummary {
+  /** Template identifier (`<pluginName>:<templateName>`). */
+  id: string
+  pluginId: string
+  /** Template folder or file name inside `sh.kettu/templates/`. */
+  name: string
+  title: string
+  summary: string
+  type: ArtifactTypeName
+  /** Starter file paths included in the template folder. */
+  files: string[]
+}
+
 /** A text in the language shown, else English, else the package's own field. */
 export function pluginText(texts: PluginTexts, own: string, locale: string): string {
   const short = locale.split('-')[0] ?? locale
@@ -434,6 +471,14 @@ export interface PluginContents {
   /** The `sh.kettu` entry's titles and descriptions by language; empty without any. */
   titles: PluginTexts
   descriptions: PluginTexts
+  /** Optional Marketplace category declared in the manifest. */
+  category?: string | null
+  /** Optional keyword tags declared under `extensions["sh.kettu"].tags`. */
+  tags?: string[]
+  /** Localized metadata merged from top-level `i18n`/`locales` and `extensions["sh.kettu"].locales`. */
+  locales?: PluginLocales
+  /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
+  native?: boolean
   /** The Kettu versions the package says it supports, as a semver range; null when it says none. */
   kettu: string | null
   /** The icon as a data URL; null without one Kettu shows. */
@@ -466,7 +511,7 @@ export interface PluginContents {
   channels?: PluginChannelDecl[]
   /** The bidirectional Bot channels it declares; absent from a host older than them. */
   botChannels?: PluginBotChannelDecl[]
-  /** 可插拔 E2EE 云同步存储后端声明；未声明或旧版宿主中缺省/为 null。 */
+  /** Pluggable E2EE cloud sync storage backend declaration; omitted or null when undeclared. */
   syncBackend?: PluginSyncBackendDecl | null
   /** Portable hooks in the package, which never run in Kettu. */
   hooks: boolean

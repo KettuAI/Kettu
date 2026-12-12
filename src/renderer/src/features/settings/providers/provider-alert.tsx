@@ -146,11 +146,14 @@ export function ProviderErrorAlert({
             {t('providers.errors.actionTopUp')}
           </SetButton>
         )}
-        {errorKind === 'invalid_address' && onEditAddress && (
-          <SetButton size="sm" variant="ghost" onClick={onEditAddress}>
-            {t('providers.errors.actionEditAddress')}
-          </SetButton>
-        )}
+        {(errorKind === 'invalid_address' ||
+          errorKind === 'not_running' ||
+          errorKind === 'timeout') &&
+          onEditAddress && (
+            <SetButton size="sm" variant="ghost" onClick={onEditAddress}>
+              {t('providers.errors.actionEditAddress')}
+            </SetButton>
+          )}
         {errorKind === 'timeout' && (
           <SetButton
             size="sm"

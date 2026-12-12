@@ -1,30 +1,35 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { botChats, type BotChat, type BotView } from '@shared/bots'
-import type { AgentId } from '@shared/thread'
+import { resolveEffectiveProvider } from '@shared/provider-switch-policy'
+import type { AgentId, SessionView } from '@shared/thread'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import type { MainView } from '@renderer/stores/view'
 
-/** 套餐限额圆环展示目标：当前视图是否面向某个 Agent，以及具体的目标主机与 Agent ID。 */
+/** Target agent for the sidebar PlanRing and whether the current view targets an agent. */
 export interface ShownAgentTarget {
   hasAgent: boolean
   agent: { hostId: string | null; agentId: AgentId } | null
+  /** True when the viewed session or Bot chat is routed to a custom third-party API provider. */
+  customProvider: boolean
 }
 
-/** 当前 Bot 界面解析出的活跃对话与关联会话定位信息。 */
+/** Active Bot chat target and associated session or empty-chat draft identifier. */
 export interface BotShownChatTarget {
-  /** 当前处于激活状态的未归档对话；无未归档对话时为 null。 */
+  /** Currently active non-archived chat, or null when no open chat exists. */
   activeChat: BotChat | null
   /**
-   * 应订阅的会话 ID：
-   * - 存在 activeChat 时严格使用 activeChat.sessionId（新建空对话为 null，绝不回退 bot.mainSessionId）；
-   * - 仅当无 activeChat 时才兜底回退到 bot.mainSessionId。
+   * Session ID to subscribe to:
+   * - Uses activeChat.sessionId strictly when activeChat exists (null for an unsent empty chat,
+   *   never falling back to bot.mainSessionId).
+   * - Falls back to bot.mainSessionId only when no activeChat exists.
    */
   sessionId: string | null
-  /** 当前活跃对话处于新建空对话（尚未产生 sessionId）时的对话 ID，用于读取 emptyStart 草稿配置。 */
+  /** Active chat ID when it is an unsent empty chat (used to read emptyStart draft config). */
   emptyChatId: string | null
 }
 
-/** 解析 Bot 工作台当前激活对话及其对应的会话 ID 或空对话 ID。 */
+/** Resolves the active Bot chat and its associated session ID or empty-chat ID. */
 export function resolveBotShownChat(
   bot: Pick<BotView, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
   shownChatId: string | null,
@@ -46,7 +51,7 @@ export function resolveBotShownChat(
   }
 }
 
-/** 解析当前主视图应订阅的会话 ID（用于读取会话摘要与待生效切号状态）。 */
+/** Resolves the session ID to subscribe to for the current main view. */
 export function resolveShownSessionId(
   main: MainView,
   botChat: Pick<BotShownChatTarget, 'sessionId'>,
@@ -60,30 +65,44 @@ export interface ResolveShownAgentInput {
   main: MainView
   projectPath: string | null
   bot?: Pick<BotView, 'agentId'>
-  /** 当前 Bot 所在主机（已融合 useBotsStore.homes 与 botHost 回退）。 */
+  /** Resolved home host for the active Bot (combining useBotsStore.homes and botHost fallback). */
   botHostId?: string | null
-  /** 当前活跃 Bot 对话的解析结果。 */
+  /** Active Bot chat resolution. */
   botChat?: Pick<BotShownChatTarget, 'activeChat'>
-  /** 当前 Bot 新建空对话在 useBotsStore.emptyStart 中手动选择的 Agent ID。 */
+  /** Draft agent override chosen in useBotsStore.emptyStart for an unsent Bot chat. */
   botEmptyAgentId?: AgentId | null
-  /** 目标会话（普通会话或已启动 Bot 对话）的实时摘要。 */
-  summary?: Pick<SessionSummary, 'agentId' | 'projectPath'>
-  /** 目标会话在 useAgentSwitchStore 中的待生效切换目标 Agent ID。 */
+  /** Summary record for the viewed session or started Bot chat. */
+  summary?: Pick<SessionSummary, 'agentId' | 'projectPath' | 'provider'>
+  /** Live thread session state for the viewed session or started Bot chat. */
+  threadSession?: Pick<SessionView, 'agentId' | 'projectPath' | 'provider' | 'pendingProvider'>
+  /** Legacy pending agent ID override. */
   pendingAgentId?: AgentId | null
+  /** Pending agent switch staged in the composer for the viewed session. */
+  pendingSwitch?: Pick<PendingSwitch, 'agentId' | 'provider'> | null
+}
+
+function isCustomProviderSession(
+  pendingSwitch: Pick<PendingSwitch, 'agentId' | 'provider'> | null | undefined,
+  threadSession: Pick<SessionView, 'provider' | 'pendingProvider'> | undefined,
+  summary: Pick<SessionSummary, 'provider'> | undefined,
+): boolean {
+  if (pendingSwitch) return Boolean(pendingSwitch.provider)
+  return (
+    resolveEffectiveProvider({
+      optimistic: undefined,
+      pendingProvider: threadSession?.pendingProvider,
+      localSwitch: null,
+      sessionProvider: threadSession?.provider ?? summary?.provider,
+    }) !== null
+  )
 }
 
 /**
- * 解析当前主视图（普通会话、Bot 对话、新建会话或其他页面）在左下角 PlanRing 中应展示的目标 Agent。
- *
- * 优先级规则：
- * 1. 普通会话：存在摘要时优先展示待生效切换（pendingAgentId），否则展示会话当前 agentId；
- * 2. Bot 视图：
- *    - 当前处于新建空对话（activeChat 存在且 sessionId === null）时，绝不回退 bot.mainSessionId，
- *      优先展示空对话草稿配置的 botEmptyAgentId，未覆写时回退 bot.agentId；
- *    - 已启动对话（或无 activeChat 回退主对话）存在摘要时优先展示 pendingAgentId 再取 summary.agentId，
- *      摘要未就绪时优先展示 pendingAgentId 再回退 bot.agentId；
- * 3. 新建会话：直接展示所选 agentId 及其目标主机；
- * 4. 其他页面：返回 hasAgent = false，由 PlanRing 保持上次展示的限额卡片。
+ * Resolves the target agent for the sidebar PlanRing from the current main view:
+ * 1. Session: prioritizes pending agent switch, then live thread session, then session summary.
+ * 2. Bot: uses empty-chat draft agent for unsent chats, else pending switch / live session / bot.
+ * 3. New session: uses the selected agent and target host.
+ * 4. Other pages: returns hasAgent = false so PlanRing falls back to its kept global card.
  */
 export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarget {
   const {
@@ -94,22 +113,32 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
     botChat,
     botEmptyAgentId = null,
     summary,
+    threadSession,
     pendingAgentId = null,
+    pendingSwitch = null,
   } = input
 
+  const resolvedPendingAgentId = pendingSwitch?.agentId ?? pendingAgentId
+
   if (main.kind === 'session') {
-    if (!summary) return { hasAgent: true, agent: null }
+    const project = threadSession?.projectPath ?? summary?.projectPath
+    const sessionAgentId = threadSession?.agentId ?? summary?.agentId
+    const agentId = resolvedPendingAgentId ?? sessionAgentId
+    if (!agentId || project === undefined) {
+      return { hasAgent: true, agent: null, customProvider: false }
+    }
     return {
       hasAgent: true,
       agent: {
-        hostId: hostOfPath(summary.projectPath),
-        agentId: pendingAgentId ?? summary.agentId,
+        hostId: hostOfPath(project),
+        agentId,
       },
+      customProvider: isCustomProviderSession(pendingSwitch, threadSession, summary),
     }
   }
 
   if (main.kind === 'bot') {
-    if (!bot) return { hasAgent: true, agent: null }
+    if (!bot) return { hasAgent: true, agent: null, customProvider: false }
     if (botChat?.activeChat && botChat.activeChat.sessionId === null) {
       return {
         hasAgent: true,
@@ -117,35 +146,41 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: botHostId,
           agentId: botEmptyAgentId ?? bot.agentId,
         },
+        customProvider: false,
       }
     }
-    if (summary) {
+    const project = threadSession?.projectPath ?? summary?.projectPath
+    const sessionAgentId = threadSession?.agentId ?? summary?.agentId
+    const customProvider = isCustomProviderSession(pendingSwitch, threadSession, summary)
+    if (project !== undefined && sessionAgentId) {
       return {
         hasAgent: true,
         agent: {
-          hostId: hostOfPath(summary.projectPath),
-          agentId: pendingAgentId ?? summary.agentId,
+          hostId: hostOfPath(project),
+          agentId: resolvedPendingAgentId ?? sessionAgentId,
         },
+        customProvider,
       }
     }
     return {
       hasAgent: true,
       agent: {
         hostId: botHostId,
-        agentId: pendingAgentId ?? bot.agentId,
+        agentId: resolvedPendingAgentId ?? bot.agentId,
       },
+      customProvider,
     }
   }
 
   if (main.kind === 'new') {
-    if (!main.agentId) return { hasAgent: true, agent: null }
+    if (!main.agentId) return { hasAgent: true, agent: null, customProvider: false }
     const hostId = main.noProject
       ? (main.hostId ?? null)
       : projectPath
         ? hostOfPath(projectPath)
         : (main.hostId ?? null)
-    return { hasAgent: true, agent: { hostId, agentId: main.agentId } }
+    return { hasAgent: true, agent: { hostId, agentId: main.agentId }, customProvider: false }
   }
 
-  return { hasAgent: false, agent: null }
+  return { hasAgent: false, agent: null, customProvider: false }
 }

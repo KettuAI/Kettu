@@ -1,4 +1,4 @@
-// 社区市场列表行组件：与详情页（community.tsx）解耦，避免目录页首屏拖拽详情页与 MCP/Workflow 大模块。
+// Community Marketplace row component, split from community.tsx so the directory avoids loading detail views eagerly.
 
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -28,6 +28,7 @@ import {
   type ItemKind,
 } from './rows'
 import { communitySubject } from './tile-art'
+import { ThemeRowAction } from './theme-cards'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
 
 const KIND = {
@@ -36,6 +37,7 @@ const KIND = {
   plugin: 'plugin',
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
+  theme: 'theme',
 } as const satisfies Record<PublishKind, ItemKind>
 
 export function CommunityRow({
@@ -89,7 +91,9 @@ function CommunityAction({
   if (item.kind === 'workflow')
     return <WorkflowAction item={item} name={name} tab={tab} onOpen={onOpen} />
   if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
-  return <ServerAction item={item} name={name} onOpen={onOpen} />
+  if (item.kind === 'theme') return <ThemeRowAction item={item} name={name} />
+  if (item.kind === 'mcp-server') return <ServerAction item={item} name={name} onOpen={onOpen} />
+  return null
 }
 
 function SkillAction({
@@ -116,7 +120,7 @@ function SkillAction({
   )
 }
 
-/** 技能快速安装表单：支持选择全部或指定智能体，提交后由主机下载并托管。 */
+/** Quick skill install form allowing the user to pick target agents before host installation. */
 export function CommunitySkillForm({
   item,
   onDone,

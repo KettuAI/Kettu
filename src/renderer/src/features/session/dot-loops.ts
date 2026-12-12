@@ -1,4 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { subscribePageVisibility, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   CELLS,
   DOT_FRAME_INTERVAL_MS,
@@ -93,9 +96,15 @@ export class DotLoopScheduler {
     this.syncTimer()
   }
 
-  /** 更新实例的手动暂停状态，冻结或恢复当前相位并同步定时器。 */
+  /** Updates manual pause state, preserving phase and ensuring the shared timer stays synced. */
   setPaused(entry: DotLoopEntry, paused: boolean): void {
-    if (entry.paused === paused) return
+    if (entry.paused === paused) {
+      if (!paused && entry.visible && !this.isHeld()) {
+        if (entry.lastTickAt === null) entry.lastTickAt = this.now()
+        this.syncTimer()
+      }
+      return
+    }
     this.freezeElapsed(entry)
     entry.paused = paused
     if (!paused && entry.visible && !this.isHeld()) {
@@ -104,9 +113,15 @@ export class DotLoopScheduler {
     this.syncTimer()
   }
 
-  /** 更新实例在视口内的可见状态（由 IntersectionObserver 回调驱动）。 */
+  /** Updates viewport visibility (driven by IntersectionObserver) and resumes timer when visible. */
   setVisible(entry: DotLoopEntry, visible: boolean): void {
-    if (entry.visible === visible) return
+    if (entry.visible === visible) {
+      if (visible && !entry.paused && !this.isHeld()) {
+        if (entry.lastTickAt === null) entry.lastTickAt = this.now()
+        this.syncTimer()
+      }
+      return
+    }
     this.freezeElapsed(entry)
     entry.visible = visible
     if (visible && !entry.paused && !this.isHeld()) {
@@ -139,7 +154,7 @@ export class DotLoopScheduler {
     let activeCount = 0
     for (const entry of this.entries) {
       if (entry.paused || !entry.visible) {
-        entry.lastTickAt = null
+        this.freezeElapsed(entry, currentNow)
         continue
       }
       activeCount += 1
@@ -203,15 +218,13 @@ function held(): boolean {
   return (
     root.hasAttribute('data-page-hidden') ||
     root.hasAttribute('data-window-blurred') ||
-    root.dataset.reduceMotion === 'always' ||
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    prefersReducedMotion()
   )
 }
 
 const sharedScheduler = new DotLoopScheduler({ isHeld: held })
 const observedEntries = new WeakMap<Element, DotLoopEntry>()
+const observedContainers = new Set<Element>()
 let visibilityObserver: IntersectionObserver | null = null
 let following = false
 
@@ -222,7 +235,7 @@ function getVisibilityObserver(): IntersectionObserver | null {
       for (const entry of entries) {
         const targetEntry = observedEntries.get(entry.target)
         if (!targetEntry) continue
-        sharedScheduler.setVisible(targetEntry, entry.isIntersecting)
+        sharedScheduler.setVisible(targetEntry, entry.isIntersecting || entry.intersectionRatio > 0)
       }
     },
     { rootMargin: '64px 0px' },
@@ -230,22 +243,53 @@ function getVisibilityObserver(): IntersectionObserver | null {
   return visibilityObserver
 }
 
-function follow(): void {
-  if (following || typeof document === 'undefined') return
-  following = true
-  const refresh = () => sharedScheduler.refreshHeld()
-  new MutationObserver(refresh).observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
-  })
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', refresh)
-  }
+function reobserveContainer(container: Element): void {
+  const observer = visibilityObserver
+  if (!observer || !container.isConnected) return
+  observer.unobserve(container)
+  observer.observe(container)
 }
 
 /**
- * 驱动九点网格中每个圆点的限帧透明度循环；`spec` 为 null 时所有圆点保持静止。
- * `paused` 为 true 时冻结在当前帧；全局失焦、隐藏、减弱动效或滚出视口时自动停表。
+ * Re-probes currently non-visible running containers so IntersectionObserver immediately delivers
+ * fresh visibility after focus restoration, page show, or pane/tab switches.
+ */
+function reobserveHiddenEntries(): void {
+  if (held() || observedContainers.size === 0 || !visibilityObserver) return
+  for (const container of observedContainers) {
+    const entry = observedEntries.get(container)
+    if (!entry || entry.paused || entry.visible) continue
+    reobserveContainer(container)
+  }
+}
+
+function wake(): void {
+  sharedScheduler.refreshHeld()
+  reobserveHiddenEntries()
+}
+
+function follow(): void {
+  if (following || typeof document === 'undefined') return
+  following = true
+  new MutationObserver(wake).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
+  })
+  subscribePageVisibility(wake)
+  subscribeWindowBlurred(wake)
+  if (typeof window !== 'undefined') {
+    if (typeof window.matchMedia === 'function') {
+      window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', wake)
+    }
+    window.addEventListener('focus', wake)
+    window.addEventListener('pageshow', wake)
+  }
+  onThemeStyleChange(wake)
+}
+
+/**
+ * Drives the frame-paced opacity loop for a 3x3 dot grid; when `spec` is null all dots stay still.
+ * Pauses on `paused`, page hide, OS window blur, reduced motion, or while scrolled out of view.
  */
 export function useDotLoops(
   cells: RefObject<((Element & ElementCSSInlineStyle) | null)[]>,
@@ -253,6 +297,7 @@ export function useDotLoops(
   paused = false,
 ): void {
   const entryRef = useRef<DotLoopEntry | null>(null)
+  const containerRef = useRef<Element | null>(null)
   const pattern = spec?.pattern ?? null
   const slower = spec?.slower ?? 1
 
@@ -268,7 +313,7 @@ export function useDotLoops(
       }
     }
     follow()
-    // 初始先以 paused=true 绘出首帧，再由下方同步 useLayoutEffect 写入真实 paused 状态并按需启表。
+    // Start paused to paint frame 0; the synchronous effect below applies `paused` before paint.
     const current: DotLoopEntry = {
       pattern,
       slower,
@@ -288,19 +333,25 @@ export function useDotLoops(
       },
     }
     entryRef.current = current
+    containerRef.current = container
     sharedScheduler.add(current)
     const observer = container ? getVisibilityObserver() : null
     if (observer && container) {
       observedEntries.set(container, current)
+      observedContainers.add(container)
       observer.observe(container)
     }
     return () => {
       if (observer && container) {
         observer.unobserve(container)
-        observedEntries.delete(container)
+        if (observedEntries.get(container) === current) {
+          observedEntries.delete(container)
+          observedContainers.delete(container)
+        }
       }
       sharedScheduler.remove(current)
       if (entryRef.current === current) entryRef.current = null
+      if (containerRef.current === container) containerRef.current = null
     }
   }, [cells, pattern, slower])
 
@@ -308,5 +359,8 @@ export function useDotLoops(
     const current = entryRef.current
     if (!current) return
     sharedScheduler.setPaused(current, paused)
+    if (!paused && !current.visible && containerRef.current) {
+      reobserveContainer(containerRef.current)
+    }
   }, [pattern, slower, paused])
 }

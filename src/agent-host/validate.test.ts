@@ -704,7 +704,12 @@ describe('createValidators', () => {
     expect(
       posix['market.community']({ q: ' notes ', kind: 'skill', cursor: 'c1', refresh: true }),
     ).toEqual({ q: 'notes', kind: 'skill', cursor: 'c1', refresh: true })
-    rejects(() => posix['market.community']({ kind: 'theme' }))
+    expect(posix['market.community']({ kind: 'theme' })).toEqual({ kind: 'theme' })
+    expect(posix['market.community']({ kind: 'agent-plugin' })).toEqual({ kind: 'agent-plugin' })
+    rejects(() => posix['market.community']({ kind: 'plugin' }))
+    rejects(() => posix['market.community']({ kind: 'widget' }))
+    expect(posix['plugins.templates'](undefined)).toBeUndefined()
+    rejects(() => posix['plugins.templates']({ pluginId: 'acme' }))
     rejects(() => posix['market.community']({ q: 'a\nb' }))
     rejects(() => posix['market.community']({ q: 'x'.repeat(101) }))
     expect(posix['market.community']({ cursor: 'MTIuYWJjZGVmZ2gyMw' })).toEqual({
@@ -2419,6 +2424,16 @@ describe('computer use requests', () => {
     expect(posix['sessions.allowProjectConfig']({ sessionId: 's-1' })).toEqual({
       sessionId: 's-1',
     })
+    expect(posix['sessions.trustGeminiFolder']({ sessionId: 's-1' })).toEqual({
+      sessionId: 's-1',
+    })
+    expect(
+      posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode', value: 'yolo' }),
+    ).toEqual({
+      sessionId: 's-1',
+      optionId: 'mode',
+      value: 'yolo',
+    })
     expect(posix['projects.mcp']({ path: '/repo/web-app' })).toEqual({ path: '/repo/web-app' })
     expect(windows['projects.mcp']({ path: 'C:\\repo\\web-app' })).toEqual({
       path: 'C:\\repo\\web-app',
@@ -2435,6 +2450,13 @@ describe('computer use requests', () => {
     }
     rejects(() => posix['sessions.allowProjectConfig']({}))
     rejects(() => posix['sessions.allowProjectConfig']({ sessionId: '' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({}))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: '' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: 's-1', value: 'yolo' }))
+    rejects(() =>
+      posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode', value: '' }),
+    )
   })
 
   it('takes the screen a git watch belongs to', () => {
@@ -4723,6 +4745,51 @@ describe('static model provider requests', () => {
     }
   })
 
+  it('validates bots.create and bots.update showWorkInProjects boolean', () => {
+    expect(
+      posix['bots.create']({
+        name: 'Builder',
+        handle: 'builder',
+        agentId: 'claude-code',
+        showWorkInProjects: false,
+      }),
+    ).toMatchObject({ showWorkInProjects: false })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { showWorkInProjects: false },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { showWorkInProjects: false },
+    })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { showWorkInProjects: true },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { showWorkInProjects: true },
+    })
+    for (const bad of ['false', 0, null]) {
+      rejects(() =>
+        posix['bots.create']({
+          name: 'Builder',
+          handle: 'builder',
+          agentId: 'claude-code',
+          showWorkInProjects: bad,
+        }),
+      )
+      rejects(() =>
+        posix['bots.update']({
+          botId: 'bot-aabbcc112233',
+          changes: { showWorkInProjects: bad },
+        }),
+      )
+    }
+  })
+
   it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
     expect(
       posix['bots.webhookCreate']({
@@ -4836,5 +4903,138 @@ describe('static model provider requests', () => {
         requestIds: Array.from({ length: 201 }, (_, i) => `req-${i}`),
       }),
     )
+  })
+
+  it('validates all agentInbox.* RPC params', () => {
+    // agentInbox.list
+    expect(posix['agentInbox.list'](undefined)).toEqual({})
+    expect(posix['agentInbox.list']({})).toEqual({})
+    expect(posix['agentInbox.list']({ status: 'open', limit: 25, extra: 1 })).toEqual({
+      status: 'open',
+      limit: 25,
+    })
+    expect(posix['agentInbox.list']({ status: 'done' })).toEqual({ status: 'done' })
+    expect(posix['agentInbox.list']({ status: 'all', limit: 500 })).toEqual({
+      status: 'all',
+      limit: 500,
+    })
+    rejects(() => posix['agentInbox.list']({ status: 'archived' }))
+    rejects(() => posix['agentInbox.list']({ limit: 0 }))
+    rejects(() => posix['agentInbox.list']({ limit: 501 }))
+    rejects(() => posix['agentInbox.list']({ limit: 1.5 }))
+
+    // agentInbox.answer
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
+      id: 'ibx-1',
+      answer: 'approve',
+    })
+    expect(
+      posix['agentInbox.answer']({
+        id: 'ibx-1',
+        answer: { option: 'opt-b', text: '  use B  ' },
+        label: 'Switched to B',
+      }),
+    ).toEqual({
+      id: 'ibx-1',
+      answer: { option: 'opt-b', text: 'use B' },
+      label: 'Switched to B',
+    })
+    rejects(() => posix['agentInbox.answer']({ id: '', answer: 'approve' }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: {} }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: '   ' } }))
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: 'bogus' }))
+
+    // agentInbox.markRead
+    expect(posix['agentInbox.markRead']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.markRead']({ id: 'ibx-1', unread: true })).toEqual({
+      id: 'ibx-1',
+      unread: true,
+    })
+    rejects(() => posix['agentInbox.markRead']({ id: 'ibx-1', unread: 'yes' }))
+    rejects(() => posix['agentInbox.markRead']({}))
+
+    // agentInbox.markAllRead
+    expect(posix['agentInbox.markAllRead']({})).toEqual({})
+    expect(posix['agentInbox.markAllRead'](undefined)).toEqual({})
+    rejects(() => posix['agentInbox.markAllRead']('bad'))
+
+    // agentInbox.later
+    expect(posix['agentInbox.later']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.later']({ id: 'ibx-1', until: 1_800_000_000_000 })).toEqual({
+      id: 'ibx-1',
+      until: 1_800_000_000_000,
+    })
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: 0 }))
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: -10 }))
+    rejects(() => posix['agentInbox.later']({ id: 'ibx-1', until: Number.NaN }))
+
+    // agentInbox.reopen & agentInbox.archive
+    expect(posix['agentInbox.reopen']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    expect(posix['agentInbox.archive']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
+    rejects(() => posix['agentInbox.reopen']({}))
+    rejects(() => posix['agentInbox.archive']({ id: '' }))
+  })
+
+  it('validates lazy archived session RPCs and excludeArchived on sessions.list', () => {
+    expect(posix['sessions.list'](undefined)).toEqual({})
+    expect(posix['sessions.list']({ excludeArchived: true })).toEqual({ excludeArchived: true })
+    expect(posix['sessions.list']({ projectPath: '/work/repo', excludeArchived: false })).toEqual({
+      projectPath: '/work/repo',
+      excludeArchived: false,
+    })
+    rejects(() => posix['sessions.list']({ excludeArchived: 'yes' }))
+
+    expect(posix['sessions.listArchived'](undefined)).toEqual({})
+    expect(
+      posix['sessions.listArchived']({
+        cursor: '1700000000000:sess-1',
+        limit: 50,
+        projectPath: '/work/repo',
+        agentId: 'codex',
+        query: 'deploy fix',
+        includeDescendants: true,
+      }),
+    ).toEqual({
+      cursor: '1700000000000:sess-1',
+      limit: 50,
+      projectPath: '/work/repo',
+      agentId: 'codex',
+      query: 'deploy fix',
+      includeDescendants: true,
+    })
+    expect(posix['sessions.listArchived']({ projectPath: null, limit: 200 })).toEqual({
+      projectPath: null,
+      limit: 200,
+    })
+    expect(windows['sessions.listArchived']({ projectPath: 'C:\\Work\\App' })).toEqual({
+      projectPath: 'C:\\Work\\App',
+    })
+    rejects(() => posix['sessions.listArchived']({ cursor: 'not-a-cursor' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '123:' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: ':sess-1' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '-5:sess-1' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '123:bad\0id' }))
+    rejects(() => posix['sessions.listArchived']({ limit: 0 }))
+    rejects(() => posix['sessions.listArchived']({ limit: 201 }))
+    rejects(() => posix['sessions.listArchived']({ limit: 1.5 }))
+    rejects(() => posix['sessions.listArchived']({ projectPath: 'relative/path' }))
+    rejects(() => windows['sessions.listArchived']({ projectPath: '/posix/path' }))
+    rejects(() => posix['sessions.listArchived']({ agentId: 'unknown-agent' }))
+    rejects(() => posix['sessions.listArchived']({ query: 'a'.repeat(201) }))
+    rejects(() => posix['sessions.listArchived']({ query: 'bad\0query' }))
+    rejects(() => posix['sessions.listArchived']({ includeDescendants: 'true' }))
+
+    expect(posix['sessions.archivedStats'](undefined)).toBeUndefined()
+    expect(posix['sessions.archivedStats']({})).toBeUndefined()
+    rejects(() => posix['sessions.archivedStats']({ projectPath: '/work/repo' }))
+
+    expect(posix['sessions.summary']({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' })
+    expect(posix['sessions.summary']({ sessionId: 'sess-1', includeFamily: true })).toEqual({
+      sessionId: 'sess-1',
+      includeFamily: true,
+    })
+    rejects(() => posix['sessions.summary']({}))
+    rejects(() => posix['sessions.summary']({ sessionId: '' }))
+    rejects(() => posix['sessions.summary']({ sessionId: 'sess-1', includeFamily: 1 }))
   })
 })

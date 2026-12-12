@@ -130,5 +130,14 @@
     "popMove": "移动",
     "popGo": "跳转",
     "closesOnPick": "点击后收起"
+  },
+  "themeRecovery": {
+    "title": "已启用内置主题（安全模式）。",
+    "flagMessage": "Kettu 以内置主题启动。",
+    "shortcutMessage": "已通过安全模式快捷键切换回内置主题。",
+    "crashMessage": "主题“{{name}}”连续导致窗口崩溃，已自动回退到内置主题。",
+    "hangMessage": "主题“{{name}}”连续导致窗口无响应，已自动回退到内置主题。",
+    "keepBuiltin": "保持内置主题",
+    "restoreTheme": "恢复原主题"
   }
 }

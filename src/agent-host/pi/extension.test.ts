@@ -159,7 +159,11 @@ describe("Kettu's extension for Pi", () => {
     process.env.KETTU_MODEL_SCOPE = '1'
     const extension = await written()
     const handlers: ((event: unknown, ctx: unknown) => void)[] = []
-    extension({ on: (_name: string, handler: (typeof handlers)[number]) => handlers.push(handler) })
+    extension({
+      on: (name: string, handler: (typeof handlers)[number]) => {
+        if (name === 'session_start') handlers.push(handler)
+      },
+    })
     expect(process.env.KETTU_MODEL_SCOPE).toBeUndefined()
     const statuses: unknown[] = []
     const ctx = {
@@ -183,15 +187,23 @@ describe("Kettu's extension for Pi", () => {
     process.env.KETTU_MODEL_SCOPE = '1'
     const extension = await written()
     const handlers: ((event: unknown, ctx: unknown) => void)[] = []
-    extension({ on: (_name: string, handler: (typeof handlers)[number]) => handlers.push(handler) })
+    extension({
+      on: (name: string, handler: (typeof handlers)[number]) => {
+        if (name === 'session_start') handlers.push(handler)
+      },
+    })
     const statuses: unknown[] = []
     handlers[0]!({}, { ui: { setStatus: (...args: unknown[]) => statuses.push(args) } })
     expect(statuses).toEqual([['kettu.model-scope', JSON.stringify({ models: [] })]])
     delete (globalThis as Record<symbol, unknown>)[HELD]
     const plain = await written()
-    const none: unknown[] = []
-    plain({ on: (...args: unknown[]) => none.push(args) })
-    expect(none).toEqual([])
+    const sessionStartHandlers: unknown[] = []
+    plain({
+      on: (name: string, handler: unknown) => {
+        if (name === 'session_start') sessionStartHandlers.push(handler)
+      },
+    })
+    expect(sessionStartHandlers).toEqual([])
   })
 
   it('registers internal tree navigation when enabled and reports outcome via status', async () => {
@@ -204,7 +216,9 @@ describe("Kettu's extension for Pi", () => {
         name: string,
         spec: { handler: (args: string, ctx: unknown) => Promise<void> },
       ) => commands.set(name, spec),
-      on: (_name: string, handler: (typeof hooks)[number]) => hooks.push(handler),
+      on: (name: string, handler: (typeof hooks)[number]) => {
+        if (name === 'session_start') hooks.push(handler)
+      },
     })
     expect(process.env[NAVIGATE_VARIABLE]).toBeUndefined()
     expect(commands.has(NAVIGATE_COMMAND)).toBe(true)
@@ -527,5 +541,144 @@ describe("Kettu's extension for Pi", () => {
     planOn = false
     expect(await beforeHandlers[0]!({ systemPrompt: 'Base prompt' }, ctx)).toBeUndefined()
     expect(activeTools).not.toContain(EXIT_PLAN_TOOL)
+  })
+
+  it('strips unsupported reasoning_text content blocks from outgoing provider requests', async () => {
+    const extension = await written()
+    const requestHandlers: ((event: { payload: unknown }) => unknown)[] = []
+    extension({
+      on: (name: string, handler: (event: { payload: unknown }) => unknown) => {
+        if (name === 'before_provider_request') requestHandlers.push(handler)
+      },
+    })
+    expect(requestHandlers).toHaveLength(1)
+    const sanitize = requestHandlers[0]!
+
+    // 1. OpenAI Responses API payload: strips reasoning_text content from replayed reasoning items
+    // while preserving id, summary, and encrypted_content, and drops reasoning_text-only messages.
+    const responsesPayload = {
+      model: 'gpt-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [{ type: 'summary_text', text: 'Planned steps' }],
+          content: [{ type: 'reasoning_text', text: ' ' }],
+          encrypted_content: 'enc_payload',
+        },
+        {
+          type: 'reasoning',
+          id: 'rs_2',
+          summary: [],
+          content: [{ type: 'reasoning_text', text: 'internal thoughts' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'reasoning_text', text: ' ' },
+            { type: 'output_text', text: 'Hi there' },
+          ],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+        { type: 'reasoning_text', text: ' ' },
+      ],
+    }
+    const sanitizedResponses = sanitize({ payload: responsesPayload }) as typeof responsesPayload
+    expect(sanitizedResponses).toEqual({
+      model: 'gpt-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [{ type: 'summary_text', text: 'Planned steps' }],
+          encrypted_content: 'enc_payload',
+        },
+        {
+          type: 'reasoning',
+          id: 'rs_2',
+          summary: [],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Hi there' }],
+        },
+      ],
+    })
+    // Original payload must not be mutated in place.
+    expect((responsesPayload.input[1] as { content?: unknown[] }).content).toEqual([
+      { type: 'reasoning_text', text: ' ' },
+    ])
+
+    // 2. OpenAI Chat Completions payload: strips reasoning_text blocks from assistant messages,
+    // preserves tool_calls with null content when only reasoning_text existed, and drops empty messages.
+    const chatPayload = {
+      model: 'custom-model',
+      messages: [
+        { role: 'user', content: 'Run tests' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning_text', text: ' ' },
+            { type: 'text', text: 'Running now.' },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+          tool_calls: [
+            { id: 'tc_1', type: 'function', function: { name: 'bash', arguments: '{}' } },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+      ],
+    }
+    const sanitizedChat = sanitize({ payload: chatPayload })
+    expect(sanitizedChat).toEqual({
+      model: 'custom-model',
+      messages: [
+        { role: 'user', content: 'Run tests' },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Running now.' }],
+        },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'tc_1', type: 'function', function: { name: 'bash', arguments: '{}' } },
+          ],
+        },
+      ],
+    })
+
+    // 3. Payloads without reasoning_text (including Anthropic thinking blocks) are returned as undefined (no-op).
+    expect(
+      sanitize({
+        payload: {
+          model: 'claude-sonnet-4-5',
+          messages: [
+            {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: 'hmm', signature: 'sig' },
+                { type: 'text', text: 'ok' },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toBeUndefined()
+    expect(sanitize({ payload: { model: 'gpt-5', input: 'plain string input' } })).toBeUndefined()
   })
 })

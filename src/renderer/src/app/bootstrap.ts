@@ -1,6 +1,7 @@
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { botChats } from '@shared/bots'
+import { FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
@@ -13,7 +14,7 @@ import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
-import { allPanes } from '@renderer/features/split/layout'
+import { allPanes, readLayout } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
   botHost,
@@ -27,7 +28,7 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
-import { followPageVisibility, setWindowBlurred } from '@renderer/lib/page-visibility'
+import { followPageVisibility, followWindowFocus } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -125,10 +126,20 @@ import {
   observeInboxSessionSummary,
   receiveInboxSuggestion,
 } from '@renderer/features/overview/use-inbox-requests'
+import {
+  agentInboxHostClosed,
+  agentInboxHostOpened,
+  useAgentInboxStore,
+} from '@renderer/stores/agent-inbox'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import {
+  hostSupportsArchivedLazy,
+  hydrateSessionSummary,
+  scheduleArchivedStatsRefresh,
+} from '@renderer/stores/archived-sessions'
+import { registerOpenSessionIdsReader, useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import {
   loadHostModelProviders,
@@ -181,6 +192,7 @@ import {
   layoutSessions,
   openArtifact,
   openSession,
+  registerOpenSessionHydrator,
   resetLayout,
   restoreLayout,
   savedLayout,
@@ -252,7 +264,8 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       )
       return
     }
-    case 'session.removed':
+    case 'session.removed': {
+      const prevSummary = useSessionsStore.getState().byId[event.sessionId]
       cancelPendingSummary(event.sessionId)
       forgetInboxSession(event.sessionId)
       forgetViewers(event.sessionId)
@@ -261,7 +274,11 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       invalidateFilePreviewCache({ sessionId: event.sessionId })
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
+      if (!prevSummary || prevSummary.archivedAt !== null) {
+        scheduleArchivedStatsRefresh(hostId)
+      }
       return
+    }
     case 'session.returned':
       void takeReturnedMessages(event.sessionId, hostId)
       return
@@ -277,6 +294,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       if (event.projectGroups !== undefined) {
         useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
       }
+      scheduleArchivedStatsRefresh(hostId)
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -365,6 +383,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'workflows.suggestion':
       useSuggestionsStore.getState().receive(event.suggestion)
       receiveInboxSuggestion(event.suggestion)
+      return
+    case 'agentInbox.changed':
+      useAgentInboxStore.getState().receive(event, hostId)
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
@@ -461,6 +482,7 @@ function loadSessionState(): Promise<unknown> {
     useRoutinesStore.getState().load(),
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
+    useAgentInboxStore.getState().load(null),
     loadAgentOptions(),
   ])
 }
@@ -516,6 +538,33 @@ let launched = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
 
+/** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
+async function hydrateSavedLaunchSessions(): Promise<void> {
+  if (!useSettingsStore.getState().settings.general.restoreLastSession) return
+  if (!hostSupportsArchivedLazy(null)) return
+  const { byId } = useSessionsStore.getState()
+  const missing = new Set<string>()
+  const parsed = readLayout(savedLayout)
+  if (parsed) {
+    for (const pane of allPanes(parsed)) {
+      if (
+        pane.view.kind === 'session' &&
+        hostOfPath(pane.view.projectPath) === null &&
+        !byId[pane.view.sessionId]
+      ) {
+        missing.add(pane.view.sessionId)
+      }
+    }
+  }
+  if (lastSessionId && !byId[lastSessionId]) {
+    missing.add(lastSessionId)
+  }
+  if (missing.size === 0) return
+  await Promise.allSettled(
+    [...missing].map((id) => hydrateSessionSummary(id, null, { includeFamily: true })),
+  )
+}
+
 /**
  * Leaves the launch view for the session shown when the app last closed, as Settings › General
  * allows, else for New session.
@@ -567,7 +616,7 @@ function finishLaunch(): void {
   if (over) openArtifact(over.id, over.history ? { history: true } : {})
 }
 
-let shownSessions = ''
+const frontSessions = new FrontSessionsTracker()
 let shownBot: string | null | undefined = undefined
 /** The chat session told last as the shown Bot's, null being its main chat. */
 let shownBotChat: string | null = null
@@ -581,6 +630,24 @@ export function setWindowHidden(hidden: boolean): void {
   if (windowHidden === hidden) return
   windowHidden = hidden
   showFront(true)
+}
+
+function visibleFrontSessionIds(): string[] {
+  if (windowHidden) return []
+  const state = useViewStore.getState()
+  const activeBotId = shownBotId(state)
+  const botsState = useBotsStore.getState()
+  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
+  const shownChat = activeBot
+    ? botChats(activeBot).find(
+        (chat) => !chat.archived && chat.id === botsState.chatShown?.[activeBot.id],
+      )
+    : undefined
+  const botMainSessionId = (shownChat ? shownChat.sessionId : activeBot?.mainSessionId) ?? null
+  const layoutShown = shownLayoutSessions(state)
+  return botMainSessionId && !layoutShown.includes(botMainSessionId)
+    ? [...layoutShown, botMainSessionId]
+    : layoutShown
 }
 
 /**
@@ -623,14 +690,30 @@ function showFront(again = false): void {
       : layoutIds,
   )
   const key = sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')
-  if (key !== shownSessions || again) {
-    shownSessions = key
-    void host('sessions.show', { sessionIds }).catch(() => {})
-  }
+  const sessionsState = useSessionsStore.getState()
+  const unreadShownSessions = windowHidden
+    ? []
+    : sessionIds.filter((id) => sessionsState.byId[id]?.attention === 'unread')
   const shownChatUnread =
     activeBotId !== null &&
     botMainSessionId !== null &&
-    useSessionsStore.getState().byId[botMainSessionId]?.attention === 'unread'
+    sessionsState.byId[botMainSessionId]?.attention === 'unread'
+  frontSessions.sync({
+    sessionIds,
+    key,
+    unreadSessionIds: unreadShownSessions,
+    force: again,
+    send: (ids) => host('sessions.show', { sessionIds: ids }),
+    onClearUnread: (ids) => {
+      const store = useSessionsStore.getState()
+      for (const id of ids) {
+        const currentSummary = store.byId[id]
+        if (currentSummary?.attention === 'unread') {
+          store.upsert({ ...currentSummary, attention: 'none' })
+        }
+      }
+    },
+  })
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
   if (
     activeBotId !== shownBot ||
@@ -686,6 +769,19 @@ export function bootstrap(): Promise<unknown> {
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
   document.documentElement.dataset.client = window.kettu.client
+  registerOpenSessionIdsReader(() => {
+    const state = useViewStore.getState()
+    const ids = new Set<string>(layoutSessions(state.layout))
+    if (state.main.kind === 'session') ids.add(state.main.sessionId)
+    return ids
+  })
+  registerOpenSessionHydrator((sessionId, projectPath) => {
+    const targetHost = hostOfPath(projectPath)
+    if (targetHost !== null) learnSessionHosts(targetHost, [sessionId])
+    if (!useSessionsStore.getState().byId[sessionId]) {
+      void hydrateSessionSummary(sessionId, targetHost, { includeFamily: true })
+    }
+  })
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
@@ -716,6 +812,17 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
+  useSessionsStore.subscribe((state, prev) => {
+    if (windowHidden) return
+    const visibleIds = visibleFrontSessionIds()
+    if (
+      visibleIds.some(
+        (id) => state.byId[id]?.attention === 'unread' && prev.byId[id]?.attention !== 'unread',
+      )
+    ) {
+      showFront()
+    }
+  })
   useBotsStore.subscribe((state, prev) => {
     const activeBotId = windowHidden ? null : shownBotId(useViewStore.getState())
     if (!activeBotId) return
@@ -772,7 +879,6 @@ export function bootstrap(): Promise<unknown> {
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
-    window.kettu.app.onWindowFocus?.((focused) => setWindowBlurred(!focused))
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
@@ -788,6 +894,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         inboxHostOpened(hostId)
+        agentInboxHostOpened(hostId)
         hostScopeOpened(hostId)
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
@@ -810,6 +917,7 @@ export function bootstrap(): Promise<unknown> {
         routinesHostClosed(hostId)
         botsHostClosed(hostId)
         tasksHostClosed(hostId)
+        agentInboxHostClosed(hostId)
         hostLoadClosed(hostId)
         fleetHostClosed(hostId)
         gitHostClosed(hostId)
@@ -818,6 +926,7 @@ export function bootstrap(): Promise<unknown> {
       },
       resync: (hostId) => {
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        showFront(true)
         rewatchGit(hostId)
       },
     })
@@ -884,13 +993,22 @@ export function bootstrap(): Promise<unknown> {
   void loadGitHubStar()
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
-  void Promise.allSettled([settingsReady, sessionState]).then(finishLaunch)
+  void Promise.allSettled([settingsReady, sessionState]).then(() =>
+    hydrateSavedLaunchSessions().finally(finishLaunch),
+  )
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。
   followPageVisibility((hidden) => {
     window.kettu.app?.setPageVisibility?.(hidden)
   })
+  const onDesktopWindowFocus = !isWeb ? window.kettu.app?.onWindowFocus : undefined
+  followWindowFocus(
+    onDesktopWindowFocus
+      ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)
+      : undefined,
+  )
   window.addEventListener('focus', () => {
+    showFront()
     refreshShownProject()
     refreshWatchedFiles()
   })

@@ -60,7 +60,7 @@ export function RunMark({ status }: { status: RunStatus }) {
     case 'timed_out':
       return <Icon icon={Cancel01Icon} size={14} />
     case 'waiting':
-      return <span aria-hidden className="k-rs__dot" />
+      return <span aria-hidden data-kettu-slot="status-dot" className="k-rs__dot" />
     case 'running':
       // A turn's 3x3 dot matrix, as the session's own status line shows its agent at work.
       return <TurnDots phase="working" className="text-(--attention)" />

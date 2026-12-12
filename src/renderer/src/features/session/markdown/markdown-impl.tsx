@@ -434,6 +434,17 @@ function useChunks(markdown: string): string[] {
   return next.chunks
 }
 
+/** Minimum chunks before settled upper chunks opt into `content-visibility: auto`. */
+const MIN_CONTAINED_CHUNKS = 4
+
+/** Trailing chunks kept `content-visibility: visible` so the active tail never toggles containment. */
+const UNCONTAINED_TAIL_CHUNKS = 2
+
+// Display math blocks increment a message-wide CSS `equation` counter; `content-visibility: auto`
+// implies `contain: style`, which scopes counters to the chunk, so chunks with display math stay
+// uncontained to preserve sequential equation numbering.
+const DISPLAY_MATH_RE = /\$\$|(?:`{3,}|~{3,})\s*math\b/
+
 /**
  * Agent prose. Raw HTML goes through the sanitizer, and an inline `<svg>` is first written as an
  * `svg` code block (`inline-svg.ts`) and a `\[...\]` on lines of its own as a `$$` block
@@ -466,17 +477,20 @@ function MarkdownImpl({
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
+  const containCutoff =
+    chunks.length >= MIN_CONTAINED_CHUNKS ? chunks.length - UNCONTAINED_TAIL_CHUNKS : 0
   return (
     <div className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
         {chunks.map((chunk, i) => (
           // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-          // 高 TPS、启用减少动态效果、或 2 个及以上分屏同时流式时关闭逐词 span 包装以净降 DOM 与 CPU 开销。
+          // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
           <Chunk
             key={i}
             markdown={chunk}
             live={live}
             reveal={allowReveal && i === chunks.length - 1}
+            contain={i < containCutoff}
             components={customComponents}
             remarkPlugins={customRemarkPlugins}
             hardBreaks={hardBreaks}
@@ -524,6 +538,7 @@ const Chunk = memo(function Chunk({
   markdown,
   live,
   reveal,
+  contain,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
@@ -531,6 +546,7 @@ const Chunk = memo(function Chunk({
   markdown: string
   live: boolean
   reveal: boolean
+  contain: boolean
 }) {
   const mergedComponents = useMemo(
     () => (customComponents ? { ...components, ...customComponents } : components),
@@ -543,6 +559,7 @@ const Chunk = memo(function Chunk({
     [baseRemarkPlugins, customRemarkPlugins],
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
+  const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   const [mountedWith] = useState(markdown)
@@ -552,6 +569,7 @@ const Chunk = memo(function Chunk({
       <MountedTextContext value={markdown === mountedWith}>
         <Streamdown
           className="markdown-chunk"
+          data-chunk-contain={contain && !hasDisplayMath ? '' : undefined}
           mode="streaming"
           parseIncompleteMarkdown={live}
           parseMarkdownIntoBlocksFn={parseMarkdownBlocks}

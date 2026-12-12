@@ -23,6 +23,7 @@ import {
 import type { AdminStorage } from './host-admin'
 import type { Logger } from './log'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
+import { RELEASE_HIGHLIGHT_CACHE_DIR } from './release-notes-highlight'
 import { updaterCacheDir as defaultUpdaterCacheDir } from './update-cache'
 import { compareVersions } from './update-state'
 
@@ -442,6 +443,12 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
         }
       }
     }
+    const releaseHighlightsDir = await resolveSafeSubdir(
+      path.join(canonicalUserData, RELEASE_HIGHLIGHT_CACHE_DIR),
+      canonicalUserData,
+      options.platform,
+    )
+    if (releaseHighlightsDir) dirs.push(releaseHighlightsDir)
     const files: string[] = []
     const releaseNotesPath = path.join(canonicalUserData, RELEASE_NOTES_CACHE_FILE)
     const releaseNotesStat = await safeLstat(releaseNotesPath)

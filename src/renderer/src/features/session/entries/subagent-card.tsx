@@ -19,6 +19,7 @@ import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
@@ -35,6 +36,14 @@ export const SubagentCard = memo(function SubagentCard({ sessionId, entryId }: E
   const entry = useEntry(sessionId, entryId, 'subagent')
   const animation = useEntryAnimation(sessionId, entryId)
   const child = useSessionsStore((s) => (entry ? s.byId[entry.sessionId] : undefined))
+  const parentHost = useSessionsStore((s) =>
+    s.byId[sessionId] ? hostOfSession(s.byId[sessionId]) : null,
+  )
+  const childId = entry?.sessionId ?? null
+  useEffect(() => {
+    if (!childId || child) return
+    void hydrateSessionSummary(childId, parentHost)
+  }, [childId, child, parentHost])
   if (!entry) return null
   return (
     <SubagentBlock
@@ -103,9 +112,23 @@ function SubagentBlock({
         .filter(Boolean)
         .join(t('summary.separator'))
 
+  const state = waiting
+    ? 'waiting'
+    : failed
+      ? 'failed'
+      : running
+        ? 'running'
+        : cancelled
+          ? 'stopped'
+          : child
+            ? 'done'
+            : 'pending'
+
   const block = (
     <div
       ref={attachRoot}
+      data-kettu-slot="subagent-result"
+      data-state={state}
       data-waiting={waiting || undefined}
       className={cn('ks-subagent', className)}
     >
@@ -133,8 +156,10 @@ function SubagentBlock({
           {waiting ? (
             <span
               role="img"
+              data-kettu-slot="status-dot"
+              data-status="waiting"
               aria-label={t('status.needsApproval')}
-              className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
+              className="size-[calc(var(--status-dot-size)+2px)] rounded-(--status-dot-radius) bg-(--status-dot-waiting) shadow-[0_0_0_var(--status-dot-halo)_var(--attention-halo)]"
             />
           ) : failed ? (
             <HugeiconsIcon
@@ -142,7 +167,7 @@ function SubagentBlock({
               strokeWidth={1.9}
               role="img"
               aria-label={t('status.failed')}
-              className="size-3.5 text-danger"
+              className="size-3.5 text-(--subagent-failed)"
             />
           ) : running ? (
             <RingSpinner aria-label={t('status.running')} className="size-3" />
@@ -152,7 +177,7 @@ function SubagentBlock({
               strokeWidth={1.9}
               role="img"
               aria-label={t('status.done')}
-              className="size-3 text-success"
+              className="size-3 text-(--subagent-done)"
             />
           ) : null}
         </span>

@@ -1,0 +1,398 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
+import { queryWords } from '@shared/search-fold'
+import type { ThreadEntry } from '@shared/thread'
+import { ThreadDb } from '../threads/db'
+import type { ThreadHead, ThreadWrite } from '../threads/model'
+import { INDEX_FILE, SearchIndex } from './index'
+import { Indexer } from './indexer'
+
+const dirs: string[] = []
+const head: ThreadHead = { agentId: 'claude-code', acpSessionId: 'acp-1' }
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempPaths(): { threadFile: string; indexFile: string } {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-indexer-'))
+  dirs.push(dir)
+  return {
+    threadFile: path.join(dir, 'threads.db'),
+    indexFile: path.join(dir, INDEX_FILE),
+  }
+}
+
+const user = (id: string, text: string): ThreadEntry => ({
+  kind: 'user',
+  id,
+  content: [{ type: 'text', text }],
+})
+
+const agent = (id: string, markdown: string, streaming: boolean): ThreadEntry => ({
+  kind: 'agent',
+  id,
+  markdown,
+  attachments: [],
+  streaming,
+})
+
+const thought = (id: string, markdown: string, streaming: boolean): ThreadEntry => ({
+  kind: 'thought',
+  id,
+  markdown,
+  streaming,
+})
+
+const tool = (
+  id: string,
+  status: 'pending' | 'in_progress' | 'completed' | 'failed',
+  output: string,
+): ThreadEntry => ({
+  kind: 'tool',
+  id,
+  title: 'Run shell command',
+  toolKind: 'execute',
+  status,
+  content: [{ type: 'markdown', markdown: output }],
+  locations: [],
+  permission: null,
+  permissionResult: null,
+})
+
+function commitWrite(db: ThreadDb, indexer: Indexer, sessionId: string, change: ThreadWrite): void {
+  const before = indexer.markBefore(sessionId)
+  db.write(sessionId, change)
+  indexer.written(sessionId, change, before)
+}
+
+function installWriteAudit(indexFile: string): void {
+  const probe = new DatabaseSync(indexFile)
+  probe.exec(`
+    CREATE TABLE write_audit (
+      msg_inserts INTEGER NOT NULL,
+      msg_updates INTEGER NOT NULL,
+      msg_deletes INTEGER NOT NULL,
+      src_writes  INTEGER NOT NULL
+    );
+    INSERT INTO write_audit VALUES (0, 0, 0, 0);
+    CREATE TRIGGER audit_msg_ins AFTER INSERT ON message BEGIN
+      UPDATE write_audit SET msg_inserts = msg_inserts + 1;
+    END;
+    CREATE TRIGGER audit_msg_upd AFTER UPDATE ON message BEGIN
+      UPDATE write_audit SET msg_updates = msg_updates + 1;
+    END;
+    CREATE TRIGGER audit_msg_del AFTER DELETE ON message BEGIN
+      UPDATE write_audit SET msg_deletes = msg_deletes + 1;
+    END;
+    CREATE TRIGGER audit_src_ins AFTER INSERT ON source BEGIN
+      UPDATE write_audit SET src_writes = src_writes + 1;
+    END;
+    CREATE TRIGGER audit_src_upd AFTER UPDATE ON source BEGIN
+      UPDATE write_audit SET src_writes = src_writes + 1;
+    END;
+  `)
+  probe.close()
+}
+
+function readWriteAudit(indexFile: string): {
+  msgInserts: number
+  msgUpdates: number
+  msgDeletes: number
+  srcWrites: number
+} {
+  const probe = new DatabaseSync(indexFile)
+  const row = probe
+    .prepare('SELECT msg_inserts, msg_updates, msg_deletes, src_writes FROM write_audit')
+    .get()!
+  probe.close()
+  return {
+    msgInserts: Number(row.msg_inserts),
+    msgUpdates: Number(row.msg_updates),
+    msgDeletes: Number(row.msg_deletes),
+    srcWrites: Number(row.src_writes),
+  }
+}
+
+describe('Indexer streaming deferral and crash recovery', () => {
+  it('defers streaming agent, thought, and running tool checkpoints without FTS churn and settles cleanly', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    let now = 1_000
+    const db = ThreadDb.open(
+      threadFile,
+      () => {},
+      () => now,
+    )
+    SearchIndex.open(indexFile, () => {}).close()
+    installWriteAudit(indexFile)
+
+    let idleCount = 0
+    let resolveIdle: (() => void) | null = null
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 5,
+      sliceRestMs: 0,
+      onIdle: () => {
+        idleCount++
+        resolveIdle?.()
+      },
+    })
+
+    try {
+      // Seed a settled user prompt first.
+      commitWrite(db, indexer, 's1', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'Initial prompt question') }],
+      })
+      const baseMark = db.threadState('s1')!.updatedAt
+      expect(index.mark('s1')).toBe(baseMark)
+      const afterUser = readWriteAudit(indexFile)
+      expect(afterUser).toEqual({ msgInserts: 1, msgUpdates: 0, msgDeletes: 0, srcWrites: 1 })
+
+      // Simulate 20 periodic checkpoints while thought, tool, and agent reply stream.
+      let replyText = ''
+      for (let step = 1; step <= 20; step++) {
+        now += 2_000
+        replyText += `Streaming delta chunk ${step} with UNIQUE_STREAM_${step}.\n`
+        commitWrite(db, indexer, 's1', {
+          head,
+          entries: [
+            { pos: 1, entry: thought('th1', `Thinking step ${step}`, true) },
+            { pos: 2, entry: tool('tl1', 'in_progress', `Running output line ${step}`) },
+            { pos: 3, entry: agent('a1', replyText, true) },
+          ],
+        })
+      }
+
+      // Zero rows written or updated in search-3.db during all 20 streaming checkpoints.
+      expect(readWriteAudit(indexFile)).toEqual(afterUser)
+      // source.updated_at stays behind threads.updated_at so a crash mid-stream is detectable.
+      expect(index.mark('s1')).toBe(baseMark)
+      expect(db.threadState('s1')!.updatedAt).toBeGreaterThan(baseMark)
+      expect(index.find(queryWords('UNIQUE_STREAM_20'))).toEqual([])
+
+      // Starting reconcile while s1 is actively streaming must not clear or rescan s1.
+      const firstIdle = new Promise<void>((resolve) => {
+        resolveIdle = resolve
+      })
+      indexer.start()
+      await firstIdle
+      expect(idleCount).toBe(1)
+      expect(readWriteAudit(indexFile)).toEqual(afterUser)
+      expect(index.mark('s1')).toBe(baseMark)
+
+      // Settle all three entries in the final write.
+      now += 2_000
+      const finalReply = `${replyText}FINAL_SETTLED_MARKER`
+      commitWrite(db, indexer, 's1', {
+        head,
+        entries: [
+          { pos: 1, entry: thought('th1', 'Final thought summary', false) },
+          { pos: 2, entry: tool('tl1', 'completed', 'Final tool output DONE_TOKEN') },
+          { pos: 3, entry: agent('a1', finalReply, false) },
+        ],
+      })
+
+      // Immediately searchable and caught up to threads.updated_at with 1 insert per entry and 0 updates.
+      expect(
+        index.find(queryWords('FINAL_SETTLED_MARKER')).map((c) => [c.sessionId, c.pos]),
+      ).toEqual([['s1', 3]])
+      expect(index.findIn('s1', queryWords('DONE_TOKEN'), 10).matches.map((m) => m.pos)).toEqual([
+        2,
+      ])
+      expect(
+        index.findIn('s1', queryWords('Final thought summary'), 10).matches.map((m) => m.pos),
+      ).toEqual([1])
+      expect(index.mark('s1')).toBe(db.threadState('s1')!.updatedAt)
+      expect(readWriteAudit(indexFile)).toEqual({
+        msgInserts: 4,
+        msgUpdates: 0,
+        msgDeletes: 0,
+        srcWrites: 2,
+      })
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('keeps settled entries searchable on a new session while other entries stream, and advances mark once all settle', () => {
+    const { threadFile, indexFile } = tempPaths()
+    let now = 10_000
+    const db = ThreadDb.open(
+      threadFile,
+      () => {},
+      () => now,
+    )
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {})
+
+    try {
+      // Write 1 creates a brand-new session containing a settled user message plus streaming agent + running tool.
+      commitWrite(db, indexer, 's-new', {
+        head,
+        entries: [
+          { pos: 0, entry: user('u0', 'BRAND_NEW_QUESTION') },
+          { pos: 1, entry: agent('a1', 'Draft reply', true) },
+          { pos: 2, entry: tool('tl1', 'in_progress', 'Running build') },
+        ],
+      })
+      const write1Mark = db.threadState('s-new')!.updatedAt
+      // Settled user prompt is immediately discoverable globally, while source mark stays stale.
+      expect(index.find(queryWords('BRAND_NEW_QUESTION')).map((c) => c.sessionId)).toEqual([
+        's-new',
+      ])
+      expect(index.mark('s-new')).toBe(write1Mark - 1)
+
+      // Write 2 settles the agent reply while the tool is still running.
+      now += 1_000
+      commitWrite(db, indexer, 's-new', {
+        head,
+        entries: [{ pos: 1, entry: agent('a1', 'SETTLED_AGENT_ANSWER', false) }],
+      })
+      expect(
+        index.find(queryWords('SETTLED_AGENT_ANSWER')).map((c) => [c.sessionId, c.pos]),
+      ).toEqual([['s-new', 1]])
+      // Mark still stays behind until pos 2 settles.
+      expect(index.mark('s-new')).toBe(write1Mark - 1)
+
+      // Write 3 settles the running tool; source.updated_at now catches up cleanly.
+      now += 1_000
+      commitWrite(db, indexer, 's-new', {
+        head,
+        entries: [{ pos: 2, entry: tool('tl1', 'completed', 'BUILD_SUCCEEDED') }],
+      })
+      expect(
+        index.findIn('s-new', queryWords('BUILD_SUCCEEDED'), 10).matches.map((m) => m.pos),
+      ).toEqual([2])
+      expect(index.mark('s-new')).toBe(db.threadState('s-new')!.updatedAt)
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('recovers partial streaming entries after a mid-stream crash via reconcile on reopen (even with frozen clock)', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    // Frozen clock verifies monotonic threads.updated_at prevents same-ms mark collisions.
+    const frozenClock = () => 50_000
+    const db1 = ThreadDb.open(threadFile, () => {}, frozenClock)
+    const index1 = SearchIndex.open(indexFile, () => {})
+    const indexer1 = new Indexer(db1, index1, indexFile, () => {})
+
+    commitWrite(db1, indexer1, 's-crash', {
+      head,
+      entries: [{ pos: 0, entry: user('u0', 'Before crash prompt') }],
+    })
+    const settledMark = db1.threadState('s-crash')!.updatedAt
+    expect(index1.mark('s-crash')).toBe(settledMark)
+
+    // Write streaming partial entries and simulate an abrupt process exit before settlement.
+    commitWrite(db1, indexer1, 's-crash', {
+      head,
+      entries: [
+        { pos: 1, entry: thought('th1', 'CRASH_THOUGHT_PARTIAL', true) },
+        { pos: 2, entry: agent('a1', 'CRASH_REPLY_PARTIAL', true) },
+      ],
+    })
+    expect(db1.threadState('s-crash')!.updatedAt).toBeGreaterThan(settledMark)
+    expect(index1.mark('s-crash')).toBe(settledMark)
+    expect(index1.find(queryWords('CRASH_REPLY_PARTIAL'))).toEqual([])
+    indexer1.stop()
+    db1.close()
+
+    // Reopen fresh worker state and allow reconcile() to run.
+    const db2 = ThreadDb.open(threadFile, () => {}, frozenClock)
+    const index2 = SearchIndex.open(indexFile, () => {})
+    let onIdleResolve: () => void = () => {}
+    const idle = new Promise<void>((resolve) => {
+      onIdleResolve = resolve
+    })
+    const indexer2 = new Indexer(db2, index2, indexFile, () => {}, {
+      startDelayMs: 0,
+      sliceRestMs: 0,
+      onIdle: onIdleResolve,
+    })
+    try {
+      indexer2.start()
+      await idle
+      expect(
+        index2.find(queryWords('CRASH_REPLY_PARTIAL')).map((c) => [c.sessionId, c.pos]),
+      ).toEqual([['s-crash', 2]])
+      expect(
+        index2.findIn('s-crash', queryWords('CRASH_THOUGHT_PARTIAL'), 10).matches.map((m) => m.pos),
+      ).toEqual([1])
+      expect(index2.mark('s-crash')).toBe(db2.threadState('s-crash')!.updatedAt)
+    } finally {
+      indexer2.stop()
+      db2.close()
+    }
+  })
+
+  it('handles cut, replace with streaming entries, and empty settlement without losing mark sync', () => {
+    const { threadFile, indexFile } = tempPaths()
+    let now = 20_000
+    const db = ThreadDb.open(
+      threadFile,
+      () => {},
+      () => now,
+    )
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {})
+
+    try {
+      // 1) Cut drops a deferred streaming entry cleanly and advances source.updated_at.
+      commitWrite(db, indexer, 's-cut', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'Keep prompt') }],
+      })
+      now += 1_000
+      commitWrite(db, indexer, 's-cut', {
+        head,
+        entries: [{ pos: 1, entry: agent('a1', 'Will be cut while streaming', true) }],
+      })
+      expect(index.mark('s-cut')).not.toBe(db.threadState('s-cut')!.updatedAt)
+      now += 1_000
+      commitWrite(db, indexer, 's-cut', {
+        head,
+        cut: 1,
+        setAside: [{ pos: 1, entry: agent('a1', 'Will be cut while streaming', true) }],
+        entries: [{ pos: 1, entry: user('u1', 'EDITED_AFTER_CUT') }],
+      })
+      expect(index.mark('s-cut')).toBe(db.threadState('s-cut')!.updatedAt)
+      expect(index.find(queryWords('EDITED_AFTER_CUT')).map((c) => [c.sessionId, c.pos])).toEqual([
+        ['s-cut', 1],
+      ])
+
+      // 2) Replace write containing a streaming entry uses a stale mark until settled.
+      now += 1_000
+      commitWrite(db, indexer, 's-rep', {
+        head,
+        replace: true,
+        entries: [
+          { pos: 0, entry: user('u0', 'REPLACED_USER_PROMPT') },
+          { pos: 1, entry: agent('a1', 'Still streaming after replace', true) },
+        ],
+      })
+      expect(index.find(queryWords('REPLACED_USER_PROMPT')).map((c) => c.sessionId)).toEqual([
+        's-rep',
+      ])
+      expect(index.mark('s-rep')).toBe(db.threadState('s-rep')!.updatedAt - 1)
+
+      // Settling to whitespace-only removes the deferred position and syncs source.updated_at.
+      now += 1_000
+      commitWrite(db, indexer, 's-rep', {
+        head,
+        entries: [{ pos: 1, entry: agent('a1', '   ', false) }],
+      })
+      expect(index.mark('s-rep')).toBe(db.threadState('s-rep')!.updatedAt)
+      expect(index.findIn('s-rep', queryWords('streaming'), 10).matches).toEqual([])
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
+})

@@ -19,7 +19,8 @@
   --bg-code-inline: rgb(242 88 27 / 10%);
   --code-inline: #a8431c;
   --bg-code-block: #f5f5f7;
-  --code-block-ring: none;
+  --code-block-border: transparent;
+  --code-block-ring: inset 0 0 0 var(--code-block-border-width) var(--code-block-border);
   --bg-hover: rgb(0 0 0 / 4%);
   /* Pressed, and a highlighted menu item. */
   --bg-selected: rgb(0 0 0 / 6%);
@@ -920,6 +921,16 @@
   --provider-tile-siliconflow: #7c3aed;
   --provider-tile-ark: #1664ff;
   --provider-tile-mimo: #ff6900;
+
+  /* Component slot defaults that differ between light and dark built-in modes. */
+  --composer-bg: #ffffff;
+  --composer-tray-bg: #f5f5f5;
+  --composer-border: rgb(0 0 0 / 6%);
+  --composer-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px 0 rgb(0 0 0 / 5%);
+  --tab-active-bg: var(--bg-app);
+  --scrollbar-thumb-hover: rgb(20 26 34 / 34%);
+  --subagent-bg: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -935,7 +946,8 @@
     --bg-code-inline: rgb(255 106 43 / 14%);
     --code-inline: #f2a27c;
     --bg-code-block: #1b1b1f;
-    --code-block-ring: inset 0 0 0 0.5px rgb(255 255 255 / 5%);
+    --code-block-border: rgb(255 255 255 / 5%);
+    --code-block-ring: inset 0 0 0 var(--code-block-border-width) var(--code-block-border);
     --bg-hover: rgb(255 255 255 / 6%);
     --bg-selected: rgb(255 255 255 / 8%);
     --bg-raised: #2a2a2d;
@@ -1501,6 +1513,14 @@
     --provider-tile-siliconflow: #7c3aed;
     --provider-tile-ark: #2570ff;
     --provider-tile-mimo: #ff6900;
+
+    --composer-bg: #1c1c1e;
+    --composer-tray-bg: #161618;
+    --composer-border: rgb(255 255 255 / 8%);
+    --composer-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px 0 rgb(0 0 0 / 40%);
+    --tab-active-bg: #2e2e30;
+    --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
+    --subagent-bg: #1b1b1e;
   }
 }
 
@@ -1516,7 +1536,8 @@
   --bg-code-inline: rgb(255 106 43 / 14%);
   --code-inline: #f2a27c;
   --bg-code-block: #1b1b1f;
-  --code-block-ring: inset 0 0 0 0.5px rgb(255 255 255 / 5%);
+  --code-block-border: rgb(255 255 255 / 5%);
+  --code-block-ring: inset 0 0 0 var(--code-block-border-width) var(--code-block-border);
   --bg-hover: rgb(255 255 255 / 6%);
   --bg-selected: rgb(255 255 255 / 8%);
   --bg-raised: #2a2a2d;
@@ -2080,6 +2101,14 @@
   --provider-tile-siliconflow: #7c3aed;
   --provider-tile-ark: #2570ff;
   --provider-tile-mimo: #ff6900;
+
+  --composer-bg: #1c1c1e;
+  --composer-tray-bg: #161618;
+  --composer-border: rgb(255 255 255 / 8%);
+  --composer-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px 0 rgb(0 0 0 / 40%);
+  --tab-active-bg: #2e2e30;
+  --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
+  --subagent-bg: #1b1b1e;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in
@@ -2266,6 +2295,24 @@
   );
   --bot-dock-shadow:
     0 -8px 22px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 48%)), 0 -1px 0 var(--border-default);
+
+  /* Installed theme defaults for component slots when omitted by the theme. */
+  --composer-bg: var(--shell-card);
+  --composer-tray-bg: var(--composer-queue);
+  --composer-border: var(--border-subtle);
+  --composer-shadow:
+    0 0 0 var(--composer-border-width) var(--composer-border), var(--elevation-card);
+  --button-destructive-hover-bg: color-mix(
+    in srgb,
+    var(--button-destructive-bg) 88%,
+    var(--text-primary)
+  );
+  --tab-active-bg: var(--pane-tab-card);
+  --subagent-bg: var(--thread-card);
+  --subagent-shadow: 0 0 0 var(--hairline) var(--subagent-border), var(--elevation-card);
+  --shell-dialog-shadow:
+    inset 0 0 0 var(--hairline) var(--shell-line-strong), var(--elevation-dialog);
+  --settings-drop: var(--elevation-dialog);
 }
 
 /* Roles built from the tokens above. They sit on every theme scope, so a subtree with a theme of
@@ -2283,8 +2330,79 @@
   --artifact-wait: var(--warning);
   --artifact-wait-halo: color-mix(in srgb, var(--warning) 20%, transparent);
   --artifact-band: color-mix(in srgb, var(--fill-ink) 9%, transparent);
-  --artifact-band-duration: 1.6s;
-  --artifact-pulse-duration: 1.6s;
+  --artifact-band-duration: calc(1.6s * var(--motion-scale));
+  --artifact-pulse-duration: calc(1.6s * var(--motion-scale));
+
+  /* Component slot color tokens, pointing at the semantic palette by default. */
+  --message-user-bg: var(--thread-chip);
+  --message-user-fg: var(--thread-ink);
+  --message-user-border: transparent;
+  --message-agent-bg: transparent;
+  --message-agent-fg: var(--thread-prose);
+  --message-agent-border: transparent;
+  --link-underline-color: var(--border-strong);
+  --link-underline-hover-color: var(--link-hover);
+  --link-icon-bg: transparent;
+  --code-block-header-bg: transparent;
+  --code-block-header-fg: var(--text-secondary);
+  --composer-fg: var(--composer-ink);
+  --composer-send-bg: var(--primary-from);
+  --composer-send-fg: var(--primary-foreground);
+  --sidebar-item-fg: var(--shell-row);
+  --sidebar-item-hover-bg: var(--shell-hover);
+  --sidebar-item-hover-fg: var(--shell-ink);
+  --sidebar-item-active-bg: var(--shell-select);
+  --sidebar-item-active-fg: var(--shell-ink);
+  --sidebar-group-fg: var(--shell-faint);
+  --tab-track-bg: var(--segment-track);
+  --tab-bg: transparent;
+  --tab-fg: var(--pane-tab-ink);
+  --tab-hover-bg: var(--pane-tab-hover);
+  --tab-hover-fg: var(--pane-tab-ink-active);
+  --tab-active-fg: var(--pane-tab-ink-active);
+  --tab-indicator: var(--fill-ink);
+  --button-secondary-bg: var(--bg-subtle);
+  --button-secondary-fg: var(--text-primary);
+  --button-secondary-hover-bg: var(--bg-hover);
+  --button-outline-bg: var(--bg-surface);
+  --button-outline-fg: var(--text-primary);
+  --button-outline-border: var(--border-default);
+  --button-ghost-fg: var(--text-secondary);
+  --button-ghost-hover-bg: var(--bg-hover);
+  --button-destructive-bg: var(--shell-danger);
+  --button-destructive-fg: var(--on-fill);
+  --button-destructive-hover-bg: var(--shell-danger-hover);
+  --button-outline-ring:
+    0 0 0 var(--hairline) var(--button-outline-border), var(--elevation-control), var(--highlight);
+  --switch-off: var(--shell-toggle-off);
+  --scrollbar-track: transparent;
+  --subagent-border: var(--border-subtle);
+  --subagent-done: var(--success);
+  --subagent-done-bg: transparent;
+  --subagent-done-border: var(--border-subtle);
+  --subagent-stopped: var(--text-tertiary);
+  --subagent-stopped-bg: transparent;
+  --subagent-stopped-border: var(--border-subtle);
+  --subagent-failed: var(--danger);
+  --subagent-failed-bg: transparent;
+  --subagent-failed-border: var(--border-subtle);
+  --status-dot-running: var(--control-on);
+  --status-dot-active: var(--send);
+  --status-dot-waiting: var(--attention-dot);
+  --status-dot-done: var(--success);
+  --status-dot-error: var(--danger);
+  --status-dot-warning: var(--warning);
+  --status-dot-idle: var(--border-strong);
+  --status-dot-live: var(--pane-live);
+  --status-dot-unread: var(--shell-accent);
+
+  /* Component slot shadows that compose with mode-specific defaults above. */
+  --tab-active-shadow: var(--pane-tab-card-shadow);
+  --switch-thumb-shadow: var(--elevation-thumb);
+  --subagent-shadow: var(--thread-card-shadow);
+  /* Opaque fallbacks for system reduce-transparency when a theme uses translucent surfaces. */
+  --bg-sidebar-opaque: rgb(from var(--bg-sidebar) r g b / 1);
+  --bg-surface-opaque: rgb(from var(--bg-surface) r g b / 1);
 
   /* Prose in Markdown: the primary text. */
   --prose-text: var(--text-primary);
@@ -2479,11 +2597,11 @@
   /* An option tile in a card waiting on the user: a hairline edge, the fox edge once chosen, and
      its number key's edge in a lighter fox. */
   --tile-ring: inset 0 0 0 var(--hairline) var(--border-default);
-  --tile-on-ring: inset 0 0 0 1.5px var(--control-on);
+  --tile-on-ring: inset 0 0 0 var(--border-width-strong) var(--control-on);
   --tile-key-on-ring: inset 0 0 0 var(--hairline)
     color-mix(in srgb, var(--control-on) 40%, transparent);
   /* An empty radio or check box. */
-  --mark-ring: inset 0 0 0 1.5px var(--border-strong);
+  --mark-ring: inset 0 0 0 var(--border-width-strong) var(--border-strong);
   /* A card waiting on the user: a fox ring with a faint halo. */
   --attention-ring-shadow:
     0 0 0 var(--hairline)
@@ -2493,13 +2611,13 @@
   /* The sidebar's update card under the pointer, while its list is open, and after a failed
      update: red only on the edge. */
   --card-lift: var(--card-ring), 0 4px 14px -6px rgb(16 22 30 / 18%);
-  --card-open: 0 0 0 1.5px var(--text-tertiary);
+  --card-open: 0 0 0 var(--border-width-strong) var(--text-tertiary);
   --card-failed:
     0 0 0 var(--hairline) color-mix(in srgb, var(--danger) 28%, transparent), var(--elevation-card);
   /* A selected row and the chosen segment, raised from what they sit on. */
   --raised-ring: 0 0 0 var(--hairline) var(--sheet-line), var(--elevation-raised);
   --segment-ring: var(--segment-thumb-shadow);
-  --thumb-shadow: var(--elevation-thumb);
+  --thumb-shadow: var(--switch-thumb-shadow);
   /* A sheet's ring, and a raised row's, a shade fainter than the subtle line. */
   --sheet-line: color-mix(in srgb, var(--border-subtle) 87.5%, transparent);
   --sheet-ring: 0 0 0 var(--hairline) var(--sheet-line), var(--elevation-sheet);

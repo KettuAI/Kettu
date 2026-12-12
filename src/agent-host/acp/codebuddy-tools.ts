@@ -9,7 +9,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { ContextBreakdown } from '@shared/context'
-import type { MapperContext } from '../session-updates'
+import { findActiveToolEntryId, type MapperContext } from '../session-updates'
 
 type ToolUpdate = Extract<acp.SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>
 type UsageUpdate = Extract<acp.SessionUpdate, { sessionUpdate: 'usage_update' }>
@@ -59,7 +59,8 @@ export function fromCodebuddy<T extends ToolUpdate>(update: T, ctx: MapperContex
   }
 
   if (next.status === 'pending') {
-    const existing = ctx.thread.byId[`t:${next.toolCallId}`]
+    const existingId = findActiveToolEntryId(ctx, next.toolCallId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     if (existing?.kind === 'tool' && existing.status === 'in_progress') {
       const copy: ToolUpdate = { ...next }
       delete copy.status

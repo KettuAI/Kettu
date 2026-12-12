@@ -59,11 +59,16 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import {
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -1098,21 +1103,24 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
-  const [waiting, failed, running, interrupted, starting, unread] = useSessionsStore(
-    useShallow((s): [number, number, number, number, number, number] => {
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
+  const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
+    useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
-        const tree = groupSessionTree(summaries, project, hostId, allProjects)
+        const tree = groupSessionTree(summaries, project, hostId, allProjects, hiddenBotIds)
         const tasks = listedTasks(tasksById, projectFolders(project))
         return folderStatusCounts(tree, { away: false, tasks })
       })
       const aggregated = aggregateProjectGroupStatus(perProject)
-      if (!aggregated) return [0, 0, 0, 0, 0, 0]
+      if (!aggregated) return [0, 0, 0, 0, 0, 0, 0]
       const { counts } = aggregated
       return [
         counts.waiting,
         counts.failed,
         counts.running,
+        counts.background,
         counts.interrupted,
         counts.starting,
         counts.unread,
@@ -1122,8 +1130,10 @@ function CollapsedGroupStatus({
 
   const summary = useMemo(
     () =>
-      aggregateProjectGroupStatus([{ waiting, failed, running, interrupted, starting, unread }]),
-    [waiting, failed, running, interrupted, starting, unread],
+      aggregateProjectGroupStatus([
+        { waiting, failed, running, background, interrupted, starting, unread },
+      ]),
+    [waiting, failed, running, background, interrupted, starting, unread],
   )
   if (!summary) return null
 
@@ -1132,6 +1142,14 @@ function CollapsedGroupStatus({
   // Surface both waiting-approval and running indicators together when both are active inside
   // the collapsed group so neither signal is hidden behind the other.
   if (summary.hasWaiting && summary.hasRunning) {
+    const dots =
+      summary.counts.running > 0 ? (
+        <TurnDots phase="working" />
+      ) : summary.counts.starting > 0 ? (
+        <TurnDots phase="thinking" />
+      ) : (
+        <BackgroundDots />
+      )
     return (
       <span
         role="img"
@@ -1144,22 +1162,26 @@ function CollapsedGroupStatus({
           className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
         />
         <span aria-hidden className="grid">
-          <TurnDots phase="working" />
+          {dots}
         </span>
       </span>
     )
   }
 
+  const activeRunning = summary.counts.running > 0
+  const startingOnly = !activeRunning && summary.counts.starting > 0
+  const backgroundOnly = !activeRunning && !startingOnly && summary.counts.background > 0
+
   return (
     <SessionIndicator
       status={{
         waiting: summary.counts.waiting,
-        failed: summary.counts.failed > 0,
-        running: summary.counts.running > 0,
-        interrupted: summary.counts.interrupted > 0,
-        background: null,
-        starting: summary.counts.starting > 0,
-        unread: summary.counts.unread > 0,
+        failed: !summary.hasRunning && summary.counts.failed > 0,
+        running: activeRunning,
+        interrupted: !summary.hasRunning && summary.counts.interrupted > 0,
+        background: backgroundOnly ? { commands: 0, subagents: 0, unnamed: true } : null,
+        starting: startingOnly,
+        unread: !summary.hasRunning && summary.counts.unread > 0,
       }}
       expiring={null}
       label={label}

@@ -19,6 +19,7 @@ import {
 } from '@renderer/stores/agents'
 import { cachedHostScopeOf } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { refreshHostSessions } from '@renderer/stores/archived-sessions'
 import { hostHarnessCounts, hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useUpdatesStore, type HarnessBatchEntry } from '@renderer/stores/updates'
 import { offerRoute, updateOffer, type AgentUpdateRoute } from './agent-updates'
@@ -129,8 +130,7 @@ async function run(target: FleetHarnessTarget): Promise<void> {
   // we never interrupt active sessions blindly.
   if (hostId !== null && !forced && !hostListed(hostId)) {
     try {
-      const remoteSessions = await hostAt(hostId, 'sessions.list', {})
-      useSessionsStore.getState().setAll(remoteSessions, hostId)
+      await refreshHostSessions(hostId)
     } catch (error) {
       syncRemoteTaskError(hostId, agentId, { kind: 'update', message: errorMessage(error) })
       settleBatchEntry(hostId, agentId)

@@ -132,5 +132,14 @@
     "popMove": "move",
     "popGo": "jump",
     "closesOnPick": "closes on pick"
+  },
+  "themeRecovery": {
+    "title": "Built-in theme active (Safe Mode).",
+    "flagMessage": "Kettu started with the built-in theme.",
+    "shortcutMessage": "Switched to the built-in theme via safe-mode shortcut.",
+    "crashMessage": "Switched back to the built-in theme after \"{{name}}\" crashed repeatedly.",
+    "hangMessage": "Switched back to the built-in theme after \"{{name}}\" stopped responding repeatedly.",
+    "keepBuiltin": "Keep built-in theme",
+    "restoreTheme": "Restore theme"
   }
 }

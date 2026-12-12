@@ -3,8 +3,11 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmBadgeSummary, SwarmMember, SwarmMemberInfo, SwarmSnapshot } from '@shared/swarm'
 import { emitAppEvent } from '@renderer/app/events'
+import { backTo } from '@renderer/app/history'
 import { toast } from '@renderer/components/ui/toast'
+import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { writeDraft } from '@renderer/features/session/composer/drafts'
+import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { focusSession, useThreadsStore } from '@renderer/stores/threads'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
@@ -81,7 +84,12 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
       if (!sessionId || !coordinatorSessionId) return
       const swarmId = snapshot?.swarmId ?? coordinatorSessionId
       if (tab) setSwarmSubTab(swarmId, tab)
-      toggleSidePane(sessionId, 'swarm', true)
+      const summary = useSessionsStore.getState().byId[sessionId]
+      if (summary?.origin === 'bot_main' && !summary.archivedAt) {
+        openBotSwarm(sessionId, summary.bot?.botId ?? null)
+      } else {
+        toggleSidePane(sessionId, 'swarm', true)
+      }
     },
     [sessionId, coordinatorSessionId, snapshot?.swarmId],
   )
@@ -98,9 +106,23 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
       const targetSummary = useSessionsStore.getState().byId[targetId]
       if (!targetSummary) return false
 
-      // 跨 Worker 常驻跟随：若来源面板当前正在展示 Swarm，为目标成员面板同步保持 Swarm 面板打开。
+      // Keep the Swarm panel open across Coordinator <-> Worker switches when already shown.
       const view = useViewStore.getState()
       const keepSwarmOpen = sessionId ? view.sidePane[sessionId] === 'swarm' : true
+      const botId =
+        targetSummary.origin === 'bot_main' && !targetSummary.archivedAt
+          ? (targetSummary.bot?.botId ?? null)
+          : null
+      if (botId) {
+        if (view.main.kind !== 'bot' || view.main.botId !== botId) {
+          backTo({ kind: 'bot', botId }, () => openBotChat(botId, targetId))
+        }
+        selectBotChatSession(botId, targetId)
+        if (keepSwarmOpen) {
+          openBotSwarm(targetId, botId)
+        }
+        return true
+      }
       openSession(targetId, targetSummary.projectPath)
       if (keepSwarmOpen) {
         toggleSidePane(targetId, 'swarm', true)
@@ -122,8 +144,21 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
         i18n.language || 'en',
       )
       writeDraft(coordinatorSessionId, draftText)
-      openSession(coordinatorSessionId, coordSummary.projectPath)
-      toggleSidePane(coordinatorSessionId, 'swarm', true)
+      const botId =
+        coordSummary.origin === 'bot_main' && !coordSummary.archivedAt
+          ? (coordSummary.bot?.botId ?? null)
+          : null
+      if (botId) {
+        const view = useViewStore.getState()
+        if (view.main.kind !== 'bot' || view.main.botId !== botId) {
+          backTo({ kind: 'bot', botId }, () => openBotChat(botId, coordinatorSessionId))
+        }
+        selectBotChatSession(botId, coordinatorSessionId)
+        openBotSwarm(coordinatorSessionId, botId)
+      } else {
+        openSession(coordinatorSessionId, coordSummary.projectPath)
+        toggleSidePane(coordinatorSessionId, 'swarm', true)
+      }
       // 稍后发事件刷新已挂载或刚切换挂载的 Coordinator Composer 并聚焦。
       requestAnimationFrame(() => {
         emitAppEvent({ kind: 'draft-written', draft: coordinatorSessionId, focus: true })

@@ -101,6 +101,12 @@ export interface DeviceManagerDeps {
     device: FoundDevice,
     signal: AbortSignal,
   ) => Promise<PhysicalIosRunnerProbeResult>
+  /** Closes the agent-device session for `(sessionId, deviceId)` when a device is closed or moved. */
+  closeAgentDevice?: (sessionId: string, deviceId: DeviceId) => Promise<void>
+  /** Closes agent-device sessions belonging to ended Kettu sessions. */
+  endAgentSessions?: (sessionIds: string[]) => Promise<void>
+  /** Closes remaining agent-device sessions and stops the background daemon on dispose. */
+  disposeAgent?: () => Promise<void>
   log(message: string): void
 }
 
@@ -412,6 +418,7 @@ export class DeviceManager {
       this.leases.set(id, sessionId)
       this.saveLeases()
       this.broadcastList()
+      void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
     }
     const info = this.info(id)
     if (!info) throw new DeviceError('not_found', t('devices.wentAway'))
@@ -440,7 +447,10 @@ export class DeviceManager {
     this.abortRunnerProbe(id)
     this.controls.forget(id)
     this.dropWatchers(id)
-    await this.stopLive(id)
+    await Promise.all([
+      this.stopLive(id),
+      this.deps.closeAgentDevice?.(sessionId, id).catch(() => undefined),
+    ])
     if (shutdown || booted) await this.shutDown(id)
     await this.list()
   }
@@ -488,6 +498,7 @@ export class DeviceManager {
     }
     this.saveLeases()
     this.broadcastList()
+    await this.deps.endAgentSessions?.(sessionIds).catch(() => undefined)
     if (booted.length === 0) return
     await Promise.all(
       booted.map(async (id) => {
@@ -799,7 +810,12 @@ export class DeviceManager {
   async dispose(): Promise<void> {
     this.setPolling(false)
     for (const id of [...this.runnerProbes.keys()]) this.abortRunnerProbe(id)
-    await Promise.all([...this.live.keys()].map((id) => this.stopLive(id)))
+    await Promise.all([
+      ...[...this.live.keys()].map((id) => this.stopLive(id)),
+      this.deps.disposeAgent?.().catch((error: unknown) => {
+        this.deps.log(`Cannot dispose agent-device: ${String(error)}`)
+      }),
+    ])
     await this.saving
   }
 

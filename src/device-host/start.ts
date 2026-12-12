@@ -96,6 +96,10 @@ export function startDeviceHost(
         actions?.probeIosRunner
           ? actions.probeIosRunner(device, signal)
           : Promise.resolve({ ok: false, problem: null, message: 'Runner probe unavailable' }),
+      closeAgentDevice: (sessionId, deviceId) =>
+        actions?.closeDevice?.(sessionId, deviceId) ?? Promise.resolve(),
+      endAgentSessions: (sessionIds) => actions?.endSessions?.(sessionIds) ?? Promise.resolve(),
+      disposeAgent: () => actions?.dispose?.() ?? Promise.resolve(),
       log: (line) => console.log(line),
     })
     const devices = manager
@@ -106,6 +110,9 @@ export function startDeviceHost(
       (line) => console.log(line),
       message.platform,
     )
+    void actions.cleanupStaleDaemon?.().catch((error: unknown) => {
+      warn(`Cannot clean up stale agent-device daemon: ${String(error)}`)
+    })
     server = new PortServer(
       {
         'devices.environment': () => devices.environment(),
@@ -330,6 +337,8 @@ export function startDeviceHost(
         )
         break
       case 'device-host:shutdown':
+        for (const controller of running.values()) controller.abort()
+        running.clear()
         void (manager?.dispose() ?? Promise.resolve()).finally(() => {
           server?.closeAll()
           send({ type: 'device-host:stopped' })

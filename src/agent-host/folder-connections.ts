@@ -8,6 +8,7 @@
 import type {
   AgentConnection,
   AgentInit,
+  CollectedTurn,
   ForkPoint,
   ListedSession,
   OpenedSession,
@@ -34,6 +35,7 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
     env: Readonly<Record<string, string>>,
     cwd: string,
     signal: AbortSignal,
+    args?: readonly string[],
   ): C
   /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
   has?(connection: C, sessionId: string): boolean
@@ -155,13 +157,19 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    */
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
     const providerEnv = options?.providerLaunch?.env
-    if (providerEnv && Object.keys(providerEnv).length > 0 && this.options.makeForProvider) {
+    const providerArgs = options?.providerLaunch?.args
+    if (
+      ((providerEnv && Object.keys(providerEnv).length > 0) ||
+        (providerArgs && providerArgs.length > 0)) &&
+      this.options.makeForProvider
+    ) {
       const stop = new AbortController()
       const own = this.options.makeForProvider(
         !options?.projectTrusted,
-        providerEnv,
+        providerEnv ?? {},
         cwd,
         stop.signal,
+        providerArgs,
       )
       this.stops.set(own, stop)
       return this.startOwn(own)
@@ -397,6 +405,23 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
 
   collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     return this.of(sessionId).collect(sessionId, prompt)
+  }
+
+  collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const connection = this.of(sessionId)
+    if (connection.collectWithUsage) return connection.collectWithUsage(sessionId, prompt)
+    const startedAt = performance.now()
+    return connection.collect(sessionId, prompt).then((texts) => ({
+      texts,
+      tokens: null,
+      model: null,
+      models: [],
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      coldStartMs: null,
+    }))
   }
 
   steer(

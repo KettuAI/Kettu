@@ -277,6 +277,33 @@ describe('sending a push', () => {
     }
   })
 
+  it('keeps fast first-attempt activity pushes off info-level logDevicePush', async () => {
+    const spy = vi.spyOn(requestLog, 'logDevicePush')
+    try {
+      const t = await setup([200], {
+        target: {
+          apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+          activity: { start: '11'.repeat(32), version: LIVE_ACTIVITY_V2 },
+        },
+      })
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 'activity',
+        type: 'activity',
+        action: 'start',
+        count: 1,
+        sessionId: 's1',
+        title: 'Build',
+        payload: { kind: 'running', sessionId: 's1', title: 'Build' },
+      })
+      await t.finished
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('封装等待选择态快捷选项并在关闭详情时自动隐藏', async () => {
     const startToken = '33'.repeat(32)
     const quickOptions = {

@@ -26,6 +26,9 @@ export interface MenuDeps {
   toggleAlwaysOnTop(): void
   /** 读取当前自定义快捷键覆写表，用于动态同步 macOS 菜单加速器。 */
   shortcuts?(): CustomShortcutOverrides
+  enterThemeSafeMode?(): void
+  /** Reloads the target main window without restarting background hosts. */
+  reloadWindow?(window: BrowserWindow | null): void
   reportProblem(): void
 }
 
@@ -116,7 +119,14 @@ export function installMenu(deps: MenuDeps): void {
       if (win instanceof BrowserWindow) win.webContents.toggleDevTools()
     },
   }
-  // An installed build opens developer tools only in a debug run, and reloads in none.
+  const reloadWindowItem: MenuItemConstructorOptions | null = deps.reloadWindow
+    ? {
+        label: t('menu.reloadWindow'),
+        click: (_item, win) => deps.reloadWindow?.(win instanceof BrowserWindow ? win : null),
+      }
+    : null
+  // An installed build opens developer tools only in a debug run; Reload Window stays available
+  // as a main-process recovery action that keeps background hosts running.
   const development: MenuItemConstructorOptions[] = !app.isPackaged
     ? [
         { type: 'separator' },
@@ -124,9 +134,11 @@ export function installMenu(deps: MenuDeps): void {
         { role: 'forceReload', label: t('menu.forceReload') },
         toggleDevToolsItem,
       ]
-    : isDebugRun()
-      ? [{ type: 'separator' }, toggleDevToolsItem]
-      : []
+    : [
+        ...(reloadWindowItem || isDebugRun() ? [{ type: 'separator' as const }] : []),
+        ...(reloadWindowItem ? [reloadWindowItem] : []),
+        ...(isDebugRun() ? [toggleDevToolsItem] : []),
+      ]
   const template: MenuItemConstructorOptions[] = [
     {
       label: name,
@@ -293,7 +305,19 @@ export function installMenu(deps: MenuDeps): void {
       // The role puts macOS's search field for the menus at the top.
       role: 'help',
       label: t('menu.help'),
-      submenu: [{ label: t('menu.reportProblem'), click: () => deps.reportProblem() }],
+      submenu: [
+        ...(deps.enterThemeSafeMode
+          ? [
+              {
+                label: t('menu.safeTheme'),
+                accelerator: 'Cmd+Alt+Shift+T',
+                click: () => deps.enterThemeSafeMode?.(),
+              },
+              { type: 'separator' as const },
+            ]
+          : []),
+        { label: t('menu.reportProblem'), click: () => deps.reportProblem() },
+      ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))

@@ -23,7 +23,11 @@ export function AutoPublishNotice() {
     void setAutoPublish(enabled)
   }
   return (
-    <AlertDialog open={waiting && !hidden} onOpenChange={(open) => !open && setHidden(true)}>
+    <AlertDialog
+      surface="publish"
+      open={waiting && !hidden}
+      onOpenChange={(open) => !open && setHidden(true)}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('share.autoNotice.title')}</AlertDialogTitle>

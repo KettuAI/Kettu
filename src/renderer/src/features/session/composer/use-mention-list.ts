@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { hasMentionBasenameCollision } from '@shared/composer-mentions'
 import {
   normalizeWorkspacePath,
   topLevelWorkspaceEntries,
@@ -8,6 +9,7 @@ import {
 } from '@shared/mention-menu'
 import type { ThreadState } from '@shared/thread'
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
+import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -129,6 +131,7 @@ export function useMentionList(
 
   const files = useFilesStore((s) => (active ? s.byProject[projectPath] : undefined))
   const byProject = useFilesStore((s) => (active && multiRoot ? s.byProject : undefined))
+  const attachments = useAttachmentsStore(selectDraft(sessionId))
   // Matching tens of thousands of paths can trail the typing rather than hold it up; the rows
   // shown are always those of the query they were matched for.
   const typed = useDeferredValue(query)
@@ -298,12 +301,29 @@ export function useMentionList(
     if (typed === null || noProject) {
       return { rows: NO_ROWS, used: false, files: activeFiles, noProject, ...folderMeta }
     }
-    if (typed === '') {
-      return browseMode
-        ? { rows: browseRows, used: false, files: activeFiles, noProject, ...folderMeta }
-        : { rows: usedRows, used: true, files: activeFiles, noProject, ...folderMeta }
+    const usedMode = typed === '' && !browseMode
+    const rawRows: MentionRow[] = typed === '' ? (browseMode ? browseRows : usedRows) : matched
+    if (multiRoot || rawRows.length === 0) {
+      return { rows: rawRows, used: usedMode, files: activeFiles, noProject, ...folderMeta }
     }
-    return { rows: matched, used: false, files: activeFiles, noProject, ...folderMeta }
+    const allFiles = files?.paths ?? NO_PATHS
+    const allFolders = files ? foldersOf(files.paths, files.folders) : NO_PATHS
+    let changed = false
+    const disambiguatedRows = rawRows.map((row) => {
+      if (row.rootPath) return row
+      const peerPaths = row.folder ? allFolders : allFiles
+      const disambiguate = hasMentionBasenameCollision(row, peerPaths, attachments)
+      if (!disambiguate) return row
+      changed = true
+      return { ...row, disambiguate: true }
+    })
+    return {
+      rows: changed ? disambiguatedRows : rawRows,
+      used: usedMode,
+      files: activeFiles,
+      noProject,
+      ...folderMeta,
+    }
   }, [
     typed,
     browseMode,
@@ -311,6 +331,8 @@ export function useMentionList(
     usedRows,
     matched,
     activeFiles,
+    files,
+    attachments,
     noProject,
     multiRoot,
     roots.length,

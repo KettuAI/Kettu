@@ -36,7 +36,16 @@ export interface AttentionHost {
 // agent of a host for a pause, so a newer notice replaces the older one instead of stacking.
 const shown = new Map<string, Notification>()
 
-/** Plays the configured built-in sound for a notification scenario when allowed by settings. */
+export type ThemeSoundResolver = (scenario: NotificationSoundScenario) => Promise<string | null>
+
+let themeSoundResolver: ThemeSoundResolver | null = null
+
+/** Registers a lookup for active theme-supplied notification audio files. */
+export function configureThemeSoundResolver(resolver: ThemeSoundResolver | null): void {
+  themeSoundResolver = resolver
+}
+
+/** Plays the theme sound (when provided) or built-in preset for a notification scenario. */
 export function playScenarioSound(
   scenario: NotificationSoundScenario,
   settings: SettingsFile,
@@ -48,7 +57,19 @@ export function playScenarioSound(
     bypassTiming: options?.bypassTiming,
   })
   if (!preset) return
-  void notificationSoundPlayer.play(preset)
+  const resolver = themeSoundResolver
+  if (!resolver) {
+    void notificationSoundPlayer.play(preset)
+    return
+  }
+  void resolver(scenario)
+    .then(async (themeFile) => {
+      if (themeFile && (await notificationSoundPlayer.playFile(themeFile))) return
+      await notificationSoundPlayer.play(preset)
+    })
+    .catch(() => {
+      void notificationSoundPlayer.play(preset)
+    })
 }
 
 /**

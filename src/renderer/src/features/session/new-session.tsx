@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   Archive02Icon,
@@ -14,6 +23,8 @@ import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
+  buildProviderEffortOption,
+  providerEffortOptionId,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
@@ -80,6 +91,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments } from '@renderer/stores/attachments'
@@ -185,6 +197,7 @@ import {
   setOption,
   settleOptions,
 } from './new-session/prepared'
+import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
   greetingMoment,
   greetingPeriod,
@@ -218,9 +231,12 @@ import {
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
-import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
+
+const WorkflowLaunchCard = lazy(() =>
+  import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
+)
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -382,11 +398,13 @@ function WelcomeHeading() {
   )
   // Self-hosted, there is no account to name.
   const name = cloudOff ? null : account
-  // 仅在会话列表首次加载完成时计算一次 lastStartedAt，不跟随每次后台心跳全表扫描数百会话。
+  // Compute lastStartedAt once sessions load (including archived host stats) without scanning on every tick.
   const loaded = useSessionsStore((s) => s.loaded)
+  const archivedStatsByHost = useArchivedStatsStore((s) => s.byHost)
   const lastStarted = useMemo(
-    () => (loaded ? lastStartedAt(useSessionsStore.getState().byId) : undefined),
-    [loaded],
+    () =>
+      loaded ? lastStartedAt(useSessionsStore.getState().byId, archivedStatsByHost) : undefined,
+    [loaded, archivedStatsByHost],
   )
   // A primitive, so the heading re-renders only when the period or the moment changes.
   const key = useClock(
@@ -696,10 +714,10 @@ function DraftComposer({
     const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
     if (!protocol) return null
     const chosenModel =
-      def.model ??
-      binding.mainModel ??
-      provider.models.find((m) => m.enabled)?.id ??
-      provider.models[0]?.id ??
+      def.model?.trim() ||
+      binding.mainModel?.trim() ||
+      provider.models.find((m) => m.enabled)?.id ||
+      provider.models[0]?.id ||
       ''
     if (!chosenModel) return null
     return {
@@ -724,9 +742,39 @@ function DraftComposer({
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
   const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const effort = agentId
+  const activePicks = useAgentOptionsStore((s) =>
+    agentId ? picksOf(s, hostId, agentId) : undefined,
+  )
+  const rawEffort = agentId
     ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
     : undefined
+  const effort = useMemo<SelectOption | undefined>(() => {
+    if (!agentId) return undefined
+    if (!displayProvider) return rawEffort
+    const harnessId = harnessOf(agentId)
+    const providerRecord = hostProviders.find((p) => p.id === displayProvider.providerId)
+    const modelMeta = providerRecord?.models.find((m) => m.id === displayProvider.model) ?? null
+    if (modelMeta?.reasoning === false) return undefined
+    const effortOptId = providerEffortOptionId(harnessId)
+    const picked =
+      effortOptId && typeof activePicks?.[effortOptId] === 'string'
+        ? (activePicks[effortOptId] as string)
+        : rawEffort?.value !== undefined
+          ? String(rawEffort.value)
+          : undefined
+    if (!modelMeta?.reasoningLevels?.length) {
+      const known = cachedEntry?.levels?.[displayProvider.model]
+      if (known && isSelect(known) && known.choices.length > 0) {
+        return {
+          ...known,
+          value:
+            picked && known.choices.some((c) => c.value === picked) ? picked : String(known.value),
+        }
+      }
+    }
+    const built = buildProviderEffortOption(harnessId, modelMeta, picked)
+    return built && isSelect(built) ? built : undefined
+  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -892,7 +940,7 @@ function DraftComposer({
       const picks = picksOf(optionsState, hostId, activeAgentId)
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
-      const options =
+      const baseOptions =
         entry || preparedList
           ? startValues(entry, picks, {
               startMode: true,
@@ -900,6 +948,12 @@ function DraftComposer({
               prepared: preparedList,
             })
           : null
+      const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
+      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
+      const options =
+        providerEffortId && typeof providerEffortPick === 'string'
+          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
+          : baseOptions
       if (startingTask && (workflow || marketTarget)) {
         const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
         const settledConfig = sourceConfig
@@ -1325,10 +1379,12 @@ function DraftComposer({
       {noAgent && guide && <AgentGuide statuses={guide} />}
       <div
         className="ui-as-start__composer kettu-composer"
+        data-kettu-region="composer"
         data-composer=""
         data-composer-session={draftKey}
         data-variant="new"
       >
+        <ThemeRegionBackground region="composer" />
         <ChatComposer
           top={
             workflowMode && taskPath && selection ? (
@@ -1532,12 +1588,14 @@ function DraftComposer({
       </div>
       {workflowMode && taskPath && (
         <div className="w-full">
-          <WorkflowLaunchCard
-            hostId={hostId}
-            projectPath={taskPath}
-            sessionPick={sessionPick}
-            onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-          />
+          <Suspense fallback={null}>
+            <WorkflowLaunchCard
+              hostId={hostId}
+              projectPath={taskPath}
+              sessionPick={sessionPick}
+              onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+            />
+          </Suspense>
         </div>
       )}
       <div className="kettu-start__notes">

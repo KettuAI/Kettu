@@ -820,13 +820,7 @@ func extractToolInputError(param any) error {
 }
 
 func isConversionRelatedHTTPStatus(status int) bool {
-	if status == http.StatusUnauthorized ||
-		status == http.StatusPaymentRequired ||
-		status == http.StatusForbidden ||
-		status == http.StatusTooManyRequests {
-		return false
-	}
-	return status >= 400
+	return status == http.StatusBadRequest || status == http.StatusUnprocessableEntity
 }
 
 func errorTypeForStatus(status int) string {

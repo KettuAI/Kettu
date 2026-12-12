@@ -17,11 +17,55 @@ afterEach(async () => {
 
 /** Picks a currently unused port on loopback and immediately releases it. */
 async function freePort(): Promise<number> {
-  const server = net.createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as net.AddressInfo).port
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  return port
+  const [port] = await freePorts(1)
+  return port!
+}
+
+/**
+ * Picks `count` distinct currently unused ports on loopback while holding all probe sockets open
+ * until every port is allocated, then releases them together.
+ */
+async function freePorts(
+  count: number,
+  exclude: ReadonlySet<number> = new Set(),
+): Promise<number[]> {
+  const servers: net.Server[] = []
+  const ports: number[] = []
+  const seen = new Set<number>(exclude)
+  try {
+    while (ports.length < count) {
+      const server = net.createServer()
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const port = (server.address() as net.AddressInfo).port
+      if (seen.has(port)) {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+        continue
+      }
+      seen.add(port)
+      servers.push(server)
+      ports.push(port)
+    }
+    return ports
+  } finally {
+    await Promise.all(
+      servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    )
+  }
+}
+
+/**
+ * Retries a preferred-port bind step a bounded number of times when an external process on a busy
+ * CI host grabs the `freePort()` between release and `client.listen()`.
+ */
+async function retryOnExternalPortCollision<T>(
+  attempt: () => Promise<T | null>,
+  maxAttempts = 5,
+): Promise<T> {
+  for (let i = 0; i < maxAttempts; i++) {
+    const result = await attempt()
+    if (result !== null) return result
+  }
+  throw new Error(`Preferred port was grabbed externally on all ${maxAttempts} attempts`)
 }
 
 /** Starts a local TCP server occupying a specific address and returns its port. */
@@ -171,13 +215,20 @@ function httpGet(
 
 describe('ClientForwards port binding and lifecycle', () => {
   it('binds the preferred original port on 127.0.0.1 when free and reuses it for the same session/port', async () => {
-    const targetPort = await freePort()
-    const { client } = tunnelPair()
-
-    const [first, second] = await Promise.all([
-      client.listen('s1', { host: 'localhost', port: targetPort }),
-      client.listen('s1', { host: 'localhost', port: targetPort }),
-    ])
+    const { targetPort, client, first, second } = await retryOnExternalPortCollision(async () => {
+      const targetPort = await freePort()
+      const { client, host } = tunnelPair()
+      const [first, second] = await Promise.all([
+        client.listen('s1', { host: 'localhost', port: targetPort }),
+        client.listen('s1', { host: 'localhost', port: targetPort }),
+      ])
+      if (first !== targetPort || second !== targetPort) {
+        client.closeAll()
+        host.close()
+        return null
+      }
+      return { targetPort, client, first, second }
+    })
     expect(first).toBe(targetPort)
     expect(second).toBe(targetPort)
 
@@ -261,10 +312,17 @@ describe('ClientForwards port binding and lifecycle', () => {
   })
 
   it('falls back when another session already holds the preferred port and cleans up on close/closeAll', async () => {
-    const sharedPort = await freePort()
-    const { client } = tunnelPair()
-
-    const s1Port = await client.listen('s1', { host: 'localhost', port: sharedPort })
+    const { sharedPort, client, s1Port } = await retryOnExternalPortCollision(async () => {
+      const sharedPort = await freePort()
+      const { client, host } = tunnelPair()
+      const s1Port = await client.listen('s1', { host: 'localhost', port: sharedPort })
+      if (s1Port !== sharedPort) {
+        client.closeAll()
+        host.close()
+        return null
+      }
+      return { sharedPort, client, s1Port }
+    })
     const s2Port = await client.listen('s2', { host: 'localhost', port: sharedPort })
     expect(s1Port).toBe(sharedPort)
     expect(s2Port).not.toBeNull()
@@ -296,15 +354,14 @@ describe('ClientForwards port binding and lifecycle', () => {
 describe('ClientForwards + HostForwards end-to-end CORS and WebSocket forwarding', () => {
   it('preserves original ports and CORS headers seamlessly for frontend + companion backend when free', async () => {
     // Simulate remote dev servers behind a virtual host port map so local ports can match the remote ports.
-    const remoteFrontendPort = await freePort()
-    const remoteBackendPort = await freePort()
+    let expectedFrontendOrigin = ''
     const actualFrontend = await startHttpServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ host: req.headers.host, origin: req.headers.origin ?? null }))
     })
     const actualBackend = await startHttpServer((req, res) => {
       const origin = req.headers.origin
-      if (origin === `http://localhost:${remoteFrontendPort}`) {
+      if (origin === expectedFrontendOrigin) {
         res.setHeader('Access-Control-Allow-Origin', origin)
         res.setHeader('Access-Control-Allow-Credentials', 'true')
       }
@@ -312,24 +369,47 @@ describe('ClientForwards + HostForwards end-to-end CORS and WebSocket forwarding
       res.end(JSON.stringify({ host: req.headers.host, origin: origin ?? null }))
     })
 
-    const portMap = new Map<number, number>([
-      [remoteFrontendPort, actualFrontend],
-      [remoteBackendPort, actualBackend],
-    ])
-    const { client, host } = tunnelPair({}, (_host, port) =>
-      net.connect({ host: '127.0.0.1', port: portMap.get(port) ?? port, allowHalfOpen: true }),
-    )
+    const { remoteFrontendPort, remoteBackendPort, localFrontend, localBackend } =
+      await retryOnExternalPortCollision(async () => {
+        const [remoteFrontendPort, remoteBackendPort] = await freePorts(2)
+        expectedFrontendOrigin = `http://localhost:${remoteFrontendPort}`
+        const portMap = new Map<number, number>([
+          [remoteFrontendPort!, actualFrontend],
+          [remoteBackendPort!, actualBackend],
+        ])
+        const { client, host } = tunnelPair({}, (_host, port) =>
+          net.connect({ host: '127.0.0.1', port: portMap.get(port) ?? port, allowHalfOpen: true }),
+        )
 
-    grant(host, 's1', { host: 'localhost', port: remoteFrontendPort }, [
-      { host: 'localhost', port: remoteBackendPort },
-    ])
+        grant(host, 's1', { host: 'localhost', port: remoteFrontendPort! }, [
+          { host: 'localhost', port: remoteBackendPort! },
+        ])
 
-    const localFrontend = await client.listen('s1', { host: 'localhost', port: remoteFrontendPort })
-    const localBackend = await client.listen('s1', { host: 'localhost', port: remoteBackendPort })
+        const localFrontend = await client.listen('s1', {
+          host: 'localhost',
+          port: remoteFrontendPort!,
+        })
+        const localBackend = await client.listen('s1', {
+          host: 'localhost',
+          port: remoteBackendPort!,
+        })
+        if (localFrontend !== remoteFrontendPort || localBackend !== remoteBackendPort) {
+          client.closeAll()
+          host.close()
+          return null
+        }
+        return {
+          remoteFrontendPort: remoteFrontendPort!,
+          remoteBackendPort: remoteBackendPort!,
+          localFrontend,
+          localBackend,
+        }
+      })
+
     expect(localFrontend).toBe(remoteFrontendPort)
     expect(localBackend).toBe(remoteBackendPort)
 
-    const apiRes = await httpGet(localBackend!, '/api', {
+    const apiRes = await httpGet(localBackend, '/api', {
       Host: `localhost:${localBackend}`,
       Origin: `http://localhost:${localFrontend}`,
     })
@@ -347,7 +427,6 @@ describe('ClientForwards + HostForwards end-to-end CORS and WebSocket forwarding
     // Occupy the frontend port locally so it must fall back, while the companion backend port stays free.
     const occupiedFrontend = await occupyPort({ host: '127.0.0.1' }, 'my-local-app')
     const remoteFrontendPort = occupiedFrontend.port
-    const remoteBackendPort = await freePort()
 
     const actualFrontend = await startHttpServer(
       (req, res) => {
@@ -397,20 +476,37 @@ describe('ClientForwards + HostForwards end-to-end CORS and WebSocket forwarding
       res.end(JSON.stringify({ host: req.headers.host, origin: origin ?? null }))
     })
 
-    const portMap = new Map<number, number>([
-      [remoteFrontendPort, actualFrontend],
-      [remoteBackendPort, actualBackend],
-    ])
-    const { client, host } = tunnelPair({}, (_host, port) =>
-      net.connect({ host: '127.0.0.1', port: portMap.get(port) ?? port, allowHalfOpen: true }),
+    const { remoteBackendPort, localFrontend, localBackend } = await retryOnExternalPortCollision(
+      async () => {
+        const [remoteBackendPort] = await freePorts(1, new Set([remoteFrontendPort]))
+        const portMap = new Map<number, number>([
+          [remoteFrontendPort, actualFrontend],
+          [remoteBackendPort!, actualBackend],
+        ])
+        const { client, host } = tunnelPair({}, (_host, port) =>
+          net.connect({ host: '127.0.0.1', port: portMap.get(port) ?? port, allowHalfOpen: true }),
+        )
+
+        grant(host, 's1', { host: 'localhost', port: remoteFrontendPort }, [
+          { host: 'localhost', port: remoteBackendPort! },
+        ])
+
+        const localFrontend = await client.listen('s1', {
+          host: 'localhost',
+          port: remoteFrontendPort,
+        })
+        const localBackend = await client.listen('s1', {
+          host: 'localhost',
+          port: remoteBackendPort!,
+        })
+        if (localBackend !== remoteBackendPort) {
+          client.closeAll()
+          host.close()
+          return null
+        }
+        return { remoteBackendPort: remoteBackendPort!, localFrontend, localBackend }
+      },
     )
-
-    grant(host, 's1', { host: 'localhost', port: remoteFrontendPort }, [
-      { host: 'localhost', port: remoteBackendPort },
-    ])
-
-    const localFrontend = await client.listen('s1', { host: 'localhost', port: remoteFrontendPort })
-    const localBackend = await client.listen('s1', { host: 'localhost', port: remoteBackendPort })
     expect(localFrontend).not.toBeNull()
     expect(localFrontend).not.toBe(remoteFrontendPort)
     expect(localBackend).toBe(remoteBackendPort)

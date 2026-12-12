@@ -16,6 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitLevel } from '@renderer/lib/plan-limit'
@@ -73,7 +74,11 @@ export function AccountRow() {
   } else if (status.state === 'signing-in') {
     content = <SigningInRow onCancel={act(cancelSignIn)} />
   } else content = <SignedOutRow status={status} onSignIn={act(signIn)} />
-  return <div ref={row}>{content}</div>
+  return (
+    <ProtectedSurface surface="sign-in" scope="settings" elevated>
+      <div ref={row}>{content}</div>
+    </ProtectedSurface>
+  )
 }
 
 function RowFrame({
@@ -269,10 +274,13 @@ function UsageMeter({
   label,
 }: {
   used: number
-  limit: number
+  limit: number | null
   text: string
   label: string
 }) {
+  if (limit === null) {
+    return <Meter value={used > 0 ? 12 : 0} level="ok" text={text} label={label} />
+  }
   const share = limit > 0 ? (used / limit) * 100 : used > 0 ? 100 : 0
   const level = limitLevel({
     usedPercent: share,
@@ -284,7 +292,10 @@ function UsageMeter({
 /** The signed-in clients against the plan's limit; more than it after a downgrade. */
 export function DeviceUsage({ plan, usage }: { plan: AccountPlan; usage: AccountUsage }) {
   const { t } = useTranslation('settings')
-  const text = t('account.devices.used', { used: usage.devices, limit: plan.maxDevices })
+  const text = t('account.devices.used', {
+    used: usage.devices,
+    limit: plan.maxDevices === null ? '∞' : plan.maxDevices,
+  })
   return (
     <UsageMeter
       used={usage.devices}

@@ -294,6 +294,8 @@ export interface ThreadWrite {
   setAside?: PositionedEntry[]
   /** The bytes of attachments the entries name by hash: a sent image or pasted text. */
   blobs?: StoredBlob[]
+  /** Extra session blob hashes kept across a `replace` write (e.g. non-blocking inbox previews). */
+  keepBlobs?: string[]
 }
 
 export interface StoredBlob {

@@ -12,6 +12,7 @@ import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
+import { useThemesStore } from '@renderer/stores/themes'
 import { count } from '@renderer/lib/format'
 import { listingIdOf } from '@shared/market-community'
 import { missingSettings, pluginState } from '@shared/plugins'
@@ -82,6 +83,7 @@ export interface AttentionSummary {
   pluginsUpdates: number
   pluginsNeedsSetup: number
   pluginsError: number
+  themesFailed: number
 }
 
 export function useAttentionSummary(): AttentionSummary {
@@ -96,6 +98,7 @@ export function useAttentionSummary(): AttentionSummary {
   const skills = scope.useMarketplaceStore((s) => s.skills)
   const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
+  const themeFailed = useThemesStore((s) => (scope.hostId === null ? s.state.failed : null))
 
   return useMemo(() => {
     let mcpSignIn = 0
@@ -132,6 +135,7 @@ export function useAttentionSummary(): AttentionSummary {
       (p) => p.enabled && missingSettings(p).length > 0,
     ).length
     const pluginsError = (plugins ?? []).filter((p) => pluginState(p) === 'error').length
+    const themesFailed = themeFailed ? 1 : 0
     const needsAttention =
       mcpSignIn +
       mcpError +
@@ -139,7 +143,8 @@ export function useAttentionSummary(): AttentionSummary {
       mcpDrift +
       pluginsNeedsSetup +
       pluginsUpdates +
-      pluginsError
+      pluginsError +
+      themesFailed
     const total =
       mcpSignIn +
       mcpError +
@@ -149,7 +154,8 @@ export function useAttentionSummary(): AttentionSummary {
       skillsUpdates +
       pluginsUpdates +
       pluginsNeedsSetup +
-      pluginsError
+      pluginsError +
+      themesFailed
 
     return {
       total,
@@ -164,6 +170,7 @@ export function useAttentionSummary(): AttentionSummary {
       pluginsUpdates,
       pluginsNeedsSetup,
       pluginsError,
+      themesFailed,
     }
   }, [
     servers,
@@ -176,6 +183,7 @@ export function useAttentionSummary(): AttentionSummary {
     skills,
     skillUpdates,
     plugins,
+    themeFailed,
   ])
 }
 

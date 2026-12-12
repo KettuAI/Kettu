@@ -42,6 +42,7 @@ import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
+import { ThemeDiscoverCard } from './theme-cards'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
 import {
@@ -353,15 +354,31 @@ function WorkflowDiscoverCard({
   )
 }
 
-const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp'> = {
+const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme'> = {
   skill: 'skill',
   workflow: 'workflow',
   plugin: 'plugin',
   'agent-plugin': 'plugin',
   'mcp-server': 'mcp',
+  theme: 'theme',
 }
 
 export function CommunityDiscoverCard({
+  item,
+  tab,
+  hideKind = false,
+}: {
+  item: CommunityItem
+  tab: MarketplaceTab
+  hideKind?: boolean
+}) {
+  if (item.kind === 'theme') {
+    return <ThemeDiscoverCard item={item} tab={tab} hideKind={hideKind} />
+  }
+  return <CommunityItemCard item={item} tab={tab} hideKind={hideKind} />
+}
+
+function CommunityItemCard({
   item,
   tab,
   hideKind = false,
@@ -425,7 +442,10 @@ function CommunityCardAction({
   if (item.kind === 'skill') return <CommunitySkillAction item={item} name={name} />
   if (item.kind === 'workflow') return <CommunityWorkflowAction item={item} name={name} tab={tab} />
   if (item.kind === 'agent-plugin') return <CommunityPluginAction item={item} name={name} />
-  return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
+  if (item.kind === 'mcp-server') {
+    return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
+  }
+  return null
 }
 
 function CommunitySkillAction({ item, name }: { item: CommunityItem; name: string }) {

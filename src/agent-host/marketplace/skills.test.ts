@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -268,6 +268,53 @@ describe('MarketSkillsService local skill import boundaries', () => {
     await expect(service.previewLocalSkill(unrelatedDir)).rejects.toThrow(/has no SKILL\.md$/)
     await expect(service.add({ kind: 'local', path: unrelatedDir })).rejects.toThrow(
       /has no SKILL\.md$/,
+    )
+  })
+
+  it('reports actual total size and top largest files when a local skill exceeds 50 MB', async () => {
+    const skillDir = path.join(root, 'oversized-skill')
+    await putFiles(skillDir, {
+      'SKILL.md': SKILL_MD('oversized-skill'),
+      'assets/model.bin': '',
+      'assets/weights.bin': '',
+      'data/cache.bin': '',
+      'notes/readme.txt': 'small note\n',
+    })
+    const MB = 1024 * 1024
+    await truncate(path.join(skillDir, 'assets/model.bin'), Math.round(48.2 * MB))
+    await truncate(path.join(skillDir, 'assets/weights.bin'), Math.round(14.2 * MB))
+    await truncate(path.join(skillDir, 'data/cache.bin'), Math.round(3.5 * MB))
+
+    const service = makeService()
+    await expect(service.add({ kind: 'local', path: skillDir })).rejects.toThrow(
+      /65\.9 MB.*50 MB.*assets\/model\.bin \(48\.2 MB\), assets\/weights\.bin \(14\.2 MB\), data\/cache\.bin \(3\.5 MB\)/,
+    )
+  })
+
+  it('rounds total size above the 50 MB limit and bounds scanning when also exceeding 1,000 files', async () => {
+    const MB = 1024 * 1024
+    const barelyOverDir = path.join(root, 'barely-over-skill')
+    await putFiles(barelyOverDir, {
+      'SKILL.md': SKILL_MD('barely-over-skill'),
+      'blob.bin': '',
+    })
+    await truncate(path.join(barelyOverDir, 'blob.bin'), 50 * MB + 1024)
+
+    const service = makeService()
+    await expect(service.add({ kind: 'local', path: barelyOverDir })).rejects.toThrow(
+      /50\.1 MB.*50 MB.*blob\.bin \(50\.0 MB\)/,
+    )
+
+    const hugeManyDir = path.join(root, 'huge-many-skill')
+    await putFiles(hugeManyDir, {
+      'SKILL.md': SKILL_MD('huge-many-skill'),
+      '00-huge.bin': '',
+    })
+    await truncate(path.join(hugeManyDir, '00-huge.bin'), 55 * MB)
+    await createManyFiles(path.join(hugeManyDir, 'many'), 1_050)
+
+    await expect(service.add({ kind: 'local', path: hugeManyDir })).rejects.toThrow(
+      /55\.0 MB\+.*50 MB.*00-huge\.bin \(55\.0 MB\)/,
     )
   })
 })

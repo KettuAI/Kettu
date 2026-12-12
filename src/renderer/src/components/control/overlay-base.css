@@ -1,0 +1,41 @@
+/* Shared base reset, motion, and transition rules for standalone control overlay windows,
+   matching globals.css and session.css without pulling in full app stylesheets. */
+
+@layer base {
+  * {
+    @apply border-border outline-focus;
+  }
+  html {
+    @apply font-sans;
+    font-feature-settings: var(--ui-features);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply text-foreground;
+    font-size: var(--ui-size);
+    line-height: var(--line-height-ui);
+    font-weight: var(--weight-normal);
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}
+
+@keyframes ks-rise {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(4px);
+  }
+}
+
+:root:is([data-page-hidden], [data-window-blurred]) .ctl-light__spin {
+  animation-play-state: paused !important;
+}
+
+:root[data-switching-theme] :not([data-slot='segmented-thumb']),
+:root[data-switching-theme] ::before,
+:root[data-switching-theme] ::after {
+  transition: none !important;
+}

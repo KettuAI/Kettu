@@ -807,6 +807,9 @@
     "handle": "Handle",
     "roleFoot": "The Bot can't change its role itself; it can only propose a change in a chat, written once you confirm it.",
     "projectsAndComputers": "Projects and computers",
+    "projectSidebar": "Project sidebar",
+    "showWorkInProjects": "Show work sessions under projects",
+    "showWorkInProjectsHint": "List {{name}}'s project work sessions under their projects in the left sidebar while running and after completion. Turn off to manage them inside {{name}}'s view only.",
     "sshServers": "SSH servers",
     "sshNote": "Only servers Kettu holds are listed. {{name}} works on them with Kettu's SSH tools, and the audit log names {{name}}.",
     "noGrants": "Nothing granted yet",
@@ -1558,6 +1561,13 @@
     "resize": "Resize browser panel",
     "newTab": "New tab",
     "closeTab": "Close tab"
+  },
+  "swarm": {
+    "title": "Swarm",
+    "close": "Close Swarm panel",
+    "expand": "Expand Swarm panel",
+    "restore": "Restore split view",
+    "resize": "Resize Swarm panel"
   },
   "needsYou": {
     "clearDismissible": "Clear dismissible",

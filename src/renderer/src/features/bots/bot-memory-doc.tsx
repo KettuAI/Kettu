@@ -47,6 +47,7 @@ import { closeBotMemoryDoc, type BotMemoryDocTarget } from '@renderer/stores/bot
 import { useShallow } from 'zustand/react/shallow'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useMemoryChanges } from '@renderer/stores/memory'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openBotManage, openSession } from '@renderer/stores/view'
 import { openBotChat } from './open-bot-chat'
@@ -200,6 +201,10 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
   const sourceSummary = useSessionsStore((s) =>
     sourceSessionId ? s.byId[sourceSessionId] : undefined,
   )
+  useEffect(() => {
+    if (!sourceSessionId || sourceSummary) return
+    void hydrateSessionSummary(sourceSessionId, home)
+  }, [sourceSessionId, sourceSummary, home])
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
     const chats = botChats(bot)

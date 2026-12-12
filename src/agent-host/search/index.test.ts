@@ -224,7 +224,60 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     index.apply('s1', { upserts: [message(2, 'edited text')], removed: [] }, { from: 7, to: 8 })
     expect(find(index, 'third')).toEqual([])
     expect(find(index, 'edited')).toEqual([['s1', 2, 1]])
+    // Passing mark = null applies changes without moving source.updated_at.
+    index.apply('s1', { upserts: [message(3, 'deferred sibling')], removed: [] }, null)
+    expect(index.mark('s1')).toBe(8)
+    expect(find(index, 'sibling')).toEqual([['s1', 3, 1]])
+    // Cutting from pos 2 drops pos >= 2 before inserting the replacement at pos 2.
+    index.apply(
+      's1',
+      { upserts: [message(2, 'cut replacement')], removed: [], cut: 2 },
+      { from: 8, to: 9 },
+    )
+    expect(index.mark('s1')).toBe(9)
+    expect(find(index, 'sibling')).toEqual([])
+    expect(find(index, 'edited')).toEqual([])
+    expect(find(index, 'replacement')).toEqual([['s1', 2, 1]])
     index.close()
+  })
+
+  it('skips FTS and row rewrites when upserting an identical message', () => {
+    const file = tempFile()
+    const index = open(file)
+    index.apply(
+      's1',
+      { upserts: [message(0, 'unchanged payload')], removed: [] },
+      { from: null, to: 1 },
+    )
+    index.close()
+
+    const probe = new DatabaseSync(file)
+    probe.exec(`
+      CREATE TABLE update_audit (n INTEGER NOT NULL);
+      INSERT INTO update_audit VALUES (0);
+      CREATE TRIGGER audit_message_update AFTER UPDATE ON message BEGIN
+        UPDATE update_audit SET n = n + 1;
+      END;
+    `)
+    probe.close()
+
+    const reopened = open(file)
+    reopened.apply(
+      's1',
+      { upserts: [message(0, 'unchanged payload')], removed: [] },
+      { from: 1, to: 2 },
+    )
+    reopened.apply(
+      's1',
+      { upserts: [message(0, 'changed payload')], removed: [] },
+      { from: 2, to: 3 },
+    )
+    reopened.close()
+
+    const check = new DatabaseSync(file)
+    const updates = Number(check.prepare('SELECT n FROM update_audit').get()!.n)
+    check.close()
+    expect(updates).toBe(1)
   })
 
   it('replaces and removes whole sessions', () => {

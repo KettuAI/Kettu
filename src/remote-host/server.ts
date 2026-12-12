@@ -6,7 +6,7 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
-import { addLogSecret } from '@shared/log/process-log'
+import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -64,6 +64,7 @@ import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
+  ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
@@ -142,7 +143,7 @@ import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
-import { logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
+import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import {
   IN_FLIGHT_BYTES,
   Outbox,
@@ -1349,6 +1350,12 @@ class DeviceSession {
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
   private shown = new Set<string>()
+  /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
+  private hostShown = false
+  /** The Bot workbench view the device last reported in front. */
+  private shownBot: { botId: string; chatSessionId?: string | null } | null = null
+  /** Whether a non-null `bots.show` selection is currently active on the agent host port. */
+  private hostShownBot = false
   private paceMs = 0
   /** Whether the last welcome named the regions, and whether the device reads them. */
   private regionsOffered = false
@@ -1480,12 +1487,14 @@ class DeviceSession {
    */
   resume(connection: DeviceConnection, received: number, keep = false): boolean {
     if (!this.live || !this.resumable || !this.outbox.canResume(received)) return false
+    const wasForeground = this.foreground
     if (this.awayTimer) clearTimeout(this.awayTimer)
     this.awayTimer = null
     const previous = this.connection
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
+    if (!wasForeground && this.foreground) this.syncHostShown()
     // After the switch, so its end is not taken for this session's. The device stopped using the
     // previous one, even when it is this one, so what it had half sent there it sends again.
     if (previous) {
@@ -1617,6 +1626,7 @@ class DeviceSession {
     if (!this.resumable) return this.end()
     this.state = 'away'
     if (wasForeground && !this.foreground) {
+      this.syncHostShown()
       this.server.options.notifications?.()?.deviceChanged()
     }
     // Their bytes on the way are lost; the device sends them again in uploads of their own.
@@ -1783,6 +1793,7 @@ class DeviceSession {
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
+        ARCHIVED_SESSIONS_LAZY_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
@@ -1843,6 +1854,9 @@ class DeviceSession {
         const wasForeground = this.foreground
         if (typeof ms === 'number' && Number.isFinite(ms)) this.paceMs = ms
         const paced = this.outbox.pace(ms)
+        if (wasForeground !== this.foreground) {
+          this.syncHostShown()
+        }
         if (wasForeground && !this.foreground) {
           this.server.options.notifications?.()?.deviceChanged()
         }
@@ -2026,9 +2040,37 @@ class DeviceSession {
     this.forward(request)
   }
 
+  /**
+   * Keeps the agent host's front-shown state aligned with whether this device is actually
+   * connected and in the foreground, without forgetting `this.shown` for Live Activity.
+   */
+  private syncHostShown(): void {
+    if (!this.port) return
+    if (this.foreground) {
+      if (!this.hostShown && this.shown.size > 0) {
+        this.hostShown = true
+        void this.ask('sessions.show', { sessionIds: [...this.shown] }).catch(() => {})
+      }
+      if (!this.hostShownBot && this.shownBot !== null) {
+        this.hostShownBot = true
+        void this.ask('bots.show', this.shownBot).catch(() => {})
+      }
+      return
+    }
+    if (this.hostShown) {
+      this.hostShown = false
+      void this.ask('sessions.show', { sessionIds: [] }).catch(() => {})
+    }
+    if (this.hostShownBot) {
+      this.hostShownBot = false
+      void this.ask('bots.show', { botId: null }).catch(() => {})
+    }
+  }
+
   private forward(request: object): void {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
+    let outgoing: object = request
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
       const list = Array.isArray(ids)
@@ -2038,7 +2080,29 @@ class DeviceSession {
       this.shown = new Set(list)
       this.server.setFocusedSessions(this.device.id, list)
       if (!this.foreground) {
+        this.hostShown = false
+        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
         this.server.options.notifications?.()?.deviceChanged()
+      } else {
+        this.hostShown = list.length > 0
+      }
+    } else if (method === 'bots.show') {
+      const botParams = params as { botId?: unknown; chatSessionId?: unknown } | null
+      const botId =
+        typeof botParams?.botId === 'string' && botParams.botId.length > 0 ? botParams.botId : null
+      const chatSessionId =
+        typeof botParams?.chatSessionId === 'string'
+          ? botParams.chatSessionId
+          : botParams?.chatSessionId === null
+            ? null
+            : undefined
+      this.shownBot =
+        botId !== null ? { botId, ...(chatSessionId !== undefined ? { chatSessionId } : {}) } : null
+      if (!this.foreground) {
+        this.hostShownBot = false
+        if (this.shownBot !== null) outgoing = { ...request, params: { botId: null } }
+      } else {
+        this.hostShownBot = this.shownBot !== null
       }
     }
     if (typeof id === 'number' && Object.hasOwn(NOTED, method as string)) {
@@ -2047,7 +2111,7 @@ class DeviceSession {
       const title = this.titles.get(sessionId) ?? null
       if (this.noted.size < MAX_NOTED) this.noted.set(id, { kind, sessionId, title })
     }
-    this.port?.send(request)
+    this.port?.send(outgoing)
   }
 
   /**
@@ -2553,34 +2617,67 @@ class DeviceSession {
     return undefined
   }
 
-  /** 将发件箱最后一帧写出完成时的送达耗时写入 request 日志。 */
+  /** Thresholds above which routine read/sync/paced deliveries still log at info level. */
+  private static readonly ROUTINE_SLOW_DELIVERY_MS = 2_000
+  private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
+  private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
+
+  /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
   private recordTiming(timing: OutboxWriteTiming): void {
     const { trace, enqueuedAt, sendStartedAt, writtenAt, queuedBytes, bytes, merged } = timing
+    const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     if (trace.kind === 'answer') {
-      logDeviceDelivery(trace.method, {
+      const hostMs = Math.max(0, Math.round(enqueuedAt - trace.startedAt))
+      const payload = {
         device: this.device.id,
-        ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
-        hostMs: Math.max(0, Math.round(enqueuedAt - trace.startedAt)),
+        ms,
+        hostMs,
         queueMs,
         writeMs,
         queuedBytes,
         bytes,
         ...(trace.error ? { error: trace.error } : {}),
-      })
+      }
+      const routine =
+        trace.error === undefined &&
+        (isReadMethod(trace.method) ||
+          trace.method === 'sessions.show' ||
+          trace.method.startsWith('sync.'))
+      if (
+        routine &&
+        ms < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+        queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+      ) {
+        if (logLevel() === 'debug')
+          writeLog('debug', 'request', `${trace.method} delivered`, payload)
+        return
+      }
+      logDeviceDelivery(trace.method, payload)
       return
     }
-    logDeviceLiveUpdate(trace.eventType, {
+    const unpacedMs = trace.eventType === 'session.patches' ? Math.max(0, ms - this.paceMs) : ms
+    const payload = {
       device: this.device.id,
-      ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
+      ms,
       queueMs,
       writeMs,
       queuedBytes,
       bytes,
       ...(merged > 1 ? { merged } : {}),
       ...(trace.sessionId ? { sessionId: trace.sessionId } : {}),
-    })
+    }
+    if (
+      unpacedMs < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+      writeMs < DeviceSession.ROUTINE_SLOW_WRITE_MS &&
+      queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+    ) {
+      if (logLevel() === 'debug')
+        writeLog('debug', 'request', `${trace.eventType} written`, payload)
+      return
+    }
+    logDeviceLiveUpdate(trace.eventType, payload)
   }
 
   private send(value: unknown): void {

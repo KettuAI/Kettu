@@ -4,6 +4,8 @@ import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
   normalizeReleaseVersion,
+  type ReleaseHighlightLang,
+  type ReleaseHighlightTheme,
   type ReleaseNotes,
   type ReleaseNotesRange,
   type UpdateStatus,
@@ -107,9 +109,42 @@ export function closeReleaseNotes(): void {
 // Renderer-side memory cache so revisiting a release renders synchronously without flicker.
 const releaseNotesCache = new Map<string, ReleaseNotes>()
 const releaseNotesRangeCache = new Map<string, ReleaseNotesRange>()
+const releaseHighlightCache = new Map<string, string | null>()
 let releaseNotesRevalidatePending = false
 const revalidatedReleaseNotes = new Set<string>()
 const revalidatedReleaseNotesRanges = new Set<string>()
+
+export function releaseHighlightCacheKey(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+): string {
+  return `${releaseNotesCacheKey(version)}:${lang}:${theme}`
+}
+
+export function getCachedReleaseHighlight(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+): string | null | undefined {
+  return releaseHighlightCache.get(releaseHighlightCacheKey(version, lang, theme))
+}
+
+export function setCachedReleaseHighlight(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+  url: string | null,
+): void {
+  releaseHighlightCache.set(releaseHighlightCacheKey(version, lang, theme), url)
+}
+
+export function deleteCachedReleaseHighlights(version: string): void {
+  const prefix = `${releaseNotesCacheKey(version)}:`
+  for (const key of [...releaseHighlightCache.keys()]) {
+    if (key.startsWith(prefix)) releaseHighlightCache.delete(key)
+  }
+}
 
 export function releaseNotesCacheKey(version: string): string {
   return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
@@ -170,6 +205,7 @@ export function deleteCachedReleaseNotesRange(
 export function clearReleaseNotesCache(): void {
   releaseNotesCache.clear()
   releaseNotesRangeCache.clear()
+  releaseHighlightCache.clear()
   releaseNotesRevalidatePending = false
   revalidatedReleaseNotes.clear()
   revalidatedReleaseNotesRanges.clear()

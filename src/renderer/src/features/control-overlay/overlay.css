@@ -1,0 +1,12 @@
+/* Standalone stylesheet for the browser control overlay window: keeps exact design tokens,
+   theme variables, and control animations without pulling in full app styles. */
+@import 'tailwindcss' source(none);
+@import '@fontsource-variable/inter/opsz.css';
+@import '../../styles/tokens.css';
+@import '../../styles/theme.css';
+@import '../../styles/control.css';
+@import '../../components/control/overlay-base.css';
+
+@source './';
+@source '../../../overlay.html';
+@source '../../components/control';

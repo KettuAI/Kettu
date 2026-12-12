@@ -142,6 +142,7 @@ describe('the servers a session attaches with', () => {
       'answer_work_request',
       'escalate_work_request',
       'handoff_to_bot',
+      'open_bot_chat',
       'create_bot',
       'update_bot',
       'delete_bot',
@@ -149,6 +150,8 @@ describe('the servers a session attaches with', () => {
       'render_ui',
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
+      // Non-blocking inbox messages never pause the turn or execute side effects.
+      'post_inbox',
       // File access requests wait for the user's explicit choice in Kettu.
       'request_file_access',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.
@@ -303,6 +306,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
     genui: {},
+    inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps
@@ -1362,6 +1366,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).not.toContain('report_delivery')
     expect(userTop.listed).not.toContain('answer_work_request')
     expect(userTop.listed).not.toContain('escalate_work_request')
+    expect(userTop.listed).not.toContain('open_bot_chat')
     const denied = await userTop.call('read_bot_work')
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -1379,6 +1384,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
+    expect(botMain.listed).toContain('open_bot_chat')
     expect(botMain.listed).not.toContain('report_delivery')
 
     // Derived child session (leaf): self-management session tools only, no Bot tools.
@@ -1398,6 +1404,160 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
     expect(child.listed).not.toContain('create_bot')
+    expect(child.listed).not.toContain('open_bot_chat')
+  })
+
+  it('lists start_session, list_targets, and list_agents for top-level Codex scratch sessions and explains omissions for derived/routine roles', async () => {
+    const infoById: Record<
+      string,
+      {
+        origin: 'user' | 'routine'
+        startedBy: string | null
+        scratch?: boolean
+        routineAllowSubsessions?: boolean
+      }
+    > = {
+      'codex-scratch': { origin: 'user', startedBy: null, scratch: true },
+      'codex-derived': { origin: 'user', startedBy: 'parent-1', scratch: true },
+      'codex-routine': { origin: 'routine', startedBy: null, routineAllowSubsessions: false },
+    }
+    const deps = {
+      log: () => {},
+      appVersion: '0.1.65',
+      store: { list: async () => [], get: async () => null },
+      templates: { list: () => [] },
+      sessionTitle: () => 'Session',
+      runningTurn: () => false,
+      sessionOf: () => null,
+      subagentCall: () => false,
+      plan: { set: async () => {} },
+      report: { add: async () => ({ id: 'r1' }) },
+      sessions: {
+        info: (id: string) => {
+          const role = infoById[id]
+          if (!role) return null
+          return {
+            id,
+            title: id,
+            agentId: 'codex',
+            projectPath: '/scratch/session',
+            scratch: role.scratch,
+            status: 'ready',
+            updatedAt: 1,
+            createdAt: 1,
+            parentId: null,
+            startedBy: role.startedBy,
+            archived: false,
+            origin: role.origin,
+            ...(role.routineAllowSubsessions !== undefined
+              ? { routineAllowSubsessions: role.routineAllowSubsessions }
+              : {}),
+          }
+        },
+      },
+      router: {
+        tools: async () => [],
+        call: async () => ({ content: [] }),
+        forget: () => {},
+        handle: async () => {},
+        upgrade: () => {},
+        upgradeEmpty: () => {},
+      },
+      libraryServer: () => ({ id: 'srv-1', name: 'extra' }),
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const inspectSession = async (sessionId: string, listing: 'all' | 'core' = 'all') => {
+      const [server] = service.servers(sessionId, '/scratch/session', listing, false, true, true)
+      if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+      if (listing === 'core') {
+        service.routerAccess(sessionId, '/scratch/session', null)?.gate(['srv-1'])
+      }
+      const post = async (method: string, params: Record<string, unknown> = {}) => {
+        const res = await fetch(server.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        })
+        return (await res.json()) as {
+          result: { instructions?: string; tools?: Tool[] } & CallToolResult
+        }
+      }
+      const init = await post('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'codex', version: '0.166.0' },
+      })
+      const listed = (await post('tools/list')).result.tools?.map((tool) => tool.name) ?? []
+      return {
+        instructions: init.result.instructions ?? '',
+        listed,
+        call: (name: string, args: Record<string, unknown>) =>
+          post('tools/call', { name, arguments: args }),
+      }
+    }
+
+    // 1. Top-level Codex scratch session exposes all dispatch and inspection session tools.
+    const top = await inspectSession('codex-scratch', 'all')
+    expect(top.listed).toEqual(
+      expect.arrayContaining([
+        'start_session',
+        'list_targets',
+        'list_agents',
+        'get_session',
+        'read_session_history',
+        'list_sessions',
+      ]),
+    )
+    expect(top.instructions).not.toContain('Session scope:')
+
+    // 2. Derived leaf session omits dispatch tools but explains why in MCP instructions & guide.
+    const derived = await inspectSession('codex-derived', 'all')
+    expect(derived.listed).toEqual(
+      expect.arrayContaining(['get_session', 'read_session_history', 'list_sessions']),
+    )
+    expect(derived.listed).not.toContain('start_session')
+    expect(derived.listed).not.toContain('list_targets')
+    expect(derived.listed).not.toContain('list_agents')
+    expect(derived.instructions).toContain('Session scope:')
+    expect(derived.instructions).toContain('start_session')
+    expect(derived.instructions).toContain('list_targets')
+    const derivedGuide = await derived.call('read_kettu_guide', { topic: 'sessions' })
+    const derivedGuideText =
+      derivedGuide.result.content[0]?.type === 'text' ? derivedGuide.result.content[0].text : ''
+    expect(derivedGuideText).toContain('Session scope:')
+    expect(derivedGuideText).toContain('max nesting depth is 1')
+
+    // 3. Routine without allowSubsessions exposes list_targets/list_agents and explains start_session omission.
+    const routine = await inspectSession('codex-routine', 'all')
+    expect(routine.listed).toContain('list_targets')
+    expect(routine.listed).toContain('list_agents')
+    expect(routine.listed).not.toContain('start_session')
+    expect(routine.instructions).toContain('Allow sub-sessions')
+    const routineGuide = await routine.call('read_kettu_guide', { topic: 'sessions' })
+    const routineGuideText =
+      routineGuide.result.content[0]?.type === 'text' ? routineGuide.result.content[0].text : ''
+    expect(routineGuideText).toContain('Allow sub-sessions')
+
+    // 4. Gateway find_tools explains why omitted session tools were not found instead of a bare miss.
+    const derivedCore = await inspectSession('codex-derived', 'core')
+    const findStart = await derivedCore.call('find_tools', { query: 'start_session' })
+    const findStartText =
+      findStart.result.content[0]?.type === 'text' ? findStart.result.content[0].text : ''
+    expect(findStartText).toContain('Session scope:')
+    expect(findStartText).toContain('start_session')
+    const findTargets = await derivedCore.call('find_tools', { query: 'list_targets' })
+    const findTargetsText =
+      findTargets.result.content[0]?.type === 'text' ? findTargets.result.content[0].text : ''
+    expect(findTargetsText).toContain('Session scope:')
+    expect(findTargetsText).toContain('list_targets')
   })
 })
 

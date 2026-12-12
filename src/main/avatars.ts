@@ -2,7 +2,7 @@
 // 主进程仅从白名单头像主机拉取图片并以 data: URL 返回给渲染进程。
 
 import { createLogger, describeError } from './log'
-import { readBody } from './theme-catalog'
+import { readBody } from './read-body'
 
 const log = createLogger('avatars')
 

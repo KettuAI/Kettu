@@ -1,0 +1,903 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HostEvent, SessionSummary } from '@shared/agent-host'
+import type { PendingRequest } from '@shared/pending-requests'
+import type { LimitView } from '@shared/plan-limits'
+import { IslandBridge, type HelperProcess } from './island/bridge'
+import { ISLAND_PROTOCOL } from './island/protocol'
+import {
+  basenameOnly,
+  buildIslandSnapshot,
+  buildOfflineSnapshot,
+  ISLAND_SNAPSHOT_VERSION,
+  islandSnapshotPath,
+  IslandSnapshotWriter,
+  semanticSnapshotKey,
+  type IslandSnapshot,
+  type SnapshotHostInput,
+} from './island/snapshot'
+
+const NOW = 1_797_060_000_000
+
+function makeSession(
+  overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' | 'agentId'>,
+): SessionSummary {
+  return {
+    projectPath: '/Users/alice/work/my-project',
+    scratch: false,
+    title: 'Sensitive title with secret sk-live-1234567890abcd and alice@example.com',
+    status: 'ready',
+    attention: 'none',
+    permissionCount: 0,
+    createdAt: NOW - 300_000,
+    updatedAt: NOW - 60_000,
+    parentId: null,
+    origin: 'user',
+    routine: null,
+    description: 'Internal private description',
+    missing: false,
+    branch: 'main',
+    pr: null,
+    cache: null,
+    model: 'gemini-4-neon',
+    pinnedAt: null,
+    archivedAt: null,
+    acpSessionId: null,
+    turnStartedAt: NOW - 200_000,
+    plan: null,
+    activity: null,
+    phase: null,
+    ...overrides,
+  }
+}
+
+function makeHostInput(
+  overrides: Partial<SnapshotHostInput> & Pick<SnapshotHostInput, 'id' | 'name' | 'platform'>,
+): SnapshotHostInput {
+  return {
+    online: true,
+    sessions: new Map(),
+    requests: new Map(),
+    tasks: new Map(),
+    ...overrides,
+  }
+}
+
+describe('buildIslandSnapshot', () => {
+  it('aggregates local and remote hosts with accurate summary counts and activeSessions', () => {
+    const localRunning = makeSession({
+      id: 'sess-local-run',
+      agentId: 'claude-code',
+      projectPath: '/Users/alice/dev/kettu',
+      model: 'claude-sonnet-4-6',
+      status: 'running',
+      phase: 'thinking',
+      turnStartedAt: NOW - 90_000,
+      updatedAt: NOW - 10_000,
+      plan: {
+        done: 1,
+        total: 3,
+        current: { index: 1, text: 'Secret step details with /Users/alice/.env' },
+      },
+    })
+    const localUnread = makeSession({
+      id: 'sess-local-unread',
+      agentId: 'codex',
+      projectPath: '/Users/alice/dev/kettu',
+      status: 'ready',
+      attention: 'unread',
+    })
+    const localArchived = makeSession({
+      id: 'sess-local-archived',
+      agentId: 'claude-code',
+      status: 'running',
+      archivedAt: NOW - 5_000,
+    })
+    const localSubagent = makeSession({
+      id: 'sess-local-subagent',
+      agentId: 'claude-code',
+      status: 'running',
+      origin: 'subagent',
+      parentId: 'sess-local-run',
+    })
+    const localWaitingBackground = makeSession({
+      id: 'sess-local-bg',
+      agentId: 'antigravity',
+      status: 'running',
+      phase: 'waiting_background',
+    })
+
+    const winWaiting = makeSession({
+      id: 'sess-win-wait',
+      agentId: 'antigravity',
+      projectPath: 'C:\\Users\\bob\\Projects\\my-project',
+      model: 'gemini-4-neon',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      turnStartedAt: NOW - 200_000,
+      updatedAt: NOW - 5_000,
+      plan: {
+        done: 2,
+        total: 5,
+        current: { index: 2, text: 'Edit C:\\Users\\bob\\secret\\main.cpp' },
+      },
+    })
+    const winEditRequest: PendingRequest = {
+      kind: 'tool',
+      entryId: 'entry-1',
+      tool: {
+        toolKind: 'edit',
+        title: 'Edit file',
+        locations: [{ path: 'C:\\Users\\bob\\Projects\\my-project\\src\\main.cpp' }],
+        rawInput: 'secret file content should never appear',
+      },
+      permission: {
+        requestId: 'req-1',
+        options: [],
+      },
+    }
+
+    const offlineStale = makeSession({
+      id: 'sess-offline-stale',
+      agentId: 'codex',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 2,
+    })
+
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'left',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          sessions: new Map([
+            [localRunning.id, localRunning],
+            [localUnread.id, localUnread],
+            [localArchived.id, localArchived],
+            [localSubagent.id, localSubagent],
+            [localWaitingBackground.id, localWaitingBackground],
+          ]),
+        }),
+        makeHostInput({
+          id: 'host-linux',
+          name: 'Linux Desktop',
+          platform: 'linux',
+          online: false,
+          sessions: new Map([[offlineStale.id, offlineStale]]),
+        }),
+        makeHostInput({
+          id: 'host-win',
+          name: 'Windows PC',
+          platform: 'win32',
+          online: true,
+          sessions: new Map([[winWaiting.id, winWaiting]]),
+          requests: new Map([
+            [winWaiting.id, { requests: [winEditRequest], askedAt: { 'entry-1': NOW - 150_000 } }],
+          ]),
+        }),
+      ],
+    })
+
+    expect(snapshot).toEqual({
+      version: ISLAND_SNAPSHOT_VERSION,
+      appVersion: '0.1.64',
+      updatedAt: NOW,
+      quotaDisplayMode: 'left',
+      summary: {
+        running: 1,
+        waiting: 1,
+        unread: 1,
+      },
+      hosts: [
+        {
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          running: 1,
+          waiting: 0,
+          unread: 1,
+        },
+        {
+          id: 'host-linux',
+          name: 'Linux Desktop',
+          platform: 'linux',
+          online: false,
+          running: 0,
+          waiting: 0,
+          unread: 0,
+        },
+        {
+          id: 'host-win',
+          name: 'Windows PC',
+          platform: 'win32',
+          online: true,
+          running: 0,
+          waiting: 1,
+          unread: 0,
+        },
+      ],
+      activeSessions: [
+        {
+          hostId: 'host-win',
+          hostName: 'Windows PC',
+          sessionId: 'sess-win-wait',
+          agentId: 'antigravity',
+          model: 'gemini-4-neon',
+          project: 'my-project',
+          status: 'waiting',
+          waitingForUser: true,
+          waitingKind: 'permission',
+          startedAt: NOW - 150_000,
+          phase: 'tool',
+          activity: 'Edit main.cpp',
+          plan: { done: 2, total: 5 },
+        },
+        {
+          hostId: 'local',
+          hostName: 'Mac mini',
+          sessionId: 'sess-local-run',
+          agentId: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          project: 'kettu',
+          status: 'running',
+          waitingForUser: false,
+          waitingKind: null,
+          startedAt: NOW - 90_000,
+          phase: 'think',
+          activity: 'Thinking',
+          plan: { done: 1, total: 3 },
+        },
+      ],
+    })
+  })
+
+  it('strictly sanitizes paths, emails, secrets, raw commands, and message bodies', () => {
+    const execSession = makeSession({
+      id: 'sess-exec',
+      agentId: 'claude-code',
+      projectPath: '/Users/alice/private-corp/client-portal/',
+      title: 'Fix auth token sk-ant-secret1234567890 for alice@company.com',
+      error: 'Error at /Users/alice/.config/secrets.json with Bearer eyJhbGciOiJIUzI1NiJ9',
+      lastTurn: {
+        reason: 'end_turn',
+        endedAt: NOW - 1000,
+        summary: 'Assistant reply body containing password=supersecret',
+      },
+      status: 'running',
+      phase: 'execute',
+      activity: {
+        entryId: 'e-exec',
+        toolKind: 'execute',
+        title:
+          'Run curl -H "Authorization: Bearer sk-live-9876543210abcd" https://api.internal?token=abc',
+        detail:
+          'curl -H "Authorization: Bearer sk-live-9876543210abcd" https://api.internal?token=abc',
+        startedAt: NOW - 2_000,
+      },
+    })
+
+    const questionSession = makeSession({
+      id: 'sess-question',
+      agentId: 'antigravity',
+      projectPath: '\\\\fileserver\\confidential\\app-repo\\',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    const questionRequest: PendingRequest = {
+      kind: 'tool',
+      entryId: 'e-q',
+      tool: {
+        toolKind: 'other',
+        title: 'AskUserQuestion',
+        locations: [],
+        rawInput: '{"secret":"ghp_1234567890abcdef123456"}',
+      },
+      permission: {
+        requestId: 'req-q',
+        options: [],
+        questions: [
+          {
+            header: 'Deploy',
+            question: 'Should we deploy to prod using bob@corp.internal credentials?',
+            multiSelect: false,
+            options: [{ label: 'Yes' }],
+            allowsText: false,
+            secret: false,
+          },
+        ],
+      },
+    }
+
+    const readOutsideSession = makeSession({
+      id: 'sess-read',
+      agentId: 'codex',
+      projectPath: '/tmp/scratch-dir',
+      scratch: true,
+      status: 'running',
+      phase: 'read',
+      activity: {
+        entryId: 'e-read',
+        toolKind: 'read',
+        title: 'Read /Users/alice/.ssh/id_rsa',
+        detail: '/Users/alice/.ssh/id_rsa',
+        startedAt: NOW - 3_000,
+      },
+    })
+
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'alice@company.com MacBook',
+          platform: 'darwin',
+          online: true,
+          sessions: new Map([
+            [execSession.id, execSession],
+            [questionSession.id, questionSession],
+            [readOutsideSession.id, readOutsideSession],
+          ]),
+          requests: new Map([
+            [questionSession.id, { requests: [questionRequest], askedAt: { 'e-q': NOW - 4_000 } }],
+          ]),
+        }),
+      ],
+    })
+
+    const serialized = JSON.stringify(snapshot)
+
+    // None of the sensitive values may appear anywhere in the output JSON.
+    expect(serialized).not.toContain('/Users/alice')
+    expect(serialized).not.toContain('private-corp')
+    expect(serialized).not.toContain('fileserver')
+    expect(serialized).not.toContain('confidential')
+    expect(serialized).not.toContain('alice@company.com')
+    expect(serialized).not.toContain('bob@corp.internal')
+    expect(serialized).not.toContain('sk-ant-secret')
+    expect(serialized).not.toContain('sk-live-')
+    expect(serialized).not.toContain('ghp_123456')
+    expect(serialized).not.toContain('Bearer')
+    expect(serialized).not.toContain('eyJhbGciOi')
+    expect(serialized).not.toContain('supersecret')
+    expect(serialized).not.toContain('curl')
+    expect(serialized).not.toContain('api.internal')
+    expect(serialized).not.toContain('Should we deploy')
+    expect(serialized).not.toContain('.ssh')
+
+    const byId = new Map(snapshot.activeSessions.map((s) => [s.sessionId, s]))
+    expect(byId.get('sess-exec')?.project).toBe('client-portal')
+    expect(byId.get('sess-exec')?.activity).toBe('Run command')
+
+    expect(byId.get('sess-question')?.project).toBe('app-repo')
+    expect(byId.get('sess-question')?.waitingKind).toBe('question')
+    expect(byId.get('sess-question')?.activity).toBe('Question')
+
+    expect(byId.get('sess-read')?.project).toBe('')
+    expect(byId.get('sess-read')?.activity).toBe('Read id_rsa')
+    expect(snapshot.hosts[0]?.name).toBe('MacBook')
+  })
+
+  it('extracts basenameOnly safely for POSIX, Windows, UNC, and root paths', () => {
+    expect(basenameOnly('/Users/alice/dev/kettu')).toBe('kettu')
+    expect(basenameOnly('/Users/alice/dev/kettu/')).toBe('kettu')
+    expect(basenameOnly('C:\\Users\\bob\\work\\app\\')).toBe('app')
+    expect(basenameOnly('\\\\nas\\share\\project')).toBe('project')
+    expect(basenameOnly('/')).toBe('')
+    expect(basenameOnly('C:\\')).toBe('')
+    expect(basenameOnly('')).toBe('')
+  })
+
+  it('counts waiting workflow tasks without double-counting an already-waiting step session', () => {
+    const waitingStepSession = makeSession({
+      id: 'sess-step',
+      agentId: 'claude-code',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          sessions: new Map([[waitingStepSession.id, waitingStepSession]]),
+          tasks: new Map([
+            [
+              'task-covered',
+              {
+                title: 'Covered task',
+                asksYou: true,
+                steps: [{ id: 's1', name: 'Step 1', state: 'needs_you', sessionId: 'sess-step' }],
+                updatedAt: NOW - 1000,
+              },
+            ],
+            [
+              'task-review',
+              {
+                title: 'Review task',
+                asksYou: true,
+                steps: [{ id: 's2', name: 'Review', state: 'needs_you', sessionId: null }],
+                updatedAt: NOW - 1000,
+              },
+            ],
+          ]),
+        }),
+      ],
+    })
+
+    expect(snapshot.summary.waiting).toBe(2)
+    expect(snapshot.hosts[0]?.waiting).toBe(2)
+  })
+})
+
+describe('IslandSnapshotWriter', () => {
+  let tempDir: string
+  let snapshotFile: string
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kettu-island-snapshot-'))
+    snapshotFile = islandSnapshotPath(tempDir)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  function sampleSnapshot(
+    running: number,
+    updatedAt: number,
+    mode: LimitView = 'used',
+  ): IslandSnapshot {
+    return {
+      version: ISLAND_SNAPSHOT_VERSION,
+      appVersion: '0.1.64',
+      updatedAt,
+      quotaDisplayMode: mode,
+      summary: { running, waiting: 0, unread: 0 },
+      hosts: [
+        {
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          running,
+          waiting: 0,
+          unread: 0,
+        },
+      ],
+      activeSessions: [],
+    }
+  }
+
+  it('throttles bursts at 500ms and deduplicates identical semantic payloads ignoring updatedAt', async () => {
+    vi.useFakeTimers()
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 500 })
+
+    // Rapid burst within 500ms should coalesce into a single atomic write.
+    writer.publish(sampleSnapshot(1, NOW))
+    await vi.advanceTimersByTimeAsync(150)
+    writer.publish(sampleSnapshot(2, NOW + 150))
+    await vi.advanceTimersByTimeAsync(150)
+    writer.publish(sampleSnapshot(3, NOW + 300))
+
+    // Nothing written yet before the 500ms trailing window elapses.
+    expect(() => readFileSync(snapshotFile, 'utf8')).toThrow()
+
+    await vi.advanceTimersByTimeAsync(200)
+    await writer.flush()
+
+    const first = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(first.summary.running).toBe(3)
+    expect(first.updatedAt).toBe(NOW + 300)
+
+    // Publishing semantically identical state with newer updatedAt must NOT rewrite the file.
+    expect(semanticSnapshotKey(sampleSnapshot(3, NOW + 300))).toBe(
+      semanticSnapshotKey(sampleSnapshot(3, NOW + 99_000)),
+    )
+    writer.publish(sampleSnapshot(3, NOW + 99_000))
+    await vi.advanceTimersByTimeAsync(1_000)
+    await writer.flush()
+
+    const afterDedup = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    // Timestamp stayed at NOW + 300 because no redundant disk write occurred!
+    expect(afterDedup.updatedAt).toBe(NOW + 300)
+
+    // Changing state A -> B -> A within the throttle window cancels the pending write.
+    writer.publish(sampleSnapshot(4, NOW + 100_000))
+    await vi.advanceTimersByTimeAsync(100)
+    writer.publish(sampleSnapshot(3, NOW + 100_100))
+    await vi.advanceTimersByTimeAsync(1_000)
+    await writer.flush()
+
+    const afterRevert = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterRevert.updatedAt).toBe(NOW + 300)
+
+    // Semantic change (quotaDisplayMode) does trigger a new write.
+    writer.publish(sampleSnapshot(3, NOW + 101_000, 'left'))
+    await vi.advanceTimersByTimeAsync(500)
+    await writer.flush()
+
+    const afterModeChange = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterModeChange.quotaDisplayMode).toBe('left')
+    expect(afterModeChange.updatedAt).toBe(NOW + 101_000)
+
+    writer.dispose()
+  })
+
+  it('creates state/ atomically with 0o600 mode on POSIX, leaves no temp files, and writes offline state on dispose', async () => {
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+    writer.publish(sampleSnapshot(2, NOW))
+    await writer.flush()
+
+    const stateDir = join(tempDir, 'state')
+    const entries = readdirSync(stateDir)
+    expect(entries).toEqual(['island-snapshot.json'])
+
+    if (process.platform !== 'win32') {
+      expect(statSync(snapshotFile).mode & 0o777).toBe(0o600)
+    }
+
+    // Queue another online update, then immediately dispose with offline snapshot.
+    writer.publish(sampleSnapshot(5, NOW + 500))
+    const offline = buildOfflineSnapshot({
+      appVersion: '0.1.64',
+      now: NOW + 1_000,
+      quotaDisplayMode: 'used',
+      hosts: [
+        { id: 'local', name: 'Mac mini', platform: 'darwin' },
+        { id: 'host-win', name: 'Windows PC', platform: 'win32' },
+      ],
+    })
+    writer.dispose(offline)
+
+    // Subsequent publish or dispose calls must be ignored.
+    writer.publish(sampleSnapshot(9, NOW + 2_000))
+    writer.dispose(
+      buildOfflineSnapshot({
+        appVersion: '0.1.64',
+        now: NOW + 3_000,
+        quotaDisplayMode: 'left',
+        hosts: [{ id: 'local', name: 'Mac mini', platform: 'darwin' }],
+      }),
+    )
+
+    const final = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(final).toEqual({
+      version: ISLAND_SNAPSHOT_VERSION,
+      appVersion: '0.1.64',
+      updatedAt: NOW + 1_000,
+      quotaDisplayMode: 'used',
+      summary: { running: 0, waiting: 0, unread: 0 },
+      hosts: [
+        {
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: false,
+          running: 0,
+          waiting: 0,
+          unread: 0,
+        },
+        {
+          id: 'host-win',
+          name: 'Windows PC',
+          platform: 'win32',
+          online: false,
+          running: 0,
+          waiting: 0,
+          unread: 0,
+        },
+      ],
+      activeSessions: [],
+    })
+    expect(readdirSync(stateDir)).toEqual(['island-snapshot.json'])
+  })
+})
+
+describe('IslandBridge snapshot integration across platforms', () => {
+  let tempDir: string
+  let snapshotFile: string
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kettu-island-bridge-'))
+    snapshotFile = islandSnapshotPath(tempDir)
+  })
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('exports multi-host snapshot on Windows/Linux without spawning the macOS helper, and writes offline on quit', async () => {
+    let clock = NOW
+    let currentLimitView: LimitView = 'left'
+    let localEventListener: ((event: HostEvent) => void) | null = null
+    const spawnSpy = vi.fn(async () => null)
+
+    const localSession = makeSession({
+      id: 'sess-win-local',
+      agentId: 'codex',
+      projectPath: 'C:\\Users\\dev\\workspace\\firmware',
+      status: 'running',
+      phase: 'edit',
+      activity: {
+        entryId: 'e1',
+        toolKind: 'edit',
+        title: 'Edit file',
+        detail: 'C:\\Users\\dev\\workspace\\firmware\\src\\display.cpp',
+        startedAt: NOW - 3_000,
+      },
+    })
+    const remoteSession = makeSession({
+      id: 'sess-mac-remote',
+      agentId: 'antigravity',
+      projectPath: '/Users/dev/repos/kettu',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+    })
+
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+    const bridge = new IslandBridge({
+      enabled: () => false, // Non-macOS or island disabled: helper never spawns.
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.64',
+      locale: () => 'en',
+      limitView: () => currentLimitView,
+      strings: () => ({}),
+      spawn: spawnSpy,
+      connectLocal: (onEvent) => {
+        localEventListener = onEvent
+        return {
+          request: async (method) => {
+            if (method === 'sessions.list') return [localSession] as never
+            return [] as never
+          },
+          close: () => {},
+        }
+      },
+      callRemote: async (_hostId, method) => {
+        if (method === 'sessions.list') return [remoteSession] as never
+        if (method === 'sessions.requests') {
+          return {
+            entries: [
+              {
+                kind: 'tool',
+                id: 'req-entry-1',
+                toolKind: 'execute',
+                title: 'Run pnpm test',
+                locations: [],
+                rawInput: 'pnpm test --token=secret123',
+                permission: { requestId: 'p1', options: [] },
+              },
+            ],
+            askedAt: { 'req-entry-1': NOW - 5_000 },
+          } as never
+        }
+        return [] as never
+      },
+      openRemotes: () => ['host-mac'],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => clock,
+      localHostName: () => 'Windows PC',
+      localPlatform: 'win32',
+      snapshot: writer,
+    })
+
+    bridge.localHostReady()
+    bridge.remoteHosts([{ id: 'host-mac', name: 'Mac mini', platform: 'darwin' }])
+    bridge.firstWindowShown()
+
+    // Allow async HostFeed loads and throttled snapshot write to settle.
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    await writer.flush()
+
+    expect(spawnSpy).not.toHaveBeenCalled()
+    expect(bridge.showing()).toBe(false)
+
+    const live = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(live.quotaDisplayMode).toBe('left')
+    expect(live.summary).toEqual({ running: 1, waiting: 1, unread: 0 })
+    expect(live.hosts).toEqual([
+      {
+        id: 'local',
+        name: 'Windows PC',
+        platform: 'win32',
+        online: true,
+        running: 1,
+        waiting: 0,
+        unread: 0,
+      },
+      {
+        id: 'host-mac',
+        name: 'Mac mini',
+        platform: 'darwin',
+        online: true,
+        running: 0,
+        waiting: 1,
+        unread: 0,
+      },
+    ])
+    expect(
+      live.activeSessions.map((s) => ({
+        hostId: s.hostId,
+        project: s.project,
+        status: s.status,
+        waitingKind: s.waitingKind,
+        activity: s.activity,
+      })),
+    ).toEqual([
+      {
+        hostId: 'host-mac',
+        project: 'kettu',
+        status: 'waiting',
+        waitingKind: 'permission',
+        activity: 'Run command',
+      },
+      {
+        hostId: 'local',
+        project: 'firmware',
+        status: 'running',
+        waitingKind: null,
+        activity: 'Edit display.cpp',
+      },
+    ])
+    expect(JSON.stringify(live)).not.toContain('secret123')
+    expect(JSON.stringify(live)).not.toContain('C:\\Users\\dev')
+
+    // Local event marks local session idle, and remote disconnects.
+    clock += 10_000
+    localEventListener!({
+      type: 'session.summary',
+      summary: { ...localSession, status: 'ready', attention: 'unread' },
+    })
+    bridge.remoteClosed('host-mac')
+    currentLimitView = 'used'
+    bridge.settingsChanged()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await writer.flush()
+
+    const updated = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(updated.quotaDisplayMode).toBe('used')
+    expect(updated.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
+    expect(updated.hosts.find((h) => h.id === 'host-mac')?.online).toBe(false)
+    expect(updated.activeSessions).toEqual([])
+
+    // App shutdown writes clean offline snapshot synchronously.
+    clock += 10_000
+    bridge.quit()
+    const offline = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(offline.summary).toEqual({ running: 0, waiting: 0, unread: 0 })
+    expect(offline.hosts.every((h) => h.online === false)).toBe(true)
+    expect(offline.activeSessions).toEqual([])
+  })
+
+  it('keeps updating the snapshot on macOS when the notch helper is turned off until app quit', async () => {
+    let clock = NOW
+    let islandEnabled = true
+    let localEventListener: ((event: HostEvent) => void) | null = null
+    const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
+    const exitListeners: ((code: number | null, signal: string | null) => void)[] = []
+
+    const fakeHelper: HelperProcess = {
+      write: (line) => {
+        const parsed = JSON.parse(line) as { type?: string }
+        if (parsed.type === 'quit') {
+          for (const listener of exitListeners) listener(0, null)
+        }
+      },
+      unread: () => 0,
+      onStdout: (cb) => {
+        stdoutListeners.push(cb)
+      },
+      onStderr: () => {},
+      onExit: (cb) => {
+        exitListeners.push(cb)
+      },
+      kill: () => {
+        for (const listener of exitListeners) listener(null, 'SIGTERM')
+      },
+    }
+
+    const session = makeSession({
+      id: 'sess-mac-1',
+      agentId: 'claude-code',
+      projectPath: '/Users/dev/kettu',
+      status: 'running',
+      phase: 'thinking',
+    })
+
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
+    const bridge = new IslandBridge({
+      enabled: () => islandEnabled,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.64',
+      locale: () => 'en',
+      limitView: () => 'used',
+      strings: () => ({}),
+      spawn: async () => fakeHelper,
+      connectLocal: (onEvent) => {
+        localEventListener = onEvent
+        return {
+          request: async (method) => (method === 'sessions.list' ? [session] : []) as never,
+          close: () => {},
+        }
+      },
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => clock,
+      localHostName: () => 'MacBook Pro',
+      localPlatform: 'darwin',
+      snapshot: writer,
+    })
+
+    bridge.localHostReady()
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+    const readyChunk = new TextEncoder().encode(
+      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.64' })}\n`,
+    )
+    for (const listener of stdoutListeners) listener(readyChunk)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await writer.flush()
+
+    expect(bridge.showing()).toBe(true)
+    const whileRunning = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(whileRunning.summary.running).toBe(1)
+
+    // Turn off Dynamic Island helper (app is still running).
+    islandEnabled = false
+    bridge.settingsChanged()
+    expect(bridge.showing()).toBe(false)
+
+    // Local feed continues updating the snapshot while app stays open.
+    clock += 5_000
+    localEventListener!({
+      type: 'session.summary',
+      summary: { ...session, status: 'ready', attention: 'unread' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await writer.flush()
+
+    const afterToggleOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterToggleOff.summary).toEqual({ running: 0, waiting: 0, unread: 1 })
+    expect(afterToggleOff.hosts[0]?.online).toBe(true)
+
+    bridge.quit()
+    const offline = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(offline.hosts[0]?.online).toBe(false)
+    expect(offline.summary).toEqual({ running: 0, waiting: 0, unread: 0 })
+  })
+})

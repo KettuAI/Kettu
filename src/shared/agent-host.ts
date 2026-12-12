@@ -53,6 +53,7 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
+import type { AgentInboxAnswer, AgentInboxItem, AgentInboxListStatus } from './agent-inbox'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -191,9 +192,9 @@ import type {
   MarketVersionFiles,
   MineListing,
   PublishDraft,
-  PublishKind,
   PublishResult,
   PublishVisibility,
+  PublishableKind,
 } from './market-publish'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
@@ -216,7 +217,13 @@ import type {
   PluginViewParams,
   PluginViewResult,
 } from './plugin-views'
-import type { InstalledKettuPlugin, PluginPlan, PluginResource, PluginSource } from './plugins'
+import type {
+  InstalledKettuPlugin,
+  PluginPlan,
+  PluginResource,
+  PluginSource,
+  PluginTemplateSummary,
+} from './plugins'
 import type { MediaAuthorization, MediaOpenResult } from './media'
 import type {
   McpCallQuery,
@@ -280,12 +287,17 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
-import type { AllowProjectConfigResult, ProjectConfigConsentRow } from './project-config-consent'
+import type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  TrustGeminiFolderResult,
+} from './project-config-consent'
 export type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
   ProjectConfigConsentStatus,
   ProjectConfigSkippedView,
+  TrustGeminiFolderResult,
 } from './project-config-consent'
 import type { ProjectMcpOverview } from './project-mcp-view'
 export type {
@@ -523,6 +535,10 @@ export interface OutlineTitle {
   title: string
 }
 
+/** Default and maximum page sizes for `sessions.listArchived`. */
+export const DEFAULT_ARCHIVED_LIST_LIMIT = 50
+export const MAX_ARCHIVED_LIST_LIMIT = 200
+
 /** The latest message of a session that holds every word of a search. */
 export interface ConversationHit {
   sessionId: string
@@ -533,6 +549,60 @@ export interface ConversationHit {
   snippet: string
   /** How many of the session's messages hold every word; absent from hosts before it was sent. */
   matches?: number
+  /**
+   * Session summary attached for archived hits so clients omitting archived sessions from
+   * startup sync can render titles and open them without an extra round-trip; absent on older hosts.
+   */
+  summary?: SessionSummary
+  /** True when the matched session is archived itself or under an archived parent; absent on older hosts. */
+  archived?: boolean
+}
+
+/** One entry returned by `sessions.listArchived`. */
+export interface ArchivedSessionItem {
+  summary: SessionSummary
+  /** Title of the unarchived parent when this sub-session was archived on its own. */
+  parentTitle: string | null
+  /** Number of non-subagent sub-sessions archived together under this session. */
+  subSessionCount: number
+}
+
+/** Cursor-paginated archived sessions page returned by `sessions.listArchived`. */
+export interface ArchivedSessionsPage {
+  items: ArchivedSessionItem[]
+  /** Opaque cursor for fetching the next page, or null when no further pages exist. */
+  nextCursor: string | null
+  /** Total archived entries matching the active filters across all pages. */
+  total: number
+  /** Total archived entries on this host before filters, for headers and empty states. */
+  totalArchived: number
+  /** Distinct project facet counts matching `query` + `agentId` (ignoring `projectPath`). */
+  projectFacets: Array<{ projectPath: string | null; count: number }>
+  /** Distinct agent facet counts matching `query` + `projectPath` (ignoring `agentId`). */
+  agentFacets: Array<{ agentId: AgentId; count: number }>
+}
+
+/** Lightweight aggregate stats over archived sessions, returned by `sessions.archivedStats`. */
+export interface ArchivedSessionsStats {
+  /** Total listed archived sessions (including archived descendants and subagents). */
+  total: number
+  /** Total top-level archived entries shown in Settings > Archived. */
+  topLevel: number
+  /** Latest `createdAt` across archived user-started non-prepared sessions, or null if none. */
+  lastUserStartedAt: number | null
+  /** Archived non-scratch, non-subagent, non-prepared session counts keyed by owning project path. */
+  byProject: Record<string, number>
+  /** Archived top-level project-listed session counts keyed by owning project path. */
+  byProjectTopLevel: Record<string, number>
+  /** Archived Bot session counts keyed by botId. */
+  byBot: Record<string, { mainChats: number; workSessions: number }>
+}
+
+/** Single-session summary lookup returned by `sessions.summary`. */
+export interface SessionSummaryResult {
+  summary: SessionSummary | null
+  /** Ancestor summaries (and archived descendants when `includeFamily` is true). */
+  related?: SessionSummary[]
 }
 
 /** A message of one session that holds every word of a search in it. */
@@ -743,6 +813,18 @@ export interface AgyIsolationInfo {
   }
 }
 
+/** How Kettu talks to an agent; each protocol has its driver in `src/agent-host/drivers.ts`. */
+export type AgentProtocol =
+  | 'acp'
+  | 'acp-folders'
+  | 'claude-sdk'
+  | 'cline-sdk'
+  | 'codex-app-server'
+  | 'dsh-sdk'
+  | 'opencode-server'
+  | 'pi-rpc'
+  | 'zcode-cli'
+
 export interface AgentStatus {
   id: AgentId
   name: string // the agent's: the harness's own for its default agent
@@ -829,6 +911,10 @@ export interface AgentStatus {
   installNotice?: string | null // the vendor installer's effects, shown before installation
   progress: string[] // latest npm output or stderr lines while installing or starting
   launchCommand: string // as shown in Settings › Agents, quoted for the platform
+  // The protocol Kettu uses to drive this harness: active while running, or chosen for the
+  // installed version; null when a preferred protocol depends on an unknown version, and absent on
+  // older hosts.
+  protocol?: AgentProtocol | null
   binaryOverride: string | null // the program picked in Settings, if any
   binaryCommand: string | null // the command a binary agent's launch runs; null for the others
   // The harness's program as its page names it, which one picked in Settings replaces; `onPath`
@@ -940,6 +1026,10 @@ export interface AgentOptions {
   levels: Record<string, ConfigOption> // the `thought_level` option each model offered, by model
   /** 已观测到不提供 `thought_level` 的模型值列表，避免回退显示默认模型的思考等级。 */
   noLevels?: string[]
+  /** 每个模型对应的速度档位选项（如 Codex 的 `fast-mode` 开关或 `service-tier` 分段选择），按模型值索引。 */
+  speeds?: Record<string, ConfigOption>
+  /** 已观测到不提供速度档位的模型值列表，避免回退显示默认模型的速度选项。 */
+  noSpeeds?: string[]
   remembered: Record<string, string | boolean> // the user's last values, by option id
   // The agent's own values in each folder, by `pathKey`, as its last `session/new` there gave them.
   defaults?: Record<string, Record<string, string | boolean>>
@@ -2012,7 +2102,7 @@ export interface HostContract {
   'market.community': {
     params: {
       q?: string
-      kind?: PublishKind
+      kind?: PublishableKind
       category?: string
       publisher?: string
       sort?: MarketDirectorySort
@@ -2029,7 +2119,7 @@ export interface HostContract {
   // Where every item installed from the Kettu Marketplace stands with its listing.
   'market.communityInstalled': { params: { refresh?: boolean }; result: CommunityInstalled }
   // Downloads a workflow listing's current version, checks every file and the workflow, and writes
-  // it into the workflow library; approve=true 时直接一步完成批准。
+  // it into the workflow library; when `approve` is true, approves it in one step.
   'market.addCommunityWorkflow': {
     params: { id: string; approve?: boolean }
     result: WireWorkflowEntry
@@ -2158,11 +2248,34 @@ export interface HostContract {
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
-  // 省略 `since` 时保持兼容返回全量数组；传入 `since` 时返回增量同步结构（含当前修订号与删除墓碑）。
+  // Returns full array when `since` is omitted or delta sync result when `since` is given.
+  // When `excludeArchived` is true, archived sessions (and archived descendants) are omitted.
   'sessions.list': {
-    params: { projectPath?: string; since?: number }
+    params: { projectPath?: string; since?: number; excludeArchived?: boolean }
     result: SessionSummary[]
     deviceResult: SessionSummary[] | SessionListDelta
+  }
+  // Cursor-paginated archived session listing and filtering for Settings > Archived and Search.
+  'sessions.listArchived': {
+    params: {
+      cursor?: string
+      limit?: number
+      projectPath?: string | null
+      agentId?: AgentId
+      query?: string
+      includeDescendants?: boolean
+    }
+    result: ArchivedSessionsPage
+  }
+  // Lightweight aggregate stats over archived sessions for greeting and confirmation counts.
+  'sessions.archivedStats': {
+    params: void
+    result: ArchivedSessionsStats
+  }
+  // Single-session summary lookup for on-demand hydration of archived sessions.
+  'sessions.summary': {
+    params: { sessionId: string; includeFamily?: boolean }
+    result: SessionSummaryResult
   }
   'sessions.create': {
     // projectPath null: No project, in a new scratch folder.
@@ -2581,6 +2694,8 @@ export interface HostContract {
     params: { kind: 'commands' | 'roles' | 'themes' | 'templates' }
     result: { items: PluginResource[] }
   }
+  // Validated artifact templates provided by enabled plugins.
+  'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session.
@@ -3715,6 +3830,35 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { dispatched: boolean }
   }
+  // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  'agentInbox.list': {
+    params: { status?: AgentInboxListStatus; limit?: number }
+    result: { items: AgentInboxItem[] }
+  }
+  'agentInbox.answer': {
+    params: { id: string; answer: AgentInboxAnswer; label?: string }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.markRead': {
+    params: { id: string; unread?: boolean }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.markAllRead': {
+    params: Record<string, never>
+    result: { count: number }
+  }
+  'agentInbox.later': {
+    params: { id: string; until?: number }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.reopen': {
+    params: { id: string }
+    result: { item: AgentInboxItem }
+  }
+  'agentInbox.archive': {
+    params: { id: string }
+    result: { item: AgentInboxItem }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -3760,6 +3904,11 @@ export interface HostContract {
   'sessions.allowProjectConfig': {
     params: { sessionId: string }
     result: AllowProjectConfigResult
+  }
+  // Trust the session's folder in Gemini CLI's trustedFolders.json and optionally retry a mode switch.
+  'sessions.trustGeminiFolder': {
+    params: { sessionId: string; optionId?: string; value?: string | boolean }
+    result: TrustGeminiFolderResult
   }
   // Settings › Project config: inspect, switch to allowed, or reset per-folder authorization decisions.
   'projectConfig.consents': { params: void; result: ProjectConfigConsentRow[] }
@@ -4178,6 +4327,9 @@ export const HOST_METHODS = [
   'paths.drives',
   'paths.mkdir',
   'sessions.list',
+  'sessions.listArchived',
+  'sessions.archivedStats',
+  'sessions.summary',
   'sessions.create',
   'sessions.prepare',
   'sessions.discard',
@@ -4375,6 +4527,7 @@ export const HOST_METHODS = [
   'plugins.linkCard',
   'links.preview',
   'plugins.resources',
+  'plugins.templates',
   'commands.list',
   'roles.list',
   'workflows.list',
@@ -4545,6 +4698,13 @@ export const HOST_METHODS = [
   'genui.promote',
   'decisions.answer',
   'decisions.undo',
+  'agentInbox.list',
+  'agentInbox.answer',
+  'agentInbox.markRead',
+  'agentInbox.markAllRead',
+  'agentInbox.later',
+  'agentInbox.reopen',
+  'agentInbox.archive',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -4556,6 +4716,7 @@ export const HOST_METHODS = [
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
   'sessions.allowProjectConfig',
+  'sessions.trustGeminiFolder',
   'projectConfig.consents',
   'projectConfig.allow',
   'projectConfig.reset',
@@ -4759,6 +4920,13 @@ export type HostEvent =
   | { type: 'agentProviders.changed'; agentId: AgentId }
   // The protocol converter's download started, moved on, finished or failed.
   | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }
+  // Non-blocking Agent inbox item created/updated, removed, or all marked read.
+  | {
+      type: 'agentInbox.changed'
+      item?: AgentInboxItem
+      removedId?: string
+      allRead?: boolean
+    }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

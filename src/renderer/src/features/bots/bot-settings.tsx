@@ -40,6 +40,7 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
   botChats,
+  botShowsWorkInProjects,
   isBotPlaceGrant,
   normalizeBotCollab,
   normalizeBotNotify,
@@ -1186,6 +1187,18 @@ function AccessSection({
           {places.map(row)}
           {add(['projects', 'ssh'], t('grants.addProjects'))}
         </GrantsCard>
+      </Section>
+      <Section label={t('manage.projectSidebar')}>
+        <PlainRow
+          name={t('manage.showWorkInProjects')}
+          line={t('manage.showWorkInProjectsHint', { name: bot.name })}
+        >
+          <SettingSwitch
+            label={t('manage.showWorkInProjects')}
+            checked={botShowsWorkInProjects(bot)}
+            onChange={(on) => void save({ showWorkInProjects: on })}
+          />
+        </PlainRow>
       </Section>
       <Section label={t('manage.sshServers')} count={ssh.length || undefined}>
         <GrantsCard>
