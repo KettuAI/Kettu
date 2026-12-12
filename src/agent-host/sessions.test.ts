@@ -27862,8 +27862,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
   })
 })
 
-describe('planProgress turn boundary and completed plan clearing (#5236)', () => {
-  it('clears completed plan progress at turn end, stops at non-steered user boundaries, and keeps active plans across steered messages', async () => {
+describe('planProgress turn boundary filtering (#5236)', () => {
+  it('stops at non-steered user boundaries on new turns while preserving current-turn plans across steered messages', async () => {
     const repo = path.join(dir, 'repo-5236-plan')
     await mkdir(repo, { recursive: true })
 
@@ -27969,7 +27969,7 @@ describe('planProgress turn boundary and completed plan clearing (#5236)', () =>
     })
     expect(sessions.summary(created.id).plan).toMatchObject({ done: 1, total: 3 })
 
-    // Mark all 3 steps completed while Turn 1 is still running -> still visible as 3/3 while running.
+    // Mark all 3 steps completed and end Turn 1 -> Turn 1's completed summary stays intact until Turn 2 starts.
     registeredTarget!.apply({
       patches: [
         {
@@ -27986,22 +27986,18 @@ describe('planProgress turn boundary and completed plan clearing (#5236)', () =>
       ],
       effects: [],
     })
-    expect(sessions.summary(created.id).plan).toMatchObject({ done: 3, total: 3 })
-
-    // End Turn 1 -> completed plan must clear from summary.plan immediately.
     finishCurrentTurn!()
     finishCurrentTurn = null
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
-    expect(sessions.summary(created.id).plan).toBeNull()
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 3, total: 3 })
 
-    // Start Turn 2 (non-steered user message) without a new plan -> must NOT leak Turn 1's plan.
+    // Start Turn 2 (non-steered user message) without a new plan -> must clear Turn 1's completed plan immediately.
     await sessions.prompt(created.id, [{ type: 'text', text: 'Turn 2 without plan' }])
     await vi.waitFor(() => expect(turnNumber).toBe(2))
     expect(sessions.summary(created.id).plan).toBeNull()
 
     // Emit an INCOMPLETE plan in Turn 2, finish Turn 2, then start Turn 3 without a plan:
-    // Turn 2's incomplete plan may remain visible while idle after Turn 2,
-    // but starting Turn 3 (non-steered user boundary) must clear summary.plan to null.
+    // Turn 2's incomplete plan remains visible until Turn 3 starts, then clears at the new user boundary.
     const plan2Id = registeredTarget!.context().nextId()
     registeredTarget!.apply({
       patches: [

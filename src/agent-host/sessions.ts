@@ -2096,11 +2096,8 @@ interface BotTargetWait {
   readonly resolve: (answer: BotTargetAccessAnswer) => void
 }
 
-/**
- * The latest active plan's progress; null without a plan in the current turn, for an empty plan,
- * or once a completed plan's turn has ended.
- */
-function planProgress({ order, byId, session }: ThreadState): PlanProgress | null {
+/** The latest plan's progress in the current turn; null without one, or for an empty plan. */
+function planProgress({ order, byId }: ThreadState): PlanProgress | null {
   for (let i = order.length - 1; i >= 0; i--) {
     const entry = byId[order[i]!]
     if (!entry) continue
@@ -2109,11 +2106,6 @@ function planProgress({ order, byId, session }: ThreadState): PlanProgress | nul
     if (entry.kind !== 'plan') continue
     const { items } = entry
     if (items.length === 0) return null
-    const done = items.filter((item) => item.status === 'completed').length
-    const running =
-      (session.status === 'running' && session.waitingBackground !== true) ||
-      session.status === 'awaiting_permission'
-    if (done === items.length && !running) return null
     const index = items.findIndex((item) => item.status === 'in_progress')
     let lastDoneIndex = -1
     for (let j = items.length - 1; j >= 0; j--) {
@@ -2123,7 +2115,7 @@ function planProgress({ order, byId, session }: ThreadState): PlanProgress | nul
       }
     }
     return {
-      done,
+      done: items.filter((item) => item.status === 'completed').length,
       total: items.length,
       current: index === -1 ? null : { index, text: firstLine(items[index]!.content) },
       ...(lastDoneIndex === -1
@@ -2206,9 +2198,6 @@ function changesPlan(thread: ThreadState, patch: Patch): boolean {
   if (patch.op === 'entry.update') {
     const kind = thread.byId[patch.id]?.kind
     return kind === 'plan' || kind === 'user'
-  }
-  if (patch.op === 'session.update') {
-    return 'status' in patch.changes || 'waitingBackground' in patch.changes
   }
   return patch.op === 'thread.reset' || patch.op === 'thread.truncate'
 }
