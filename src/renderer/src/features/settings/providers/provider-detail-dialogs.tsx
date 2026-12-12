@@ -5,6 +5,8 @@ import { Add01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   PROVIDER_PROTOCOLS,
+  rewritePresetEndpointsBaseUrl,
+  sharedEndpointsBaseAddress,
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderEndpoints,
@@ -572,6 +574,14 @@ export function ModelMetaDialog({
   )
 }
 
+function rowsToEndpoints(rows: { protocol: ProviderProtocol; url: string }[]): ProviderEndpoints {
+  const endpoints: ProviderEndpoints = {}
+  for (const row of rows) {
+    if (row.url.trim()) endpoints[row.protocol] = row.url.trim()
+  }
+  return endpoints
+}
+
 export function EditEndpointsDialog({
   open,
   provider,
@@ -586,6 +596,7 @@ export function EditEndpointsDialog({
   const { t } = useTranslation(['settings', 'common'])
   const formId = useId()
   const nameField = useId()
+  const baseAddressField = useId()
   const [name, setName] = useState(provider.name)
   const [rows, setRows] = useState<{ protocol: ProviderProtocol; url: string }[]>(() => {
     const protos = endpointsProtocols(provider.endpoints)
@@ -593,6 +604,12 @@ export function EditEndpointsDialog({
       ? protos.map((protocol) => ({ protocol, url: provider.endpoints[protocol] ?? '' }))
       : [{ protocol: 'chat', url: '' }]
   })
+  const [baseAddress, setBaseAddress] = useState(
+    () => sharedEndpointsBaseAddress(provider.endpoints) ?? '',
+  )
+  const [baseTemplate, setBaseTemplate] = useState<ProviderEndpoints | null>(() =>
+    sharedEndpointsBaseAddress(provider.endpoints) ? { ...provider.endpoints } : null,
+  )
   const [authKind, setAuthKind] = useState<ProviderAuthKind>(provider.authKind)
   const [headers, setHeaders] = useState<{ name: string; value: string }[]>(() =>
     recordToHeaders(provider.headers),
@@ -612,6 +629,9 @@ export function EditEndpointsDialog({
           ? protos.map((protocol) => ({ protocol, url: provider.endpoints[protocol] ?? '' }))
           : [{ protocol: 'chat', url: '' }],
       )
+      const shared = sharedEndpointsBaseAddress(provider.endpoints)
+      setBaseAddress(shared ?? '')
+      setBaseTemplate(shared ? { ...provider.endpoints } : null)
       setAuthKind(provider.authKind)
       setHeaders(recordToHeaders(provider.headers))
       setError(null)
@@ -620,6 +640,28 @@ export function EditEndpointsDialog({
 
   const used = new Set(rows.map((r) => r.protocol))
   const nextProto = PROVIDER_PROTOCOLS.find((p) => !used.has(p))
+  const showBaseAddress = rows.length > 1 && baseTemplate !== null
+  const canSubmit = name.trim().length > 0 && rows.some((row) => row.url.trim().length > 0)
+
+  const syncBaseFromRows = (nextRows: { protocol: ProviderProtocol; url: string }[]) => {
+    const nextEndpoints = rowsToEndpoints(nextRows)
+    const shared = sharedEndpointsBaseAddress(nextEndpoints)
+    setBaseAddress(shared ?? '')
+    if (shared) setBaseTemplate(nextEndpoints)
+  }
+
+  const handleBaseAddressChange = (value: string) => {
+    setBaseAddress(value)
+    if (!baseTemplate) return
+    const rewritten = rewritePresetEndpointsBaseUrl(baseTemplate, value)
+    setRows((prev) =>
+      prev.map((row) =>
+        Object.prototype.hasOwnProperty.call(rewritten, row.protocol)
+          ? { ...row, url: rewritten[row.protocol] ?? '' }
+          : row,
+      ),
+    )
+  }
 
   const protocolOptions = useMemo(
     () => [
@@ -633,10 +675,7 @@ export function EditEndpointsDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    const endpoints: ProviderEndpoints = {}
-    for (const row of rows) {
-      if (row.url.trim()) endpoints[row.protocol] = row.url.trim()
-    }
+    const endpoints = rowsToEndpoints(rows)
     if (!name.trim() || endpointsProtocols(endpoints).length === 0) return
     setBusy(true)
     setError(null)
@@ -674,6 +713,25 @@ export function EditEndpointsDialog({
               />
             </SettingsField>
 
+            {showBaseAddress && (
+              <SettingsField
+                label={t('providers.dialogs.baseAddressLabel')}
+                hint={t('providers.dialogs.baseAddressHint')}
+                htmlFor={baseAddressField}
+              >
+                <input
+                  id={baseAddressField}
+                  className={DIALOG_MONO_FIELD}
+                  value={baseAddress}
+                  spellCheck={false}
+                  placeholder={
+                    sharedEndpointsBaseAddress(provider.endpoints) ?? 'http://127.0.0.1:8000'
+                  }
+                  onChange={(e) => handleBaseAddressChange(e.target.value)}
+                />
+              </SettingsField>
+            )}
+
             <SettingsField
               label={t('providers.add.endpointsLabel')}
               hint={t('providers.add.endpointsHint')}
@@ -689,30 +747,36 @@ export function EditEndpointsDialog({
                         ...opt,
                         disabled: opt.value !== row.protocol && used.has(opt.value),
                       }))}
-                      onChange={(next) =>
-                        setRows((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, protocol: next } : item)),
+                      onChange={(next) => {
+                        const nextRows = rows.map((item, i) =>
+                          i === idx ? { ...item, protocol: next } : item,
                         )
-                      }
+                        setRows(nextRows)
+                        syncBaseFromRows(nextRows)
+                      }}
                     />
                     <input
                       className={DIALOG_MONO_FIELD}
                       value={row.url}
                       spellCheck={false}
-                      onChange={(e) =>
-                        setRows((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, url: e.target.value } : item,
-                          ),
+                      onChange={(e) => {
+                        const nextRows = rows.map((item, i) =>
+                          i === idx ? { ...item, url: e.target.value } : item,
                         )
-                      }
+                        setRows(nextRows)
+                        syncBaseFromRows(nextRows)
+                      }}
                     />
                     <button
                       type="button"
                       className="ui-as-icon-btn"
                       aria-label={t('providers.add.removeEndpoint')}
                       disabled={rows.length <= 1}
-                      onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                      onClick={() => {
+                        const nextRows = rows.filter((_, i) => i !== idx)
+                        setRows(nextRows)
+                        syncBaseFromRows(nextRows)
+                      }}
                     >
                       <Icon icon={Cancel01Icon} size={14} />
                     </button>
@@ -722,7 +786,10 @@ export function EditEndpointsDialog({
                   <button
                     type="button"
                     className="kmp-add"
-                    onClick={() => setRows((prev) => [...prev, { protocol: nextProto, url: '' }])}
+                    onClick={() => {
+                      const nextRows = [...rows, { protocol: nextProto, url: '' }]
+                      setRows(nextRows)
+                    }}
                   >
                     <Icon icon={Add01Icon} size={14} />
                     {t('providers.add.addEndpoint')}
@@ -801,7 +868,7 @@ export function EditEndpointsDialog({
             <SetButton onClick={() => onOpenChange(false)} disabled={busy}>
               {t('common:actions.cancel')}
             </SetButton>
-            <SetButton type="submit" variant="primary" loading={busy}>
+            <SetButton type="submit" variant="primary" loading={busy} disabled={!canSubmit}>
               {t('providers.dialogs.save')}
             </SetButton>
           </SettingsDialogFooter>
