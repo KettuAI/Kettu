@@ -41,6 +41,7 @@
     "levelsHint": "Higher effort thinks longer and uses more of your plan. <shortcut>{{shortcut}}</shortcut> cycles it.",
     "moreModels": "More models",
     "defaultTag": "Default",
+    "currentTag": "Current",
     "defaultUses": "Uses {{model}}",
     "searchModels": "Search models",
     "cyclesModes": "cycles modes",

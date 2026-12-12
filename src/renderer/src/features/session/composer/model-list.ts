@@ -309,6 +309,23 @@ export function modelLists(
   }
 }
 
+/**
+ * Primary rows shown in a model menu before More models. When the user has pinned favorites,
+ * keeps all of them in their configured order and appends an unpinned active model as a temporary
+ * trailing row; in auto mode caps the primary list at `limit`.
+ */
+export function visibleMainModels(
+  lists: Pick<ModelLists, 'main' | 'extra' | 'hasFavorites'>,
+  limit: number = MAIN_MODELS,
+): { models: ModelRead[]; extra: ModelRead | null } {
+  const cap = Math.max(1, limit)
+  if (!lists.extra) return { models: lists.main, extra: null }
+  if (lists.hasFavorites) {
+    return { models: [...lists.main, lists.extra], extra: lists.extra }
+  }
+  return { models: [...lists.main.slice(0, cap - 1), lists.extra], extra: null }
+}
+
 /** The model a number key chooses among the main list's first four, for 1 to 4. */
 export function numberedModel(main: readonly ModelRead[], key: string): ModelRead | undefined {
   const n = Number(key)
