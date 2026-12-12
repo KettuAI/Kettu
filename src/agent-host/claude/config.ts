@@ -346,6 +346,30 @@ export function buildModelLevels(
 }
 
 /**
+ * Builds the `fast` speed option for every listed Claude model (`null` when a model does not
+ * support fast mode), or undefined when no listed model reports fast-mode support.
+ */
+export function buildModelSpeeds(
+  models: readonly ModelInfo[],
+): Record<string, ConfigOption | null> | undefined {
+  if (!models.some((model) => model.supportsFastMode)) return undefined
+  const result: Record<string, ConfigOption | null> = {}
+  for (const model of models) {
+    result[model.value] = model.supportsFastMode
+      ? {
+          id: OPTION_IDS.fast,
+          name: 'Fast mode',
+          description: t('session.fastDescription'),
+          category: 'model_config',
+          type: 'boolean',
+          value: false,
+        }
+      : null
+  }
+  return result
+}
+
+/**
  * Fallback `thought_level` option derived from a cached Claude model choice when `AgentOptions`
  * has not yet observed that alias's effort levels.
  */

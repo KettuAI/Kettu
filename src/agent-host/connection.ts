@@ -234,6 +234,11 @@ export interface SessionSetup {
    * Code's `init.models`); `null` marks a model known to offer no effort levels.
    */
   modelLevels?: Record<string, ConfigOption | null>
+  /**
+   * Per-model speed tier options (`fast-mode` / `service-tier`) reported up front for every
+   * listed model (e.g. Codex's `model/list`); `null` marks a model known to offer no speed tiers.
+   */
+  modelSpeeds?: Record<string, ConfigOption | null>
 }
 
 /** A session the agent opened, with its own id for it. */

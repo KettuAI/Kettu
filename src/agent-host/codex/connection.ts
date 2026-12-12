@@ -87,6 +87,8 @@ import {
 import {
   applyOption,
   buildConfig,
+  buildModelLevels,
+  buildModelSpeeds,
   COLLABORATION_ID,
   ConfigValueError,
   DEFAULT_MODE,
@@ -1285,10 +1287,19 @@ export class CodexConnection implements AgentConnection {
     return record
   }
 
-  private async config(record: ThreadRecord): Promise<ConfigOption[]> {
-    const config = buildConfig(record.settings, await this.listModels())
+  private async setup(record: ThreadRecord): Promise<SessionSetup> {
+    const models = await this.listModels()
+    const config = buildConfig(record.settings, models)
     record.configKey = JSON.stringify(config)
-    return config
+    return {
+      config,
+      ...(models.length > 0
+        ? {
+            modelLevels: buildModelLevels(models),
+            modelSpeeds: buildModelSpeeds(models),
+          }
+        : {}),
+    }
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
@@ -1340,7 +1351,7 @@ export class CodexConnection implements AgentConnection {
         this.deliver(record.id, { method: 'configWarning', params: warning })
       }
     }
-    return { sessionId: record.id, config: await this.config(record) }
+    return { sessionId: record.id, ...(await this.setup(record)) }
   }
 
   private async resume(
@@ -1443,7 +1454,7 @@ export class CodexConnection implements AgentConnection {
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
     this.scheduleContextSync(record.id)
-    return { config: await this.config(record) }
+    return this.setup(record)
   }
 
   /** `thread/resume`, then the thread's items to its target, as a replay. */
@@ -1490,7 +1501,7 @@ export class CodexConnection implements AgentConnection {
       }
     }
     this.scheduleContextSync(record.id)
-    return { config: await this.config(record) }
+    return this.setup(record)
   }
 
   /** The thread's history, oldest first, each item with its turn. */
@@ -1678,7 +1689,7 @@ export class CodexConnection implements AgentConnection {
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
-    return { sessionId: record.id, config: await this.config(record) }
+    return { sessionId: record.id, ...(await this.setup(record)) }
   }
 
   /**

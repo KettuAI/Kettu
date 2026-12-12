@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   applyOption,
   buildConfig,
+  buildModelLevels,
+  buildModelSpeeds,
   ConfigValueError,
   FAST_ID,
   fastTier,
@@ -19,6 +21,9 @@ import {
   type Settings,
 } from './config'
 import type { Model } from './protocol'
+import { AgentOptionsStore, parseAgentOptionsFile, type AgentOptionsFile } from '../agent-options'
+import { pickedValues } from '../started-options'
+import type { JsonFile } from '../storage'
 
 const MULTI_TIER_MODEL: Model = {
   id: 'gpt-6.3-ultra',
@@ -326,5 +331,101 @@ describe('codex speed tiers config', () => {
       serviceTier: null,
       mode: 'read-only',
     })
+  })
+
+  it('pre-computes per-model levels and speed options across fast-only, multi-tier, and no-speed models', () => {
+    const levels = buildModelLevels(MODELS)
+    expect(levels[MULTI_TIER_MODEL.id]?.choices?.map((c) => c.value)).toEqual(['medium'])
+    expect(levels[ULTRAFAST_ONLY_MODEL.id]?.choices?.map((c) => c.value)).toEqual(['low'])
+
+    const speeds = buildModelSpeeds(MODELS)
+    expect(speeds[FAST_ONLY_MODEL.id]).toMatchObject({
+      id: FAST_ID,
+      type: 'boolean',
+      value: false,
+    })
+    expect(speeds[MULTI_TIER_MODEL.id]).toMatchObject({
+      id: SERVICE_TIER_ID,
+      type: 'select',
+      value: STANDARD_SERVICE_TIER,
+    })
+    expect(speeds[MULTI_TIER_MODEL.id]?.choices?.map((c) => c.value)).toEqual([
+      STANDARD_SERVICE_TIER,
+      'priority',
+      'ultrafast',
+    ])
+    expect(speeds[ULTRAFAST_ONLY_MODEL.id]?.choices?.map((c) => c.value)).toEqual([
+      STANDARD_SERVICE_TIER,
+      'ultrafast',
+    ])
+    expect(speeds[NO_SPEED_MODEL.id]).toBeNull()
+  })
+
+  it('caches per-model speeds and noSpeeds in AgentOptionsStore and resolves per-model serviceTier in pickedValues', () => {
+    let saved: AgentOptionsFile | null = null
+    const file = {
+      load: async () => ({ version: 1 as const, agents: {} }),
+      save: (data: AgentOptionsFile) => {
+        saved = data
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+
+    const store = new AgentOptionsStore({
+      file,
+      changed: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    // Default active model is Fast-only (fast-mode boolean), while catalog also includes a
+    // Fast+Ultrafast model and a no-speed model.
+    const defaultConfig = buildConfig(baseSettings(FAST_ONLY_MODEL.id), MODELS)
+    store.started(
+      'codex',
+      defaultConfig,
+      '/repo',
+      buildModelLevels(MODELS),
+      buildModelSpeeds(MODELS),
+    )
+
+    const entry = store.get('codex')
+    expect(entry?.speeds?.[FAST_ONLY_MODEL.id]?.id).toBe(FAST_ID)
+    expect(entry?.speeds?.[MULTI_TIER_MODEL.id]?.id).toBe(SERVICE_TIER_ID)
+    expect(entry?.noSpeeds).toEqual([NO_SPEED_MODEL.id])
+
+    // Persisted file round-trips speeds and noSpeeds cleanly.
+    expect(saved).not.toBeNull()
+    const parsed = parseAgentOptionsFile(saved! as unknown as Record<string, unknown>)
+    expect(typeof parsed).toBe('object')
+    const restored = (parsed as AgentOptionsFile).agents.codex
+    expect(restored?.speeds?.[MULTI_TIER_MODEL.id]?.choices?.map((c) => c.value)).toEqual([
+      STANDARD_SERVICE_TIER,
+      'priority',
+      'ultrafast',
+    ])
+    expect(restored?.noSpeeds).toEqual([NO_SPEED_MODEL.id])
+
+    // start_session targeting MULTI_TIER_MODEL can select ultrafast even though default model is Fast-only.
+    const multiStart = pickedValues(
+      entry,
+      {},
+      { model: MULTI_TIER_MODEL.id, serviceTier: 'ultrafast' },
+      { id: 'codex', name: 'Codex' },
+    )
+    expect(multiStart).toEqual({
+      values: {
+        model: MULTI_TIER_MODEL.id,
+        'service-tier': 'ultrafast',
+      },
+    })
+
+    // start_session targeting NO_SPEED_MODEL rejects serviceTier cleanly.
+    const noSpeedStart = pickedValues(
+      entry,
+      {},
+      { model: NO_SPEED_MODEL.id, serviceTier: 'fast' },
+      { id: 'codex', name: 'Codex' },
+    )
+    expect('error' in noSpeedStart).toBe(true)
   })
 })

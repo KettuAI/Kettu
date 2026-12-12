@@ -1,6 +1,7 @@
 import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import { isSpeedOption, modelHasNoSpeeds, speedValueForOption } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { harnessReason, programHere, sharedReason } from '@renderer/features/agents/harness-problem'
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
@@ -188,18 +189,36 @@ export function startConfig(
       : undefined
     return heldBy(option, remembered) ?? option.value
   }
+  const speedValueOf = (option: ConfigOption): string | boolean => {
+    const pick = speedValueForOption(option, picks)
+    if (pick !== null) return pick
+    const remembered = isRememberedCategory(option.category, { startMode })
+      ? speedValueForOption(option, entry.remembered)
+      : null
+    return remembered ?? option.value
+  }
   const model = entry.config.find((o) => o.category === 'model' && o.type === 'select')
   const modelValue = model ? valueOf(model) : null
   const noLevel = typeof modelValue === 'string' && modelHasNoLevels(entry.noLevels, modelValue)
   const hasLevel = entry.config.some((o) => o.category === 'thought_level')
   const addedLevel =
     !hasLevel && !noLevel && typeof modelValue === 'string' ? entry.levels[modelValue] : undefined
+  const noSpeed = typeof modelValue === 'string' && modelHasNoSpeeds(entry.noSpeeds, modelValue)
+  const hasSpeed = entry.config.some(isSpeedOption)
+  const addedSpeed =
+    !hasSpeed && !noSpeed && typeof modelValue === 'string' ? entry.speeds?.[modelValue] : undefined
   const resolved = entry.config.flatMap((option) => {
     if (option.category === 'thought_level' && typeof modelValue === 'string') {
       // 目标模型已观测为不提供思考等级时直接隐藏，避免错误回退到默认模型的思考等级。
       if (noLevel) return []
       const base = entry.levels[modelValue] ?? option
       return [{ ...base, value: valueOf(base) }]
+    }
+    if (isSpeedOption(option) && typeof modelValue === 'string') {
+      // 目标模型已观测为不提供速度档位时直接隐藏，避免错误回退到默认模型的速度选项。
+      if (noSpeed) return []
+      const base = entry.speeds?.[modelValue] ?? option
+      return [{ ...base, value: speedValueOf(base) }]
     }
     return [{ ...option, value: valueOf(option) }]
   })
@@ -209,19 +228,29 @@ export function startConfig(
     const insertAt = modelIndex >= 0 ? modelIndex + 1 : resolved.length
     resolved.splice(insertAt, 0, { ...addedLevel, value: valueOf(addedLevel) })
   }
+  if (addedSpeed) {
+    // 默认模型无速度档位但切换到的模型已知支持时，补回对应速度选项。
+    const levelIndex = resolved.findIndex((o) => o.category === 'thought_level')
+    const modelIndex = resolved.findIndex((o) => o.category === 'model')
+    const anchor = levelIndex >= 0 ? levelIndex : modelIndex
+    const insertAt = anchor >= 0 ? anchor + 1 : resolved.length
+    resolved.splice(insertAt, 0, { ...addedSpeed, value: speedValueOf(addedSpeed) })
+  }
   return resolved
 }
 
 /**
  * The prepared session's options, as its agent reports them, with what New session set that the
- * agent has not answered yet. While a model is picked, the level is the one that model offered
- * when last seen, and a picked level it lacks shows as the nearest lower one it offers.
+ * agent has not answered yet. While a model is picked, the level and speed options are the ones
+ * that model offered when last seen, and a picked level it lacks shows as the nearest lower one.
  */
 export function preparedConfig(
   config: readonly ConfigOption[],
   levels: Record<string, ConfigOption>,
   picks: OptionValues = {},
   noLevels?: readonly string[],
+  speeds?: Readonly<Record<string, ConfigOption>>,
+  noSpeeds?: readonly string[],
 ): ConfigOption[] {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
   const modelPick = model ? picks[model.id] : undefined
@@ -235,12 +264,23 @@ export function preparedConfig(
   const hasLevel = config.some((o) => o.category === 'thought_level')
   const addedLevel =
     !hasLevel && !noLevel && typeof pickedModel === 'string' ? levels[pickedModel] : undefined
+  const noSpeed = typeof pickedModel === 'string' && modelHasNoSpeeds(noSpeeds, pickedModel)
+  const hasSpeed = config.some(isSpeedOption)
+  const addedSpeed =
+    !hasSpeed && !noSpeed && typeof pickedModel === 'string' ? speeds?.[pickedModel] : undefined
   const resolved = config.flatMap((option) => {
     if (option.category === 'thought_level' && typeof pickedModel === 'string') {
       // 目标模型已知不支持思考等级时，在等待上游返回前立即隐藏旧思考等级。
       if (noLevel) return []
       const base = levels[pickedModel] ?? option
       const pick = heldBy(base, picks[base.id])
+      return [pick !== null ? { ...base, value: pick } : base]
+    }
+    if (isSpeedOption(option) && typeof pickedModel === 'string') {
+      // 目标模型已知不支持速度档位时，在等待上游返回前立即隐藏旧速度选项。
+      if (noSpeed) return []
+      const base = speeds?.[pickedModel] ?? option
+      const pick = speedValueForOption(base, picks)
       return [pick !== null ? { ...base, value: pick } : base]
     }
     const pick = heldBy(option, picks[option.id], true)
@@ -251,6 +291,15 @@ export function preparedConfig(
     const option = pick !== null ? { ...addedLevel, value: pick } : addedLevel
     const modelIndex = resolved.findIndex((o) => o.category === 'model')
     const insertAt = modelIndex >= 0 ? modelIndex + 1 : resolved.length
+    resolved.splice(insertAt, 0, option)
+  }
+  if (addedSpeed) {
+    const pick = speedValueForOption(addedSpeed, picks)
+    const option = pick !== null ? { ...addedSpeed, value: pick } : addedSpeed
+    const levelIndex = resolved.findIndex((o) => o.category === 'thought_level')
+    const modelIndex = resolved.findIndex((o) => o.category === 'model')
+    const anchor = levelIndex >= 0 ? levelIndex : modelIndex
+    const insertAt = anchor >= 0 ? anchor + 1 : resolved.length
     resolved.splice(insertAt, 0, option)
   }
   return resolved
@@ -291,6 +340,35 @@ export function carryEffortPicks(
 }
 
 /**
+ * Reconciles speed picks (`fast-mode` / `service-tier`) when switching to `model` on a prepared
+ * session: translates compatible values across boolean/select representations and drops picks that
+ * the target model does not support (such as `ultrafast` on a Fast-only model).
+ */
+export function carrySpeedPicks(
+  config: readonly ConfigOption[],
+  speeds: Readonly<Record<string, ConfigOption>> | undefined,
+  picks: OptionValues,
+  model: string,
+  noSpeeds?: readonly string[],
+): OptionValues {
+  const own = config.find((o) => o.category === 'model' && o.type === 'select')
+  const target = modelHasNoSpeeds(noSpeeds, model)
+    ? undefined
+    : (speeds?.[model] ?? (own?.value === model ? config.find(isSpeedOption) : undefined))
+  const ids = new Set(
+    [...config, ...Object.values(speeds ?? {})].filter(isSpeedOption).map((o) => o.id),
+  )
+  if (ids.size === 0) return picks
+  const hasAnyPick = [...ids].some((id) => picks[id] !== undefined)
+  if (!hasAnyPick) return picks
+  const next = { ...picks }
+  const translated = target ? speedValueForOption(target, picks) : null
+  for (const id of ids) delete next[id]
+  if (target && translated !== null) next[target.id] = translated
+  return next
+}
+
+/**
  * What `sessions.create` takes: the start values that differ from the agent's own defaults, or
  * every value for a provisional or missing entry, whose values need not be the agent's defaults.
  * With `startMode`, a pick of the mode is sent even when it is the agent's own, since it overrides
@@ -312,7 +390,14 @@ export function startValues(
   const start = entry && flags.startMode ? startModeOf(entry) : null
   const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
   const config = flags.prepared
-    ? preparedConfig(flags.prepared, entry?.levels ?? {}, picks, entry?.noLevels)
+    ? preparedConfig(
+        flags.prepared,
+        entry?.levels ?? {},
+        picks,
+        entry?.noLevels,
+        entry?.speeds,
+        entry?.noSpeeds,
+      )
     : startConfig(entry!, picks, flags)
   const model = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
   const ownModel = !model || config.find((o) => o.id === model.id)?.value === model.value
@@ -334,7 +419,9 @@ export function startValues(
     const level = option.category === 'thought_level' && !ownModel
     const rememberedHeld =
       entry !== undefined && isRememberedCategory(option.category, flags)
-        ? heldBy(option, entry.remembered[option.id])
+        ? isSpeedOption(option)
+          ? speedValueForOption(option, entry.remembered)
+          : heldBy(option, entry.remembered[option.id])
         : null
     const overridesRemembered = rememberedHeld !== null && rememberedHeld !== option.value
     if (

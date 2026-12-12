@@ -3068,8 +3068,14 @@ export class SessionManager {
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
-      optionsSeen: (agentId, config, folder, modelLevels) => {
-        deps.options?.started(agentId, config, pathKey(folder, deps.platform), modelLevels)
+      optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds) => {
+        deps.options?.started(
+          agentId,
+          config,
+          pathKey(folder, deps.platform),
+          modelLevels,
+          modelSpeeds,
+        )
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
@@ -15778,6 +15784,7 @@ export class SessionManager {
         cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
+        setup.modelSpeeds,
       ) ?? []
     if (own.length > 0)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -16301,6 +16308,7 @@ export class SessionManager {
         cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
+        setup.modelSpeeds,
       ) ?? []
     if (own.length > 0)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -17443,6 +17451,7 @@ export class SessionManager {
     this.attach(live, connection)
     let config: ConfigOption[]
     let modelLevels: Record<string, ConfigOption | null> | undefined
+    let modelSpeeds: Record<string, ConfigOption | null> | undefined
     let resumed = false
     let renewed = false
     try {
@@ -17458,11 +17467,13 @@ export class SessionManager {
         this.finishReplay(live, true, kept)
         config = setup.config
         modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
         resumed = !takeover
       } else {
         const setup = await connection.resumeSession(acpSessionId, projectPath, attach)
         config = setup.config
         modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
         resumed = !takeover
       }
       if (live.record.promptPrefixSnapshot?.acpSessionId !== acpSessionId) {
@@ -17492,6 +17503,7 @@ export class SessionManager {
           const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
           config = renewedSetup.config
           modelLevels = renewedSetup.modelLevels
+          modelSpeeds = renewedSetup.modelSpeeds
           this.adoptBridgeLease(live, freshAttach.providerLaunch)
           this.attach(live, connection)
           renewed = true
@@ -17522,7 +17534,7 @@ export class SessionManager {
       config = restored.config
       wanted = restored.wanted
     }
-    this.opened(live, config, modelLevels)
+    this.opened(live, config, modelLevels, modelSpeeds)
     if (useLoad && !renewed) {
       this.seedCache(live)
       await this.noteOutsideTail(live.record)
@@ -18763,6 +18775,7 @@ export class SessionManager {
             setup.config,
             pathKey(live.record.projectPath, this.deps.platform),
             setup.modelLevels,
+            setup.modelSpeeds,
           )
           if (setup.config.length > 0) {
             void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -19804,6 +19817,7 @@ export class SessionManager {
     await this.refuseHeld(record.agentId, record.acpSessionId, record.configDir ?? null)
     let config: ConfigOption[]
     let modelLevels: Record<string, ConfigOption | null> | undefined
+    let modelSpeeds: Record<string, ConfigOption | null> | undefined
     let version: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
@@ -19816,6 +19830,7 @@ export class SessionManager {
         this.adoptBridgeLease(live, attach.providerLaunch)
         config = renewedSetup.config
         modelLevels = renewedSetup.modelLevels
+        modelSpeeds = renewedSetup.modelSpeeds
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
         throw error
@@ -19825,6 +19840,7 @@ export class SessionManager {
         config,
         pathKey(record.projectPath, this.deps.platform),
         modelLevels,
+        modelSpeeds,
       )
       if (config.length > 0) {
         void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
@@ -19842,6 +19858,7 @@ export class SessionManager {
         this.adoptBridgeLease(live, attach.providerLaunch)
         config = setup.config
         modelLevels = setup.modelLevels
+        modelSpeeds = setup.modelSpeeds
         version = setup.harnessVersion
         resumed = !takeover
         if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
@@ -19870,6 +19887,7 @@ export class SessionManager {
             this.adoptBridgeLease(live, freshAttach.providerLaunch)
             config = renewedSetup.config
             modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
           } catch (renewErr) {
             freshAttach.providerLaunch?.bridgeLease?.release()
             throw renewErr
@@ -19880,6 +19898,7 @@ export class SessionManager {
               config,
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
+              modelSpeeds,
             )
             if (config.length > 0) {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
@@ -19902,6 +19921,7 @@ export class SessionManager {
             this.adoptBridgeLease(live, freshAttach.providerLaunch)
             config = renewedSetup.config
             modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
           } catch (renewErr) {
             freshAttach.providerLaunch?.bridgeLease?.release()
             throw renewErr
@@ -19931,6 +19951,7 @@ export class SessionManager {
         this.adoptBridgeLease(live, attach.providerLaunch)
         config = loaded.config
         modelLevels = loaded.modelLevels
+        modelSpeeds = loaded.modelSpeeds
         resumed = !takeover
         if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
           this.freezePromptPrefix(
@@ -19969,7 +19990,7 @@ export class SessionManager {
     this.attach(live, connection)
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
-    this.opened(live, config, modelLevels)
+    this.opened(live, config, modelLevels, modelSpeeds)
     await this.takeOutside(live, connection)
     for (const child of this.descendants(live.id, 'subagent')) {
       const childLive = this.live.get(child.id)
@@ -20262,12 +20283,13 @@ export class SessionManager {
     live: Live,
     config: ConfigOption[],
     modelLevels?: Record<string, ConfigOption | null>,
+    modelSpeeds?: Record<string, ConfigOption | null>,
   ): void {
     const { agentId } = live.record
     live.refreshedModels.clear()
     this.update(live, { config })
     if (live.saved) this.persist(live)
-    this.deps.options?.opened(agentId, config, modelLevels)
+    this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
@@ -20378,7 +20400,11 @@ export class SessionManager {
     attach: SessionOptions,
     runtime?: AgentRuntime | null,
     cwd?: string,
-  ): Promise<{ config: ConfigOption[]; modelLevels?: Record<string, ConfigOption | null> }> {
+  ): Promise<{
+    config: ConfigOption[]
+    modelLevels?: Record<string, ConfigOption | null>
+    modelSpeeds?: Record<string, ConfigOption | null>
+  }> {
     delete live.record.promptPrefixSnapshot
     const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
@@ -20392,6 +20418,7 @@ export class SessionManager {
     return {
       config: setup.config,
       ...(setup.modelLevels ? { modelLevels: setup.modelLevels } : {}),
+      ...(setup.modelSpeeds ? { modelSpeeds: setup.modelSpeeds } : {}),
     }
   }
 
@@ -20400,7 +20427,11 @@ export class SessionManager {
     live: Live,
     connection: AgentConnection,
     attach: SessionOptions,
-  ): Promise<{ config: ConfigOption[]; modelLevels?: Record<string, ConfigOption | null> }> {
+  ): Promise<{
+    config: ConfigOption[]
+    modelLevels?: Record<string, ConfigOption | null>
+    modelSpeeds?: Record<string, ConfigOption | null>
+  }> {
     const { record } = live
     const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
     let counter = 0

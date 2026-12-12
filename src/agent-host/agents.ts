@@ -508,6 +508,7 @@ export interface AgentSessionHooks {
     config: ConfigOption[],
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
+    modelSpeeds?: Record<string, ConfigOption | null>,
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
@@ -7527,7 +7528,7 @@ export class AgentManager {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
           // Only while none are known: the empty folder's defaults never replace a session's.
           if (!this.hooks.optionsKnown(slot.id)) {
-            this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels)
+            this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
           }
           return setup.sessionId
         },
@@ -7852,7 +7853,7 @@ export class AgentManager {
     }
     try {
       if (setup.config.length > 0) {
-        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels)
+        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
       }
       this.signedIn(agentId)
     } finally {
