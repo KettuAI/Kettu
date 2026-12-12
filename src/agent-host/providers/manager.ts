@@ -1,6 +1,8 @@
 // 协调按智能体维度的纯静态模型服务商绑定、终端配置直写（自动加密备份）、只读配置发现与导入、
 // OpenCode 进程级 `OPENCODE_CONFIG_CONTENT` 注入镜像，以及会话静态直连启动参数装配。
 
+import os from 'node:os'
+import path from 'node:path'
 import type {
   AgentDefaultProviderChoice,
   AgentProviderBinding,
@@ -15,7 +17,7 @@ import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
-import type { Env } from '../find-command'
+import { getEnv, type Env } from '../find-command'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -29,6 +31,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { geminiProviderHome } from './gemini-home'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -54,6 +57,8 @@ export interface AgentProviderManagerDeps {
   backups: SealedConfigBackups
   /** Optional local protocol conversion supervisor; started only when a session needs conversion. */
   bridge?: ProtocolBridgeSupervisor
+  /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
+  harnessHomes?: string
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
   /** 当 OpenCode 智能体所需的 `OPENCODE_CONFIG_CONTENT` 镜像发生变化时通知宿主刷新进程环境。 */
@@ -582,15 +587,19 @@ export class AgentProviderManager {
         throw new Error(`No API key is stored for ${provider.name}`)
       }
 
-      const launch = buildSessionProviderLaunch({
+      const launch = await this.withHarnessHome(
+        params.agentId,
         harnessId,
-        provider,
-        binding,
-        protocol,
-        model: resolvedModel,
-        baseUrl: endpoint,
-        apiKey,
-      })
+        buildSessionProviderLaunch({
+          harnessId,
+          provider,
+          binding,
+          protocol,
+          model: resolvedModel,
+          baseUrl: endpoint,
+          apiKey,
+        }),
+      )
 
       // Refresh cached OpenCode provider mirror when a session picks a newly bound provider.
       if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
@@ -658,15 +667,19 @@ export class AgentProviderManager {
     }
     let launch: SessionProviderLaunchSpec
     try {
-      launch = buildSessionProviderLaunch({
+      launch = await this.withHarnessHome(
+        params.agentId,
         harnessId,
-        provider: bridgeProviderView,
-        binding,
-        protocol: route.agentProtocol,
-        model: resolvedModel,
-        baseUrl: bridgeBaseUrl,
-        apiKey: lease.token,
-      })
+        buildSessionProviderLaunch({
+          harnessId,
+          provider: bridgeProviderView,
+          binding,
+          protocol: route.agentProtocol,
+          model: resolvedModel,
+          baseUrl: bridgeBaseUrl,
+          apiKey: lease.token,
+        }),
+      )
     } catch (error) {
       lease.release()
       throw error
@@ -686,6 +699,25 @@ export class AgentProviderManager {
       model: resolvedModel,
       converted: true,
     }
+  }
+
+  /** Gemini CLI on a provider runs with a home of Kettu's own, so it never writes the user's settings. */
+  private async withHarnessHome(
+    agentId: AgentId,
+    harnessId: HarnessId,
+    launch: SessionProviderLaunchSpec,
+  ): Promise<SessionProviderLaunchSpec> {
+    if (harnessId !== 'gemini') return launch
+    if (!this.deps.harnessHomes) {
+      throw new Error('Gemini CLI cannot use a model provider on this host')
+    }
+    const userHome =
+      getEnv(this.deps.agents.envOf(agentId), 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
+      this.deps.home ||
+      os.homedir()
+    const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
+    const home = await geminiProviderHome(root, userHome)
+    return { ...launch, env: { ...launch.env, GEMINI_CLI_HOME: home } }
   }
 
   private async enableTerminalForBinding(

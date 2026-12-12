@@ -2653,6 +2653,7 @@ export class AgentHost {
       port: createHostProviderLibraryPort(this.providers, (listener) =>
         this.providerLibrary.onChange(listener),
       ),
+      harnessHomes: path.join(options.userDataPath, 'harness-homes'),
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),
