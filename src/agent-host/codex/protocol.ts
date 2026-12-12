@@ -80,6 +80,35 @@ export type ThreadStatus =
   | { type: 'systemError' }
   | { type: 'active'; activeFlags: string[] }
 
+export interface SubAgentThreadSpawnSource {
+  parent_thread_id?: string | null
+  parentThreadId?: string | null
+  depth?: number
+  agent_path?: string | null
+  agentPath?: string | null
+  agent_nickname?: string | null
+  agentNickname?: string | null
+  agent_role?: string | null
+  agentRole?: string | null
+}
+
+export type SubAgentSource =
+  | string
+  | {
+      thread_spawn?: SubAgentThreadSpawnSource | null
+      threadSpawn?: SubAgentThreadSpawnSource | null
+      other?: string | null
+    }
+
+export type ThreadSessionSource =
+  | ThreadSourceKind
+  | {
+      custom?: string
+      subAgent?: SubAgentSource | null
+      sub_agent?: SubAgentSource | null
+      [key: string]: unknown
+    }
+
 export interface Thread {
   id: string
   /** Set for a subagent's thread. */
@@ -100,6 +129,8 @@ export interface Thread {
   agentNickname: string | null
   agentRole: string | null
   name: string | null
+  title?: string | null
+  source?: ThreadSessionSource | null
   turns: Turn[]
 }
 

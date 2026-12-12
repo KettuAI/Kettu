@@ -117,7 +117,13 @@ import {
   parseConfigWarningNotification,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
-import { childThreads, childTurnEffect, ThreadMapper } from './mapper'
+import {
+  childThreads,
+  childTurnEffect,
+  normalizeSubagentTitle,
+  subagentPathTitle,
+  ThreadMapper,
+} from './mapper'
 import {
   errorDetail,
   inlineCode,
@@ -149,6 +155,8 @@ import type {
   SandboxPolicy,
   SkillMetadata,
   SkillsListResponse,
+  SubAgentSource,
+  SubAgentThreadSpawnSource,
   Thread,
   ThreadGoalSetResponse,
   ThreadItem,
@@ -711,17 +719,21 @@ function isToolResultItem(item: ThreadItem): boolean {
 }
 
 type Delivery = { method: string; params: unknown }
+type PendingItem =
+  { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
 
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
   private readonly threads = new Map<string, ThreadRecord>()
   private readonly targets = new Map<string, SessionTarget>()
-  private readonly pending = new Map<string, { at: number; updates: Delivery[] }>()
+  private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
   private readonly unregistered = new Set<string>()
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  /** Formal titles observed for subagent threads (from thread metadata or renames). */
+  private readonly subagentTitles = new Map<string, string>()
   /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
   private readonly openApprovals = new Map<string, number>()
   /** Who waits for `thread/closed`, by thread. */
@@ -769,7 +781,10 @@ export class CodexConnection implements AgentConnection {
       traffic: (direction, message) => hooks.traffic(direction, message),
       log: (level, message) => hooks.log(level, message),
     })
-    void this.rpc.closed.then(() => this.startup.close())
+    void this.rpc.closed.then(() => {
+      this.pending.clear()
+      this.startup.close()
+    })
   }
 
   get closed(): Promise<void> {
@@ -1216,7 +1231,8 @@ export class CodexConnection implements AgentConnection {
         }
     const seen = this.threads.get(id)
     const configContext = { codexHome: this.codexHome, cwd }
-    const mapper = seen?.mapper ?? new ThreadMapper(configContext)
+    const mapper =
+      seen?.mapper ?? new ThreadMapper(configContext, (childId) => this.subagentTitles.has(childId))
     mapper.setConfigContext(configContext)
     const record = threadRecord(id, settings, {
       cwd,
@@ -1347,6 +1363,17 @@ export class CodexConnection implements AgentConnection {
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
+    const parentId = subagentParentId(response.thread)
+    if (parentId) {
+      this.learnChild(response.thread.id, parentId)
+      const title = subagentTitle(response.thread)
+      if (title) {
+        this.noteFormalSubagentTitle(response.thread.id, title, parentId)
+        this.toParent(response.thread.id, [
+          { kind: 'subagent', sessionId: response.thread.id, canCancel: true, title },
+        ])
+      }
+    }
     return record
   }
 
@@ -1398,17 +1425,41 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
-    const children = await this.replay(record)
-    for (const child of children) {
-      // A subagent's own history, for a child Kettu shows; one it cannot read stays as it was.
-      if (!this.targets.has(child)) continue
-      const childRecord = this.threads.get(child) ?? this.child(child, record.id)
-      await this.replay(childRecord).catch((error: unknown) => {
+    const replayed = new Set<string>([record.id])
+    const queue: Array<{ childId: string; parentId: string }> = []
+    const enqueue = (parentId: string, children: string[]): void => {
+      for (const childId of children) {
+        if (replayed.has(childId)) continue
+        replayed.add(childId)
+        queue.push({ childId, parentId })
+      }
+    }
+    const rootReplay = await this.replay(record)
+    enqueue(record.id, rootReplay.children)
+    while (queue.length > 0) {
+      const { childId, parentId } = queue.shift()!
+      // A subagent's own history, for a child Kettu shows; still backfill its title from metadata.
+      if (!this.targets.has(childId)) {
+        await this.backfillSubagentTitle(childId, parentId, null, null)
+        continue
+      }
+      const childRecord = this.threads.get(childId) ?? this.child(childId, parentId)
+      try {
+        const childReplay = await this.replay(childRecord)
+        await this.backfillSubagentTitle(
+          childId,
+          parentId,
+          childReplay.thread,
+          childReplay.firstUserText,
+        )
+        enqueue(childId, childReplay.children)
+      } catch (error: unknown) {
         this.hooks.log(
           'warn',
-          `Could not replay Codex subagent ${child}: ${(error as Error).message}`,
+          `Could not replay Codex subagent ${childId}: ${(error as Error).message}`,
         )
-      })
+        await this.backfillSubagentTitle(childId, parentId, null, null)
+      }
     }
     this.scheduleContextSync(record.id)
     return { config: await this.config(record) }
@@ -1416,14 +1467,27 @@ export class CodexConnection implements AgentConnection {
 
   /** The thread's history, oldest first, each item with its turn. */
   private async items(threadId: string): Promise<ThreadItemsListResponse['data']> {
-    const readTurns = async (): Promise<ThreadItemsListResponse['data']> => {
+    return (await this.readHistory(threadId)).entries
+  }
+
+  /** The thread's history, oldest first, each item with its turn and optional thread metadata. */
+  private async readHistory(
+    threadId: string,
+  ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
+    const readTurns = async (): Promise<{
+      entries: ThreadItemsListResponse['data']
+      thread: Thread | null
+    }> => {
       const { thread } = await this.call<ThreadReadResponse>('thread/read', {
         threadId,
         includeTurns: true,
       })
-      return (thread.turns ?? []).flatMap((turn) =>
-        turn.items.map((item) => ({ turnId: turn.id, item })),
-      )
+      return {
+        entries: (thread.turns ?? []).flatMap((turn) =>
+          turn.items.map((item) => ({ turnId: turn.id, item })),
+        ),
+        thread,
+      }
     }
     // Legacy rollouts store history in one file and serve turns through `thread/read`.
     if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
@@ -1438,7 +1502,7 @@ export class CodexConnection implements AgentConnection {
         entries.push(...page.data)
         cursor = page.nextCursor
       } while (cursor)
-      return entries
+      return { entries, thread: null }
     } catch (error) {
       if (isUnsupportedRpcError(error)) {
         return readTurns()
@@ -1447,12 +1511,21 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /** Replays a thread's items to its target; returns the subagents they name. */
-  private async replay(record: ThreadRecord): Promise<string[]> {
-    const entries = await this.items(record.id)
+  /** Replays a thread's items to its target; returns discovered subagents and metadata. */
+  private async replay(record: ThreadRecord): Promise<{
+    children: string[]
+    thread: Thread | null
+    firstUserText: string | null
+  }> {
+    const { entries, thread } = await this.readHistory(record.id)
+    record.mapper.resetSubagentFallbackTitles()
     const children: string[] = []
     const codexHome = this.effectiveCodexHome()
+    let firstUserText: string | null = null
     for (const { item } of entries) {
+      if (firstUserText === null && item.type === 'userMessage') {
+        firstUserText = firstUserItemText(item.content)
+      }
       for (const child of childThreads(item)) {
         this.learnChild(child, record.id)
         if (!children.includes(child)) children.push(child)
@@ -1461,7 +1534,46 @@ export class CodexConnection implements AgentConnection {
       const target = this.targets.get(record.id)
       if (target) target.apply(record.mapper.replay(hydrated, target.context()))
     }
-    return children
+    return { children, thread, firstUserText }
+  }
+
+  /** Reads subagent thread metadata during replay and backfills a readable title on its parent. */
+  private async backfillSubagentTitle(
+    childId: string,
+    parentId: string,
+    loadedThread: Thread | null,
+    firstUserText: string | null,
+  ): Promise<void> {
+    if (this.isClosed) return
+    let thread = loadedThread
+    if (!thread) {
+      try {
+        const response = await this.call<ThreadReadResponse>('thread/read', {
+          threadId: childId,
+          includeTurns: false,
+        })
+        thread = response.thread
+      } catch {
+        thread = null
+      }
+    }
+    const formal =
+      (thread ? subagentTitle(thread) : null) ?? this.subagentTitles.get(childId) ?? null
+    if (formal) {
+      this.noteFormalSubagentTitle(childId, formal, parentId)
+      this.toParent(childId, [
+        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal },
+      ])
+      return
+    }
+    const parentMapper = this.threads.get(parentId)?.mapper
+    if (parentMapper?.hasSubagentTitle(childId)) return
+    const fallback = normalizeSubagentTitle(firstUserText)
+    if (!fallback) return
+    parentMapper?.noteSubagentTitled(childId)
+    this.toParent(childId, [
+      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback },
+    ])
   }
 
   /**
@@ -1985,7 +2097,10 @@ export class CodexConnection implements AgentConnection {
     const early = this.pending.get(sessionId)
     if (early) {
       this.pending.delete(sessionId)
-      for (const update of early.updates) this.toTarget(sessionId, target, update)
+      for (const item of early.items) {
+        if (item.kind === 'notification') this.toTarget(sessionId, target, item.delivery)
+        else target.apply({ patches: [], effects: item.effects } satisfies MapperOutput)
+      }
     }
     void this.publishCommands(sessionId)
   }
@@ -2025,6 +2140,16 @@ export class CodexConnection implements AgentConnection {
     if (this.parents.size > KNOWN_CHILDREN) this.parents.delete(this.parents.keys().next().value!)
   }
 
+  private noteFormalSubagentTitle(childId: string, title: string, parentId?: string): void {
+    this.subagentTitles.delete(childId)
+    this.subagentTitles.set(childId, title)
+    if (this.subagentTitles.size > KNOWN_CHILDREN) {
+      this.subagentTitles.delete(this.subagentTitles.keys().next().value!)
+    }
+    const parent = parentId ?? this.parents.get(childId)
+    if (parent) this.threads.get(parent)?.mapper.noteSubagentTitled(childId)
+  }
+
   private child(id: string, parent: string): ThreadRecord {
     const from = this.threads.get(parent)
     const cwd = from?.cwd ?? null
@@ -2033,7 +2158,9 @@ export class CodexConnection implements AgentConnection {
       hidden: false,
       known: false,
       prompted: true,
-      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd }),
+      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd }, (childId) =>
+        this.subagentTitles.has(childId),
+      ),
     })
     this.threads.set(id, record)
     return record
@@ -2177,7 +2304,9 @@ export class CodexConnection implements AgentConnection {
       hidden: false,
       known: false,
       prompted: true,
-      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd: null }),
+      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd: null }, (childId) =>
+        this.subagentTitles.has(childId),
+      ),
     })
     this.threads.set(id, created)
     return created
@@ -2188,6 +2317,31 @@ export class CodexConnection implements AgentConnection {
     const mapped = record.mapper.notification(method, params, target.context())
     if (mapped) target.apply(mapped)
     else this.hooks.ignored(threadId, `notification ${method}`)
+  }
+
+  private enqueuePending(threadId: string, item: PendingItem): void {
+    if (this.isClosed) return
+    if (this.unregistered.has(threadId)) {
+      this.hooks.ignored(threadId, 'update for a session Kettu closed')
+      return
+    }
+    const now = Date.now()
+    for (const [id, entry] of this.pending) {
+      if (now - entry.at > PENDING_TTL_MS) {
+        this.pending.delete(id)
+        this.hooks.ignored(id, `${entry.items.length} updates for a session Kettu does not have`)
+      }
+    }
+    let entry = this.pending.get(threadId)
+    if (!entry) {
+      if (this.pending.size >= PENDING_THREADS) {
+        this.hooks.ignored(threadId, 'update for an unknown session')
+        return
+      }
+      entry = { at: now, items: [] }
+      this.pending.set(threadId, entry)
+    }
+    if (entry.items.length < PENDING_UPDATES) entry.items.push(item)
   }
 
   private deliver(threadId: string, delivery: Delivery): void {
@@ -2201,34 +2355,20 @@ export class CodexConnection implements AgentConnection {
       this.toTarget(threadId, target, delivery)
       return
     }
-    if (this.unregistered.has(threadId)) {
-      this.hooks.ignored(threadId, 'update for a session Kettu closed')
-      return
-    }
-    const now = Date.now()
-    for (const [id, entry] of this.pending) {
-      if (now - entry.at > PENDING_TTL_MS) {
-        this.pending.delete(id)
-        this.hooks.ignored(id, `${entry.updates.length} updates for a session Kettu does not have`)
-      }
-    }
-    let entry = this.pending.get(threadId)
-    if (!entry) {
-      if (this.pending.size >= PENDING_THREADS) {
-        this.hooks.ignored(threadId, 'update for an unknown session')
-        return
-      }
-      entry = { at: now, updates: [] }
-      this.pending.set(threadId, entry)
-    }
-    if (entry.updates.length < PENDING_UPDATES) entry.updates.push(delivery)
+    this.enqueuePending(threadId, { kind: 'notification', delivery })
   }
 
   /** Effects for the session a subagent runs under, which Kettu keeps the subagent's state on. */
   private toParent(childId: string, effects: MapperEffect[]): void {
+    if (effects.length === 0) return
     const parent = this.parents.get(childId)
-    const target = parent ? this.targets.get(parent) : undefined
-    if (target) target.apply({ patches: [], effects } satisfies MapperOutput)
+    if (!parent) return
+    const target = this.targets.get(parent)
+    if (target) {
+      target.apply({ patches: [], effects } satisfies MapperOutput)
+      return
+    }
+    this.enqueuePending(parent, { kind: 'effects', effects })
   }
 
   private recordConfigWarning(warning: ConfigWarningNotification): void {
@@ -2329,6 +2469,15 @@ export class CodexConnection implements AgentConnection {
       case 'thread/closed':
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
         break
+      case 'thread/name/updated': {
+        const renamed = normalizeSubagentTitle(
+          typeof p.threadName === 'string' ? p.threadName : null,
+        )
+        if (renamed && this.parents.has(threadId)) {
+          this.noteFormalSubagentTitle(threadId, renamed)
+        }
+        break
+      }
       case 'item/started':
       case 'item/completed': {
         const item = p.item as ThreadItem
@@ -2413,9 +2562,11 @@ export class CodexConnection implements AgentConnection {
   }
 
   private threadStarted(thread: Thread | undefined): void {
-    if (!thread?.parentThreadId) return
-    this.learnChild(thread.id, thread.parentThreadId)
-    const title = thread.agentNickname ?? thread.agentRole
+    const parentId = thread ? subagentParentId(thread) : null
+    if (!thread || !parentId) return
+    this.learnChild(thread.id, parentId)
+    const title = subagentTitle(thread)
+    if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
     this.toParent(thread.id, [
       {
         kind: 'subagent',
@@ -3465,6 +3616,56 @@ export class CodexConnection implements AgentConnection {
     }
     return mapped.limits
   }
+}
+
+function subAgentSource(thread: Thread): SubAgentSource | null {
+  const source = thread.source
+  if (!source || typeof source !== 'object') return null
+  return source.subAgent ?? source.sub_agent ?? null
+}
+
+function threadSpawnSource(thread: Thread): SubAgentThreadSpawnSource | null {
+  const subAgent = subAgentSource(thread)
+  if (!subAgent || typeof subAgent !== 'object') return null
+  return subAgent.thread_spawn ?? subAgent.threadSpawn ?? null
+}
+
+function subagentParentId(thread: Thread): string | null {
+  if (typeof thread.parentThreadId === 'string' && thread.parentThreadId.trim() !== '') {
+    return thread.parentThreadId
+  }
+  const spawn = threadSpawnSource(thread)
+  const fromSpawn = spawn?.parent_thread_id ?? spawn?.parentThreadId
+  return typeof fromSpawn === 'string' && fromSpawn.trim() !== '' ? fromSpawn : null
+}
+
+function subagentTitle(thread: Thread): string | null {
+  const spawn = threadSpawnSource(thread)
+  const candidates: Array<string | null> = [
+    normalizeSubagentTitle(thread.name),
+    normalizeSubagentTitle(thread.title),
+    normalizeSubagentTitle(thread.agentNickname),
+    normalizeSubagentTitle(thread.agentRole),
+    normalizeSubagentTitle(spawn?.agent_nickname ?? spawn?.agentNickname),
+    normalizeSubagentTitle(spawn?.agent_role ?? spawn?.agentRole),
+    subagentPathTitle(spawn?.agent_path ?? spawn?.agentPath),
+    normalizeSubagentTitle(thread.preview),
+  ]
+  for (const candidate of candidates) {
+    if (candidate) return candidate
+  }
+  const subAgent = subAgentSource(thread)
+  if (typeof subAgent === 'string') return normalizeSubagentTitle(subAgent)
+  if (subAgent && typeof subAgent === 'object') return normalizeSubagentTitle(subAgent.other)
+  return null
+}
+
+function firstUserItemText(content: readonly UserInput[]): string | null {
+  const text = content
+    .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+    .join(' ')
+    .trim()
+  return text === '' ? null : text
 }
 
 function listedTitle(thread: Thread): string | null {

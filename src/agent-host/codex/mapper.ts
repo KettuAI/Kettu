@@ -449,6 +449,8 @@ export class ThreadMapper {
   private readonly summarized = new Set<string>()
   /** Deduplication keys for config warnings already emitted in this thread. */
   private readonly seenConfigWarnings = new Set<string>()
+  /** Subagent thread ids that already received a fallback or formal title on this parent thread. */
+  private readonly titledSubagents = new Set<string>()
   /** Context used to label known config file layers (e.g. `codexHome` vs thread `cwd`). */
   private configContext: CodexConfigWarningContext
   /** When the thread last sent the model something: a message, a tool's result, a request's end. */
@@ -456,8 +458,32 @@ export class ThreadMapper {
   /** When the request running now first showed output, if it has. */
   private firstOutputAt: number | null = null
 
-  constructor(configContext: CodexConfigWarningContext = {}) {
+  constructor(
+    configContext: CodexConfigWarningContext = {},
+    private readonly isSubagentTitled?: (sessionId: string) => boolean,
+  ) {
     this.configContext = { ...configContext }
+  }
+
+  /** Marks a child subagent thread as already having a title so later fallback items keep it. */
+  noteSubagentTitled(sessionId: string): void {
+    this.titledSubagents.add(sessionId)
+  }
+
+  /** Whether this mapper (or its connection) already emitted a title for `sessionId`. */
+  hasSubagentTitle(sessionId: string): boolean {
+    return this.titledSubagents.has(sessionId) || this.isSubagentTitled?.(sessionId) === true
+  }
+
+  /** Clears local fallback-title tracking before replaying a thread's history from scratch. */
+  resetSubagentFallbackTitles(): void {
+    this.titledSubagents.clear()
+  }
+
+  private claimSubagentFallbackTitle(sessionId: string, candidate: string | null): string | null {
+    if (!candidate || this.hasSubagentTitle(sessionId)) return null
+    this.titledSubagents.add(sessionId)
+    return candidate
   }
 
   /** Updates the `codexHome` and `cwd` metadata used when formatting config warnings. */
@@ -665,27 +691,40 @@ export class ThreadMapper {
         }
         break
       }
-      case 'collabAgentToolCall':
+      case 'collabAgentToolCall': {
+        const description = item.prompt ? oneLine(item.prompt) : ''
+        const fallbackTitle = normalizeSubagentTitle(item.prompt)
         this.tool(ctx, out, item.id, {
           title: agentToolTitle(item.tool),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
-          ...(item.prompt ? { description: oneLine(item.prompt) } : {}),
+          ...(description ? { description } : {}),
         })
         for (const sessionId of item.receiverThreadIds) {
+          const title = this.claimSubagentFallbackTitle(sessionId, fallbackTitle)
           out.effects.push({
             kind: 'subagent',
             sessionId,
             canCancel: true,
-            ...(item.tool === 'spawnAgent' && item.prompt
-              ? { description: oneLine(item.prompt) }
-              : {}),
+            ...(title ? { title } : {}),
+            ...(item.tool === 'spawnAgent' && description ? { description } : {}),
           })
         }
         break
-      case 'subAgentActivity':
-        out.effects.push({ kind: 'subagent', sessionId: item.agentThreadId, canCancel: true })
+      }
+      case 'subAgentActivity': {
+        const title = this.claimSubagentFallbackTitle(
+          item.agentThreadId,
+          subagentPathTitle(item.agentPath),
+        )
+        out.effects.push({
+          kind: 'subagent',
+          sessionId: item.agentThreadId,
+          canCancel: true,
+          ...(title ? { title } : {}),
+        })
         break
+      }
       case 'webSearch':
         this.tool(ctx, out, item.id, {
           ...webSearchFacts(item),
@@ -1199,6 +1238,34 @@ export class ThreadMapper {
     out.patches.push({ op: 'session.update', changes: { title: cleaned, updatedAt: ctx.now } })
     out.effects.push({ kind: 'title', title: cleaned })
   }
+}
+
+const SUBAGENT_TITLE_LIMIT = 80
+
+/** Collapses a raw subagent label or prompt snippet into a concise single-line title. */
+export function normalizeSubagentTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = titleWithoutAhead(
+    unwrapSubagentNotification(titleWithoutAhead(unwrapSubagentNotification(raw))),
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned === '') return null
+  const chars = [...cleaned]
+  return chars.length > SUBAGENT_TITLE_LIMIT
+    ? `${chars.slice(0, SUBAGENT_TITLE_LIMIT).join('').trimEnd()}…`
+    : cleaned
+}
+
+/** Extracts a concise fallback title from a Codex subagent path such as `/root/scout`. */
+export function subagentPathTitle(agentPath: string | null | undefined): string | null {
+  if (typeof agentPath !== 'string') return null
+  const segments = agentPath
+    .split(/[/\\]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const leaf = segments.at(-1)
+  return leaf ? normalizeSubagentTitle(leaf) : null
 }
 
 function oneLine(text: string): string {
