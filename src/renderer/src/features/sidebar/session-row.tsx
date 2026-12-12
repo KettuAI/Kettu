@@ -736,7 +736,7 @@ export const SessionRow = memo(function SessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? '' : undefined}
+        data-has-tools={!rename.renaming ? (canPin ? '2' : '1') : undefined}
         data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
         data-badge-open={badgeOpen ? '' : undefined}
       >
@@ -919,12 +919,13 @@ export function TreeLine({ last, left }: { last: boolean; left: number }) {
   return (
     <span
       aria-hidden
+      data-last={last ? '' : undefined}
       style={{ left }}
       className={cn(
-        'pointer-events-none absolute w-[9px] border-l border-(--line-strong)',
+        'kettu-tree-line pointer-events-none absolute w-[9px] border-l border-(--line-strong)',
         last
-          ? 'top-0 h-[15px] rounded-bl-[4px] border-b'
-          : 'inset-y-0 before:absolute before:top-[15px] before:-left-px before:w-[9px] before:border-t before:border-(--line-strong)',
+          ? 'rounded-bl-[4px] border-b'
+          : 'before:absolute before:-left-px before:w-[9px] before:border-t before:border-(--line-strong)',
       )}
     />
   )
