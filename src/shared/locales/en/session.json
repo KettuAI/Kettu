@@ -1711,6 +1711,9 @@
     "cancel": "Cancel auto-continue",
     "cancelFailed": "Couldn't cancel auto-continue"
   },
+  "protocolConversion": {
+    "useAnotherProvider": "Use another provider"
+  },
   "limitReached": {
     "title": "{{limit}} limit reached",
     "resets": "Resets {{time}}",

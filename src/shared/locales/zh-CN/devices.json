@@ -113,8 +113,8 @@
   },
   "request": {
     "action": "使用 {{name}}",
-    "where": "截图会交给它的模型服务商。",
-    "whereUntil": "截图会交给它的模型服务商。{{time}} 后自动拒绝。",
+    "where": "截图会交给它的模型 API。",
+    "whereUntil": "截图会交给它的模型 API。{{time}} 后自动拒绝。",
     "deny": "拒绝",
     "always": "始终允许",
     "untilTurnEnds": "到这一轮结束",

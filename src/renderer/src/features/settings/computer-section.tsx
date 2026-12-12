@@ -39,7 +39,7 @@ function useComputerStatus(enabled: boolean): {
   reload: () => void
 } {
   const scope = useHostScope()
-  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'computer-use')
+  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const webConnection = useWebHostStore((s) => s.host?.connection.state ?? null)
   const [result, setResult] = useState<{
     hostId: string | null

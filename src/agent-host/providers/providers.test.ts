@@ -7,7 +7,13 @@ import { redactLogText } from '@shared/log/process-log'
 import type { ProviderPresetManifest } from '@shared/providers'
 import { readProviderBalance } from './balance'
 import { ProviderLibrary } from './library'
-import { mergePresetIntoProvider, parseProviderManifest, verifyProviderManifest } from './manifest'
+import {
+  loadBundledProviderManifest,
+  mergePresetIntoProvider,
+  parseProviderManifest,
+  verifyProviderManifest,
+} from './manifest'
+import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []
 
@@ -425,7 +431,9 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   it('refreshes and caches signed remote preset manifests and reloads them on restart', async () => {
     const dir = await makeTempDir()
     const signer = makeSigningPair()
-    const signed = signer.signDocument(SAMPLE_MANIFEST)
+    // Newer than the bundled catalog, so the remote one takes over.
+    const sequence = loadBundledProviderManifest().sequence + 1
+    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence })
 
     const library = new ProviderLibrary({
       userDataPath: dir,
@@ -438,7 +446,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
 
     const refreshed = await library.presets({ refresh: true })
     expect(refreshed.source).toBe('cached')
-    expect(refreshed.sequence).toBe(2)
+    expect(refreshed.sequence).toBe(sequence)
     expect(refreshed.presets[0]?.models.some((m) => m.id === 'deepseek-v4')).toBe(true)
 
     const reloaded = new ProviderLibrary({
@@ -449,6 +457,231 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     await reloaded.load()
     const offline = await reloaded.presets()
     expect(offline.source).toBe('cached')
-    expect(offline.sequence).toBe(2)
+    expect(offline.sequence).toBe(sequence)
+  })
+})
+
+describe('bundled 44-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 44-entry catalog across all five groups including partner and local loopback presets', () => {
+    const manifest = loadBundledProviderManifest()
+    expect(manifest.presets.length).toBe(44)
+    expect(manifest.presets.some((p) => p.id === 'yuyu' && p.category === 'partner')).toBe(true)
+    const locals = manifest.presets.filter((p) => p.category === 'local')
+    expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
+    for (const preset of manifest.presets) {
+      expect(Object.keys(preset.endpoints).length).toBeGreaterThan(0)
+    }
+  })
+
+  it('derives protocol endpoints cleanly from one address and probes all three protocols while keeping loopback auth', async () => {
+    expect(deriveProtocolEndpointsFromBaseUrl('http://127.0.0.1:8317/v1/chat/completions')).toEqual(
+      {
+        anthropic: 'http://127.0.0.1:8317',
+        chat: 'http://127.0.0.1:8317/v1',
+        responses: 'http://127.0.0.1:8317/v1',
+        modelsUrl: 'http://127.0.0.1:8317/v1/models',
+      },
+    )
+
+    const dir = await makeTempDir()
+    const requests: Array<{ url: string; method: string; auth?: string }> = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        requests.push({ url, method, auth: headers.Authorization })
+        if (url === 'http://127.0.0.1:8317/v1/models') {
+          return new Response(
+            JSON.stringify({ data: [{ id: 'claude-sonnet-4-6' }, { id: 'deepseek-chat' }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url === 'http://127.0.0.1:8317/v1/messages') {
+          // Validation 400 proves the endpoint is served without consuming tokens.
+          return new Response(JSON.stringify({ error: { message: 'missing model' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'http://127.0.0.1:8317/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 422,
+          })
+        }
+        if (url === 'http://127.0.0.1:8317/v1/responses') {
+          return new Response('not found', { status: 404 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const result = await library.test({
+      baseUrl: 'http://127.0.0.1:8317',
+      apiKey: 'local-proxy-secret',
+      authKind: 'bearer',
+    })
+    expect(result.outcome).toBe('ok')
+    expect(result.isLocal).toBe(true)
+    expect(result.errorKind).toBeNull()
+    expect(result.models.map((m) => m.id)).toEqual(['claude-sonnet-4-6', 'deepseek-chat'])
+    expect(result.detectedEndpoints).toEqual({
+      anthropic: 'http://127.0.0.1:8317',
+      chat: 'http://127.0.0.1:8317/v1',
+    })
+    expect(result.protocols?.anthropic?.status).toBe('ok')
+    expect(result.protocols?.chat?.status).toBe('ok')
+    expect(result.protocols?.responses?.status).toBe('unsupported')
+    // Loopback bearer token must be forwarded on every request (never stripped).
+    expect(requests.length).toBeGreaterThanOrEqual(4)
+    expect(requests.every((r) => r.auth === 'Bearer local-proxy-secret')).toBe(true)
+  })
+
+  it('short-circuits remaining protocols as skipped on 401/403/402 and classifies 429, 404, not_running, and partial ok', async () => {
+    const dir = await makeTempDir()
+    const runWithStatus = async (
+      responder: (url: string) => Promise<Response>,
+      endpoints: Record<string, string> = {
+        anthropic: 'https://api.example.com/anthropic',
+        chat: 'https://api.example.com/v1',
+        responses: 'https://api.example.com/v1',
+      },
+    ) => {
+      const seenUrls: string[] = []
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        fetch: async (input) => {
+          const url = String(input)
+          seenUrls.push(url)
+          return responder(url)
+        },
+      })
+      await library.load()
+      const res = await library.test({
+        endpoints,
+        apiKey: 'sk-test-probe-key-1234',
+        authKind: 'bearer',
+      })
+      return { res, seenUrls }
+    }
+
+    // 401 -> auth_invalid and remaining protocols skipped.
+    const r401 = await runWithStatus(async () => new Response('Unauthorized', { status: 401 }))
+    expect(r401.res.outcome).toBe('auth_error')
+    expect(r401.res.errorKind).toBe('auth_invalid')
+    expect(
+      Object.values(r401.res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(2)
+    expect(r401.seenUrls.length).toBe(1)
+
+    // 403 -> auth_forbidden and remaining skipped.
+    const r403 = await runWithStatus(async () => new Response('Forbidden', { status: 403 }))
+    expect(r403.res.outcome).toBe('auth_error')
+    expect(r403.res.errorKind).toBe('auth_forbidden')
+    expect(
+      Object.values(r403.res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(2)
+
+    // 402 -> insufficient_balance and remaining skipped.
+    const r402 = await runWithStatus(async () => new Response('Payment Required', { status: 402 }))
+    expect(r402.res.errorKind).toBe('insufficient_balance')
+    expect(
+      Object.values(r402.res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(2)
+
+    // 429 -> rate_limited.
+    const r429 = await runWithStatus(async () => new Response('Too Many Requests', { status: 429 }))
+    expect(r429.res.errorKind).toBe('rate_limited')
+
+    // All 404 -> invalid_address.
+    const r404 = await runWithStatus(async () => new Response('Not Found', { status: 404 }))
+    expect(r404.res.errorKind).toBe('invalid_address')
+
+    // Loopback ECONNREFUSED -> not_running.
+    const rLocal = await runWithStatus(
+      async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:8317')
+      },
+      { chat: 'http://127.0.0.1:8317/v1' },
+    )
+    expect(rLocal.res.outcome).toBe('unreachable')
+    expect(rLocal.res.errorKind).toBe('not_running')
+
+    // Partial success: Anthropic 404, OpenAI Chat 200 -> overall ok without red error alert.
+    const rPartial = await runWithStatus(
+      async (url) => {
+        if (url.includes('/anthropic/')) return new Response('Not Found', { status: 404 })
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+      {
+        anthropic: 'https://api.example.com/anthropic',
+        chat: 'https://api.example.com/v1',
+      },
+    )
+    expect(rPartial.res.outcome).toBe('ok')
+    expect(rPartial.res.errorKind).toBeNull()
+    expect(rPartial.res.protocols?.chat?.status).toBe('ok')
+    expect(rPartial.res.protocols?.anthropic?.status).not.toBe('ok')
+  })
+  it('tests a Gemini endpoint with x-goog-api-key and reads its models/<id> listing', async () => {
+    const dir = await makeTempDir()
+    const requests: Array<{ url: string; headers: Record<string, string> }> = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        requests.push({ url, headers: (init?.headers ?? {}) as Record<string, string> })
+        if (url === 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000') {
+          return new Response(
+            JSON.stringify({
+              models: [
+                {
+                  name: 'models/gemini-3-pro-preview',
+                  displayName: 'Gemini 3 Pro Preview',
+                  inputTokenLimit: 1_048_576,
+                  outputTokenLimit: 65_536,
+                  supportedGenerationMethods: ['generateContent', 'countTokens'],
+                  thinking: true,
+                },
+                {
+                  name: 'models/gemini-embedding-001',
+                  supportedGenerationMethods: ['embedContent'],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const result = await library.test({
+      endpoints: { gemini: 'https://generativelanguage.googleapis.com/v1beta' },
+      apiKey: 'google-api-key-secret',
+      authKind: 'bearer',
+    })
+    expect(result.outcome).toBe('ok')
+    expect(result.protocols?.gemini?.status).toBe('ok')
+    expect(result.models).toEqual([
+      {
+        id: 'gemini-3-pro-preview',
+        name: 'Gemini 3 Pro Preview',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
+        reasoning: true,
+      },
+    ])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers['x-goog-api-key']).toBe('google-api-key-secret')
+    expect(requests[0]!.headers.Authorization).toBeUndefined()
   })
 })

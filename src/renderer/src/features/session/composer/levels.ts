@@ -1,5 +1,11 @@
 import type { ConfigOption } from '@shared/thread'
-import type { DialStop } from './effort-dial'
+
+/** One effort level as the menus show it. */
+export interface DialStop {
+  value: string
+  name: string
+  isDefault?: boolean
+}
 
 export type SelectOption = ConfigOption & {
   type: 'select'

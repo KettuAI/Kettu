@@ -245,6 +245,19 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "protocolConversionFailed": "Protocol conversion failed",
+    "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
+    "protocolBridgeReason": {
+      "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
+      "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
+      "untrusted": "The download's signature couldn't be verified, so it wasn't installed.",
+      "not_found": "This version of Kettu has no protocol converter for this computer.",
+      "invalid": "The protocol converter doesn't run on this computer.",
+      "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
+      "unknown": "Something went wrong while downloading. Retry in a moment."
+    },
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "limitAutoSwitched": {
       "title": "Switched to {{to}} automatically",
       "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",

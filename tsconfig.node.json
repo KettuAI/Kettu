@@ -28,6 +28,7 @@
     "vite.web.config.mts",
     "vite.viewers.config.mts",
     "src/main/**/*",
+    "native/bridge/version.json",
     "src/preload/**/*",
     "src/shared/**/*",
     "src/agent-host/**/*",

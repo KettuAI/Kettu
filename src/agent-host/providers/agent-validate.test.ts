@@ -89,6 +89,32 @@ describe('agent-validate 静态模型服务商 RPC 校验', () => {
         },
       }),
     ).toThrow()
+
+    // Optional mainModel and boolean convert flag are accepted.
+    expect(
+      validateAgentProviderUpdateBinding({
+        agentId: 'codex',
+        binding: {
+          providerId: 'deepseek',
+          convert: false,
+        },
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      binding: {
+        providerId: 'deepseek',
+        convert: false,
+      },
+    })
+    expect(() =>
+      validateAgentProviderUpdateBinding({
+        agentId: 'codex',
+        binding: {
+          providerId: 'deepseek',
+          convert: 'yes',
+        },
+      }),
+    ).toThrow(/convert must be a boolean/)
   })
 
   it('校验 disconnect、setDefault、discover 与 import 参数', () => {

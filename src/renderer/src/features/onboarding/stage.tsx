@@ -113,7 +113,7 @@ export function FoxStage() {
   const { t } = useTranslation('onboarding')
   return (
     <Board>
-      <Fox src={foxWaving} width={430} height={460} />
+      <Fox src={foxWaving} width={406} height={460} />
       <span className="kob-bubble" style={at(424, 176)}>
         {t('welcome.hello')}
       </span>

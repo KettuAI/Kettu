@@ -2,7 +2,8 @@
 // switch only for all of them, runs two: one with the folder config turned off for every session,
 // and, once the user let a folder's own settings apply, another without the switch for that
 // folder's sessions. Both read and write the same stored sessions, so a session moves between
-// them by attaching again.
+// them by attaching again. A session on a model provider runs on a process of its own, started
+// with the provider's environment, since the harness takes its endpoint for the whole process.
 
 import type {
   AgentConnection,
@@ -23,6 +24,17 @@ import type { ConfigOption } from '@shared/thread'
 export interface FolderConnectionsOptions<C extends AgentConnection> {
   /** A connection that loads no folder's own config (`held`), or one that does. */
   make(held: boolean): C
+  /**
+   * A connection for one session on a model provider, its process started in the session's folder
+   * `cwd` with the provider's `env`, and the folder's own config held back as for `held`. Its
+   * process stops once `signal` aborts, since closing a connection leaves the process running.
+   */
+  makeForProvider?(
+    held: boolean,
+    env: Readonly<Record<string, string>>,
+    cwd: string,
+    signal: AbortSignal,
+  ): C
   /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
   has?(connection: C, sessionId: string): boolean
 }
@@ -58,6 +70,14 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   private appVersion = ''
   /** Which connection runs each session the host opened through this one. */
   private readonly on = new Map<string, C>()
+  /** The connections that each run one session on a model provider. */
+  private readonly own = new Set<C>()
+  /** Own connections closed on purpose, whose end does not end the others. */
+  private readonly ending = new Set<C>()
+  /** Sessions on an own connection the host just let go, stopped unless it takes them back. */
+  private readonly leaving = new Map<string, C>()
+  /** What stops each own connection's process. */
+  private readonly stops = new Map<C, AbortController>()
   private readonly targets = new Map<string, SessionTarget>()
 
   constructor(private readonly options: FolderConnectionsOptions<C>) {
@@ -111,6 +131,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   close(): void {
+    for (const own of [...this.own]) this.release(own)
     this.open?.close()
     this.held.close()
   }
@@ -128,8 +149,23 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.logout()
   }
 
-  /** The connection for a session attached with `options`: the second once the folder may load. */
-  private async connectionFor(options: SessionOptions | undefined): Promise<C> {
+  /**
+   * The connection for a session attached with `options`: one of its own on a model provider, else
+   * the second once the folder may load.
+   */
+  private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
+    const providerEnv = options?.providerLaunch?.env
+    if (providerEnv && Object.keys(providerEnv).length > 0 && this.options.makeForProvider) {
+      const stop = new AbortController()
+      const own = this.options.makeForProvider(
+        !options?.projectTrusted,
+        providerEnv,
+        cwd,
+        stop.signal,
+      )
+      this.stops.set(own, stop)
+      return this.startOwn(own)
+    }
     if (!options?.projectTrusted) return this.held
     if (this.open && !this.open.isClosed) return this.open
     this.opening ??= (async () => {
@@ -153,9 +189,47 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.opening
   }
 
+  private async startOwn(own: C): Promise<C> {
+    try {
+      await own.initialize(this.appVersion)
+    } catch (error) {
+      this.stopOwn(own)
+      throw error
+    }
+    for (const [id, target] of this.targets) own.register(id, target)
+    this.own.add(own)
+    void own.closed.then(() => {
+      this.own.delete(own)
+      this.stops.delete(own)
+      // One that ends by itself ends the sessions, as the second one's end does.
+      if (!this.ending.delete(own)) this.close()
+    })
+    return own
+  }
+
+  private stopOwn(own: C): void {
+    own.close()
+    this.stops.get(own)?.abort()
+    this.stops.delete(own)
+  }
+
+  /** Stops an own connection once its session is gone; the shared ones keep running. */
+  private release(connection: C): void {
+    if (!this.own.has(connection)) return
+    this.own.delete(connection)
+    this.ending.add(connection)
+    for (const [id, on] of this.on) if (on === connection) this.on.delete(id)
+    this.stopOwn(connection)
+  }
+
   protected of(sessionId: string): C {
     const known = this.on.get(sessionId)
     if (known) return known
+    for (const own of this.own) {
+      if (this.options.has?.(own, sessionId)) return own
+      const root = own.rootOf(sessionId)
+      if (root !== sessionId && this.on.get(root) === own) return own
+    }
     const open = this.open
     if (open && this.options.has?.(open, sessionId)) return open
     if (open) {
@@ -166,19 +240,31 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   private attachOn(sessionId: string, connection: C): void {
-    const other = connection === this.held ? this.open : this.held
-    // The other one lets go of it, so the two never run one session at once.
-    if (other && this.on.get(sessionId) === other) {
-      void other.closeSession(sessionId).catch(() => {})
-    } else if (other && this.options.has?.(other, sessionId)) {
-      void other.closeSession(sessionId).catch(() => {})
+    const before = this.on.get(sessionId)
+    if (before && before !== connection) this.release(before)
+    for (const other of [this.held, this.open]) {
+      if (!other || other === connection) continue
+      // The other one lets go of it, so two never run one session at once.
+      if (before === other || this.options.has?.(other, sessionId)) {
+        void other.closeSession(sessionId).catch(() => {})
+      }
     }
     this.on.set(sessionId, connection)
   }
 
+  /** Runs an attach on `connection`, stopping an own one the attach did not take. */
+  private async attaching<T>(connection: C, attach: () => Promise<T>): Promise<T> {
+    try {
+      return await attach()
+    } catch (error) {
+      this.release(connection)
+      throw error
+    }
+  }
+
   async newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession> {
-    const connection = await this.connectionFor(options)
-    const opened = await connection.newSession(cwd, options)
+    const connection = await this.connectionFor(options, cwd)
+    const opened = await this.attaching(connection, () => connection.newSession(cwd, options))
     this.on.set(opened.sessionId, connection)
     return opened
   }
@@ -188,9 +274,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options)
+    const connection = await this.connectionFor(options, cwd)
     this.attachOn(sessionId, connection)
-    return connection.loadSession(sessionId, cwd, options)
+    return this.attaching(connection, () => connection.loadSession(sessionId, cwd, options))
   }
 
   async loadStandaloneSubagent(
@@ -198,11 +284,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options)
+    const connection = await this.connectionFor(options, cwd)
     this.attachOn(sessionId, connection)
-    return connection.loadStandaloneSubagent
-      ? connection.loadStandaloneSubagent(sessionId, cwd, options)
-      : connection.loadSession(sessionId, cwd, options)
+    return this.attaching(connection, () =>
+      connection.loadStandaloneSubagent
+        ? connection.loadStandaloneSubagent(sessionId, cwd, options)
+        : connection.loadSession(sessionId, cwd, options),
+    )
   }
 
   async resumeSession(
@@ -210,9 +298,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup> {
-    const connection = await this.connectionFor(options)
+    const connection = await this.connectionFor(options, cwd)
     this.attachOn(sessionId, connection)
-    return connection.resumeSession(sessionId, cwd, options)
+    return this.attaching(connection, () => connection.resumeSession(sessionId, cwd, options))
   }
 
   async forkSession(
@@ -221,8 +309,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession> {
-    const connection = await this.connectionFor(options)
-    const opened = await connection.forkSession(sessionId, cwd, options, point)
+    const connection = await this.connectionFor(options, cwd)
+    const opened = await this.attaching(connection, () =>
+      connection.forkSession(sessionId, cwd, options, point),
+    )
     this.on.set(opened.sessionId, connection)
     return opened
   }
@@ -230,13 +320,21 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   async closeSession(sessionId: string): Promise<void> {
     const connection = this.of(sessionId)
     this.on.delete(sessionId)
-    return connection.closeSession(sessionId)
+    try {
+      return await connection.closeSession(sessionId)
+    } finally {
+      this.release(connection)
+    }
   }
 
   async deleteSession(sessionId: string): Promise<void> {
     const connection = this.of(sessionId)
     this.on.delete(sessionId)
-    return connection.deleteSession(sessionId)
+    try {
+      return await connection.deleteSession(sessionId)
+    } finally {
+      this.release(connection)
+    }
   }
 
   removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
@@ -252,20 +350,36 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
 
   // A target goes to both, since a session resumed on the second registers first.
   register(sessionId: string, target: SessionTarget): void {
+    this.leaving.delete(sessionId)
     this.targets.set(sessionId, target)
     this.held.register(sessionId, target)
     this.open?.register(sessionId, target)
+    for (const own of this.own) own.register(sessionId, target)
   }
 
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
-    if (!target || this.targets.get(sessionId) === target) this.targets.delete(sessionId)
+    const current = !target || this.targets.get(sessionId) === target
+    if (current) this.targets.delete(sessionId)
     this.held.unregister(sessionId, target, options)
     this.open?.unregister(sessionId, target, options)
+    for (const own of this.own) own.unregister(sessionId, target, options)
+    const connection = this.on.get(sessionId)
+    if (!current || !connection || !this.own.has(connection)) return
+    // The host lets a session go without session/close when the harness has none; a quiet load
+    // unregisters its replay and reopens the session in the same step, so wait for that.
+    this.leaving.set(sessionId, connection)
+    queueMicrotask(() => {
+      if (this.leaving.get(sessionId) !== connection) return
+      this.leaving.delete(sessionId)
+      if (this.on.get(sessionId) === connection) this.release(connection)
+    })
   }
 
   reopen(sessionId: string): void {
+    this.leaving.delete(sessionId)
     this.held.reopen(sessionId)
     this.open?.reopen(sessionId)
+    for (const own of this.own) own.reopen(sessionId)
   }
 
   rootOf(id: string): string {

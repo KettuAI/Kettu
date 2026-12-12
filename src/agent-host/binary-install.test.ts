@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import {
   installMethodOf,
   installPlans,
   routeFolder,
+  selfUpdatePlan,
   updatePlan,
   type BinaryInstalls,
   type PlanContext,
@@ -222,5 +224,87 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
     expect(macNpmUpdate?.command).toBe(
       'npm install -g --prefix /opt/homebrew @anthropic-ai/claude-code@latest',
     )
+  })
+})
+
+describe('ANTIGRAVITY install detection, selfUpdatePlan and updatePlan', () => {
+  it('recognizes default and ~/.gemini/bin script installs across platforms', () => {
+    const installs = ANTIGRAVITY.installs!
+
+    expect(
+      installMethodOf(installs, '/Users/alice/.local/bin/agy', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/Users/alice/.gemini/bin/agy', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe', {
+        platform: 'win32',
+        home: 'C:\\Users\\alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, 'C:\\Users\\alice\\.gemini\\bin\\agy.exe', {
+        platform: 'win32',
+        home: 'C:\\Users\\alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/opt/custom/bin/agy', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBeNull()
+  })
+
+  it('builds agy self-update commands for standard and custom paths', async () => {
+    const installs = ANTIGRAVITY.installs!
+
+    const macScript = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'darwin' }),
+      program: '/Users/alice/.local/bin/agy',
+    })
+    expect(macScript).toEqual({
+      command: 'agy update',
+      run: { program: '/Users/alice/.local/bin/agy', args: ['update'] },
+    })
+
+    const winScript = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'win32' }),
+      program: 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe',
+    })
+    expect(winScript).toEqual({
+      command: 'agy.exe update',
+      run: { program: 'C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe', args: ['update'] },
+    })
+
+    expect(selfUpdatePlan(installs, '/opt/custom/bin/agy', 'darwin', true)).toEqual({
+      command: '/opt/custom/bin/agy update',
+      run: { program: '/opt/custom/bin/agy', args: ['update'] },
+    })
+    expect(selfUpdatePlan(installs, 'D:\\my tools\\agy.exe', 'win32', true)).toEqual({
+      command: "& 'D:\\my tools\\agy.exe' update",
+      run: { program: 'D:\\my tools\\agy.exe', args: ['update'] },
+    })
+  })
+
+  it('keeps the manifest route for fresh Windows installs of ANTIGRAVITY', async () => {
+    const plans = await installPlans(
+      ANTIGRAVITY.installs!,
+      planContext({ platform: 'win32', agentId: 'antigravity' }),
+    )
+    expect(plans).toHaveLength(1)
+    expect(plans[0]).toMatchObject({
+      id: 'script',
+      available: true,
+      run: null,
+    })
+    expect(plans[0]?.manifest?.spec).toBe(ANTIGRAVITY.installs?.manifestUpdate)
   })
 })

@@ -120,6 +120,12 @@ export function validateAgentProvidersSetSelected(params: unknown): {
       'selections[].contextWindow',
     )
     if (contextWindow !== undefined) out.contextWindow = contextWindow
+    if (entry.convert !== undefined) {
+      if (typeof entry.convert !== 'boolean') {
+        throw invalidParams('selections[].convert must be a boolean')
+      }
+      out.convert = entry.convert
+    }
     selections.push(out)
   }
   return { agentId, selections }
@@ -134,7 +140,9 @@ export function validateAgentProviderUpdateBinding(params: unknown): {
   const b = fields(o.binding, 'binding')
   const binding: AgentProviderBindingUpdateInput = {
     providerId: validateProviderId(b.providerId, 'binding.providerId'),
-    mainModel: validateModelId(b.mainModel, 'binding.mainModel'),
+  }
+  if (b.mainModel !== undefined && b.mainModel !== null && b.mainModel !== '') {
+    binding.mainModel = validateModelId(b.mainModel, 'binding.mainModel')
   }
   const fastModel = validateOptionalModelId(b.fastModel, 'binding.fastModel')
   if (fastModel !== undefined) binding.fastModel = fastModel
@@ -148,6 +156,12 @@ export function validateAgentProviderUpdateBinding(params: unknown): {
       throw invalidParams('binding.terminal.enabled must be a boolean')
     }
     binding.terminal = { enabled: t.enabled }
+  }
+  if (b.convert !== undefined) {
+    if (typeof b.convert !== 'boolean') {
+      throw invalidParams('binding.convert must be a boolean')
+    }
+    binding.convert = b.convert
   }
   return { agentId, binding }
 }

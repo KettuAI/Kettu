@@ -155,6 +155,7 @@ export type {
   ProjectIconSourceMimeType,
 } from './project-icon'
 import type { ProjectScript } from './project-scripts'
+import type { ProtocolBridgeStatus } from './protocol-bridge'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
@@ -3989,6 +3990,8 @@ export interface HostContract {
     }
     result: AgentProviderImportResult
   }
+  // Installs the protocol converter when it is missing; answers once it is there or failed.
+  'protocolBridge.ensure': { params: void; result: ProtocolBridgeStatus }
   'sessions.setProvider': {
     params: {
       sessionId: string
@@ -4610,6 +4613,7 @@ export const HOST_METHODS = [
   'agentProviders.setDefault',
   'agentProviders.discover',
   'agentProviders.import',
+  'protocolBridge.ensure',
   'sessions.setProvider',
 ] as const satisfies readonly HostMethod[]
 
@@ -4753,6 +4757,8 @@ export type HostEvent =
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
   | { type: 'providers.changed' }
   | { type: 'agentProviders.changed'; agentId: AgentId }
+  // The protocol converter's download started, moved on, finished or failed.
+  | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

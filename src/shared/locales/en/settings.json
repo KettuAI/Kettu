@@ -9,24 +9,29 @@
     "git": "Git",
     "notifications": "Notifications",
     "account": "Account",
-    "sync": "Cloud & Sync",
+    "sync": "Cloud sync",
     "advanced": "Advanced",
     "about": "About",
-    "archived": "Archived",
+    "archived": "Archived sessions",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
-    "remote": "Remote & Relay",
+    "remote": "Remote control",
     "marketplace": "Marketplace",
     "browser": "Browser",
     "harnesses": "Harnesses",
     "providers": "Model providers",
     "memory": "Memory",
     "hosts": "Hosts",
-    "devices": "Mobile devices",
+    "devices": "Simulators & devices",
     "ssh-servers": "SSH servers",
     "computer-use": "Computer use",
     "system-permissions": "System permissions",
-    "project-config": "Project config"
+    "project-config": "Project config",
+    "workflows": "Workflows",
+    "bots": "Bots",
+    "devtools": "Developer tools",
+    "permissions": "Permissions",
+    "storage": "Storage"
   },
   "page": {
     "title": "Settings",
@@ -42,9 +47,7 @@
   },
   "hostPicker": {
     "label": "Settings for",
-    "self": "This computer · {{name}}",
-    "selfUnnamed": "This computer",
-    "offline": "Offline"
+    "selfUnnamed": "This computer"
   },
   "general": {
     "language": {
@@ -253,11 +256,12 @@
       "input": "Language and input",
       "sessions": "Sessions",
       "thread": "Thread",
-      "startup": "Startup",
+      "startup": "Startup and quit",
       "menuBar": "Menu bar",
       "notificationArea": "Notification area",
       "systemTray": "System tray",
-      "cloud": "Kettu cloud"
+      "cloud": "Kettu cloud",
+      "language": "Language"
     }
   },
   "conversation": {
@@ -266,7 +270,9 @@
       "question": "Questions",
       "composer": "Composer",
       "limits": "Plan limits",
-      "archive": "Session archiving"
+      "archive": "Session archiving",
+      "display": "Messages",
+      "promptCache": "Prompt cache notices"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -540,13 +546,6 @@
       "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
       "keywords": "code block expand collapse fold unfold long lines show more"
     },
-    "effortControl": {
-      "name": "Effort",
-      "description": "How the model menu and the agent menu show the effort levels.",
-      "keywords": "effort reasoning thinking dial segments model menu",
-      "dial": "Dial",
-      "segments": "Segments"
-    },
     "reduceMotion": {
       "name": "Reduce motion",
       "description": "System follows macOS. Always removes movement everywhere.",
@@ -626,8 +625,7 @@
       "toolbar": "Toolbar",
       "sidebar": "Sidebar",
       "motion": "Motion",
-      "fonts": "Fonts",
-      "modelMenu": "Model menu"
+      "fonts": "Fonts"
     },
     "zoom": {
       "name": "Zoom",
@@ -956,6 +954,9 @@
       "title": "Sign out and clear this browser?",
       "body": "The computers this browser is connected to remove it first. Then it signs out and deletes everything Kettu keeps here: its key, its computers, drafts and settings. Using Kettu here again means pairing again. Choose this on a computer that is not yours.",
       "confirm": "Sign out and clear"
+    },
+    "groups": {
+      "storage": "Cloud storage"
     }
   },
   "browser": {
@@ -1068,7 +1069,7 @@
       "signIns": "Sign-ins",
       "links": "Links from agents",
       "siteData": "Site data",
-      "allowedSites": "Always allowed"
+      "allowedSites": "Always-allowed sites"
     },
     "proxy": {
       "name": "Proxy",
@@ -1480,7 +1481,8 @@
       "list": "On this computer",
       "list_web": "On {{host}}",
       "sessions": "Sessions & runtime",
-      "commandsAndRoles": "Commands & Roles"
+      "commandsAndRoles": "Commands & Roles",
+      "limits": "Plan limits"
     },
     "commandsAndRoles": {
       "commandsName": "Your commands",
@@ -1703,8 +1705,7 @@
       "buttonDialog": "Install…"
     },
     "default": "Default",
-    "footerBefore": "To use another program, install it in ",
-    "footerAfter": ".",
+    "footer": "\"Update available\" means the harness the agent runs on has a newer version; open the agent to update it. Agents that share a harness all get one update. To use another program, choose Add agent: a harness that is not installed is installed there.",
     "registrationNote": "Kettu adds an agent for each harness it finds when a computer first starts, and for each one you install in Kettu. Any other, such as a program you install later in a terminal, you add here yourself. An agent you remove is not added back on its own.",
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
@@ -1715,6 +1716,12 @@
     },
     "openHarnessButton": "Open",
     "harness": "Harness",
+    "harnessGroup": {
+      "details": "Program and install details",
+      "detailsHint": "The program that runs, how it was installed, and the package Kettu adds for it.",
+      "hint": "The program behind this agent. Updating or uninstalling it changes this agent.",
+      "shared": "The program behind this agent. {{agents}} share it, so updating or uninstalling it changes them all."
+    },
     "signInRow": "Sign-in",
     "signInRowHint": "The harness signs in itself, in a terminal; Kettu never sees the credentials.",
     "signInAgain": "Sign in again in terminal",
@@ -1861,7 +1868,9 @@
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
       "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
-      "submit": "Add agent"
+      "submit": "Add agent",
+      "installFirst": "{{name}} is not installed yet. Install it first; Kettu adds its agent once it is installed.",
+      "installHint": "Not installed yet; Kettu installs it first"
     },
     "key": {
       "row": "API key",
@@ -2115,7 +2124,7 @@
       }
     },
     "bots": {
-      "group": "Bots",
+      "group": "Bots on this computer",
       "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
       "unlimited": "Unlimited",
@@ -2144,8 +2153,10 @@
       "unread": "Shows once {{name}} has started.",
       "hint": "{{name}} signs in to each provider itself: Add provider opens {{name}} in a terminal, where /login signs in to a subscription or an API key is set. Kettu never sees the credentials.",
       "title": "Model providers",
+      "sectionSubtitle": "Toggle providers on to show their models in {{agent}}’s model menu",
       "pickButton": "Choose providers",
       "emptyTitle": "No model providers selected",
+      "emptyCatalogLead": "No model providers added yet. Pick one to add and enable it right here:",
       "emptyHintPick": "Choose from your added model providers to use them in sessions with this agent.",
       "emptyHintLibrary": "Add a model provider right here, or manage your library in Settings › Model providers.",
       "addNewProvider": "Add new provider",
@@ -2166,20 +2177,44 @@
       "pickDescription": "Pick from providers already added to Kettu, then choose each provider’s main and fast models for this agent.",
       "libraryEmpty": "No model providers have been added yet. Click below to add one now.",
       "localTag": "Local proxy",
+      "modelCount": "{{count}} models",
       "modelCount_one": "{{count}} model",
       "modelCount_other": "{{count}} models",
+      "convertedBadge": "Converted",
+      "conversionFootnote": "Converted: {{agent}} speaks {{agentProto}}, so Kettu converts locally. Thinking signatures do not carry across protocols, prompt caching uses the upstream cache, and provider-specific server tools are omitted.",
+      "bridge": {
+        "downloading": "Downloading the protocol converter… {{percent}}%",
+        "verifying": "Checking the protocol converter…",
+        "failedTitle": "Couldn't download the protocol converter",
+        "retry": "Retry",
+        "reason": {
+          "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
+          "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
+          "untrusted": "The download's signature couldn't be verified, so it wasn't installed.",
+          "not_found": "This version of Kettu has no protocol converter for this computer.",
+          "invalid": "The protocol converter doesn't run on this computer.",
+          "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
+          "unknown": "Something went wrong while downloading. Retry in a moment."
+        }
+      },
+      "convertToggleLabel": "Convert when protocols differ",
+      "convertToggleHint": "{{agent}} speaks {{agentProto}} and {{provider}} speaks {{providerProto}}. Turn off to disable this provider for {{agent}}.",
       "incompatNoEndpoint": "{{name}} uses {{needs}}, and this provider has no endpoint configured yet.",
       "incompatProtocol": "{{name}} uses {{needs}}; this provider only has {{has}}.",
       "mainModel": "Main model",
       "fastModel": "Fast model",
       "subagentModel": "Sub-agent model",
       "contextWindow": "Context window",
+      "contextLength": "Context length",
       "followMain": "Follow main model",
+      "followSessionModel": "Follow session model",
       "contextAuto": "Model default",
       "save": "Save",
       "bindingDescription": "Sessions inside Kettu connect directly over {{protocol}} using this provider’s endpoint and key.",
       "bindingDescriptionGeneric": "Configure models, context window and terminal config for this provider.",
       "terminalTitle": "Also write to terminal config",
+      "terminalWriteLabel": "Write to terminal config",
+      "terminalWriteInlineHint": "Also applies when running {{cmd}} directly in a terminal (encrypted backup saved first)",
       "terminalDescBefore": "Update",
       "terminalDescAfter": "so running this agent directly in your terminal uses this provider too. Kettu saves an encrypted backup before each change.",
       "terminalDirectHint": "Writes the provider’s endpoint and credentials directly into the config file so it keeps working even when Kettu is closed. Kettu saves an encrypted backup before writing and restores it when turned off.",
@@ -2352,30 +2387,30 @@
     }
   },
   "pages": {
-    "general": "Language, how you type, and what new sessions and launches do.",
-    "conversation": "Board layout and conversation workspace preferences.",
+    "general": "The interface language, and how Kettu starts and quits.",
+    "conversation": "The composer, how messages show, the board and questions.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
-    "account": "Your Kettu account, storage quota, and official cloud services.",
+    "account": "Your Kettu account, cloud storage, Kettu cloud services and cloud sync.",
     "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
-    "advanced": "Network proxy, diagnostics and the data Kettu keeps on this computer.",
-    "advanced_web": "Network proxy, diagnostics and the data Kettu keeps on {{host}}.",
+    "advanced": "Network proxy and diagnostics.",
+    "advanced_web": "Network proxy and diagnostics on {{host}}.",
     "about": "Kettu’s version, updates and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
-    "remote": "Paired devices, official or self-hosted relay, direct connections, port tunnels, file inbox, and host-wide file access.",
-    "remote_web": "Paired devices, official or self-hosted relay, direct connections, port tunnels, file inbox, and host-wide file access on {{host}}.",
-    "browser": "Built-in browser, desktop browser extension, sign-ins, and site access.",
+    "remote": "Let phones and other computers reach this computer: devices, relays, direct connections, port tunnels and the file inbox.",
+    "remote_web": "Let phones and other computers reach {{host}}: devices, relays, direct connections, port tunnels and the file inbox.",
+    "browser": "The built-in browser, the desktop browser connection, sign-ins, how links open and site data.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
-    "providers": "Connect third-party APIs or local proxies (such as Magpie, CLIProxy, or Ollama). Define them once for every agent on this computer; API keys stay encrypted in this computer’s keychain.",
+    "providers": "Third-party APIs and local proxies live here. Turn one on inside an agent to show its models in the menu.",
     "providers_web": "Connect third-party APIs or local proxies on {{host}}. Define them once for every agent there; API keys stay encrypted on {{host}}.",
     "memory": "What agents learn about you and about each project, kept on this computer and handed to every agent.",
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
@@ -2388,7 +2423,18 @@
     "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
     "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
     "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
-    "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time."
+    "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time.",
+    "workflows": "Whether agents may start workflows, how their steps run, and which agents Auto may pick.",
+    "workflows_web": "Whether agents on {{host}} may start workflows, how their steps run, and which agents Auto may pick.",
+    "bots": "The Bots on this computer and the work sessions they start.",
+    "bots_web": "The Bots on {{host}} and the work sessions they start.",
+    "devtools": "The Git, worktrees, terminal and SSH servers agents work with.",
+    "devtools_web": "The Git, worktrees, terminal and SSH servers agents work with on {{host}}.",
+    "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
+    "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
+    "storage": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on this computer.",
+    "storage_web": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on {{host}}.",
+    "artifactsSection": "Documents agents write into projects, and pages published to links."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2484,7 +2530,7 @@
     "keywords": "archive restore project"
   },
   "artifacts": {
-    "group": "Page permissions",
+    "group": "Artifact page permissions",
     "keywords": "artifact page permission consent files agent revoke allow",
     "files": "Read files",
     "sample": "Ask {{agent}}",
@@ -4002,7 +4048,7 @@
   },
   "devices": {
     "groups": {
-      "allowed": "Always allowed"
+      "allowed": "Always-allowed simulators & devices"
     },
     "allowed": {
       "name": "Always-allowed devices",
@@ -4326,7 +4372,8 @@
       "chat": "OpenAI Chat",
       "chatFull": "OpenAI Chat endpoint",
       "responses": "OpenAI Responses",
-      "responsesFull": "OpenAI Responses endpoint"
+      "responsesFull": "OpenAI Responses endpoint",
+      "gemini": "Gemini"
     },
     "badges": {
       "localProxy": "Local proxy",
@@ -4338,6 +4385,20 @@
       "group": "On this computer",
       "group_web": "On {{host}}",
       "addProvider": "Add provider",
+      "addShort": "Add",
+      "colProvider": "Provider",
+      "colStatus": "Status",
+      "colModels": "Models",
+      "colBalance": "Balance",
+      "localInline": "Local",
+      "statusConnected": "Connected",
+      "statusAuthError": "Invalid key",
+      "statusLocalDown": "Not running",
+      "statusUnreachable": "Unreachable",
+      "statusError": "Error",
+      "statusUntested": "Not tested",
+      "actionRetry": "Retry",
+      "actionChangeKey": "Change key",
       "empty": "No model providers yet. Agents currently use their own sign-ins.",
       "quickCustom": "Custom",
       "customTag": "Custom",
@@ -4348,6 +4409,104 @@
       "localStopped": "Not running",
       "noBalance": "—"
     },
+    "catalog": {
+      "searchPlaceholder": "Search {{count}} providers or model names (e.g. deepseek, claude, gemini)…",
+      "groupPartners": "Partners",
+      "groupPartnersHint": "Sponsored · unified multi-model API",
+      "becomePartner": "Become a partner",
+      "groupCommon": "Common",
+      "groupCodingPlans": "Coding plans",
+      "groupCodingPlansHint": "Flat-rate plans · no balance API",
+      "groupMore": "More",
+      "groupCount": "{{count}}",
+      "groupLocal": "Run locally",
+      "groupLocalHint": "Runs on this computer · API key optional",
+      "added": "Added",
+      "emptyCommonHint": "Pick a provider to add, or enter a custom address:",
+      "viewAll": "All {{count}} providers",
+      "allCount": "All {{count}} providers",
+      "customAddress": "Custom address or local proxy",
+      "customAddressHint": "Self-hosted API, company gateway, or local proxy",
+      "footerLead": "Not listed?",
+      "enterCustomAddress": "Enter a custom address",
+      "footerTail": "(self-hosted API, company gateway, or local proxy)",
+      "searchNameMatches": "Matching providers",
+      "searchModelMatches": "Providers offering “{{query}}”",
+      "searchModelCountHint": "Model count",
+      "modelCountBadge": "{{count}} models",
+      "searchFootnote": "Counts come from each provider’s catalog; exact availability depends on your account.",
+      "noResults": "No matching providers or models. Enter a custom address below."
+    },
+    "errors": {
+      "authInvalidTitle": "API key invalid",
+      "authInvalidDetail": "Returned 401 Unauthorized. Check that the full key was pasted and has not been revoked in {{console}}.",
+      "authForbiddenTitle": "No permission",
+      "authForbiddenDetail": "Returned 403 Forbidden. The key may be limited to specific models, or API access may not be enabled in {{console}}.",
+      "insufficientBalanceTitle": "Insufficient balance",
+      "insufficientBalanceDetail": "The key is valid, but your balance is empty so requests are rejected. Top up and test again.",
+      "rateLimitedTitle": "Rate limited",
+      "rateLimitedDetail": "The key is valid, but requests are currently rate-limited. Wait a moment and retry, or check your account tier.",
+      "invalidAddressTitle": "Address invalid",
+      "invalidAddressDetail": "Reached the server, but protocol paths returned HTTP {{status}}. Check whether the address is missing /v1 or includes an extra path.",
+      "timeoutTitle": "Connection timed out",
+      "timeoutDetail": "No response within 10 seconds. Check your network or proxy settings; company gateways may require a VPN.",
+      "notRunningTitle": "{{name}} is not running",
+      "notRunningDetail": "Connection refused on localhost. Start {{name}} first; Kettu will reconnect automatically once it is up.",
+      "genericTitle": "Connection failed",
+      "genericDetail": "The server returned HTTP {{status}}.",
+      "actionRetry": "Test again",
+      "actionOpenConsole": "Open console",
+      "actionTopUp": "Top up",
+      "actionEditAddress": "Edit address",
+      "actionProxySettings": "Proxy settings"
+    },
+    "test": {
+      "sectionTitle": "Connection test",
+      "testBtn": "Test",
+      "testingBtn": "Testing…",
+      "statusConnected": "Connected",
+      "statusFailed": "Failed",
+      "summaryIdle": "Paste an API key to test automatically, or click Test",
+      "summaryIdleLocal": "Click Test to check the local endpoint",
+      "summaryTesting": "Testing {{count}} protocol endpoints…",
+      "summaryAllConnected": "All {{count}} protocols connected",
+      "summaryConnected": "{{count}} protocol connected",
+      "summaryDetected": "Detected {{count}} protocols",
+      "summaryModels": "{{count}} models found",
+      "summaryBalance": "Balance {{amount}}",
+      "summaryFailed": "Connection failed",
+      "okShort": "Connected",
+      "skipped": "Skipped",
+      "timeoutShort": "Timed out",
+      "notRunningShort": "Not running",
+      "failedShort": "Failed",
+      "untested": "Not tested",
+      "notOfferedConverted": "Not offered · converted when used"
+    },
+    "models": {
+      "inMenuCount": "{{selected}} of {{total}} in menu",
+      "filterPlaceholder": "Filter {{count}} models…",
+      "tabAll": "All",
+      "tabSelected": "Selected",
+      "tabNew": "New",
+      "matchCount": "{{count}} matched",
+      "selectAllFiltered": "Select all {{count}}",
+      "clearAllFiltered": "Clear all {{count}}",
+      "selectAll": "Select all models",
+      "deselectAll": "Deselect all models",
+      "invertSelection": "Invert model selection",
+      "toggleFamilyHint": "Click to toggle all models in {{family}}",
+      "olderFamilies": "{{families}} older families · {{models}} models",
+      "olderFamiliesShort": "{{families}} more families · {{models}} models",
+      "moreVendors": "{{vendors}} more vendors · {{models}} models",
+      "noMatches": "No models match this filter.",
+      "legendSelectedChip": "Selected",
+      "legendInMenu": "Shown in model menu",
+      "legendNew": "New on sync",
+      "legendUnknownContext": "Context length unknown",
+      "tipClickAdd": "Click to add to model menu",
+      "tipClickRemove": "Click to remove from model menu"
+    },
     "empty": {
       "title": "No model providers yet",
       "description": "Agents currently use their own sign-ins. Pick a preset below, or add a custom API or local proxy (such as Magpie, CLIProxy, or Ollama).",
@@ -4355,6 +4514,11 @@
     },
     "discovered": {
       "group": "Found in config files",
+      "stripLead": "Found in {{agents}} config:",
+      "stripCount": "{{names}} ({{count}}).",
+      "stripTail": "Kettu leaves those files untouched.",
+      "agentStrip": "Found {{count}} provider(s) in config files ({{names}}).",
+      "importButton": "Import…",
       "description": "Providers written into agent config files by you or another tool. Kettu leaves those files untouched; once imported, Kettu manages them alongside your other providers in the model menu.",
       "keywords": "import config settings.json config.toml env model_providers",
       "fieldInFile": "{{field}} in {{path}}",
@@ -4385,6 +4549,9 @@
       "sourceLocal": "Local proxy",
       "testConnection": "Test connection",
       "testing": "Testing…",
+      "testedJustNow": "Tested just now",
+      "testedAgo": "Tested {{ago}}",
+      "moreActions": "More actions",
       "stateConnected": "Connected · tested {{ago}} · {{ms}} ms",
       "stateConnectedNoTime": "Connected · {{ms}} ms",
       "stateConnectedSimple": "Connected",
@@ -4416,13 +4583,16 @@
         "notRead": "Not read yet",
         "recharge": "Recharge balance",
         "bonus": "Bonus balance",
-        "total": "Available balance"
+        "total": "Available balance",
+        "noBalanceApi": "{{name}} does not provide a balance API.",
+        "openDashboard": "Open {{name}}"
       },
       "models": {
         "group": "Models",
         "description": "Only enabled models appear in the model menu.",
         "sync": "Sync models",
         "add": "Add model",
+        "addId": "Add model ID",
         "empty": "No models yet. Sync from /v1/models or add one manually.",
         "contextKnown": "Context {{size}}",
         "contextUnknown": "Context length unknown",
@@ -4445,6 +4615,7 @@
         "label": "Remove this provider",
         "description": "Agents connected to it stop using it immediately; conversations and usage history stay.",
         "button": "Remove",
+        "namedButton": "Remove {{name}}",
         "confirmTitle": "Remove “{{name}}”?",
         "confirmAction": "Remove"
       }
@@ -4462,6 +4633,25 @@
       "apply": "Apply"
     },
     "add": {
+      "title": "Add provider",
+      "catalogDesc": "Official providers, coding plans, cloud platforms, and local servers.",
+      "changeProvider": "Change",
+      "paste": "Paste",
+      "keyPlaceholderNamed": "Paste {{name}} API key",
+      "createAtConsole": "Create a key in {{console}}",
+      "keychainNote": "Stored encrypted in this computer’s keychain",
+      "localKeyOptionalHint": "Optional — fill in only if your local proxy or server requires a token",
+      "addressLabel": "Address",
+      "addressPlaceholder": "http://127.0.0.1:8317 or https://api.example.com/v1",
+      "addressAutoDetectHint": "Enter one base address. Testing probes Anthropic, OpenAI Chat, and OpenAI Responses automatically.",
+      "customNamePlaceholder": "Magpie / Company gateway",
+      "advancedToggle": "Advanced",
+      "advancedHintPreset": "Override endpoints, auth mode, or headers",
+      "advancedHintCustom": "Override per-protocol addresses, auth mode, or headers",
+      "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
+      "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
+      "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
+      "submitNamed": "Add {{name}}",
       "stepOf": "Step {{step}} of {{total}}",
       "pickTitle": "Add provider",
       "pickDesc": "Pick a preset with endpoints and recommended models ready, or choose Custom to enter your own.",
@@ -4475,7 +4665,7 @@
       "canCheckBalance": "Balance supported",
       "billedByPlan": "Included in plan",
       "customTitle": "Custom",
-      "customDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company relay: one URL per protocol",
+      "customDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company gateway",
       "presetTitle": "Add {{name}}",
       "presetDesc": "API keys stay encrypted in this computer’s keychain and are passed directly to compatible agents when selected.",
       "apiKeyLabel": "API key",
@@ -4485,9 +4675,9 @@
       "balanceFactSupported": "Supported — shown on the provider page and model menu",
       "balanceFactUnsupported": "Not reported by this provider",
       "customStepTitle": "Add custom provider",
-      "customStepDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company relay. Enter one URL per protocol so compatible agents can connect.",
+      "customStepDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company gateway. Enter one base address and Kettu detects supported protocols.",
       "nameLabel": "Name",
-      "namePlaceholder": "Magpie / Company proxy",
+      "namePlaceholder": "Magpie / Company gateway",
       "endpointsLabel": "Endpoints",
       "protocolLabel": "Protocol",
       "endpointPlaceholder": "https://api.example.com/v1",
@@ -4984,6 +5174,22 @@
     "screenRecording": {
       "name": "Screen Recording",
       "description": "Computer use: see app windows."
+    }
+  },
+  "permissions": {
+    "groups": {
+      "agents": "Agents"
+    }
+  },
+  "storage": {
+    "groups": {
+      "sessions": "Sessions",
+      "space": "Storage space"
+    }
+  },
+  "bots": {
+    "groups": {
+      "work": "Work sessions"
     }
   }
 }

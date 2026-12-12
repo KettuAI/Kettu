@@ -48,6 +48,10 @@ import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
+import {
+  ensureProtocolBridge,
+  registerProtocolBridge,
+} from '../main/native-plugins/protocol-bridge'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
@@ -751,6 +755,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     env: options.env,
     log: createLogger('native-plugins'),
   })
+  registerProtocolBridge(nativePlugins, { appVersion: options.version })
   await nativePlugins.init().catch((error: unknown) => {
     log.warn(
       `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
@@ -785,6 +790,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
+    ensureProtocolBridge: (onProgress) =>
+      ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(

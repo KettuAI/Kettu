@@ -549,4 +549,93 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       }),
     ).rejects.toThrow(/Terminal configuration is not supported for deepseek/)
   })
+
+  it('gives Gemini CLI a provider through its process environment only', async () => {
+    const google = makeProvider({
+      id: 'gemini',
+      name: 'Google Gemini',
+      presetId: 'gemini',
+      endpoints: {
+        chat: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
+      },
+      headers: { 'X-Tenant': 'acme' },
+      models: [],
+    })
+    const direct = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: google,
+      binding: { providerId: 'gemini' },
+      protocol: 'gemini',
+      model: 'gemini-3-pro-preview',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'google-api-key-secret',
+    })
+    expect(direct.env).toEqual({
+      GOOGLE_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.com',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: 'google-api-key-secret',
+      GEMINI_MODEL: 'gemini-3-pro-preview',
+      GEMINI_CLI_CUSTOM_HEADERS: 'X-Tenant: acme',
+    })
+
+    // Through the local bridge: the session token stands in for the key.
+    const bridged = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: makeProvider({ authKind: 'bearer', headers: {} }),
+      binding: { providerId: 'deepseek' },
+      protocol: 'gemini',
+      model: 'deepseek-chat',
+      baseUrl: 'http://127.0.0.1:41234/v1beta',
+      apiKey: 'bridge-session-token',
+    })
+    expect(bridged.env).toEqual({
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:41234',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: 'bridge-session-token',
+      GEMINI_MODEL: 'deepseek-chat',
+    })
+
+    // A gateway without a key gets an empty one, so no key from the shell reaches it.
+    const keyless = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: makeProvider({
+        id: 'local',
+        isLocal: true,
+        authKind: 'none',
+        endpoints: { gemini: 'http://127.0.0.1:8317' },
+      }),
+      binding: { providerId: 'local' },
+      protocol: 'gemini',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'http://127.0.0.1:8317',
+      apiKey: null,
+    })
+    expect(keyless.env).toMatchObject({
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:8317',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: '',
+    })
+
+    const root = await makeTempDir()
+    const ctx = {
+      agentId: 'gemini',
+      harnessId: 'gemini',
+      env: {},
+      platform: 'darwin',
+      home: root,
+    } as const
+    expect(terminalConfigPath(ctx)).toBeNull()
+    await expect(
+      writeTerminalProviderConfig({
+        ...ctx,
+        provider: google,
+        binding: { providerId: 'gemini', mainModel: 'gemini-3-pro-preview' },
+        protocol: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        token: 'google-api-key-secret',
+        backups: makeBackups(root),
+      }),
+    ).rejects.toThrow(/Terminal configuration is not supported for gemini/)
+  })
 })

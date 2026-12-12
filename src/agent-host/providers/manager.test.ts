@@ -299,4 +299,78 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     const backups = await manager.listTerminalBackups('claude-code')
     expect(backups.length).toBeGreaterThanOrEqual(1)
   })
+
+  it('binds cross-protocol providers via conversion without requiring mainModel and blocks terminal writes on converted providers', async () => {
+    const root = await makeTempDir()
+    const chatOnlyProvider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      kind: 'preset',
+      isLocal: false,
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [chatOnlyProvider],
+        getProvider: async (id) => (id === 'deepseek' ? chatOnlyProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-deepseek-key-1234',
+        importProvider: async () => chatOnlyProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Codex speaks Responses while DeepSeek here only exposes Chat; binding succeeds via conversion.
+    const selected = await manager.setSelectedProviders('codex', [{ providerId: 'deepseek' }])
+    expect(selected.bindings).toHaveLength(1)
+    expect(selected.bindings[0]?.providerId).toBe('deepseek')
+
+    // Writing a converted provider to terminal config is rejected.
+    await expect(
+      manager.updateBinding('codex', {
+        providerId: 'deepseek',
+        terminal: { enabled: true },
+      }),
+    ).rejects.toThrow(/Converted providers cannot be written to terminal/)
+
+    // Toggling convert off persists cleanly without dropping the binding.
+    const updated = await manager.updateBinding('codex', {
+      providerId: 'deepseek',
+      convert: false,
+    })
+    expect(updated.bindings[0]?.convert).toBe(false)
+  })
 })

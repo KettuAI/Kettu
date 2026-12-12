@@ -11,7 +11,6 @@ import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import {
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
-  isEffortControl,
   isRemotePreventSleep,
   isValidInboxMinFreeBytes,
   normalizeNewSessionWorkspace,
@@ -92,7 +91,6 @@ export const HOST_SETTING_KEYS = {
     'thinkingTranslationModel',
     'scratchRoot',
   ],
-  appearance: ['effortControl'],
   agents: 'all',
   addedAgents: 'all',
   disabledAgents: 'all',
@@ -170,8 +168,6 @@ export interface HostSettingsPart {
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
   }
-  /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
-  appearance?: Pick<SettingsFile['appearance'], 'effortControl'>
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
@@ -491,16 +487,6 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
-      }
-      continue
-    }
-    if (section === 'appearance') {
-      const hostAppearance = value as Partial<HostSettingsPart['appearance']> | undefined
-      next.appearance = {
-        ...own,
-        effortControl: isEffortControl(hostAppearance?.effortControl)
-          ? hostAppearance.effortControl
-          : DEFAULT_SETTINGS.appearance.effortControl,
       }
       continue
     }

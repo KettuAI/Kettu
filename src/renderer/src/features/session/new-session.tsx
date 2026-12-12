@@ -13,7 +13,11 @@ import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import { checkHarnessProviderCompatibility, supportsModelProviders } from '@shared/agent-providers'
+import {
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -57,10 +61,11 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import {
-  ModelMenu,
+  AgentModelPicker,
   ModelMenuLoading,
   type ProviderModelSelection,
-} from '@renderer/features/session/composer/model-menu'
+  type UnifiedModelPick,
+} from '@renderer/features/agents/agent-model-picker'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
@@ -110,7 +115,7 @@ import {
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -119,7 +124,6 @@ import {
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
-import { refreshLimits } from '@renderer/stores/usage'
 import {
   chooseNewSessionHost,
   chooseNewSessionProject,
@@ -159,7 +163,6 @@ import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
-import { AgentPicker } from './new-session/agent-picker'
 import {
   buildHostTargetChange,
   buildProjectTargetChange,
@@ -199,6 +202,7 @@ import { resolveHostDefaultAgent } from './new-session/default-agent'
 import {
   agentNeed,
   canStart,
+  menuAgents,
   noAgentCanStart,
   startValues,
   type NoAgentReason,
@@ -459,6 +463,13 @@ function DraftComposer({
     if (!paneId || agentId || parent) return
     if (resolvedDefaultAgent) choosePaneAgent(paneId, resolvedDefaultAgent)
   }, [paneId, agentId, parent, resolvedDefaultAgent])
+  // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
+  const railAgents = useAgentsStore(
+    useShallow((s) => {
+      const { order, byId } = agentsOn(s, hostId)
+      return menuAgents(usableAgents(order, byId), true)
+    }),
+  )
   // The agents that are on, once they are read.
   const onAgents = useAgentsStore(
     useShallow((s) => {
@@ -673,8 +684,6 @@ function DraftComposer({
   } | null>(null)
   const draftProvider =
     draftProviderState?.key === providerScopeKey ? draftProviderState.value : undefined
-  const setDraftProvider = (value: SessionProviderView | null) =>
-    setDraftProviderState({ key: providerScopeKey, value })
   const defaultProviderView = useMemo<SessionProviderView | null>(() => {
     if (!agentId) return null
     const harnessId = harnessOf(agentId)
@@ -684,13 +693,18 @@ function DraftComposer({
     const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
     const provider = hostProviders.find((p) => p.id === def.providerId)
     if (!binding || !provider) return null
-    const compat = checkHarnessProviderCompatibility(harnessId, provider.endpoints)
-    if (!compat.compatible) return null
-    const chosenModel = def.model ?? binding.mainModel
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+    if (!protocol) return null
+    const chosenModel =
+      def.model ??
+      binding.mainModel ??
+      provider.models.find((m) => m.enabled)?.id ??
+      provider.models[0]?.id ??
+      ''
     if (!chosenModel) return null
     return {
       providerId: provider.id,
-      protocol: compat.protocol,
+      protocol,
       model: chosenModel,
     }
   }, [agentId, agentProviderConfig, hostProviders])
@@ -698,12 +712,11 @@ function DraftComposer({
   const displayProvider = draftProvider !== undefined ? draftProvider : defaultProviderView
   const providerArg: SessionProviderView | null | undefined =
     draftProvider !== undefined ? draftProvider : (defaultProviderView ?? undefined)
-  const hasBoundProviders =
-    !!agentId &&
-    supportsModelProviders(harnessOf(agentId)) &&
-    agentProviderConfig.bindings.some((b) => hostProviders.some((p) => p.id === b.providerId))
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
+  useEffect(() => {
+    void loadKettuRoles(hostId)
+  }, [hostId])
   const roleRef = useRoleChoice((s) => s.ref)
   const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
   const roleAgents = useMemo(() => (onAgents ?? []).filter(canStart), [onAgents])
@@ -1258,28 +1271,53 @@ function DraftComposer({
     else if (holdsMessage) blockedEnter.enter()
   }
 
-  const hasModelMenu =
-    !!agentId &&
-    (hasBoundProviders ||
-      !!config?.some(
-        (o) =>
-          o.type === 'boolean' ||
-          o.category === 'model' ||
-          o.category === 'model_config' ||
-          o.category === 'thought_level',
-      ))
+  const handlePickModel = ({
+    agentId: nextAgentId,
+    modelValue,
+    modelOptionId,
+    pendingOptions,
+  }: UnifiedModelPick): void => {
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, nextAgentId, optId, optVal)
+    }
+    if (modelOptionId && modelValue !== null) {
+      setOption(hostId, nextAgentId, modelOptionId, modelValue)
+    }
+    if (nextAgentId !== agentId) {
+      choose(nextAgentId)
+    }
+  }
 
-  const handleSelectProvider = (selection: ProviderModelSelection): void => {
+  const handleSelectProvider = (
+    targetAgentId: AgentId,
+    selection: ProviderModelSelection,
+    pendingOptions: Record<string, string | boolean>,
+  ): void => {
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, targetAgentId, optId, optVal)
+    }
+    const targetKey = `${hostId ?? ''}:${targetAgentId}`
     if (selection.provider && selection.protocol) {
-      setDraftProvider({
-        providerId: selection.provider.id,
-        protocol: selection.protocol,
-        model: selection.modelId,
+      setDraftProviderState({
+        key: targetKey,
+        value: {
+          providerId: selection.provider.id,
+          protocol: selection.protocol,
+          model: selection.modelId,
+        },
       })
+      if (targetAgentId !== agentId) choose(targetAgentId)
       return
     }
-    setDraftProvider(null)
-    if (model) void pick(model.id, selection.modelId)
+    setDraftProviderState({ key: targetKey, value: null })
+    const targetModelOptId =
+      targetAgentId === agentId
+        ? model?.id
+        : optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]?.config.find(
+            (o) => o.category === 'model',
+          )?.id
+    if (targetModelOptId) setOption(hostId, targetAgentId, targetModelOptId, selection.modelId)
+    if (targetAgentId !== agentId) choose(targetAgentId)
   }
 
   return (
@@ -1341,28 +1379,32 @@ function DraftComposer({
           {...modeControl}
           models={[]}
           modelSlot={
-            !hasModelMenu || !agentId ? (
-              config === null && readingOptions && <ModelMenuLoading />
+            railAgents.length === 0 ? (
+              (!agentsRead || (config === null && readingOptions)) && <ModelMenuLoading />
             ) : (
-              <ModelMenu
-                agentId={agentId}
+              <AgentModelPicker
+                surface="newSession"
                 hostId={hostId}
-                harness={status?.harnessName ?? name ?? ''}
-                config={config ?? []}
-                onSelect={pick}
+                agentId={agentId}
+                agents={railAgents}
+                config={config}
+                readingCurrent={config === null && readingOptions}
+                roles={workflowMode ? undefined : roles}
+                activeRoleRef={role?.ref ?? null}
+                onChooseRole={chooseRole}
                 activeProvider={displayProvider}
                 hasTurns={false}
-                onSelectProvider={handleSelectProvider}
+                onChangeOption={pick}
+                onPickModel={handlePickModel}
+                onPickProvider={handleSelectProvider}
                 onOpenChange={(open) => {
-                  if (!open || !status) return
-                  if (status.state === 'ready' && status.capabilities.reports) {
-                    refreshLimits(agentId, hostId).catch((error: unknown) =>
-                      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-                    )
-                  }
-                  if (status.state === 'ready') refreshOnMenu(hostId, [agentId])
+                  if (!open) return
+                  void loadKettuRoles(hostId)
+                  refreshOnMenu(
+                    hostId,
+                    railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+                  )
                 }}
-                source={status?.version ? `${status.harnessName} ${status.version}` : null}
               />
             )
           }
@@ -1454,13 +1496,6 @@ function DraftComposer({
                     )}
                   </>
                 )}
-                {/* 无论 Chat 还是 Workflow 模式，托盘均统一使用原生 AgentPicker（配右下角 ModelMenu）。 */}
-                <AgentPicker
-                  agentId={agentId}
-                  onChoose={choose}
-                  onChooseRole={chooseRole}
-                  hostId={hostId}
-                />
                 {startingTask && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
                 ) : worktreeEligible && workingPath ? (

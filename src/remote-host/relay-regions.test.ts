@@ -88,8 +88,8 @@ describe('a host on the relay regions', () => {
     const t = await host()
     expect(t.relay.relays).toEqual([
       { id: 'main', url: MAIN },
-      { id: 'hk-1', url: HK, name: 'Hong Kong' },
       { id: 'sh-1', url: SH, name: 'Shanghai', pin: PIN },
+      { id: 'hk-1', url: HK, name: 'Hong Kong' },
     ])
     for (const url of [MAIN, HK, SH]) expect(t.relays.relay(url).hosts.has(t.id)).toBe(true)
     expect(t.relays.pins.get(`wss://203.0.113.7:7443/v1/hosts/${t.id}`)).toBe(PIN)
@@ -134,7 +134,7 @@ describe('a host on the relay regions', () => {
     await vi.advanceTimersByTimeAsync(DRAINED_MS)
     await expect
       .poll(() => t.relay.status.map((r) => `${r.id}:${r.connection.state}`))
-      .toEqual(['main:connected', 'hk-1:connected', 'sh-1:connected'])
+      .toEqual(['main:connected', 'sh-1:connected', 'hk-1:connected'])
   })
 
   it('stays on a draining region until its last device goes, and the device hears it drain', async () => {

@@ -15,7 +15,11 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import { displayTitle, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
-import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
+import {
+  nativePluginLocaleText,
+  PROTOCOL_BRIDGE_PLUGIN_ID,
+  type NativePluginRecord,
+} from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -1069,12 +1073,14 @@ function InstalledNativePluginRow({ plugin }: { plugin: NativePluginRecord }) {
         </span>
       </button>
       <div className="mx-row__end">
-        <SettingSwitch
-          label={t('listing.switch', { name: texts.title })}
-          checked={plugin.enabled}
-          disabled={busy || plugin.installState !== 'installed'}
-          onChange={(next) => void toggle(next)}
-        />
+        {plugin.id !== PROTOCOL_BRIDGE_PLUGIN_ID && (
+          <SettingSwitch
+            label={t('listing.switch', { name: texts.title })}
+            checked={plugin.enabled}
+            disabled={busy || plugin.installState !== 'installed'}
+            onChange={(next) => void toggle(next)}
+          />
+        )}
         <button
           type="button"
           className="mx-row__chev-btn"

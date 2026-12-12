@@ -94,6 +94,7 @@ import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
 import { createLogger } from './log'
+import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
 import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
 
@@ -179,6 +180,8 @@ export interface AgentHostDeps {
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
   resolveSystemProxy?: (url: string) => Promise<string | null>
+  /** The installed protocol converter's binary, downloaded first when missing. */
+  ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
   openBrowser?: (url: string) => Promise<void>
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
@@ -1482,6 +1485,30 @@ export class AgentHost {
         void (
           run && validUrl ? run(validUrl).catch(() => null) : Promise.resolve<string | null>(null)
         ).then((proxy) => this.host.post({ type: 'proxy-result', callId, proxy }))
+        break
+      }
+      case 'host:protocol-bridge': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.ensureProtocolBridge
+        if (!run) {
+          this.host.post({
+            type: 'protocol-bridge-result',
+            callId,
+            path: null,
+            error: {
+              code: 'not_found',
+              message: 'This build cannot install the protocol converter',
+            },
+          })
+          break
+        }
+        void run((percent) => this.host.post({ type: 'protocol-bridge-progress', callId, percent }))
+          .then(
+            (binary) => ({ path: binary, error: null }),
+            (error: unknown) => ({ path: null, error: protocolBridgeFailure(error) }),
+          )
+          .then((answer) => this.host.post({ type: 'protocol-bridge-result', callId, ...answer }))
         break
       }
       case 'host:mcp-install': {

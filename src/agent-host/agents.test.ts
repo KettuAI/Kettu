@@ -1,9 +1,10 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
@@ -11,6 +12,8 @@ import { AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import type { AgentConnection, AgentInit } from './connection'
 import type { Env } from './find-command'
+import { formatCommand } from './quote'
+import { TextRing } from './ring'
 import { setLocale } from './i18n'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
@@ -663,6 +666,183 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(agents.toolListing('kimi')).toBe('core')
     } finally {
       await agents.stopAll()
+    }
+  })
+})
+
+describe('Antigravity CLI update prefers agy update over manifest download', () => {
+  async function createAgyUpdateHarness(options: {
+    relPath: string
+    def?: AgentDefinition
+    installedVersion?: string
+    latestVersion?: string
+  }) {
+    const rawRoot = await tempFolder('kettu-agy-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const agyPath = path.join(root, options.relPath)
+    await mkdir(home, { recursive: true })
+    await mkdir(path.dirname(agyPath), { recursive: true })
+    await writeFile(agyPath, '')
+    await chmod(agyPath, 0o755)
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let currentVersion = options.installedVersion ?? '1.5.26'
+    const latestVersion = options.latestVersion ?? '1.5.29'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+    const manifestCalls: Array<{ targetPath: string }> = []
+    const def = options.def ?? ANTIGRAVITY
+
+    const agents = new AgentManager({
+      catalog: [def],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('本单测不应拉起真实子进程')
+        },
+      },
+      settings: () => makeSettings({ agents: { [def.id]: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(agyPath),
+      probeCli: async () => ({ version: currentVersion }),
+      fetchProgramLatest: async () => latestVersion,
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = latestVersion
+        const output = new TextRing(4096)
+        output.push('✓ Update successful!\n')
+        return {
+          code: 0,
+          signal: null,
+          output,
+          stdout: '✓ Update successful!\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      installManifestBinary: async (manifest) => {
+        manifestCalls.push({ targetPath: manifest.targetPath })
+        currentVersion = latestVersion
+        return {
+          version: latestVersion,
+          path: manifest.targetPath,
+          url: 'https://storage.googleapis.com/antigravity-public/agy.tar.gz',
+          sha512: '0'.repeat(128),
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    return {
+      agents,
+      agyPath,
+      ranPrograms,
+      manifestCalls,
+      cleanup: async () => {
+        homedirSpy.mockRestore()
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('offers and executes agy update for standard default and ~/.gemini/bin installs', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const defaultRel =
+      process.platform === 'win32'
+        ? path.join('home', 'AppData', 'Local', 'agy', 'bin', exe)
+        : path.join('home', '.local', 'bin', exe)
+    for (const relPath of [defaultRel, path.join('home', '.gemini', 'bin', exe)]) {
+      const h = await createAgyUpdateHarness({ relPath })
+      try {
+        await h.agents.list()
+        await h.agents.checkUpdates()
+        await vi.waitFor(() => {
+          expect(h.agents.status('antigravity').cli?.update).toEqual({
+            version: '1.5.29',
+            command: `${exe} update`,
+          })
+        })
+
+        await h.agents.updateCli('antigravity')
+        expect(h.ranPrograms).toEqual([{ program: h.agyPath, args: ['update'] }])
+        expect(h.manifestCalls).toEqual([])
+        expect(h.agents.status('antigravity').cli?.update).toBeNull()
+      } finally {
+        await h.cleanup()
+      }
+    }
+  })
+
+  it('offers and executes <customPath> update for custom binary paths instead of manifest download', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const h = await createAgyUpdateHarness({ relPath: path.join('custom', 'bin', exe) })
+    try {
+      await h.agents.list()
+      await h.agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(h.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.29',
+          command: formatCommand({ command: h.agyPath, args: ['update'] }, platform),
+        })
+      })
+
+      await h.agents.updateCli('antigravity')
+      expect(h.ranPrograms).toEqual([{ program: h.agyPath, args: ['update'] }])
+      expect(h.manifestCalls).toEqual([])
+      expect(h.agents.status('antigravity').cli?.update).toBeNull()
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('still falls back to manifestUpdate when a standalone binary defines no selfUpdate command', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const noSelfUpdate: AgentDefinition = {
+      ...ANTIGRAVITY,
+      installs: {
+        ...ANTIGRAVITY.installs!,
+        selfUpdate: undefined,
+      },
+    }
+    const h = await createAgyUpdateHarness({
+      relPath: path.join('custom', 'bin', exe),
+      def: noSelfUpdate,
+    })
+    try {
+      await h.agents.list()
+      await h.agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(h.agents.status('antigravity').cli?.update?.command).toContain(
+          'antigravity-cli-auto-updater',
+        )
+      })
+
+      await h.agents.updateCli('antigravity')
+      expect(h.ranPrograms).toEqual([])
+      expect(h.manifestCalls).toEqual([{ targetPath: h.agyPath }])
+    } finally {
+      await h.cleanup()
     }
   })
 })

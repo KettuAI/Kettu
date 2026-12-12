@@ -1,0 +1,586 @@
+import type { ReactNode } from 'react'
+import {
+  BotIcon,
+  ComputerPhoneSyncIcon,
+  ComputerTerminal01Icon,
+  HardDriveIcon,
+  SquareLock02Icon,
+  WorkflowSquare03Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { FleetUpdateCard } from '@renderer/features/updates/fleet-update-card'
+import { useCloudOff } from '@renderer/lib/cloud'
+import { useHostContext } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
+import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import type { SettingId } from '@shared/settings-catalog'
+import { useAdvancedSection } from './advanced-section'
+import { useComputerUseSection } from './computer-section'
+import { useDevicesSection } from './devices-section'
+import { useMemorySection } from './memory-section'
+import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
+import { useProjectConfigSection } from './project-config-section'
+import { useProvidersSection } from './providers/providers-section'
+import { PartPage } from './part-page'
+import { ItemLine, ItemRow } from './rows'
+import {
+  useAboutSection,
+  useAccountSection,
+  useAgentsSection,
+  useAppearanceSection,
+  useArchivedSection,
+  useArtifactsSection,
+  useBrowserSection,
+  useConversationSection,
+  useGeneralSection,
+  useGitSection,
+  useHarnessesSection,
+  useHostsSection,
+  useNotificationsSection,
+  useRemoteSection,
+  useSharingSection,
+  useTerminalSection,
+  useUsageSection,
+} from './section-defs'
+import { useShortcutsSection } from './shortcuts-section'
+import { useSshServersSection } from './ssh-servers/ssh-servers-section'
+import { useSyncSection } from './sync-section-def'
+import { useSystemPermissionsSection } from './system-permissions-section'
+
+/** The rows with these ids, in this order. */
+function take(section: SectionDef | null | undefined, ids: readonly string[]): RowDef[] {
+  if (!section) return []
+  return ids.flatMap((id) => section.rows.filter((row) => row.id === id))
+}
+
+/** The rows without these ids. */
+function without(section: SectionDef | null | undefined, ids: readonly string[]): RowDef[] {
+  return section ? section.rows.filter((row) => !ids.includes(row.id)) : []
+}
+
+function under(group: GroupDef, rows: RowDef[]): RowDef[] {
+  return rows.map((row) => ({ ...row, group }))
+}
+
+/**
+ * A part's rows headed by its name: its first group takes the label, keeping what else it draws,
+ * as a part's own page had its title over that group.
+ */
+function headed(rows: RowDef[], id: string, label: string, description?: ReactNode): RowDef[] {
+  const first = rows[0]?.group
+  return rows.map((row) =>
+    row.group === undefined || (first !== undefined && row.group.id === first.id)
+      ? {
+          ...row,
+          group: {
+            ...(row.group ?? { id }),
+            label,
+            unlabeled: false,
+            ...(description ? { description } : {}),
+          },
+        }
+      : row,
+  )
+}
+
+/** Rows of this computer's own, gathered into a host's section. */
+function here(rows: RowDef[]): RowDef[] {
+  return rows.map((row) => ({ ...row, here: true }))
+}
+
+/**
+ * A part's lead and its state line, as rows: on a page of its own they are its hero and footer,
+ * and a section that takes the part in draws them before and after its rows.
+ */
+function edge(section: SectionDef | null | undefined, which: 'hero' | 'footer'): RowDef[] {
+  const shown = section?.[which]
+  const setting = section?.rows[0]?.setting
+  if (!section || !shown || !setting) return []
+  const id = `${section.id}-${which}`
+  return [
+    {
+      id,
+      setting,
+      unsearched: true,
+      group: { id, label: section.title, unlabeled: true, plain: true },
+      render: () => shown,
+    },
+  ]
+}
+
+/** The card that updates every connected computer at once, over their list. */
+function fleetRow(hosts: SectionDef): RowDef[] {
+  const setting = hosts.rows[0]?.setting
+  if (!hosts.hero || !setting) return []
+  return [
+    {
+      id: 'fleet-update',
+      setting,
+      unsearched: true,
+      group: { id: 'fleet-update', label: hosts.title, unlabeled: true, plain: true },
+      render: () => <FleetUpdateCard />,
+    },
+  ]
+}
+
+/** A part as a section takes it in: its rows, then its state line. */
+function part(section: SectionDef | null | undefined, rows?: RowDef[]): RowDef[] {
+  if (!section) return []
+  return [...(rows ?? section.rows), ...edge(section, 'footer')]
+}
+
+/** A part that is a page of its own inside a section: search finds its rows and opens it there. */
+function pageRows(page: SettingsSection, section: SectionDef | null | undefined): RowDef[] {
+  if (!section) return []
+  return section.rows.map((row) => ({
+    ...row,
+    searchOnly: true,
+    open: () => openSettingsItem(page, section.id),
+  }))
+}
+
+/** A row that opens a part's own page, with the part's mark. */
+function linkRow(
+  id: string,
+  setting: SettingId,
+  page: SettingsSection,
+  target: SectionDef,
+  group?: GroupDef,
+): RowDef {
+  return {
+    id,
+    setting,
+    ...(group ? { group } : {}),
+    layout: 'custom',
+    render: () => {
+      const text = entryText(setting)
+      return (
+        <ItemRow
+          item={id}
+          label={text.name}
+          tile={<Icon icon={target.icon} size={20} />}
+          name={text.name}
+          onOpen={() => openSettingsItem(page, target.id)}
+        >
+          {text.description && <ItemLine>{text.description}</ItemLine>}
+        </ItemRow>
+      )
+    },
+  }
+}
+
+/**
+ * A section made of parts: its own rows, the item pages of every part (`part:item`, or the part
+ * itself for one that is a page of its own), and the update mark of any of them.
+ */
+function joined(
+  base: Pick<SectionDef, 'id' | 'title' | 'description' | 'icon'> &
+    Partial<Pick<SectionDef, 'hero' | 'footer'>>,
+  rows: RowDef[],
+  parts: readonly (SectionDef | null | undefined)[],
+  pages: readonly (SectionDef | null | undefined)[] = [],
+): SectionDef {
+  const own = parts.find((p) => p?.id === base.id) ?? null
+  const marks = parts.flatMap((p) => (p?.mark ? [p.mark] : []))
+  const page: SectionDef = {
+    ...base,
+    rows,
+    ...(marks.length > 0 ? { mark: marks.join(' · ') } : {}),
+  }
+  page.itemPage = (item) => {
+    for (const sub of pages) if (sub && item === sub.id) return <PartPage page={page} part={sub} />
+    for (const p of parts) {
+      if (!p || p === own || !p.itemPage) continue
+      const prefix = `${p.id}:`
+      if (item.startsWith(prefix)) return p.itemPage(item.slice(prefix.length))
+    }
+    return own?.itemPage?.(item) ?? null
+  }
+  return page
+}
+
+/**
+ * The parts that belong to this client. Read outside the host the picker chose, so they always
+ * show this computer's own.
+ */
+export function useClientParts() {
+  const cloudOff = useCloudOff()
+  const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
+  return {
+    cloudOff,
+    showSync: !isWeb || webHasConfigSync,
+    general: useGeneralSection(),
+    conversation: useConversationSection(),
+    appearance: useAppearanceSection(),
+    notifications: useNotificationsSection(),
+    shortcuts: useShortcutsSection(),
+    account: useAccountSection(),
+    sync: useSyncSection(),
+    browser: useBrowserSection(),
+    hosts: useHostsSection(),
+    devices: useDevicesSection(),
+    about: useAboutSection(),
+  }
+}
+
+export type ClientParts = ReturnType<typeof useClientParts>
+
+/**
+ * Settings' sections, in clusters: this client's, the host's, then About. Each section gathers
+ * the parts that set one thing, so the rows of a former section keep their own hooks. Read under
+ * the host the picker chose, as the host's parts are.
+ */
+export function useSettingsSections(client: ClientParts): SectionDef[][] {
+  const { t } = useTranslation('settings')
+  const onHost = useHostContext()
+  const {
+    cloudOff,
+    showSync,
+    general,
+    conversation,
+    appearance,
+    notifications,
+    shortcuts,
+    account,
+    sync,
+    browser,
+    hosts,
+    devices,
+    about,
+  } = client
+  const remote = useRemoteSection()
+  const agents = useAgentsSection()
+  const harnesses = useHarnessesSection()
+  const providers = useProvidersSection()
+  const memory = useMemorySection()
+  const usage = useUsageSection()
+  const git = useGitSection()
+  const terminal = useTerminalSection()
+  const sshServers = useSshServersSection()
+  const computerUse = useComputerUseSection()
+  const systemPermissions = useSystemPermissionsSection()
+  const projectConfig = useProjectConfigSection()
+  const archived = useArchivedSection()
+  const artifacts = useArtifactsSection()
+  const sharing = useSharingSection()
+  const advanced = useAdvancedSection()
+
+  const group = (id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef => ({
+    id,
+    label,
+    ...extra,
+  })
+
+  // ---- This client
+  const generalPage: SectionDef = {
+    ...general,
+    rows: [
+      ...under(group('language', t('general.groups.language')), take(general, ['language'])),
+      ...under(
+        // Keeps the note that remote access holds Kettu on in the background.
+        {
+          ...general.rows.find((r) => r.id === 'background')?.group,
+          id: 'startup',
+          label: t('general.groups.startup'),
+        },
+        take(general, ['open-at-login', 'restore', 'background', 'confirm-quit']),
+      ),
+    ],
+  }
+
+  const trayRow = take(general, ['tray-icon'])
+  const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
+  const appearancePage: SectionDef = {
+    ...appearance,
+    rows: appearance.rows.flatMap((row) => {
+      if (['conversation-width', 'code-block-wrap', 'code-block-expand'].includes(row.id)) return []
+      if (row.id === 'tray-icon-style' && trayStyle?.group) {
+        return [...under(trayStyle.group, trayRow), row]
+      }
+      return [row]
+    }),
+  }
+
+  const display = group('display', t('conversation.groups.display'))
+  const composer = conversation.rows.find((r) => r.id === 'restore-prompt-on-cancel')?.group
+  const conversationPage: SectionDef = {
+    ...conversation,
+    rows: [
+      ...(composer
+        ? under(composer, [
+            ...take(general, ['send-key', 'running-send']),
+            ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
+            ...take(general, ['new-session-list']),
+          ])
+        : []),
+      ...under(display, [
+        ...take(general, [
+          'thought-expand',
+          'auto-expand-tools',
+          'auto-expand-depth',
+          'auto-collapse-after-turn',
+          'outline-summaries',
+          'web-link-previews',
+        ]),
+        ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
+      ]),
+      ...take(conversation, [
+        'board-placement',
+        'auto-hide-floating-board',
+        'new-session-board',
+        'guided-questions',
+      ]),
+      ...under(group('prompt-cache', t('conversation.groups.promptCache')), [
+        ...take(general, ['prompt-cache-drop-notice']),
+        ...take(conversation, ['prompt-cache-expiry-notice']),
+      ]),
+    ],
+  }
+
+  // Pushing sync through the relay to devices online is set with the other ways to reach them.
+  const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
+  const relayPush = sync.rows.filter(isRelayPush)
+  const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
+
+  const storageGroup = group('cloud-storage', t('account.groups.storage'))
+  const accountPage = joined(
+    {
+      id: 'account',
+      title: account.title,
+      description: account.description,
+      icon: account.icon,
+    },
+    [
+      ...(cloudOff ? [] : without(account, ['storage'])),
+      ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
+      ...(cloudOff ? [] : edge(account, 'footer')),
+      ...take(general, ['cloud', 'other-connections']),
+      ...(showSync
+        ? [
+            linkRow(
+              'sync',
+              'account.sync',
+              'account',
+              sync,
+              group('sync', t('sections.sync'), { unlabeled: true }),
+            ),
+            ...pageRows('account', syncPage),
+          ]
+        : []),
+    ],
+    [account],
+    showSync ? [syncPage] : [],
+  )
+
+  const browserPage: SectionDef = {
+    ...browser,
+    rows: without(browser, ['proxy', 'allowed-sites']),
+  }
+
+  // ---- The host's
+  const remotePage = joined(
+    {
+      id: 'remote',
+      title: remote.title,
+      description: remote.description,
+      icon: ComputerPhoneSyncIcon,
+    },
+    [
+      ...part(remote),
+      // What this client connects to: another host's page leaves it out.
+      ...here([
+        ...(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
+        ...fleetRow(hosts),
+        ...part(hosts),
+      ]),
+    ],
+    [remote, hosts],
+  )
+
+  const limits = group('limits', t('agents.groups.limits'))
+  const started = agents.rows.find((r) => r.id === 'started-working')?.group
+  const agentRows = agents.rows.filter(
+    (r) =>
+      !r.id.startsWith('workflow-') &&
+      !r.id.startsWith('bots-') &&
+      r.id !== 'agent-passwords' &&
+      r.id !== 'continue-after-limit',
+  )
+  const agentsPage = joined(
+    {
+      id: 'agents',
+      title: agents.title,
+      description: agents.description,
+      icon: agents.icon,
+      ...(agents.footer ? { footer: agents.footer } : {}),
+    },
+    [
+      ...agentRows.flatMap((row) =>
+        row.id === 'started-unarchived' && started
+          ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
+          : [row],
+      ),
+      ...under(limits, [
+        ...take(agents, ['continue-after-limit']),
+        ...take(conversation, ['auto-switch-account-on-limit']),
+      ]),
+      // A harness is set on its agents' pages; search still finds it and opens its own page.
+      ...harnesses.rows.map((row) => ({ ...row, searchOnly: true })),
+      ...edge(harnesses, 'footer'),
+    ],
+    [agents, harnesses],
+  )
+
+  const workflowsPage: SectionDef = {
+    id: 'workflows',
+    title: t('sections.workflows'),
+    description: t('pages.workflows', onHost),
+    icon: WorkflowSquare03Icon,
+    rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
+  }
+
+  const botsPage: SectionDef = {
+    id: 'bots',
+    title: t('sections.bots'),
+    description: t('pages.bots', onHost),
+    icon: BotIcon,
+    rows: [
+      ...agents.rows.filter((r) => r.id.startsWith('bots-')),
+      ...under(
+        group('work', t('bots.groups.work')),
+        take(conversation, ['auto-archive-finished-bot-work']),
+      ),
+    ],
+  }
+
+  const worktrees = group('worktrees', t('git.groups.worktrees'))
+  const devtoolsPage = joined(
+    {
+      id: 'devtools',
+      title: t('sections.devtools'),
+      description: t('pages.devtools', onHost),
+      icon: ComputerTerminal01Icon,
+    },
+    [
+      ...under(
+        group('git', git.title, { description: git.description }),
+        take(git, ['git', 'gh', 'fetch']),
+      ),
+      ...under(
+        worktrees,
+        take(git, ['new-session-workspace', 'worktree-root', 'autofix-max-failures']),
+      ),
+      ...headed(terminal.rows, 'terminal', terminal.title),
+      ...part(sshServers, headed(sshServers.rows, 'ssh-servers', sshServers.title)),
+    ],
+    [git, terminal, sshServers],
+  )
+
+  const permissionsPage = joined(
+    {
+      id: 'permissions',
+      title: t('sections.permissions'),
+      description: t('pages.permissions', onHost),
+      icon: SquareLock02Icon,
+    },
+    [
+      ...(systemPermissions
+        ? part(systemPermissions, headed(systemPermissions.rows, 'system', systemPermissions.title))
+        : []),
+      ...part(
+        computerUse,
+        headed(
+          // A Mac lists its permissions once, above.
+          without(computerUse, systemPermissions ? ['accessibility', 'screen-recording'] : []),
+          'computer-use',
+          computerUse.title,
+        ),
+      ),
+      ...under(group('agents', t('permissions.groups.agents')), take(agents, ['agent-passwords'])),
+      ...part(projectConfig),
+      ...here(take(browser, ['allowed-sites'])),
+      ...here(part(devices)),
+      ...part(artifacts, without(artifacts, ['document-project-files'])),
+    ],
+    [systemPermissions, computerUse, projectConfig, devices, artifacts],
+  )
+
+  const artifactsPage = joined(
+    {
+      id: 'artifacts',
+      title: artifacts.title,
+      description: t('pages.artifactsSection'),
+      icon: artifacts.icon,
+    },
+    [...take(artifacts, ['document-project-files']), ...part(sharing)],
+    [artifacts, sharing],
+  )
+
+  const sessionsGroup = group('sessions', t('storage.groups.sessions'))
+  const storagePage = joined(
+    {
+      id: 'storage',
+      title: t('sections.storage'),
+      description: t('pages.storage', onHost),
+      icon: HardDriveIcon,
+    },
+    [
+      linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
+      ...pageRows('storage', archived),
+      ...under(sessionsGroup, take(advanced, ['scratch-root'])),
+      // The space Kettu takes heads itself; the data folder sits under it.
+      ...take(advanced, ['storage']),
+      ...under(
+        group('space', t('storage.groups.space'), { unlabeled: true }),
+        take(advanced, ['data-folder']),
+      ),
+      ...take(advanced, ['remove-sessions']),
+    ],
+    [archived],
+    [archived],
+  )
+
+  const advancedPage: SectionDef = {
+    ...advanced,
+    rows: [
+      ...take(advanced, ['proxy']),
+      ...here(
+        take(browser, ['proxy']).map((row) => ({
+          ...row,
+          id: 'browser-proxy',
+          group: advanced.rows.find((r) => r.id === 'proxy')?.group,
+        })),
+      ),
+      ...without(advanced, ['proxy', 'scratch-root', 'data-folder', 'storage', 'remove-sessions']),
+    ],
+  }
+
+  return [
+    [
+      generalPage,
+      appearancePage,
+      conversationPage,
+      notifications,
+      shortcuts,
+      accountPage,
+      browserPage,
+    ],
+    [
+      remotePage,
+      agentsPage,
+      providers,
+      memory,
+      workflowsPage,
+      botsPage,
+      devtoolsPage,
+      permissionsPage,
+      artifactsPage,
+      usage,
+      storagePage,
+      advancedPage,
+    ],
+    [about],
+  ]
+}

@@ -12,6 +12,7 @@ import type {
 
 import { DEVICE_ACCESS_WAIT_MS, type DeviceCall, type DeviceCallAnswer } from '@shared/device-agent'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
+import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
 import {
   replyRunNotice,
   type TerminalCall,
@@ -413,6 +414,13 @@ import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import {
+  ProtocolBridgeInstallError,
+  ProtocolBridgeSupervisor,
+  protocolBridgeReason,
+  type ProtocolBridgeAnswer,
+  type SpawnBridgeHelper,
+} from './bridge'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
@@ -592,6 +600,13 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /**
+   * The installed protocol converter's binary, downloaded first when missing; without it main or
+   * the daemon is asked through host:protocol-bridge.
+   */
+  ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
+  /** Optional protocol conversion sidecar spawner override for tests. */
+  spawnProtocolBridge?: SpawnBridgeHelper
   /**
    * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
    * run the bridge itself.
@@ -985,6 +1000,14 @@ export class AgentHost {
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
+  /** Protocol converter installs awaiting main's or the daemon's answer. */
+  private readonly protocolBridgeCalls = new Map<
+    number,
+    { progress: (percent: number) => void; settle: (answer: ProtocolBridgeAnswer) => void }
+  >()
+  private nextProtocolBridgeCall = 1
+  private protocolBridgeInstall: Promise<string> | null = null
+  private protocolBridgeStatus: ProtocolBridgeStatus = { state: 'idle' }
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
@@ -1014,6 +1037,7 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
+  readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -2581,6 +2605,27 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.protocolBridge = new ProtocolBridgeSupervisor({
+      resolveHelper: () =>
+        this.installProtocolBridge().catch((error: unknown) => {
+          throw new Error(protocolBridgeReason(error))
+        }),
+      spawnHelper: options.spawnProtocolBridge,
+      resolveProxy: async (url, agentId) => {
+        try {
+          const resolved = await resolveProxyForUrl(
+            new URL(url),
+            this.env.agentEnv(agentId as AgentId | undefined),
+            platform,
+            resolveSystemProxy,
+          )
+          return resolved.url
+        } catch {
+          return null
+        }
+      },
+      log: (level, message) => this.diagnostics.log(level, message),
+    })
     this.agentProviders = new AgentProviderManager({
       agents: {
         harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
@@ -2608,6 +2653,7 @@ export class AgentHost {
       port: createHostProviderLibraryPort(this.providers, (listener) =>
         this.providerLibrary.onChange(listener),
       ),
+      harnessHomes: path.join(options.userDataPath, 'harness-homes'),
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),
@@ -2615,6 +2661,7 @@ export class AgentHost {
         key: () => this.backupKey,
         ensureKey: () => this.ensureBackupKey(),
       }),
+      bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
@@ -2628,6 +2675,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       agents: this.agents,
       agentProviders: this.agentProviders,
+      protocolBridge: this.protocolBridge,
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
@@ -4602,9 +4650,11 @@ export class AgentHost {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
+      void this.protocolBridge.refreshProxy()
     }
     if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
       this.env.setAgentProxies(next.agentProxies ?? {})
+      void this.protocolBridge.refreshProxy()
     }
     if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
@@ -5239,6 +5289,77 @@ export class AgentHost {
     if (!resolve) return
     this.proxyCalls.delete(callId)
     resolve(proxy)
+  }
+
+  /**
+   * The installed protocol converter, downloaded first when missing. One install runs at a time;
+   * its progress and outcome reach every window as `protocolBridge.changed`.
+   */
+  private installProtocolBridge(): Promise<string> {
+    if (this.protocolBridgeInstall) return this.protocolBridgeInstall
+    const progress = (percent: number): void => {
+      const next = Math.max(0, Math.min(100, Math.round(percent)))
+      const current = this.protocolBridgeStatus
+      if (current.state === 'downloading' && current.percent === next) return
+      this.setProtocolBridgeStatus({ state: 'downloading', percent: next })
+    }
+    const run = this.options.ensureProtocolBridge
+      ? this.options.ensureProtocolBridge(progress)
+      : new Promise<string>((resolve, reject) => {
+          const callId = this.nextProtocolBridgeCall++
+          this.protocolBridgeCalls.set(callId, {
+            progress,
+            settle: (answer) => {
+              if (answer.path) resolve(answer.path)
+              else
+                reject(
+                  new ProtocolBridgeInstallError(
+                    answer.error ?? { code: 'unknown', message: 'No answer from the installer' },
+                  ),
+                )
+            },
+          })
+          this.options.send({ type: 'host:protocol-bridge', callId })
+        })
+    const task = run.then(
+      (binary) => {
+        this.setProtocolBridgeStatus({ state: 'ready' })
+        return binary
+      },
+      (error: unknown) => {
+        const failure =
+          error instanceof ProtocolBridgeInstallError
+            ? error.failure
+            : { code: 'unknown' as const, message: (error as Error)?.message ?? String(error) }
+        this.diagnostics.log('warn', `Could not install the protocol converter: ${failure.message}`)
+        this.setProtocolBridgeStatus({ state: 'failed', ...failure })
+        throw error instanceof ProtocolBridgeInstallError
+          ? error
+          : new ProtocolBridgeInstallError(failure)
+      },
+    )
+    this.protocolBridgeInstall = task.finally(() => {
+      this.protocolBridgeInstall = null
+    })
+    return this.protocolBridgeInstall
+  }
+
+  private setProtocolBridgeStatus(status: ProtocolBridgeStatus): void {
+    this.protocolBridgeStatus = status
+    this.hub.broadcast({ type: 'protocolBridge.changed', status })
+  }
+
+  /** `protocol-bridge-progress`: how far main's or the daemon's download has come. */
+  protocolBridgeProgress(callId: number, percent: number): void {
+    this.protocolBridgeCalls.get(callId)?.progress(percent)
+  }
+
+  /** `protocol-bridge-result`: main's or the daemon's installed converter, or why it is not. */
+  protocolBridgeResult(callId: number, answer: ProtocolBridgeAnswer): void {
+    const call = this.protocolBridgeCalls.get(callId)
+    if (!call) return
+    this.protocolBridgeCalls.delete(callId)
+    call.settle(answer)
   }
 
   /** Reads or changes the settings through main or the daemon, which keep the file. */
@@ -7897,6 +8018,10 @@ export class AgentHost {
     this.fileAccessReopenCalls.clear()
     for (const resolve of this.proxyCalls.values()) resolve(null)
     this.proxyCalls.clear()
+    for (const call of this.protocolBridgeCalls.values()) {
+      call.settle({ path: null, error: { code: 'unknown', message: 'Kettu stopped' } })
+    }
+    this.protocolBridgeCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
@@ -7974,6 +8099,7 @@ export class AgentHost {
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       await Promise.all([
         this.agents.stopAll(),
+        this.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.
         this.mcpRouter.close(),
         this.git?.dispose().catch((error: unknown) => {
@@ -10086,6 +10212,11 @@ export class AgentHost {
         this.agentProviders.setSelectedProviders(agentId, selections),
       'agentProviders.updateBinding': ({ agentId, binding }) =>
         this.agentProviders.updateBinding(agentId, binding),
+      'protocolBridge.ensure': () =>
+        this.installProtocolBridge().then(
+          () => this.protocolBridgeStatus,
+          () => this.protocolBridgeStatus,
+        ),
       'agentProviders.disconnect': ({ agentId, providerId }) =>
         this.agentProviders.disconnectProvider(agentId, providerId),
       'agentProviders.setDefault': ({ agentId, choice }) =>

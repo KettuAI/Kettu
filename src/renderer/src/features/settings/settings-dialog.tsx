@@ -84,8 +84,7 @@ export function SettingsDialogFrame({
 }
 
 /**
- * A dialog over Settings, on the settings' panel: 132 px from the top of the window rather than
- * centred, so a step that grows it grows downward, with its title and close at the top and its
+ * A dialog over Settings, centered in the window, with its title and close at the top and its
  * actions at the end. It carries .ui-as, so the settings screens' parts draw inside it.
  */
 export function SettingsDialogContent({
@@ -98,7 +97,7 @@ export function SettingsDialogContent({
       showCloseButton={false}
       forceOverlay
       className={cn(
-        'ui-as kettu-sd top-33 max-h-[calc(100%-164px)] max-w-[calc(100%-64px)] translate-y-0 grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
+        'ui-as kettu-sd max-h-[calc(100%-64px)] max-w-[calc(100%-64px)] grid-cols-1 gap-0 overflow-hidden overflow-y-auto p-0 data-open:slide-in-from-bottom-1 data-open:zoom-in-100 sm:max-w-130',
         className,
       )}
       {...props}

@@ -7,8 +7,11 @@ import type { Platform } from './platform'
 /** 首个官方 Tier 3 客户端原生插件：macOS 灵动岛（Dynamic Island）。 */
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
 
+/** The protocol conversion sidecar, downloaded only when a provider needs conversion. */
+export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge' as const
+
 /** 已内置识别的客户端原生插件 ID（仍向后续官方与社区签名插件保持开放）。 */
-export type KnownNativePluginId = typeof DYNAMIC_ISLAND_PLUGIN_ID
+export type KnownNativePluginId = typeof DYNAMIC_ISLAND_PLUGIN_ID | typeof PROTOCOL_BRIDGE_PLUGIN_ID
 
 /** 客户端原生插件唯一标识（反向域名风格，例如 `sh.kettu.dynamic-island`）。 */
 export type NativePluginId = KnownNativePluginId | (string & {})

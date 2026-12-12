@@ -39,7 +39,6 @@ import {
   ZOOM_LEVELS,
   stepZoom,
   type CustomProxyUrlIssue,
-  type EffortControl as EffortControlStyle,
   type LightModel,
   type SettingsFile,
   type ThinkingTranslationModel,
@@ -93,7 +92,6 @@ import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stor
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
 import { advancedProxyBrowserLinkage } from '@renderer/stores/browser-proxy-state'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
 import { setNewSessionBoardMode, useViewStore } from '@renderer/stores/view'
@@ -1232,34 +1230,6 @@ export function ReduceMotion() {
           { value: 'always', label: t('appearance.reduceMotion.always') },
         ]}
         onChange={(v) => apply({ appearance: { reduceMotion: v } })}
-      />
-    </>
-  )
-}
-
-export function EffortControl() {
-  const { t } = useTranslation('settings')
-  // 外观页归属本端窗口（桌面端改本机并广播给 Web 端，Web 端经 WebSettings 与主机双向同步），避免受 HostPicker 影响
-  const value = useSettingsStore((s) => s.settings.appearance.effortControl)
-  const [error, setError] = useState<string | null>(null)
-  const apply = (effortControl: EffortControlStyle) => {
-    setError(null)
-    useSettingsStore
-      .getState()
-      .update({ appearance: { effortControl } })
-      .catch((e: unknown) => setError(errorMessage(e)))
-  }
-  return (
-    <>
-      <ControlError error={error} />
-      <Segmented
-        label={t('appearance.effortControl.name')}
-        value={value}
-        options={[
-          { value: 'dial', label: t('appearance.effortControl.dial') },
-          { value: 'segments', label: t('appearance.effortControl.segments') },
-        ]}
-        onChange={apply}
       />
     </>
   )

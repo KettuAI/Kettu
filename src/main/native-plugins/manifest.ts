@@ -357,6 +357,11 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
   }
 }
 
+function entryTargets(entry: NativePluginManifestEntry): string[] {
+  const arches = entry.arches ?? [...VALID_ARCHES]
+  return entry.platforms.flatMap((platform) => arches.map((arch) => `${platform}-${arch}`))
+}
+
 /**
  * 校验发版清单的结构合法性与 Ed25519 签名。
  * 验签不通过时返回 `reason: 'untrusted'`，调用方必须严格拒绝写盘或启动任何二进制。
@@ -397,17 +402,25 @@ export function verifyReleaseManifest(
     return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名校验失败，已拒绝信任' }
   }
 
-  const seenIds = new Set<string>()
+  // One ID may list a build per platform and architecture, all of one version, never two builds
+  // for the same target.
+  const seenTargets = new Map<string, { version: string; targets: Set<string> }>()
   const plugins: NativePluginManifestEntry[] = []
   for (const item of raw.plugins) {
     const parsed = parseManifestEntry(item)
     if (!parsed) {
       return { ok: false, reason: 'invalid', message: '清单中存在字段不合法的原生插件条目' }
     }
-    if (seenIds.has(parsed.id)) {
-      return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+    const targets = entryTargets(parsed)
+    const seen = seenTargets.get(parsed.id)
+    if (seen) {
+      if (seen.version !== parsed.version || targets.some((target) => seen.targets.has(target))) {
+        return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+      }
+      for (const target of targets) seen.targets.add(target)
+    } else {
+      seenTargets.set(parsed.id, { version: parsed.version, targets: new Set(targets) })
     }
-    seenIds.add(parsed.id)
     plugins.push(parsed)
   }
 
@@ -627,7 +640,7 @@ export async function verifyInstalledBinary(
 }
 
 /** 检查路径是否可读取（开发/随包回退探测）。 */
-async function canReadFile(filePath: string): Promise<boolean> {
+export async function canReadFile(filePath: string): Promise<boolean> {
   try {
     await access(filePath, fsConstants.R_OK)
     const info = await stat(filePath)

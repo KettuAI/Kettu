@@ -301,6 +301,71 @@ jobs:
             native-plugins-package/kettu-island-darwin-universal.meta.json
           if-no-files-found: error
 
+  # The protocol bridge is no part of the installers or the daemon's package: the app and the
+  # daemon download it the first time a provider needs it. Every target builds here from one
+  # macOS runner, which signs and notarizes the macOS builds like the other native components;
+  # each asset is named by the bridge's own version, which the release's manifest pins.
+  protocol-bridge:
+    name: Protocol bridge
+    needs: [version, mac-signing]
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    permissions:
+      contents: read
+    env:
+      MAC_SIGNED: ${{ needs.mac-signing.outputs.signed == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
+      - name: Build every target
+        shell: bash
+        run: |
+          version="$(node -p "require('./native/bridge/version.json').version")"
+          for target in darwin/arm64 darwin/x64 linux/arm64 linux/x64 win32/arm64 win32/x64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="kettu-protocol-bridge-$version-$os-$arch"
+            if [ "$os" = win32 ]; then name="$name.exe"; fi
+            node native/bridge/build.mjs protocol-bridge --os "$os" --arch "$arch" --name "$name"
+          done
+          ls -l protocol-bridge
+      - name: Write the App Store Connect API key
+        if: env.MAC_SIGNED == 'true' && needs.mac-signing.outputs.notarize == 'api-key'
+        run: |
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$RUNNER_TEMP/notarization-key.p8")
+          if ! grep -q -- '-----BEGIN PRIVATE KEY-----' "$RUNNER_TEMP/notarization-key.p8"; then
+            echo "APPLE_API_KEY must hold the contents of the .p8 file" >&2
+            exit 1
+          fi
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      - name: Sign and notarize the macOS builds
+        shell: bash
+        run: |
+          for binary in protocol-bridge/kettu-protocol-bridge-*-darwin-*; do
+            case "$binary" in *.meta.json) continue ;; esac
+            node tools/workflow/sign-native-plugin-mac.mjs "$binary" --meta "$binary.meta.json"
+          done
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ needs.mac-signing.outputs.notarize == 'api-key' && format('{0}/notarization-key.p8', runner.temp) || '' }}
+          APPLE_API_KEY_ID: ${{ needs.mac-signing.outputs.notarize == 'api-key' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ needs.mac-signing.outputs.notarize == 'api-key' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_ID: ${{ needs.mac-signing.outputs.notarize == 'apple-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ needs.mac-signing.outputs.notarize == 'apple-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ needs.mac-signing.outputs.notarize == 'apple-id' && secrets.APPLE_TEAM_ID || '' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-protocol-bridge
+          path: protocol-bridge/kettu-protocol-bridge-*
+          if-no-files-found: error
+
   test:
     name: Test
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
@@ -313,11 +378,18 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
       - run: pnpm install --frozen-lockfile
+      - name: Test the protocol bridge helper
+        working-directory: native/bridge
+        run: go test -race ./...
       - run: pnpm test
 
   publish:
-    needs: [mac-signing, build, test]
+    needs: [mac-signing, build, protocol-bridge, test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -332,6 +404,7 @@ jobs:
             tools/workflow
             src/main/island/protocol.ts
             src/main/update-keys.json
+            native/bridge/version.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         with:
@@ -360,6 +433,14 @@ jobs:
             artifacts/release-web/kettu-web-sha256sums.txt release/
           # Tier 3 客户端原生插件二进制（macOS Dynamic Island 通用二进制）。
           cp artifacts/release-native-plugins-darwin/kettu-island-darwin-universal release/
+          # The protocol bridge's build for every target, which the app downloads on demand.
+          find artifacts/release-protocol-bridge -name 'kettu-protocol-bridge-*' \
+            ! -name '*.meta.json' -exec cp {} release/ \;
+          bridges="$(find release -name 'kettu-protocol-bridge-*' | wc -l)"
+          if [ "$bridges" != 6 ]; then
+            echo "The release has $bridges protocol bridge builds, expected 6" >&2
+            exit 1
+          fi
           # A signed macOS build lists its zip next to its dmg and ships the zip's blockmap.
           mac_files=2
           if [ "$MAC_SIGNED" = true ]; then
@@ -398,6 +479,7 @@ jobs:
             --version "$release_version" \
             --island-binary release/kettu-island-darwin-universal \
             --island-meta artifacts/release-native-plugins-darwin/kettu-island-darwin-universal.meta.json \
+            --bridge-dir artifacts/release-protocol-bridge \
             --out release/native-plugins-manifest.json
       # A draft creates no tag: publishing it tags the commit it targets. A run after a fix moves the
       # draft to the newer commit.

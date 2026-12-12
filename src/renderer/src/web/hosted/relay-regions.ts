@@ -11,6 +11,7 @@ import type {
   ClientRelayOfficialNode,
   ClientRelayOwnNode,
 } from '@shared/remote/hosts'
+import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
   RELAY_TOKENS_FEATURE,
   REGIONS_FEATURE,
@@ -310,15 +311,45 @@ export class HostedRelay {
     return urls.filter((url) => url === this.main)
   }
 
-  /** A host's regions to try, honoring manual preference and ranking by total RTT otherwise. */
+  /** A host's regions to try, honoring manual preference and composite stability score otherwise. */
   endpoints(hostId: string, named: string[]): RelayEndpoint[] {
     const ranked = this.relayOnly ? (this.devices.ranked(hostId) ?? []) : []
-    const official: { endpoint: RelayEndpoint; rtt: number | null }[] = [
-      ...ranked.map(({ url, rtt }) => ({ endpoint: { url }, rtt })),
+    const official = [
+      ...ranked.map(({ url, rtt, penaltyMs }, order) => {
+        const penalty = penaltyMs ?? this.devices.regionPenalty(url)
+        const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
+        return {
+          endpoint: { url } as RelayEndpoint,
+          tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
+          score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
+          unknownPenalty: penalty + failPenalty,
+          order,
+        }
+      }),
       ...this.allowed(named)
         .filter((url) => !ranked.some((region) => region.url === url))
-        .map((url) => ({ endpoint: { url }, rtt: null })),
+        .map((url, idx) => {
+          const penalty = this.devices.regionPenalty(url)
+          const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
+          return {
+            endpoint: { url } as RelayEndpoint,
+            tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
+            score: null as number | null,
+            unknownPenalty: penalty + failPenalty,
+            order: ranked.length + idx,
+          }
+        }),
     ]
+    const compare = (a: (typeof official)[number], b: (typeof official)[number]): number => {
+      if (a.tier !== b.tier) return a.tier - b.tier
+      if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
+      if (a.score === null && b.score !== null) return 1
+      if (a.score !== null && b.score === null) return -1
+      if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
+      return a.order - b.order
+    }
+    official.sort(compare)
+
     const own = this.ownRelays.get(hostId) ?? null
     // Browser own-relay endpoints strictly carry `token: null` so Kettu tokens are never leaked.
     const ownEndpoint: RelayEndpoint | null = own ? { url: own.url, token: null } : null
@@ -330,7 +361,9 @@ export class HostedRelay {
       const targetUrl = this.officialUrlForId(pref.id, hostId)
       const orderedOfficial = official.map((entry) => entry.endpoint)
       if (targetUrl) {
-        const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
+        const index = official.findIndex(
+          (entry) => entry.endpoint.url === targetUrl && entry.tier === 0,
+        )
         if (index > 0) {
           const chosen = orderedOfficial[index]!
           orderedOfficial.splice(index, 1)
@@ -344,16 +377,28 @@ export class HostedRelay {
     const ownTotalRtt =
       deviceOwnRtt !== null && own.hostRtt !== null ? deviceOwnRtt + own.hostRtt : null
     const combined = [
-      ...official.map((entry, order) => ({ endpoint: entry.endpoint, rtt: entry.rtt, order })),
-      { endpoint: ownEndpoint, rtt: ownTotalRtt, order: official.length },
-    ]
-    combined.sort((a, b) => {
-      if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
-      if (a.rtt === null && b.rtt !== null) return 1
-      if (a.rtt !== null && b.rtt === null) return -1
-      return a.order - b.order
-    })
+      ...official,
+      {
+        endpoint: ownEndpoint,
+        tier: 0,
+        score: ownTotalRtt !== null ? effectiveRtt(ownTotalRtt) : null,
+        unknownPenalty: 0,
+        order: official.length,
+      },
+    ].sort(compare)
     return combined.map((entry) => entry.endpoint)
+  }
+
+  /** Server-reported load penalty in ms for an official region URL, or 0. */
+  regionPenalty(url: string): number {
+    return this.isOfficialUrl(url) ? this.devices.regionPenalty(url) : 0
+  }
+
+  /** Records a connection drop or dial failure on an official relay and updates preferences if needed. */
+  failed(url: string): void {
+    if (!this.isOfficialUrl(url)) return
+    this.devices.recordFailure(url)
+    this.timesChanged()
   }
 
   /** The link to a host: hears its regions and own relay, and tells it this browser's preference. */
@@ -424,7 +469,10 @@ export class HostedRelay {
     if (outcome === 'answered' || !this.isOfficialUrl(url)) return
     const id = this.idOf(url)
     if (id) this.stats?.connected(id, outcome === 'joined')
-    if (outcome === 'unreachable') this.source.failed()
+    if (outcome === 'unreachable') {
+      this.failed(url)
+      this.source.failed()
+    }
   }
 
   /** A region that drains is tried last for a while, and left by connecting again. */
