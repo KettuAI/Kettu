@@ -28,6 +28,7 @@ import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
+import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
@@ -285,6 +286,15 @@ export type MainToHost =
   | { type: 'open-browser-result'; callId: number; ok: boolean }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
+  // How far the download a host:protocol-bridge started has come, 0 to 100.
+  | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
+  | {
+      type: 'protocol-bridge-result'
+      callId: number
+      path: string | null
+      error: { code: ProtocolBridgeFailureCode; message: string } | null
+    }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
@@ -682,6 +692,9 @@ export type HostToMain =
   | { type: 'host:open-browser'; callId: number; url: string }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
+  // Ask main or the daemon for the installed protocol converter, downloading it first when missing;
+  // answered by protocol-bridge-result, after protocol-bridge-progress while it downloads.
+  | { type: 'host:protocol-bridge'; callId: number }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {

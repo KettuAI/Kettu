@@ -30,6 +30,8 @@ const BRAND_FILES = [
   'src/renderer/src/assets/kettu-fox.svg',
   'src/renderer/src/assets/kettu-glyph-on-dark.svg',
   'src/renderer/src/assets/kettu-glyph-on-light.svg',
+  // Partner model provider marks keep their vendor colors.
+  'src/renderer/src/assets/providers/yuyu.svg',
 ]
 
 /**

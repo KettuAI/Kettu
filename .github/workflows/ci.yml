@@ -35,6 +35,7 @@ jobs:
       draft: ${{ steps.state.outputs.draft }}
       code: ${{ steps.changes.outputs.code }}
       lint: ${{ steps.changes.outputs.lint }}
+      go: ${{ steps.changes.outputs.go }}
     steps:
       - name: Check draft state
         id: state
@@ -60,6 +61,11 @@ jobs:
         id: changes
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "lint=true" >> "$GITHUB_OUTPUT"
@@ -192,12 +198,27 @@ jobs:
           pnpm exec vitest run
           ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=6' || '' }}
 
+  bridge:
+    name: Protocol bridge
+    needs: prepare
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.prepare.outputs.draft == 'false' && needs.prepare.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
+      - name: Test protocol bridge
+        working-directory: native/bridge
+        run: go test -race ./...
+
   # The name is the check the ruleset on main requires. A skipped job still reports a check, which
   # counts as passing, so a draft's skipped run must not be named CI, or a pull request marked ready
   # could merge before the run that marking it ready starts has reported. GitHub shows a skipped
   # job's name unevaluated; evaluated, it would read `CI (draft)`. Neither is CI.
   check:
-    needs: [prepare, typecheck, lint, test]
+    needs: [prepare, typecheck, lint, test, bridge]
     name: ${{ github.event.pull_request.draft && needs.prepare.outputs.draft != 'false' && 'CI (draft)' || 'CI' }}
     if: ${{ always() && !cancelled() && (!github.event.pull_request.draft || needs.prepare.outputs.draft == 'false') }}
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_LINUX_RUNNER || vars.LINUX_RUNNER) || 'ubuntu-24.04' }}
@@ -208,12 +229,13 @@ jobs:
           TYPECHECK_RESULT: ${{ needs.typecheck.result }}
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          BRIDGE_RESULT: ${{ needs.bridge.result }}
         run: |
           if [ "$PREPARE_RESULT" != "success" ]; then
             echo "::error::prepare job ended with $PREPARE_RESULT"
             exit 1
           fi
-          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT"; do
+          for pair in "typecheck:$TYPECHECK_RESULT" "lint:$LINT_RESULT" "test:$TEST_RESULT" "bridge:$BRIDGE_RESULT"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then

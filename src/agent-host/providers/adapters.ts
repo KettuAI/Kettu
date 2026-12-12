@@ -12,13 +12,19 @@ import {
   patch as patchToml,
   stringify as stringifyToml,
 } from '@decimalturn/toml-patch'
-import type { AgentProviderBinding, DiscoveredConfigProvider } from '@shared/agent-providers'
-import { checkHarnessProviderCompatibility } from '@shared/agent-providers'
+import type {
+  AgentProviderBinding,
+  DiscoveredConfigProvider,
+  ProviderRoute,
+} from '@shared/agent-providers'
+import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
+  splitGeminiEndpoint,
   type ModelProvider,
   type ProviderAuthKind,
+  type ProviderModel,
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -119,6 +125,13 @@ export interface DshProviderLaunchPayload {
   models: DshProviderLaunchModel[]
 }
 
+/** Per-process token lease held by a converted session against the local protocol bridge. */
+export interface SessionBridgeLease {
+  readonly token: string
+  readonly upstreamProtocol: ProviderProtocol
+  release(): void
+}
+
 /** 启动或打开 Kettu 托管会话时应用到智能体适配器的覆盖配置。 */
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
@@ -141,6 +154,8 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
+  bridgeLease?: SessionBridgeLease
 }
 
 export interface TerminalConfigContext {
@@ -285,7 +300,9 @@ export function buildOpenCodeProviderEntry(params: {
   config: Record<string, unknown>
 } {
   const baseUrl = validateBaseUrl(params.baseUrl)
-  const model = validateModelId(params.model || params.binding.mainModel)
+  const fallbackModel =
+    params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
+  const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
   const token = params.apiKey ? validateSecretToken(params.apiKey) : null
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
@@ -357,7 +374,9 @@ export function buildOpenCodeProviderEntry(params: {
 export function buildSessionProviderLaunch(
   input: SessionProviderLaunchInput,
 ): SessionProviderLaunchSpec {
-  const model = validateModelId(input.model || input.binding.mainModel)
+  const fallbackModel =
+    input.provider.models.find((m) => m.enabled)?.id ?? input.provider.models[0]?.id ?? ''
+  const model = validateModelId(input.model || input.binding.mainModel || fallbackModel)
   const fastModel = input.binding.fastModel?.trim()
     ? validateModelId(input.binding.fastModel)
     : model
@@ -627,6 +646,25 @@ export function buildSessionProviderLaunch(
       }
     }
 
+    case 'gemini': {
+      // Google's SDK adds the API version to the base URL itself.
+      const { base, version } = splitGeminiEndpoint(baseUrl)
+      const headers = Object.entries(customHeaders)
+        .map(([name, value]) => `${name}: ${value}`)
+        .join(', ')
+      return {
+        env: {
+          GOOGLE_GEMINI_BASE_URL: base,
+          GOOGLE_GENAI_API_VERSION: version,
+          // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
+          GEMINI_API_KEY: token ?? '',
+          GEMINI_MODEL: model,
+          // Gateway auth comes from the settings of the home Kettu gives the process (gemini-home.ts).
+          ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
+        },
+      }
+    }
+
     default:
       return { env: {} }
   }
@@ -731,7 +769,9 @@ export async function writeTerminalProviderConfig(
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
   const baseUrl = validateBaseUrl(params.baseUrl)
-  const model = validateModelId(params.binding.mainModel)
+  const fallbackModel =
+    params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
+  const model = validateModelId(params.binding.mainModel || fallbackModel)
   const fastModel = params.binding.fastModel?.trim()
     ? validateModelId(params.binding.fastModel)
     : model
@@ -1350,4 +1390,21 @@ export function requireCompatibleProtocol(
     throw new Error(`${provider.name} has no endpoint compatible with ${harnessId}`)
   }
   return check.protocol
+}
+
+/** Resolves a direct or converted route for a harness and provider, throwing when unavailable. */
+export function resolveRequiredProviderRoute(
+  harnessId: HarnessId,
+  provider: ModelProvider,
+  binding?: Pick<AgentProviderBinding, 'convert'> | null,
+  model?: Pick<ProviderModel, 'protocols'> | null,
+): Exclude<ProviderRoute, { kind: 'unavailable' }> {
+  const route = resolveProviderRoute(harnessId, provider, binding, model)
+  if (route.kind === 'unavailable') {
+    if (route.reason === 'conversion-disabled') {
+      throw new Error(`Protocol conversion is disabled for ${provider.name} on ${harnessId}`)
+    }
+    throw new Error(`${provider.name} has no endpoint compatible with ${harnessId}`)
+  }
+  return route
 }

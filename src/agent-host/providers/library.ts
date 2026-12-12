@@ -8,7 +8,9 @@ import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_COUNT,
+  PROVIDER_PROTOCOLS,
   isLocalEndpoints,
+  isLoopbackUrl,
   isProviderAuthKind,
   maskKeyLast4,
   type ModelPrice,
@@ -19,11 +21,14 @@ import {
   type ProviderBudget,
   type ProviderCreateInput,
   type ProviderEndpoints,
+  type ProviderErrorKind,
   type ProviderKind,
   type ProviderModel,
   type ProviderPreset,
   type ProviderPresetManifest,
   type ProviderPresetsState,
+  type ProviderProtocol,
+  type ProviderProtocolTestResult,
   type ProviderStatus,
   type ProviderSyncApplyInput,
   type ProviderSyncModelsResult,
@@ -148,6 +153,45 @@ function slugifyProviderId(raw: string): string {
   return base && PROVIDER_ID_RE.test(base) ? base : 'provider'
 }
 
+const VALID_ERROR_KINDS = new Set<ProviderErrorKind>([
+  'auth_invalid',
+  'auth_forbidden',
+  'insufficient_balance',
+  'rate_limited',
+  'invalid_address',
+  'timeout',
+  'not_running',
+  'error',
+])
+
+function sanitizeProtocolResults(
+  raw: unknown,
+): Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> | undefined {
+  if (!isRecord(raw)) return undefined
+  const out: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
+  let count = 0
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const entry = raw[proto]
+    if (!isRecord(entry)) continue
+    const st = entry.status
+    if (st !== 'ok' && st !== 'error' && st !== 'skipped' && st !== 'unsupported') continue
+    out[proto] = {
+      protocol: proto,
+      status: st,
+      url: typeof entry.url === 'string' ? entry.url : null,
+      latencyMs: typeof entry.latencyMs === 'number' ? entry.latencyMs : null,
+      ...(typeof entry.httpStatus === 'number' ? { httpStatus: entry.httpStatus } : {}),
+      ...(typeof entry.error === 'string' ? { error: entry.error } : {}),
+      ...(typeof entry.errorKind === 'string' &&
+      VALID_ERROR_KINDS.has(entry.errorKind as ProviderErrorKind)
+        ? { errorKind: entry.errorKind as ProviderErrorKind }
+        : {}),
+    }
+    count++
+  }
+  return count > 0 ? out : undefined
+}
+
 function defaultStatus(): ProviderStatus {
   return { state: 'unknown', checkedAt: null, latencyMs: null, error: null }
 }
@@ -243,7 +287,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (typeof raw.name !== 'string' || raw.name.trim().length === 0) return null
     if (!isRecord(raw.endpoints)) return null
     const endpoints: ProviderEndpoints = {}
-    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+    for (const protocol of PROVIDER_PROTOCOLS) {
       if (typeof raw.endpoints[protocol] === 'string' && raw.endpoints[protocol].trim()) {
         endpoints[protocol] = raw.endpoints[protocol].trim()
       }
@@ -270,6 +314,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         if (typeof v === 'string') headers[k] = v
       }
     }
+    const protocols = isRecord(raw.status)
+      ? sanitizeProtocolResults(raw.status.protocols)
+      : undefined
     const status: ProviderStatus = isRecord(raw.status)
       ? {
           state:
@@ -282,6 +329,14 @@ export class ProviderLibrary implements ProviderLibraryService {
           checkedAt: typeof raw.status.checkedAt === 'number' ? raw.status.checkedAt : null,
           latencyMs: typeof raw.status.latencyMs === 'number' ? raw.status.latencyMs : null,
           error: typeof raw.status.error === 'string' ? raw.status.error : null,
+          ...(typeof raw.status.errorKind === 'string' &&
+          VALID_ERROR_KINDS.has(raw.status.errorKind as ProviderErrorKind)
+            ? { errorKind: raw.status.errorKind as ProviderErrorKind }
+            : {}),
+          ...(typeof raw.status.httpStatus === 'number'
+            ? { httpStatus: raw.status.httpStatus }
+            : {}),
+          ...(protocols ? { protocols } : {}),
         }
       : defaultStatus()
 
@@ -372,7 +427,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       balanceSpec: isLocal ? null : stored.balanceSpec ? { ...stored.balanceSpec } : null,
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
       budget: stored.budget ? { ...stored.budget } : null,
-      status: { ...stored.status },
+      status: structuredClone(stored.status),
       models: structuredClone(stored.models),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
@@ -660,7 +715,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const endpoints: ProviderEndpoints = {}
-    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+    for (const protocol of PROVIDER_PROTOCOLS) {
       const raw = item.endpoints?.[protocol]
       if (typeof raw === 'string' && raw.trim().length > 0) {
         endpoints[protocol] = sanitizeSyncEndpointUrl(raw)
@@ -811,6 +866,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
     }
     const endpoints = input.endpoints ?? existing?.endpoints ?? {}
+    const isLocal = input.baseUrl ? isLoopbackUrl(input.baseUrl) : isLocalEndpoints(endpoints)
     const apiKey =
       input.apiKey !== undefined
         ? input.apiKey
@@ -818,13 +874,12 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? (this.secretKeys.get(input.providerId) ?? null)
           : null
     const authKind =
-      input.authKind ??
-      existing?.authKind ??
-      (isLocalEndpoints(endpoints) && !apiKey ? 'none' : 'bearer')
+      input.authKind ?? existing?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer')
     const headers = input.headers ?? existing?.headers ?? {}
 
     if (apiKey) addLogSecret(apiKey)
     const result = await testProviderConnection({
+      ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
       endpoints,
       authKind,
       headers,
@@ -833,6 +888,40 @@ export class ProviderLibrary implements ProviderLibraryService {
       probeMode: input.probeMode,
       fetch: this.fetchFn,
     })
+
+    // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
+    const preset = input.presetId
+      ? this.findPreset(input.presetId)
+      : existing?.presetId
+        ? this.findPreset(existing.presetId)
+        : null
+    const balanceSpec =
+      input.balanceSpec !== undefined
+        ? input.balanceSpec
+        : existing
+          ? existing.balanceSpec
+          : (preset?.balance ?? null)
+    let balance: ProviderBalance | null | undefined
+    if (result.outcome === 'ok' && !result.isLocal && balanceSpec && apiKey) {
+      try {
+        balance = await readProviderBalance(
+          {
+            isLocal: false,
+            balanceSpec,
+            currency: existing?.currency ?? preset?.currency ?? null,
+            headers,
+          },
+          apiKey,
+          this.fetchFn,
+          this.now(),
+        )
+        if (balance && balance.total !== null) {
+          result.balance = balance
+        }
+      } catch {
+        // Balance lookup is best-effort and must not fail a passing connection test.
+      }
+    }
 
     if (existing) {
       const checkedAt = this.now()
@@ -849,6 +938,12 @@ export class ProviderLibrary implements ProviderLibraryService {
         checkedAt,
         latencyMs: result.latencyMs,
         error: state === 'connected' ? null : result.message,
+        errorKind: state === 'connected' ? null : (result.errorKind ?? null),
+        httpStatus: result.httpStatus ?? null,
+        ...(result.protocols ? { protocols: result.protocols } : {}),
+      }
+      if (balance && balance.total !== null) {
+        existing.balance = balance
       }
       await this.persist()
       this.notify()
@@ -918,6 +1013,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       checkedAt: this.now(),
       latencyMs: probe.latencyMs,
       error: null,
+      errorKind: null,
+      httpStatus: probe.httpStatus ?? 200,
+      ...(probe.protocols
+        ? { protocols: probe.protocols }
+        : current.status.protocols
+          ? { protocols: current.status.protocols }
+          : {}),
     }
     if (flaggedChanged) {
       current.updatedAt = this.now()

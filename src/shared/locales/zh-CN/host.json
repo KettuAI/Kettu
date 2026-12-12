@@ -234,7 +234,7 @@
     },
     "outOfCredit": {
       "title": "{{model}} 余额不足",
-      "titleNoModel": "{{agent}} 的模型服务商余额不足"
+      "titleNoModel": "{{agent}} 的模型 API 余额不足"
     },
     "contextOverflow": {
       "title": "上下文窗口已满",
@@ -245,6 +245,19 @@
       "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
     },
     "turnFailed": "本轮对话失败",
+    "protocolConversionFailed": "协议转换失败",
+    "protocolBridgeDownloadFailed": "协议转换组件下载失败",
+    "protocolBridgeReason": {
+      "network": "无法连接下载服务器。请检查网络或代理后重试。",
+      "integrity": "下载的文件与签名校验值不一致，未安装。",
+      "untrusted": "下载内容的签名校验未通过，未安装。",
+      "not_found": "此版本的 Kettu 没有适用于这台电脑的协议转换组件。",
+      "invalid": "协议转换组件不支持这台电脑。",
+      "io": "无法保存协议转换组件。请检查磁盘空间后重试。",
+      "unknown": "下载时出错，请稍后重试。"
+    },
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "limitAutoSwitched": {
       "title": "已自动切换至 {{to}} 继续",
       "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
@@ -1080,7 +1093,7 @@
     "account": {
       "none": "未登录",
       "apiKey": "OpenAI API key",
-      "gateway": "自定义模型服务商"
+      "gateway": "自定义模型 API"
     },
     "approval": {
       "allowOnce": "允许一次",
@@ -1303,7 +1316,7 @@
     "account": {
       "account": "DeepSeek 账号",
       "apiKey": "DeepSeek API key",
-      "gateway": "自定义模型服务商"
+      "gateway": "自定义模型 API"
     },
     "balanceExpired": "DeepSeek 账号的登录已过期，在终端里重新登录后才能看到余额。",
     "mode": {

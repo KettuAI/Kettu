@@ -6545,6 +6545,7 @@ export function createValidators(platform: Platform): Validators {
     'agentProviders.setDefault': validateAgentProviderSetDefault,
     'agentProviders.discover': validateAgentProviderAgentParam,
     'agentProviders.import': validateAgentProviderImport,
+    'protocolBridge.ensure': none,
     'sessions.setProvider': (params) => {
       const o = fields(params)
       const provider = validateOptionalSessionProvider(o.provider)

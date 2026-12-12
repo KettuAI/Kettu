@@ -180,6 +180,20 @@ export function agentMarkNotice(root: string): Notice {
   }
 }
 
+/** The license of the CLIProxyAPI translator SDK bundled into the protocol bridge helper. */
+export function protocolBridgeNotice(root: string): Notice {
+  const file = 'native/bridge/LICENSES.txt'
+  const goMod = readFileSync(path.join(root, 'native', 'bridge', 'go.mod'), 'utf8')
+  const version = /github\.com\/router-for-me\/CLIProxyAPI\/v8\s+(v\S+)/.exec(goMod)?.[1] ?? ''
+  return {
+    name: 'github.com/router-for-me/CLIProxyAPI/v8',
+    version,
+    license: 'MIT',
+    files: [{ name: file, text: readFileSync(path.join(root, file), 'utf8').trim() }],
+    lines: [],
+  }
+}
+
 /** The notices for the bundled packages, the packed ones and Electron, each package once. */
 export function collectNotices(root: string, bundled: Iterable<string>): Notice[] {
   const dirs = new Set([...bundled].map((dir) => realpathSync(dir)))
@@ -201,7 +215,7 @@ export function collectNotices(root: string, bundled: Iterable<string>): Notice[
   notice.lines.push(
     'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with Kettu.',
   )
-  notices.push(notice, agentMarkNotice(root))
+  notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root))
   return notices
 }
 

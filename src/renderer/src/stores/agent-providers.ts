@@ -3,7 +3,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { HostEvent } from '@shared/agent-host'
-import type { AgentProvidersConfig } from '@shared/agent-providers'
+import type { AgentDefaultProviderChoice, AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
@@ -32,11 +32,91 @@ function hostKey(hostId: string | null): string {
 
 interface AgentProvidersStore {
   byHost: Record<string, HostProviderState>
+  recentByScope: Record<string, string[]>
+}
+
+const RECENT_STORAGE_KEY = 'kettu.modelMenuRecent.v1'
+const MAX_RECENT_PER_AGENT = 24
+
+function loadRecentMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(RECENT_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string[]> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((x): x is string => typeof x === 'string').slice(0, MAX_RECENT_PER_AGENT)
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function saveRecentMap(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function recentScopeKey(hostId: string | null, agentId: AgentId): string {
+  return `${hostKey(hostId)}:${agentId}`
 }
 
 export const useAgentProvidersStore = create<AgentProvidersStore>()(() => ({
   byHost: {},
+  recentByScope: loadRecentMap(),
 }))
+
+const EMPTY_RECENT: readonly string[] = []
+
+/** Records a picked model (official value or encoded provider choice) at the front of recency order. */
+export function recordRecentMenuModel(
+  hostId: string | null,
+  agentId: AgentId,
+  modelKey: string,
+): void {
+  if (!modelKey) return
+  const scope = recentScopeKey(hostId, agentId)
+  useAgentProvidersStore.setState((state) => {
+    const prev = state.recentByScope[scope] ?? []
+    const next = [modelKey, ...prev.filter((item) => item !== modelKey)].slice(
+      0,
+      MAX_RECENT_PER_AGENT,
+    )
+    const recentByScope = { ...state.recentByScope, [scope]: next }
+    saveRecentMap(recentByScope)
+    return { recentByScope }
+  })
+}
+
+export function useRecentMenuModels(
+  hostId: string | null,
+  agentId: AgentId | null | undefined,
+): readonly string[] {
+  return useAgentProvidersStore((state) =>
+    agentId ? (state.recentByScope[recentScopeKey(hostId, agentId)] ?? EMPTY_RECENT) : EMPTY_RECENT,
+  )
+}
+
+/** Remembers the last picked provider/official model per agent so new sessions reuse it. */
+export async function rememberAgentModelSelection(
+  hostId: string | null,
+  agentId: AgentId,
+  choice: AgentDefaultProviderChoice,
+): Promise<void> {
+  try {
+    const next = await hostAt(hostId, 'agentProviders.setDefault', { agentId, choice })
+    setAgentProviderConfig(hostId, agentId, next)
+  } catch {
+    // Ignore transient errors or older hosts.
+  }
+}
 
 function updateHostState(
   hostId: string | null,

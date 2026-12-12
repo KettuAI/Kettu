@@ -39,6 +39,7 @@ import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
 import { DOWNLOADS_URL, GITHUB_SOURCE, releaseFileUrl } from '../update-sources'
 import {
+  canReadFile,
   fetchSignedReleaseManifest,
   installNativePluginBinary,
   NativePluginError,
@@ -847,7 +848,14 @@ export class ClientNativePluginHost {
 
   /** 批量应用经 Ed25519 验签通过的发版清单。 */
   applySignedManifest(manifest: SignedReleaseManifest): void {
+    const byId = new Map<NativePluginId, NativePluginManifestEntry>()
     for (const entry of manifest.plugins) {
+      const picked = byId.get(entry.id)
+      if (!picked || (!this.isEntryCompatible(picked) && this.isEntryCompatible(entry))) {
+        byId.set(entry.id, entry)
+      }
+    }
+    for (const entry of byId.values()) {
       this.catalog.set(entry.id, entry)
       this.signedEntries.add(entry.id)
     }
@@ -1175,6 +1183,7 @@ export class ClientNativePluginHost {
     this.emitChanged(initialProgress)
 
     // 如果当前条目仍是未签名的内置占位条目，先尝试拉取并验签发版清单以获取真实下载摘要。
+    let manifestError: unknown = null
     if (!this.signedEntries.has(id) && entry.sha256 === PLACEHOLDER_SHA256) {
       try {
         await this.refreshManifest()
@@ -1185,6 +1194,7 @@ export class ClientNativePluginHost {
           this.markInstallError(id, error.message)
           throw error
         }
+        manifestError = error
         // 网络不可达或该版本尚未发布远端清单时，继续由下方检查是否存在受信任本地随包文件。
         this.log.info(
           `未获取到远端原生插件清单，尝试使用本地随包来源 (${id}): ${error instanceof Error ? error.message : String(error)}`,
@@ -1194,6 +1204,19 @@ export class ClientNativePluginHost {
 
     const bundledSourcePath = this.deps.bundledSource?.(id) ?? null
     const isPlaceholderDigest = !this.signedEntries.has(id) && entry.sha256 === PLACEHOLDER_SHA256
+    // Without a signed digest a download could only fail its check, so it is not made at all.
+    if (isPlaceholderDigest && !(bundledSourcePath && (await canReadFile(bundledSourcePath)))) {
+      const error =
+        manifestError instanceof NativePluginError
+          ? manifestError
+          : new NativePluginError(
+              'not_found',
+              `No signed download of ${id} for this version`,
+              manifestError ?? undefined,
+            )
+      this.markInstallError(id, error.message)
+      throw error
+    }
 
     try {
       const installed = await installNativePluginBinary(entry, {

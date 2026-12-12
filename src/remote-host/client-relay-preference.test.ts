@@ -11,6 +11,7 @@ import { FakeRelays } from '@shared/remote/fake-relay'
 import { parseClientRelayNodes, type HostConnection } from '@shared/remote/hosts'
 import { hello, HostLink, type LinkRoute } from '@shared/remote/link'
 import { generateKeyPair } from '@shared/remote/noise'
+import { PathTimes } from '@shared/remote/paths'
 import type { DirectAddress } from '@shared/remote/protocol'
 import {
   importRelayKey,
@@ -415,6 +416,15 @@ describe('HostClient relay preference routing and credential isolation', () => {
     // Clearing back to 'auto' restores global preference.
     expect(t.client.setHostRelayRoute(t.host.id, 'auto')).toBe(true)
     expect(t.client.preferredRelayUrl(t.host.relay, t.host.id)).toBe(OWN)
+
+    // PathTimes failure cooldown deprioritizes a just-dropped low-RTT relay behind healthy backups.
+    t.client.setRelayPreference('auto')
+    const times = new PathTimes(() => 10_000)
+    times.failed(`relay ${OWN}`)
+    times.failed(`relay ${HK}`)
+    expect(
+      t.client.regionRoutes(t.host.relay, t.host.id, undefined, times).map((r) => r.url),
+    ).toEqual([SH, MAIN, OWN, HK])
   })
 
   it(

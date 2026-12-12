@@ -21,6 +21,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
+  PROTOCOL_BRIDGE_PLUGIN_ID,
   formatNativePluginBytes,
   nativePluginLocaleText,
   type NativePluginId,
@@ -194,21 +195,25 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
   const title = texts.title
   const summary = texts.summary ?? texts.description
   const isIsland = plugin.id === DYNAMIC_ISLAND_PLUGIN_ID
+  // Started by the agent host when a session needs it, so it has nothing to switch or restart.
+  const onDemand = plugin.id === PROTOCOL_BRIDGE_PLUGIN_ID
   const installed = installState === 'installed'
   const installing = installState === 'downloading' || installState === 'verifying'
   const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? manifest.sizeBytes)
 
   const runStatusText = !installed
     ? t('nativePlugins.state.notInstalled')
-    : runState.state === 'running'
-      ? isIsland
-        ? t('nativePlugins.state.running')
-        : t('nativePlugins.state.runningGeneric')
-      : runState.state === 'starting'
-        ? t('nativePlugins.state.starting')
-        : runState.state === 'failed'
-          ? t('nativePlugins.state.failed')
-          : t('nativePlugins.state.off')
+    : onDemand
+      ? t('nativePlugins.state.onDemand')
+      : runState.state === 'running'
+        ? isIsland
+          ? t('nativePlugins.state.running')
+          : t('nativePlugins.state.runningGeneric')
+        : runState.state === 'starting'
+          ? t('nativePlugins.state.starting')
+          : runState.state === 'failed'
+            ? t('nativePlugins.state.failed')
+            : t('nativePlugins.state.off')
 
   const runDataState = !installed ? 'off' : runState.state
 
@@ -390,26 +395,32 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
         <span className="k-mkt-head__act">
           {installed ? (
             <>
-              <SettingSwitch
-                label={t('listing.switch', { name: title })}
-                checked={plugin.enabled}
-                disabled={busy !== null}
-                onChange={(next) => void handleToggle(next)}
-              />
+              {!onDemand && (
+                <SettingSwitch
+                  label={t('listing.switch', { name: title })}
+                  checked={plugin.enabled}
+                  disabled={busy !== null}
+                  onChange={(next) => void handleToggle(next)}
+                />
+              )}
               <Dropdown
                 align="end"
                 items={[
-                  {
-                    label: t('nativePlugins.restart'),
-                    icon: ArrowReloadHorizontalIcon,
-                    disabled: busy !== null,
-                    onSelect: () => void handleRestart(),
-                  },
+                  ...(onDemand
+                    ? []
+                    : [
+                        {
+                          label: t('nativePlugins.restart'),
+                          icon: ArrowReloadHorizontalIcon,
+                          disabled: busy !== null,
+                          onSelect: () => void handleRestart(),
+                        },
+                      ]),
                   {
                     label: t('listing.uninstall'),
                     icon: Delete02Icon,
                     danger: true,
-                    divider: true,
+                    divider: !onDemand,
                     disabled: busy !== null,
                     onSelect: () => setConfirmUninstall(true),
                   },

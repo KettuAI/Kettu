@@ -1,5 +1,26 @@
-/* 纯静态模型服务商全局样式（智能体页绑定、发现条、分组模型菜单与切换提示）。
-   统一使用 .kmp-* 独立命名空间，严禁使用 .kp-* 避免与 affect.css 冲突。 */
+/* Global model provider styles (vendor marks, k-alert availability in settings,
+   agent page inline provider rows & Advanced, grouped model menu, More models fly card).
+   Strictly .kmp-* namespace — never .kp-* which collides with affect.css. */
+
+/* Vendor marks (img & inline currentColor SVG for light/dark) */
+.kmp-brand {
+  display: block;
+  object-fit: contain;
+}
+.kmp-brand--tile {
+  border-radius: 22%;
+}
+.kmp-brand-svg {
+  display: grid;
+  place-items: center;
+  line-height: 1;
+  color: var(--shell-ink);
+}
+.kmp-brand-svg > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 
 .kmp-tile {
   display: grid;
@@ -21,6 +42,49 @@
   box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
 }
 
+/* Ensure Kettu's k-alert styles work in Settings even before Routines loads. */
+.k-alert {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 16px;
+  border-radius: 12px;
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
+}
+.k-alert[data-tone='red'] {
+  background: var(--tone-red-fill);
+  box-shadow: inset 0 0 0 0.5px var(--tone-red-edge);
+}
+.k-alert[data-tone='red'] > svg {
+  color: var(--tone-red);
+}
+.k-alert[data-tone='amber'] > svg {
+  color: var(--tone-amber);
+}
+.k-alert > svg {
+  flex: none;
+}
+.k-alert__body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  align-content: center;
+}
+.k-alert b {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--shell-strong);
+}
+.k-alert small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-muted);
+  overflow-wrap: anywhere;
+}
+
 .kmp-balance {
   font-size: 13px;
   color: var(--shell-ink);
@@ -28,22 +92,179 @@
 }
 
 .kmp-warn {
-  color: var(--warning);
+  color: var(--attention);
 }
 
-/* 智能体选择弹窗中不兼容的服务商行。 */
-.kmp-agent[data-off] {
+/* "Converted" inline pill tag (when agent and provider protocols differ) */
+.kmp-via {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+  font-size: 11px;
+  line-height: 18px;
+  color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
+  white-space: nowrap;
+}
+.kmp-via svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* Agent page: one compact row per library provider + inline Advanced without grey box */
+.kmp-arow {
+  position: relative;
+}
+.kmp-arow + .kmp-arow::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 0.5px;
+  background: var(--shell-line-soft);
+}
+.kmp-arow__main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.kmp-arow__main:hover {
+  background: var(--bg-hover);
+}
+.kmp-arow[data-open] .kmp-arow__main {
+  background: none;
+}
+.kmp-arow[data-unavail] .kmp-arow__main > b,
+.kmp-arow[data-unavail] .kmp-arow__models {
   opacity: 0.55;
 }
-.kmp-agent[data-off] > label {
-  cursor: default;
+.kmp-arow__main > b {
+  flex: none;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kmp-arow__models {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kmp-arow__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.kmp-arow__fix {
+  margin-left: 2px;
+  font-size: 12.5px;
 }
 
-.kmp-facts {
-  margin: 0 !important;
+.kmp-adv {
+  padding: 2px 12px 12px 41px;
+  background: none;
 }
 
-/* 内联状态提示条（如导入时已匹配库内服务商或测试结果）。 */
+/* The protocol converter's download under a converted provider's row */
+.kmp-bridge {
+  padding: 0 12px 10px 41px;
+}
+.kmp-bridge--progress {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
+.kmp-bridge--progress [data-slot='progress-indicator'] {
+  background: var(--focus);
+}
+.kmp-adv__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.kmp-adv__grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.kmp-adv__grid .kettu-sd__field {
+  margin-top: 0 !important;
+}
+.kmp-adv__grid .kettu-sd__field label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  color: var(--shell-muted);
+}
+.kmp-adv__grid .k-select,
+.kmp-adv__grid .ui-as-anchor {
+  width: 100%;
+}
+.kmp-adv__grid .k-select {
+  height: 28px;
+  font-size: 12.5px;
+  background: var(--shell-card);
+}
+.kmp-adv__term {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--shell-ink);
+  cursor: pointer;
+}
+.kmp-adv__term code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.kmp-agent-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 2px 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+.kmp-agent-foot svg {
+  flex: none;
+  margin-top: 2.5px;
+  color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
+}
+
+.kmp-agent-empty {
+  padding: 12px 16px 10px;
+}
+.kmp-agent-empty > p:first-child {
+  margin: 0 0 6px !important;
+  font-size: 12.5px;
+  color: var(--shell-muted);
+}
+.kmp-agent-empty .kmp-cat-grid {
+  margin: 0 -8px;
+}
+.kmp-agent-more {
+  display: flex;
+  align-items: center;
+  margin: 6px 0 0 !important;
+  font-size: 12.5px;
+}
+
+/* Inline status banners & two-column dialog rows */
 .kmp-result {
   display: flex;
   align-items: flex-start;
@@ -86,7 +307,6 @@
   color: var(--danger);
 }
 
-/* 弹窗内两列字段网格。 */
 .kmp-row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -101,7 +321,6 @@
   margin-top: 0 !important;
 }
 
-/* 轻量新增操作按钮。 */
 .kmp-add {
   display: inline-flex;
   align-items: center;
@@ -123,86 +342,69 @@
   cursor: default;
 }
 
-/* 智能体选择弹窗中的服务商行。 */
-.kmp-agent > label {
-  align-items: center !important;
-}
-.kmp-agent > label > [data-slot='checkbox'],
-.kmp-nocheck {
-  flex: none;
-}
-.kmp-nocheck {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1.5px var(--border-strong);
-  opacity: 0.5;
-}
-.kmp-agent .kettu-sd__choice-extra {
-  padding-left: 58px;
-}
-.kmp-agent .kettu-sd__field label {
-  font-size: 12px;
+.kmp-facts {
+  margin: 0 !important;
 }
 
-/* 绑定弹窗中“同时写入终端配置”直写开关卡片。 */
-.kmp-term > label {
-  align-items: center !important;
-  justify-content: space-between;
+/* Unified model menu: down states, connect row, trigger provider prefix, More models fly card */
+.ui-mdpc__option[data-disabled='true'],
+.ui-mdpc__option[aria-disabled='true'] {
+  cursor: not-allowed !important;
 }
-.kmp-term__hint {
-  margin: 0;
-  padding-top: 8px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--shell-muted);
-}
-.kmp-term small code,
-.kmp-found small code {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+.ui-mdpc__option[data-disabled='true'] > *,
+.ui-mdpc__option[aria-disabled='true'] > * {
+  opacity: 0.42;
+  filter: grayscale(0.7);
 }
 
-/* 只读发现配置文件条目行。 */
-.kmp-found {
-  align-items: flex-start !important;
-  gap: 10px;
-}
-.kmp-found > svg {
-  flex: none;
-  margin-top: 2px;
-  color: var(--shell-muted);
-}
-.kmp-found .ui-sg-label small {
-  white-space: normal;
+/* Model menu trigger: muted provider name before model name */
+.kmp-prov {
+  color: var(--text-tertiary);
+  margin-right: 4px;
+  white-space: nowrap;
 }
 
-/* 会话分组模型菜单：服务商分组标题与右侧余额/状态。 */
-.kmp-mhead {
-  text-transform: none !important;
-  letter-spacing: 0 !important;
-  font-size: 11px !important;
-}
-.ui-mdpc__list .kmp-mhead:not(:first-child) {
-  margin-top: 4px;
-}
-.kmp-mhead__meta {
-  font-variant-numeric: tabular-nums;
-}
-.kmp-optnote {
+/* More models fly card grouped headers & disabled rows */
+.kmp-fly-group {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--tone-amber);
+  gap: 6px;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
 }
-.kmp-optnote svg {
-  flex: none;
+.kmp-fly-row[data-disabled='true'] {
+  cursor: not-allowed;
+}
+.kmp-fly-row[data-disabled='true'] > * {
+  opacity: 0.42;
+  filter: grayscale(0.7);
+}
+.kmp-fly-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 0.5px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.kmp-fly-foot button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kmp-fly-foot button:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
-/* 输入框上方的下轮切换与本机反代不可达气泡。 */
+/* Next-turn switch & local-proxy down notice above composer */
 .kmp-switch {
   align-items: flex-start;
 }
@@ -219,4 +421,27 @@
 }
 .kmp-switch .kmp-actions:empty {
   display: none;
+}
+
+/* Row dropdown in Settings › Agents / Agent Detail matches plain-text house style */
+.kettu-settings .kmp-row__r .ui-ss-select {
+  width: auto;
+  min-width: 0;
+  max-width: 260px;
+  height: 28px;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-right: -6px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--shell-text);
+}
+.kettu-settings .kmp-row__r .ui-ss-select:hover {
+  background: var(--bg-hover);
+}
+.kettu-settings .kmp-row__r .ui-ss-select.k-select > .k-select__value {
+  flex: 0 1 auto;
+  text-align: right;
 }

@@ -10385,9 +10385,6 @@ body[data-composer-menu-open] .kettu-toasts {
   background: var(--hover);
   color: var(--ink);
 }
-.ui-as-tray-link:is(.kettu-tray-link--meter, .kettu-tray-link--agent) {
-  gap: 4px;
-}
 .ui-as-tray-link.kettu-tray-link--meter {
   display: inline-flex;
   align-items: center;
@@ -12247,23 +12244,6 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__fly-group:first-child {
   padding-top: 2px;
 }
-/* More models' foot: where the models come from, and Customize… at its end. */
-.kettu-model-picker__note {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.kettu-model-picker__customize {
-  flex: none;
-  margin-left: auto;
-  border-radius: var(--radius-sm);
-  color: var(--ui-mdpc-text);
-  transition: color var(--duration-fast) var(--ease-standard);
-}
-.kettu-model-picker__customize:hover {
-  color: var(--ui-mdpc-ink);
-}
 /* The agent menu's Default tag after a model's name. */
 .kettu-model-tag {
   flex: none;
@@ -12275,13 +12255,6 @@ button.kettu-ctx__part-row:focus-visible {
   font-weight: var(--weight-medium);
   color: var(--text-tertiary);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
-}
-/* Effort on the dial, under the line across the menu. */
-.kettu-model-picker__dial {
-  padding: 2px 0 0 8px;
-}
-.kettu-model-picker .kettu-dial__halo {
-  stroke: var(--ui-mdpc-card);
 }
 .kettu-model-warn {
   flex: none;
@@ -12313,142 +12286,6 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-shm-text: var(--composer-ultra-text);
   --ui-shm-text-glow: var(--composer-ultra-shine);
 }
-/* The effort dial of the model menus: a scale of ticks on an arc that turns under a fixed mark. */
-.kettu-dial {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: 12px;
-  align-items: center;
-  padding: 2px 4px 2px 8px;
-  -webkit-user-select: none;
-  user-select: none;
-}
-.kettu-dial[data-disabled] {
-  opacity: 0.5;
-}
-.kettu-dial__label {
-  color: var(--composer-text);
-  white-space: nowrap;
-}
-.kettu-dial__dial {
-  position: relative;
-  justify-self: end;
-  width: 100%;
-  max-width: 300px;
-  outline: none;
-  touch-action: none;
-  cursor: grab;
-  -webkit-mask-image: linear-gradient(90deg, transparent, black 9%, black 91%, transparent);
-  mask-image: linear-gradient(90deg, transparent, black 9%, black 91%, transparent);
-}
-.kettu-dial[data-drag] .kettu-dial__dial {
-  cursor: grabbing;
-}
-.kettu-dial[data-disabled] .kettu-dial__dial {
-  cursor: default;
-}
-.kettu-dial:has(.kettu-dial__dial:focus-visible) {
-  border-radius: var(--radius-segments);
-  outline: 1.5px solid var(--focus-ring-color);
-  outline-offset: -1px;
-}
-.kettu-dial__svg {
-  display: block;
-  width: 100%;
-  overflow: visible;
-}
-.kettu-dial__face-top {
-  stop-color: var(--dial-face);
-}
-.kettu-dial__face-bottom {
-  stop-color: var(--dial-face);
-  stop-opacity: 0;
-}
-.kettu-dial__lens-in {
-  stop-color: var(--dial-lens);
-}
-.kettu-dial__lens-out {
-  stop-color: var(--dial-lens);
-  stop-opacity: 0;
-}
-.kettu-dial__rim {
-  fill: none;
-  stroke: var(--dial-rim);
-  stroke-width: 1;
-}
-.kettu-dial__tick {
-  stroke: var(--dial-tick);
-  stroke-width: 1;
-  stroke-linecap: round;
-}
-.kettu-dial__tick--major {
-  stroke: var(--dial-tick-major);
-  stroke-width: 1.5;
-}
-.kettu-dial__tick[data-lit] {
-  stroke: var(--dial-lit);
-}
-.kettu-dial__tick--major[data-lit] {
-  stroke: var(--dial-lit-major);
-}
-/* The Default stop: a hollow circle that lights nothing. */
-.kettu-dial__tick--auto {
-  fill: none;
-  stroke: var(--dial-tick-major);
-  stroke-width: 1.5;
-}
-.kettu-dial__tick[data-flash] {
-  animation: kettu-dial-flash 260ms ease-out;
-}
-@keyframes kettu-dial-flash {
-  0% {
-    stroke: var(--control-on);
-  }
-}
-.kettu-dial__name {
-  font-family: var(--ui-face);
-  font-size: 11.5px;
-  font-weight: var(--weight-medium);
-  fill: var(--dial-name);
-  dominant-baseline: middle;
-  transition: fill 160ms ease;
-}
-.kettu-dial__name:is([data-on], [data-hover]) {
-  fill: var(--dial-name-on);
-}
-.kettu-dial__name[data-on] {
-  font-weight: 600;
-}
-.kettu-dial__name--auto {
-  font-style: italic;
-  font-weight: var(--weight-normal);
-}
-.kettu-dial__line {
-  stroke: var(--control-on);
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-.kettu-dial__halo {
-  stroke: var(--popover);
-  stroke-width: 6;
-  stroke-linecap: round;
-}
-.kettu-dial__tri {
-  fill: var(--control-on);
-}
-.kettu-dial__mark {
-  transform-box: fill-box;
-  transform-origin: 50% 0;
-}
-.kettu-dial__mark[data-tick] {
-  animation: kettu-dial-tick 200ms var(--ease-standard);
-}
-@keyframes kettu-dial-tick {
-  35% {
-    transform: scaleY(1.25);
-  }
-}
-
 /* The agent's switches as rows lined up with the model rows: the icon in the marks' column, the
    name over the whole line of what it does, and the switch at the end. While on, Fast mode's icon
    is blue and Ultracode's violet. */
@@ -12512,13 +12349,10 @@ button.kettu-ctx__part-row:focus-visible {
   color: var(--composer-ultra-text);
 }
 
-/* New session's agent menu: the dial and the switches under its models. */
+/* New session's agent menu: the effort and the switches under its models. */
 .kettu-am-settings {
   display: flex;
   flex-direction: column;
-}
-.kettu-am-dial {
-  padding: 4px 0 2px 8px;
 }
 .kettu-am-switches {
   padding: 2px 0;
@@ -15778,15 +15612,74 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   margin-top: 1px;
   color: var(--success);
 }
-/* A Bot's agent and model picker: the agents on a rail at the Model Picker's left
-   (features/bots/agent-model-picker.tsx). */
+/* Unified Agent + Model picker (features/agents/agent-model-picker.tsx): rail of roles and
+   agents on the left, compact model card on the right, with gliding rail highlights, a single
+   gliding rail tooltip, a one-line identity head that swaps to strength columns on list hover,
+   and state cards for signed-out or blocked agents. */
+.kettu-agent-picker {
+  --kettu-picker-glide: cubic-bezier(0.25, 1, 0.3, 1);
+}
 .kettu-agent-picker .ui-mdpc__pop {
   width: min(420px, calc(100vw - 32px));
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] {
+  /* One height for every agent, about Claude Code's card with four models, its effort and a row of
+     switches, and a whole fifth row for an agent with only one setting. The list fills what an
+     agent's own rows leave; a short window caps it. */
+  height: 386px;
+  min-height: 0;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__empty ~ .ui-mdpc__spring {
+  display: none;
 }
 .kettu-agent-picker .ui-mdpc__trigger .kettu-agent-picker__glyph {
   overflow: visible;
 }
+.kettu-agent-picker .ui-mdpc__trigger .kettu-agent-picker__glyph > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kettu-agent-picker__glyph-in {
+  animation: kettu-picker-blur-in 320ms var(--kettu-picker-glide) both;
+}
+@keyframes kettu-picker-blur-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    scale: 0.8;
+  }
+  to {
+    opacity: 1;
+    filter: none;
+    scale: 1;
+  }
+}
+.kettu-agent-picker__role-detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 112px;
+  min-width: 0;
+}
+.kettu-agent-picker__role-detail > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kettu-agent-picker__rail {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -15795,9 +15688,63 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-right: var(--hairline) solid var(--ui-mdpc-line);
 }
 .kettu-agent-picker__agents {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+}
+.kettu-agent-picker__rail-sep {
+  display: block;
+  height: var(--hairline);
+  margin: 2px 6px;
+  background: var(--ui-mdpc-line);
+}
+.kettu-agent-picker__rail-sel,
+.kettu-agent-picker__rail-hover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+.kettu-agent-picker__rail-sel {
+  background: var(--ui-mdpc-fill);
+  opacity: 0;
+  transition:
+    transform 280ms var(--kettu-picker-glide),
+    width 280ms var(--kettu-picker-glide),
+    height 280ms var(--kettu-picker-glide),
+    opacity 160ms ease-out;
+}
+.kettu-agent-picker__rail-hover {
+  background: var(--ui-mdpc-wash);
+  opacity: 0;
+  transition:
+    transform 190ms var(--kettu-picker-glide),
+    width 190ms var(--kettu-picker-glide),
+    height 190ms var(--kettu-picker-glide),
+    opacity 160ms ease-out;
+}
+.kettu-agent-picker__rail-bar {
+  position: absolute;
+  left: -6px;
+  top: 0;
+  width: 3px;
+  height: 14px;
+  border-radius: 0 2px 2px 0;
+  background: var(--ui-mdpc-accent);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 340ms var(--kettu-picker-glide),
+    opacity 160ms ease-out;
+}
+.kettu-agent-picker__rail-hover[data-glide='false'],
+.kettu-agent-picker__rail-sel[data-glide='false'],
+.kettu-agent-picker__rail-bar[data-glide='false'] {
+  transition: opacity 160ms ease-out;
 }
 .kettu-agent-picker__agent {
   position: relative;
@@ -15810,12 +15757,44 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   --agent-dot-ring: var(--ui-mdpc-card);
   transition: background-color var(--duration-fast) ease;
 }
-.kettu-agent-picker__agent:hover {
-  background: var(--ui-mdpc-wash);
+.kettu-agent-picker__agent[data-slot-id] {
+  z-index: 1;
+  background: transparent;
 }
-.kettu-agent-picker__agent[aria-selected='true'] {
-  background: var(--ui-mdpc-fill);
+.kettu-agent-picker__agent[data-slot-id] > :first-child {
+  transition: scale 140ms ease-out;
+}
+.kettu-agent-picker__agent[data-slot-id]:not([aria-disabled='true']):active > :first-child {
+  scale: 0.9;
+}
+.kettu-agent-picker__agent[data-slot-id][aria-selected='true'] {
   --agent-dot-ring: var(--ui-mdpc-fill);
+  color: var(--ui-mdpc-ink);
+}
+.kettu-agent-picker__agent[data-slot-id][aria-selected='true'] > :first-child {
+  animation: kettu-picker-pop 300ms var(--kettu-picker-glide);
+}
+@keyframes kettu-picker-pop {
+  0% {
+    scale: 0.88;
+  }
+  60% {
+    scale: 1.04;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.kettu-agent-picker__agent[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+.kettu-agent-picker__agent[aria-disabled='true'] > * {
+  opacity: 0.32;
+  filter: grayscale(0.6);
+}
+.kettu-agent-picker__manage:hover {
+  background: var(--ui-mdpc-wash);
+  color: var(--ui-mdpc-ink);
 }
 .kettu-agent-picker__agent:focus-visible {
   outline: 2px solid var(--ui-mdpc-focus);
@@ -15825,16 +15804,62 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   width: 16px;
   height: 16px;
 }
-/* The agent in use keeps a bar at the rail's edge while another one is viewed. */
-.kettu-agent-picker__agent[data-current]::before {
-  content: '';
+/* One gliding tooltip for the rail: waits 350ms on first hover, then glides mark to mark. */
+.kettu-agent-picker__rtip {
   position: absolute;
-  top: 11px;
-  bottom: 11px;
-  left: -6px;
-  width: 3px;
-  border-radius: 0 2px 2px 0;
-  background: var(--ui-mdpc-accent);
+  right: calc(100% + 12px);
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: left;
+  box-shadow:
+    0 0 0 var(--hairline) var(--tooltip-border),
+    var(--elevation-popover);
+  pointer-events: none;
+  opacity: 0;
+  translate: 4px 0;
+  transition:
+    opacity 140ms ease-out,
+    translate 180ms var(--kettu-picker-glide),
+    transform 200ms var(--kettu-picker-glide);
+}
+.kettu-agent-picker__rtip[data-side='right'] {
+  right: auto;
+  left: calc(100% + 12px);
+  translate: -4px 0;
+}
+.kettu-agent-picker__rtip[data-shown] {
+  opacity: 1;
+  translate: 0 0;
+}
+.kettu-agent-picker__rtip[data-glide='false'] {
+  transition:
+    opacity 140ms ease-out,
+    translate 180ms var(--kettu-picker-glide);
+}
+.kettu-agent-picker__tip-l1 {
+  font-weight: 500;
+}
+.kettu-agent-picker__tip-harness {
+  font-weight: 400;
+  opacity: 0.6;
+  margin-left: 6px;
+}
+.kettu-agent-picker__tip-l2 {
+  opacity: 0.78;
+}
+.kettu-agent-picker__tip-l3 {
+  color: var(--toast-warning);
 }
 /* An agent whose tag says something is wrong carries a dot of the tag's color. */
 .kettu-agent-picker__alert {
@@ -15852,13 +15877,107 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker__alert[data-tone='danger'] {
   background-color: var(--danger);
 }
-.kettu-agent-picker__tag[data-tone] {
-  flex: none;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kettu-agent-picker__alert--role {
+  background-color: var(--ui-mdpc-accent);
+}
+/* Card head: one 30px identity line in sentence case; account swaps to strength columns on list hover. */
+.kettu-agent-picker .ui-mdpc__card > .ui-mdpc__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 30px;
+  padding: 4px 8px 0 10px;
   text-transform: none;
   letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 400;
+}
+.kettu-agent-picker__head-id {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 62%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.kettu-agent-picker__head-dot {
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.kettu-agent-picker__head-name {
+  flex: none;
+  font-weight: 500;
+  color: var(--ui-mdpc-ink);
+}
+.kettu-agent-picker__head-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ui-mdpc-muted);
+}
+.kettu-agent-picker__head-sub::before {
+  content: '·';
+  margin-right: 6px;
+}
+/* With model providers the head tells the source of the pointed (or chosen) row. */
+.kettu-agent-picker__head-id[data-source] {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+.ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
+  .ui-mdpc__head:has(.kettu-agent-picker__cols)
+  .kettu-agent-picker__head-id[data-source] {
+  max-width: calc(100% - 148px);
+}
+.kettu-agent-picker__head-id[data-source='row'] .kettu-agent-picker__head-sub {
+  font-weight: 500;
+  color: var(--ui-mdpc-ink);
+}
+.kettu-agent-picker__head-id[data-source='row'] .kettu-agent-picker__head-sub::before {
+  content: none;
+}
+.kettu-agent-picker__head-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-mdpc-muted);
+}
+.kettu-agent-picker__head-detail::before {
+  content: '·';
+  margin-right: 6px;
+}
+.kettu-agent-picker__head-detail[data-warn] {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 5px;
+  color: var(--tone-amber);
+}
+.kettu-agent-picker__head-detail[data-warn]::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+.kettu-agent-picker__tag[data-tone] {
+  flex: none;
+  margin-left: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .kettu-agent-picker__tag[data-tone='attention'] {
@@ -15867,31 +15986,175 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker__tag[data-tone='danger'] {
   color: var(--danger);
 }
-.kettu-agent-picker .ui-mdpc__head {
-  padding-inline: 10px;
+.kettu-agent-picker__tag[data-tone='muted'] {
+  color: var(--ui-mdpc-muted);
 }
-.kettu-agent-picker__head {
-  display: inline-flex;
+.kettu-agent-picker__head-end {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
   min-width: 0;
-  overflow: hidden;
+  height: 18px;
 }
-.kettu-agent-picker__head-name {
+.kettu-agent-picker__head-who {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ui-mdpc-muted);
+  transition:
+    opacity 180ms ease,
+    translate 240ms var(--kettu-picker-glide);
 }
-.kettu-agent-picker__head-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  margin-top: -8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ui-mdpc-muted);
+  opacity: 0;
+  translate: 0 5px;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    translate 240ms var(--kettu-picker-glide);
 }
-/* Rows stay packed under the head; the rail's height leaves its room above the last row. */
+.kettu-agent-picker
+  .ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
+  .ui-mdpc__head:has(.kettu-agent-picker__cols)
+  .kettu-agent-picker__head-who {
+  opacity: 0;
+  translate: 0 -5px;
+}
+.kettu-agent-picker
+  .ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
+  .ui-mdpc__head
+  .kettu-agent-picker__cols {
+  opacity: 1;
+  translate: 0 0;
+}
+/* Centered state card (signed out, update needed, blocked, failed, or no models). */
+.kettu-agent-picker__state {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 24px 40px;
+  text-align: center;
+}
+.kettu-agent-picker__state > :first-child {
+  margin-bottom: 6px;
+}
+.kettu-agent-picker__state-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ui-mdpc-ink);
+}
+.kettu-agent-picker__state-desc {
+  max-width: 260px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ui-mdpc-muted);
+}
+.kettu-agent-picker__state-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.kettu-agent-picker__state-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-top: 10px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--primary-foreground);
+  background: var(--primary-from);
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-agent-picker__state-actions .kettu-agent-picker__state-btn {
+  margin-top: 0;
+}
+.kettu-agent-picker__state-btn:hover {
+  background: var(--primary-hover-from);
+}
+.kettu-agent-picker__state-btn--quiet {
+  color: var(--ui-mdpc-ink);
+  background: var(--ui-mdpc-fill);
+}
+.kettu-agent-picker__state-btn--quiet:hover {
+  background: var(--ui-mdpc-line-strong);
+}
+/* Compact rows, settings and footer aligned with the unified picker proportions. */
 .kettu-agent-picker .ui-mdpc__card {
   justify-content: flex-start;
+}
+.kettu-agent-picker .ui-mdpc__option {
+  min-height: 40px;
+  padding: 4px 8px;
+}
+.kettu-agent-picker .ui-mdpc__list[data-unrated] .ui-mdpc__option:not(:has(.ui-mdpc__desc)) {
+  min-height: 32px;
+  padding-block: 3px;
+}
+.kettu-agent-picker .ui-mdpc__more {
+  padding-top: 0;
+}
+.kettu-agent-picker .ui-mdpc__more-btn {
+  height: 30px;
+}
+.kettu-agent-picker .ui-mdpc__settings {
+  margin-top: 2px;
+  padding-top: 2px;
+}
+.kettu-agent-picker .ui-mdpc__effort--own {
+  gap: 4px 10px;
+  padding: 5px 8px 4px;
+}
+.kettu-agent-picker .ui-mdpc__toggle {
+  height: 30px;
+}
+.kettu-agent-picker .ui-mdpc__foot {
+  min-height: 32px;
+  padding-block: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-agent-picker__rail-sel,
+  .kettu-agent-picker__rail-hover,
+  .kettu-agent-picker__rail-bar,
+  .kettu-agent-picker__rtip,
+  .kettu-agent-picker__head-who,
+  .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
+    transition: opacity 120ms ease-out !important;
+  }
+  .kettu-agent-picker__agent[data-slot-id] > :first-child,
+  .kettu-agent-picker__glyph-in {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-agent-picker__rail-sel,
+:root[data-reduce-motion='always'] .kettu-agent-picker__rail-hover,
+:root[data-reduce-motion='always'] .kettu-agent-picker__rail-bar,
+:root[data-reduce-motion='always'] .kettu-agent-picker__rtip,
+:root[data-reduce-motion='always'] .kettu-agent-picker__head-who,
+:root[data-reduce-motion='always'] .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
+  transition: opacity 120ms ease-out !important;
+}
+:root[data-reduce-motion='always'] .kettu-agent-picker__agent[data-slot-id] > :first-child,
+:root[data-reduce-motion='always'] .kettu-agent-picker__glyph-in {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* ==================== 新建会话页 Workflow 发起体验（A1 顶帽 + P1 精工蓝图 + H1 人工节点） ==================== */

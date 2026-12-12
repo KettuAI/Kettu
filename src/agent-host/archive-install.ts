@@ -11,6 +11,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
+import type { DecompressFile, DecompressOptions } from 'decompress'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import {
@@ -74,7 +75,7 @@ interface ArchiveRecord {
   installedAt: number
 }
 
-type Decompress = (input: string, output: string) => Promise<unknown>
+type Decompress = (input: string, output: string, options?: DecompressOptions) => Promise<unknown>
 
 function platformPath(platform: Platform): typeof path.posix {
   return platform === 'win32' ? path.win32 : path.posix
@@ -118,6 +119,28 @@ async function loadDecompress(): Promise<Decompress> {
   const module = (await import('decompress')) as unknown as { default?: Decompress }
   const decompress = module.default ?? (module as unknown as Decompress)
   return decompress
+}
+
+/**
+ * Reclassifies zip directory entries that lack Unix or DOS directory attributes: `decompress-unzip`
+ * only checks `IFDIR` and `externalFileAttributes === 16`, so entries marked solely by a trailing
+ * slash arrive as files and fail with `EISDIR` when written beside their children.
+ */
+export function normalizeArchiveEntry<T extends DecompressFile>(entry: T): T {
+  if (entry.type !== 'file' || !/[\\/]$/.test(entry.path)) return entry
+  const trimmed = entry.path.replace(/[\\/]+$/, '')
+  return {
+    ...entry,
+    path: trimmed || entry.path,
+    type: 'directory',
+    mode: entry.mode === 0o644 ? 0o755 : entry.mode,
+  }
+}
+
+/** Extracts `file` into `output`, normalizing misclassified zip directory entries. */
+export async function extractArchive(file: string, output: string): Promise<void> {
+  const decompress = await loadDecompress()
+  await decompress(file, output, { map: normalizeArchiveEntry })
 }
 
 interface Download {
@@ -293,8 +316,7 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
       if (options.platform !== 'win32') await chmod(program, 0o755)
     } else {
       options.onOutput?.(`${t('agent.binaryInstall.extracting')}\n`)
-      const decompress = await loadDecompress()
-      await decompress(file, partial)
+      await extractArchive(file, partial)
       await rm(file, { force: true })
       if (!(await isFile(program))) {
         throw new Error(t('agent.binaryInstall.programMissing', { command: options.cmd }))

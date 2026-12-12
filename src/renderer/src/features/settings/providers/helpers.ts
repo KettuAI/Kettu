@@ -1,11 +1,17 @@
-// 设置 › 模型服务商页面的纯静态展示与表单辅助函数（无本地网关辅助）。
+// Pure presentation, catalog search, family grouping, and error-mapping helpers for Model Providers.
 
 import {
   PROVIDER_PROTOCOLS,
   providerProtocols,
+  type ModelProvider,
+  type ProviderCatalogGroup,
   type ProviderEndpoints,
+  type ProviderErrorKind,
   type ProviderModel,
+  type ProviderPreset,
+  type ProviderProtocol,
 } from '@shared/providers'
+import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
 import { money } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 
@@ -13,14 +19,116 @@ export const CONTEXT_WINDOW_PRESETS: readonly number[] = [
   32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 1_000_000,
 ]
 
-export const QUICK_PRESET_IDS: readonly string[] = [
+export const QUICK_AGENT_PRESET_IDS: readonly string[] = [
   'deepseek',
   'kimi',
   'zhipu',
   'minimax',
-  'bailian',
   'openrouter',
+  'siliconflow',
 ]
+
+export const PARTNER_APPLY_URL = 'https://kettu.sh/partners'
+
+export function isZhLocale(): boolean {
+  return currentLocale().toLowerCase().startsWith('zh')
+}
+
+export function presetDisplayName(preset: Pick<ProviderPreset, 'id' | 'name' | 'zhName'>): string {
+  if (isZhLocale() && preset.zhName) return preset.zhName
+  return preset.name
+}
+
+export function presetDescription(
+  preset: Pick<ProviderPreset, 'description' | 'zhDescription'>,
+): string | null {
+  if (isZhLocale() && preset.zhDescription) return preset.zhDescription
+  return preset.description ?? null
+}
+
+export function presetConsoleName(
+  preset: Pick<ProviderPreset, 'name' | 'zhName' | 'consoleName' | 'zhConsoleName'>,
+): string {
+  if (isZhLocale()) return preset.zhConsoleName || preset.zhName || preset.name
+  return preset.consoleName || preset.name
+}
+
+export function catalogGroupOf(preset: ProviderPreset): ProviderCatalogGroup {
+  if (preset.catalogGroup) return preset.catalogGroup
+  if (preset.category === 'partner') return 'partner'
+  if (preset.category === 'coding_plan' || preset.isCodingPlan) return 'coding_plan'
+  if (preset.category === 'local') return 'local'
+  return 'common'
+}
+
+export interface CatalogSearchResult {
+  nameMatches: ProviderPreset[]
+  modelMatches: Array<{ preset: ProviderPreset; count: number | null }>
+}
+
+/** Searches the 44-entry catalog by both provider name/host and served model families. */
+export function searchCatalogPresets(
+  presets: readonly ProviderPreset[],
+  rawQuery: string,
+): CatalogSearchResult {
+  const q = rawQuery.trim().toLowerCase()
+  if (!q) return { nameMatches: [], modelMatches: [] }
+
+  const nameMatches: ProviderPreset[] = []
+  const modelMatches: Array<{ preset: ProviderPreset; count: number | null }> = []
+  const nameMatchedIds = new Set<string>()
+
+  for (const preset of presets) {
+    const host = hostOfEndpoints(preset.endpoints).toLowerCase()
+    const haystack = [
+      preset.id,
+      preset.name,
+      preset.zhName ?? '',
+      preset.description ?? '',
+      preset.zhDescription ?? '',
+      host,
+    ]
+      .join(' ')
+      .toLowerCase()
+    if (haystack.includes(q)) {
+      nameMatches.push(preset)
+      nameMatchedIds.add(preset.id)
+    }
+  }
+
+  for (const preset of presets) {
+    if (nameMatchedIds.has(preset.id)) continue
+    const kwMatch = (preset.modelKeywords ?? []).some((kw) => kw.includes(q) || q.includes(kw))
+    const directModelMatches = preset.models.filter(
+      (m) => m.id.toLowerCase().includes(q) || (m.name?.toLowerCase().includes(q) ?? false),
+    )
+    if (!kwMatch && directModelMatches.length === 0) continue
+
+    let count: number | null = null
+    if (preset.servedModelCounts) {
+      for (const [kw, n] of Object.entries(preset.servedModelCounts)) {
+        if (kw.includes(q) || q.includes(kw)) {
+          count = n
+          break
+        }
+      }
+    }
+    if (count === null && directModelMatches.length > 0) {
+      count = directModelMatches.length
+    }
+    modelMatches.push({ preset, count })
+  }
+
+  // Sort model matches with partners first, then higher counts first.
+  modelMatches.sort((a, b) => {
+    const aPartner = a.preset.category === 'partner' ? 0 : 1
+    const bPartner = b.preset.category === 'partner' ? 0 : 1
+    if (aPartner !== bPartner) return aPartner - bPartner
+    return (b.count ?? 0) - (a.count ?? 0)
+  })
+
+  return { nameMatches, modelMatches }
+}
 
 export function formatNameList(names: readonly string[]): string {
   if (names.length === 0) return ''
@@ -41,6 +149,13 @@ export function formatContextWindow(tokens: number): string {
 }
 
 export function formatCurrencyAmount(amount: number, currency: string): string {
+  if (!Number.isFinite(amount)) return ''
+  const upper = currency.trim().toUpperCase()
+  const fixed = amount.toFixed(2)
+  if (upper === 'CNY' || upper === 'RMB' || upper === 'JPY') return `¥${fixed}`
+  if (upper === 'USD') return `$${fixed}`
+  if (upper === 'EUR') return `€${fixed}`
+  if (upper === 'GBP') return `£${fixed}`
   return money(amount, currency)
 }
 
@@ -51,11 +166,6 @@ export function currencySymbolPrefix(currency: string | null | undefined): strin
   if (upper === 'EUR') return '€'
   if (upper === 'GBP') return '£'
   return upper
-}
-
-export function currencyUnitCode(currency: string | null | undefined): string {
-  const upper = (currency ?? '').trim().toUpperCase()
-  return upper || 'USD'
 }
 
 export function formatModelPriceAmount(amount: number, currency: string): string {
@@ -80,6 +190,13 @@ export function hostOfEndpoints(endpoints: ProviderEndpoints): string {
     }
   }
   return ''
+}
+
+/** Strips scheme & trailing slash for compact display in protocol tables (e.g. `api.deepseek.com/v1`). */
+export function shortEndpointUrl(url: string | null | undefined): string {
+  if (!url) return '—'
+  const trimmed = url.trim().replace(/\/+$/, '')
+  return trimmed.replace(/^https?:\/\//i, '')
 }
 
 export function keyUrlHost(keyUrl: string | undefined): string | null {
@@ -112,21 +229,333 @@ export function endpointsProtocols(endpoints: ProviderEndpoints) {
   return providerProtocols({ endpoints })
 }
 
-const LOCALIZED_PRESET_IDS = new Set([
-  'zhipu',
-  'bailian',
-  'ark',
-  'kimi',
-  'zhipu-coding',
-  'siliconflow',
-])
+export function protocolBrandId(protocol: ProviderProtocol): string {
+  if (protocol === 'gemini') return 'gemini'
+  return protocol === 'anthropic' ? 'anthropic' : 'openai'
+}
 
-export function presetDisplayName(
-  preset: { id: string; name: string },
-  translate: (key: string) => string,
-): string {
-  if (LOCALIZED_PRESET_IDS.has(preset.id)) {
-    return translate(`providers.presetNames.${preset.id}`)
+export function protocolShortName(protocol: ProviderProtocol): string {
+  if (protocol === 'anthropic') return 'Anthropic'
+  if (protocol === 'responses') return 'OpenAI Responses'
+  if (protocol === 'gemini') return 'Gemini'
+  return 'OpenAI Chat'
+}
+
+export function protocolPathHint(protocol: ProviderProtocol): string {
+  if (protocol === 'anthropic') return '/v1/messages'
+  if (protocol === 'responses') return '/v1/responses'
+  if (protocol === 'gemini') return '/v1beta/models'
+  return '/v1/chat/completions'
+}
+
+export function providerErrorKindOf(
+  provider: Pick<ModelProvider, 'status' | 'isLocal'>,
+): ProviderErrorKind | null {
+  if (provider.status.state === 'connected' || provider.status.state === 'unknown') return null
+  if (provider.status.errorKind) return provider.status.errorKind
+  if (provider.status.state === 'auth_error') {
+    return provider.status.httpStatus === 403 ? 'auth_forbidden' : 'auth_invalid'
   }
-  return preset.name
+  if (provider.status.state === 'unreachable') {
+    return provider.isLocal ? 'not_running' : 'timeout'
+  }
+  if (provider.status.httpStatus === 402) return 'insufficient_balance'
+  if (provider.status.httpStatus === 429) return 'rate_limited'
+  if (provider.status.httpStatus === 404) return 'invalid_address'
+  return 'error'
+}
+
+// ---------------------------------------------------------------------------
+// Model family & aggregator vendor grouping for the shared family chip picker
+// ---------------------------------------------------------------------------
+
+export interface ModelChipItem {
+  model: ProviderModel
+  variant: string
+  family: string
+  vendorKey: string | null
+  vendorName: string | null
+  brandKey: string | null
+}
+
+export interface ModelFamilyGroup {
+  key: string
+  name: string
+  brandKey: string | null
+  items: ModelChipItem[]
+}
+
+export interface ModelVendorGroup {
+  key: string
+  name: string
+  brandKey: string | null
+  families: ModelFamilyGroup[]
+  totalCount: number
+  selectedCount: number
+}
+
+const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  claude: 'Anthropic',
+  google: 'Google',
+  gemini: 'Google',
+  qwen: 'Qwen',
+  bailian: 'Qwen',
+  grok: 'xAI',
+  'x-ai': 'xAI',
+  xai: 'xAI',
+  zhipu: 'Z.ai',
+  'z-ai': 'Z.ai',
+  deepseek: 'DeepSeek',
+  'deepseek-ai': 'DeepSeek',
+  kimi: 'Kimi',
+  moonshot: 'Kimi',
+  moonshotai: 'Kimi',
+  minimax: 'MiniMax',
+  mistral: 'Mistral',
+  mistralai: 'Mistral',
+  meta: 'Meta',
+  'meta-llama': 'Meta',
+  ark: 'ByteDance',
+  doubao: 'ByteDance',
+  hunyuan: 'Tencent',
+  tencent: 'Tencent',
+  baidu: 'Baidu',
+  stepfun: 'StepFun',
+  baichuan: 'Baichuan',
+  '01-ai': '01.AI',
+  yi: '01.AI',
+  cohere: 'Cohere',
+  amazon: 'Amazon',
+  nvidia: 'NVIDIA',
+  microsoft: 'Microsoft',
+  perplexity: 'Perplexity',
+}
+
+function titleSegment(raw: string): string {
+  if (!raw) return raw
+  const lower = raw.toLowerCase()
+  if (lower === 'gpt') return 'GPT'
+  if (lower === 'glm') return 'GLM'
+  if (lower === 'ai') return 'AI'
+  if (lower === 'pro') return 'Pro'
+  if (lower === 'mini') return 'mini'
+  if (lower === 'nano') return 'nano'
+  if (lower === 'flash') return 'Flash'
+  if (lower === 'turbo') return 'Turbo'
+  if (lower === 'coder') return 'Coder'
+  if (lower === 'max') return 'Max'
+  if (lower === 'plus') return 'Plus'
+  if (lower === 'air') return 'Air'
+  if (lower === 'opus') return 'Opus'
+  if (lower === 'sonnet') return 'Sonnet'
+  if (lower === 'haiku') return 'Haiku'
+  if (lower === 'codex') return 'Codex'
+  if (lower === 'r1' || lower === 'v3' || lower === 'v4' || lower === 'k2' || lower === 'm2') {
+    return raw.toUpperCase()
+  }
+  return raw[0]!.toUpperCase() + raw.slice(1)
+}
+
+/** Splits a model id into its readable family name and short variant chip label. */
+export function parseModelFamilyAndVariant(
+  model: ProviderModel,
+  defaultBrandKey: string | null = null,
+): ModelChipItem {
+  const fullId = model.id.trim()
+  let vendorRaw: string | null = null
+  let bareId = fullId
+
+  const slash = fullId.indexOf('/')
+  if (slash > 0 && slash < fullId.length - 1) {
+    // Handle `accounts/fireworks/models/foo` cleanly by taking last segment
+    const parts = fullId.split('/')
+    if (parts.length === 2) {
+      vendorRaw = parts[0]!.toLowerCase()
+      bareId = parts[1]!
+    } else {
+      vendorRaw =
+        parts[parts.length - 2] === 'models' ? parts[1]!.toLowerCase() : parts[0]!.toLowerCase()
+      bareId = parts[parts.length - 1]!
+    }
+  }
+
+  // Strip AWS Bedrock prefixes like `anthropic.claude-...-v1:0`
+  const bedrockMatch = /^([a-z0-9-]+)\.(.+?)(?:-v\d+:\d+)?$/i.exec(bareId)
+  if (
+    !vendorRaw &&
+    bedrockMatch &&
+    ['anthropic', 'amazon', 'meta', 'mistral', 'deepseek'].includes(bedrockMatch[1]!.toLowerCase())
+  ) {
+    vendorRaw = bedrockMatch[1]!.toLowerCase()
+    bareId = bedrockMatch[2]!
+  }
+
+  const vendorKey = vendorRaw ? (resolveBrandKey(vendorRaw) ?? vendorRaw) : null
+  const vendorName = vendorRaw
+    ? (VENDOR_DISPLAY_NAMES[vendorRaw] ??
+      (vendorKey ? VENDOR_DISPLAY_NAMES[vendorKey] : undefined) ??
+      titleSegment(vendorRaw))
+    : null
+
+  // Match well-known model families cleanly.
+  let family: string
+  let variant: string
+
+  const claudeNew = /^claude-(opus|sonnet|haiku)-(\d+)[.-](\d+)(?:-(.+))?$/i.exec(bareId)
+  const claudeVerFirst = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/i.exec(bareId)
+  const gptMatch = /^gpt-(\d+(?:\.\d+)?[a-z]?)(?:-(.+))?$/i.exec(bareId)
+  const oSeries = /^(o\d+)(?:-(.+))?$/i.exec(bareId)
+  const geminiMatch = /^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(bareId)
+  const qwenMatch = /^(qwen\d*(?:\.\d+)?|qwq)(?:-(.+))?$/i.exec(bareId)
+  const glmMatch = /^glm-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(bareId)
+  const deepseekMatch = /^deepseek-(.+)$/i.exec(bareId)
+  const kimiMatch = /^kimi-(.+)$/i.exec(bareId)
+  const grokMatch = /^grok-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(bareId)
+  const minimaxMatch = /^minimax-(.+)$/i.exec(bareId)
+
+  if (claudeNew) {
+    family = `Claude ${claudeNew[2]}.${claudeNew[3]}`
+    const extra = claudeNew[4] ? ` ${claudeNew[4]}` : ''
+    variant = `${titleSegment(claudeNew[1]!)}${extra}`
+  } else if (claudeVerFirst) {
+    const ver = claudeVerFirst[2] ? `${claudeVerFirst[1]}.${claudeVerFirst[2]}` : claudeVerFirst[1]!
+    family = `Claude ${ver}`
+    const extra = claudeVerFirst[4] ? ` ${claudeVerFirst[4]}` : ''
+    variant = `${titleSegment(claudeVerFirst[3]!)}${extra}`
+  } else if (gptMatch) {
+    family = `GPT-${gptMatch[1]}`
+    variant = gptMatch[2] ? gptMatch[2].split('-').map(titleSegment).join(' ') : family
+  } else if (oSeries) {
+    family = oSeries[1]!
+    variant = oSeries[2] ? oSeries[2].split('-').map(titleSegment).join(' ') : family
+  } else if (geminiMatch) {
+    family = `Gemini ${geminiMatch[1]}`
+    variant = geminiMatch[2] ? geminiMatch[2].split('-').map(titleSegment).join(' ') : family
+  } else if (qwenMatch) {
+    const qHead = qwenMatch[1]!
+    family = qHead.toLowerCase().startsWith('qwq')
+      ? 'QwQ'
+      : `Qwen${qHead.slice(4) ? ` ${qHead.slice(4)}` : ''}`
+    variant = qwenMatch[2] ? qwenMatch[2].split('-').map(titleSegment).join(' ') : family
+  } else if (glmMatch) {
+    family = `GLM-${glmMatch[1]}`
+    variant = glmMatch[2] ? glmMatch[2].split('-').map(titleSegment).join(' ') : family
+  } else if (deepseekMatch) {
+    family = 'DeepSeek'
+    variant = deepseekMatch[1]!
+  } else if (kimiMatch) {
+    family = 'Kimi'
+    variant = kimiMatch[1]!
+  } else if (grokMatch) {
+    family = `Grok ${grokMatch[1]}`
+    variant = grokMatch[2] ? grokMatch[2].split('-').map(titleSegment).join(' ') : family
+  } else if (minimaxMatch) {
+    family = 'MiniMax'
+    variant = minimaxMatch[1]!
+  } else {
+    const dash = bareId.indexOf('-')
+    if (dash > 0 && dash < bareId.length - 1) {
+      family = bareId.slice(0, dash)
+      variant = bareId.slice(dash + 1)
+    } else {
+      family = bareId
+      variant = bareId
+    }
+  }
+
+  const brandKey =
+    brandKeyForModelFamily(bareId) ??
+    brandKeyForModelFamily(family) ??
+    (vendorKey ? resolveBrandKey(vendorKey) : null) ??
+    defaultBrandKey
+
+  return {
+    model,
+    variant,
+    family,
+    vendorKey,
+    vendorName,
+    brandKey,
+  }
+}
+
+export function groupModelsIntoFamilies(
+  models: readonly ProviderModel[],
+  defaultBrandKey: string | null = null,
+): ModelFamilyGroup[] {
+  const byFamily = new Map<string, ModelFamilyGroup>()
+  for (const model of models) {
+    const item = parseModelFamilyAndVariant(model, defaultBrandKey)
+    const key = item.family.toLowerCase()
+    const existing = byFamily.get(key)
+    if (existing) {
+      existing.items.push(item)
+    } else {
+      byFamily.set(key, {
+        key,
+        name: item.family,
+        brandKey: item.brandKey,
+        items: [item],
+      })
+    }
+  }
+  return [...byFamily.values()]
+}
+
+export function groupModelsByVendor(
+  models: readonly ProviderModel[],
+  defaultBrandKey: string | null = null,
+): ModelVendorGroup[] | null {
+  const items = models.map((m) => parseModelFamilyAndVariant(m, defaultBrandKey))
+  const vendorKeys = new Set(items.map((i) => i.vendorKey).filter((v): v is string => Boolean(v)))
+  if (vendorKeys.size < 2) return null
+
+  const byVendor = new Map<
+    string,
+    { name: string; brandKey: string | null; models: ProviderModel[] }
+  >()
+  for (const item of items) {
+    const vKey = item.vendorKey ?? 'other'
+    const vName = item.vendorName ?? 'Other'
+    const existing = byVendor.get(vKey)
+    if (existing) {
+      existing.models.push(item.model)
+    } else {
+      byVendor.set(vKey, {
+        name: vName,
+        brandKey: resolveBrandKey(vKey),
+        models: [item.model],
+      })
+    }
+  }
+
+  const groups: ModelVendorGroup[] = [...byVendor.entries()].map(([key, data]) => {
+    const families = groupModelsIntoFamilies(data.models, data.brandKey)
+    const selectedCount = data.models.filter((m) => m.enabled).length
+    return {
+      key,
+      name: data.name,
+      brandKey: data.brandKey,
+      families,
+      totalCount: data.models.length,
+      selectedCount,
+    }
+  })
+
+  // Vendors with selected models come first, then larger catalogs.
+  groups.sort((a, b) => {
+    const aHas = a.selectedCount > 0 ? 0 : 1
+    const bHas = b.selectedCount > 0 ? 0 : 1
+    if (aHas !== bHas) return aHas - bHas
+    return b.totalCount - a.totalCount
+  })
+  return groups
+}
+
+/** Opens an external provider console or dashboard URL in the user's browser. */
+export function openExternalUrl(url: string): void {
+  if (!url) return
+  window.open(url, '_blank', 'noopener,noreferrer')
 }

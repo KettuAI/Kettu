@@ -4,12 +4,14 @@
 import {
   PROVIDER_ID_RE,
   PROVIDER_PROTOCOLS,
+  isLoopbackUrl,
   isModelReasoningLevel,
   isProviderAuthKind,
   isProviderProtocol,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
+  type ProviderCatalogGroup,
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderPreset,
@@ -53,7 +55,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isCategory(value: unknown): value is ProviderPresetCategory {
-  return value === 'official' || value === 'coding_plan' || value === 'aggregator'
+  return (
+    value === 'partner' ||
+    value === 'official' ||
+    value === 'coding_plan' ||
+    value === 'aggregator' ||
+    value === 'local'
+  )
+}
+
+function isCatalogGroup(value: unknown): value is ProviderCatalogGroup {
+  return (
+    value === 'partner' ||
+    value === 'common' ||
+    value === 'coding_plan' ||
+    value === 'more' ||
+    value === 'local'
+  )
 }
 
 function readHttpsUrl(value: unknown): string | null {
@@ -62,6 +80,19 @@ function readHttpsUrl(value: unknown): string | null {
     const parsed = new URL(value)
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
     return value
+  } catch {
+    return null
+  }
+}
+
+function readPresetEndpointUrl(value: unknown, allowLoopbackHttp: boolean): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.username || parsed.password) return null
+    if (parsed.protocol === 'https:') return value
+    if (allowLoopbackHttp && parsed.protocol === 'http:' && isLoopbackUrl(value)) return value
+    return null
   } catch {
     return null
   }
@@ -165,12 +196,13 @@ function readPreset(value: unknown): ProviderPreset | null {
   if (!isProviderAuthKind(value.authKind)) return null
   if (!isRecord(value.endpoints)) return null
 
+  const allowLoopbackHttp = value.category === 'local'
   const endpoints: ProviderEndpoints = {}
   let endpointCount = 0
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = value.endpoints[protocol]
     if (raw === undefined || raw === null || raw === '') continue
-    const url = readHttpsUrl(raw)
+    const url = readPresetEndpointUrl(raw, allowLoopbackHttp)
     if (!url) return null
     endpoints[protocol] = url
     endpointCount++
@@ -210,6 +242,42 @@ function readPreset(value: unknown): ProviderPreset | null {
     balance,
     models,
   }
+  if (
+    typeof value.zhName === 'string' &&
+    value.zhName.trim().length > 0 &&
+    value.zhName.length <= 128
+  ) {
+    preset.zhName = value.zhName.trim()
+  }
+  if (isCatalogGroup(value.catalogGroup)) preset.catalogGroup = value.catalogGroup
+  if (
+    typeof value.description === 'string' &&
+    value.description.trim().length > 0 &&
+    value.description.length <= 256
+  ) {
+    preset.description = value.description.trim()
+  }
+  if (
+    typeof value.zhDescription === 'string' &&
+    value.zhDescription.trim().length > 0 &&
+    value.zhDescription.length <= 256
+  ) {
+    preset.zhDescription = value.zhDescription.trim()
+  }
+  if (
+    typeof value.consoleName === 'string' &&
+    value.consoleName.trim().length > 0 &&
+    value.consoleName.length <= 128
+  ) {
+    preset.consoleName = value.consoleName.trim()
+  }
+  if (
+    typeof value.zhConsoleName === 'string' &&
+    value.zhConsoleName.trim().length > 0 &&
+    value.zhConsoleName.length <= 128
+  ) {
+    preset.zhConsoleName = value.zhConsoleName.trim()
+  }
   if (typeof value.currency === 'string' && CURRENCY_RE.test(value.currency)) {
     preset.currency = value.currency
   }
@@ -217,7 +285,38 @@ function readPreset(value: unknown): ProviderPreset | null {
     const keyUrl = readHttpsUrl(value.keyUrl)
     if (keyUrl) preset.keyUrl = keyUrl
   }
+  if (value.dashboardUrl !== undefined) {
+    const dashboardUrl = readHttpsUrl(value.dashboardUrl)
+    if (dashboardUrl) preset.dashboardUrl = dashboardUrl
+  }
+  if (typeof value.noBalanceApi === 'boolean') preset.noBalanceApi = value.noBalanceApi
   if (typeof value.isCodingPlan === 'boolean') preset.isCodingPlan = value.isCodingPlan
+  if (
+    Array.isArray(value.modelKeywords) &&
+    value.modelKeywords.length <= 64 &&
+    value.modelKeywords.every(
+      (item) => typeof item === 'string' && item.trim().length > 0 && item.length <= 64,
+    )
+  ) {
+    preset.modelKeywords = [
+      ...new Set(value.modelKeywords.map((item) => item.trim().toLowerCase())),
+    ]
+  }
+  if (isRecord(value.servedModelCounts)) {
+    const counts: Record<string, number> = {}
+    for (const [k, v] of Object.entries(value.servedModelCounts)) {
+      if (
+        k.trim().length > 0 &&
+        k.length <= 64 &&
+        typeof v === 'number' &&
+        Number.isSafeInteger(v) &&
+        v > 0
+      ) {
+        counts[k.trim().toLowerCase()] = v
+      }
+    }
+    if (Object.keys(counts).length > 0) preset.servedModelCounts = counts
+  }
   if (headers && Object.keys(headers).length > 0) preset.headers = headers
   return preset
 }

@@ -111,9 +111,11 @@ function signedList(
     id: string
     name: string
     names?: Record<string, string>
+    country?: string
     url: string
     pin?: string
     state: 'active' | 'probe'
+    penaltyMs?: number
   }[],
 ) {
   const body = { v: 1, serial, issuedAt: 1763300000000, place: { country: 'CN', asn: 4134 } }
@@ -142,9 +144,11 @@ async function regions(options: {
   relayToken: string | null
   device?: boolean
   selectedRegions?: readonly string[] | null
+  hostId?: () => string | null
   hostLegRtt?: (url: string) => number | null
   measureHostLegs?: () => Promise<void>
   statusChanged?: () => void
+  timesChanged?: (prefer: boolean) => void
   now?: () => number
 }) {
   answers.features = options.features
@@ -163,8 +167,9 @@ async function regions(options: {
     relayOn: () => true,
     plan: (plan) => plans.push(plan),
     hostChanged: () => {},
-    timesChanged: () => {},
+    timesChanged: (prefer) => options.timesChanged?.(prefer),
     ...(options.selectedRegions !== undefined ? { selectedRegions: options.selectedRegions } : {}),
+    ...(options.hostId ? { hostId: options.hostId } : {}),
     ...(options.hostLegRtt ? { hostLegRtt: options.hostLegRtt } : {}),
     ...(options.measureHostLegs ? { measureHostLegs: options.measureHostLegs } : {}),
     ...(options.statusChanged ? { statusChanged: options.statusChanged } : {}),
@@ -185,7 +190,7 @@ describe('the remote host’s relay regions', () => {
       relayToken: 'relay-token',
       now: () => now,
     })
-    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
     expect(t.regions.allowed([MAIN, 'https://hk-1.relay.kettu.sh'])).toHaveLength(2)
 
     // The access token alone: the main relay alone, whatever the list and GET /v1 name.
@@ -213,7 +218,7 @@ describe('the remote host’s relay regions', () => {
       relayToken: 'relay-token',
       now: () => now,
     })
-    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
 
     // A newer list the device holds; a region the rules refuse is never signed in to.
     await t.regions.preferred(DEVICE, {
@@ -221,7 +226,7 @@ describe('the remote host’s relay regions', () => {
       regions: ['outside', 'sh-2'],
       list: vectors.regions.regionRules.signed,
     })
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'sh-2'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1', 'sh-2'])
     expect(t.plans.at(-1)?.at(-1)?.pin).toBe(vectors.regions.list.regions[1]!.pin)
 
     // Neither a list that does not verify nor one older than the newest seen counts.
@@ -235,7 +240,7 @@ describe('the remote host’s relay regions', () => {
       regions: ['hk-1'],
       list: vectors.regions.lowerSerial,
     })
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'sh-2'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1', 'sh-2'])
 
     now += PREFERENCE_TTL_MS + 1
     await t.regions.preferred(OTHER, {
@@ -243,7 +248,7 @@ describe('the remote host’s relay regions', () => {
       regions: ['main'],
       list: vectors.regions.regionRules.signed,
     })
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
   })
 
   it('signs in to no region a device preferred from a list older than the newest seen', async () => {
@@ -254,17 +259,17 @@ describe('the remote host’s relay regions', () => {
       relayToken: 'relay-token',
       now: () => now,
     })
-    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+    await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
     await t.regions.preferred(DEVICE, {
       type: 'relay.prefer',
       regions: ['sh-2'],
       list: vectors.regions.regionRules.signed,
     })
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'sh-2'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1', 'sh-2'])
     // Another device holds a newer list, in which sh-2 may be gone: the older choice waits for
     // the device to send it again from its own newer list.
     await t.regions.preferred(OTHER, { type: 'relay.prefer', regions: [], list: signedList(44) })
-    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+    expect(t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1'])
   })
 
   it('preserves offline device preferences across unrelated serial bumps when still active in own list', async () => {
@@ -835,5 +840,68 @@ describe('the remote host’s relay regions', () => {
       ['gz-1', 24],
       ['main', 156],
     ])
+  })
+
+  it('propagates penaltyMs, steers relay.prefer away from repeatedly failing nodes, and plans cross-country backup with hostId', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(new Date(2026, 11, 11, 12))
+
+    const SH = 'https://sh-1.relay.kettu.sh'
+    const GZ = 'https://gz-1.relay.kettu.sh'
+    const BJ = 'https://bj-1.relay.kettu.sh'
+    const JP = 'https://jp-1.relay.kettu.sh'
+    answers.signedList = signedList(50, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', country: 'CN', url: SH, state: 'active', penaltyMs: 400 },
+      { id: 'gz-1', name: 'Guangzhou', country: 'CN', url: GZ, state: 'active' },
+      { id: 'bj-1', name: 'Beijing', country: 'CN', url: BJ, state: 'active' },
+      { id: 'jp-1', name: 'Tokyo', country: 'JP', url: JP, state: 'active' },
+    ])
+    const simulatedRtt: Record<string, number> = {
+      [MAIN]: 200,
+      [SH]: 15,
+      [GZ]: 25,
+      [BJ]: 35,
+      [JP]: 80,
+    }
+    answers.onPing = (origin) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, simulatedRtt[origin] ?? 50)
+      })
+
+    const preferNotifications: boolean[] = []
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      device: true,
+      hostId: () => 'eh7ddx5bksrgcytl7bkai36se4',
+      timesChanged: (prefer) => preferNotifications.push(prefer),
+    })
+    await waitForCondition(() => t.regions.source.list?.serial === 50)
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    // Host plan signs into main, 2 low-penalty domestic nodes (gz-1, bj-1) skipping sh-1 (penaltyMs=400),
+    // and 1 cross-country backup (jp-1).
+    const planIds = t.plans.at(-1)?.map((r) => r.id) ?? []
+    expect(planIds[0]).toBe('main')
+    expect(planIds.slice(1, 3).sort()).toEqual(['bj-1', 'gz-1'])
+    expect(planIds[3]).toBe('jp-1')
+    expect(planIds).not.toContain('sh-1')
+
+    // activeRegions exposes penaltyMs and ranks gz-1/bj-1/jp-1 ahead of heavily penalized sh-1.
+    expect(t.regions.regionPenalty(SH)).toBe(400)
+    expect(t.regions.activeRegions().find((r) => r.id === 'sh-1')?.penaltyMs).toBe(400)
+    expect(t.regions.preferMessage()?.regions).toEqual(['gz-1', 'bj-1'])
+
+    // Two drops on gz-1 enter repeated-failure cooldown, exclude gz-1 from preferMessage(),
+    // and push timesChanged(true) so connected hosts learn the updated preference.
+    preferNotifications.length = 0
+    t.regions.failed(GZ)
+    t.regions.failed(GZ)
+    expect(t.regions.preferMessage()?.regions).toEqual(['bj-1', 'jp-1'])
+    expect(preferNotifications).toContain(true)
+    // Cooling-down gz-1 sorts after healthy regions in activeRegions().
+    const activeIds = t.regions.activeRegions().map((r) => r.id)
+    expect(activeIds.indexOf('jp-1')).toBeLessThan(activeIds.indexOf('gz-1'))
   })
 })

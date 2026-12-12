@@ -604,6 +604,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agentProviders.setDefault': HOST_MS,
   'agentProviders.discover': HOST_MS,
   'agentProviders.import': AGENT_MS,
+  // A download, which takes as long as the network does.
+  'protocolBridge.ensure': NONE,
   'sessions.setProvider': AGENT_MS,
 }
 

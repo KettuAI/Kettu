@@ -1,7 +1,7 @@
 import { createContext, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import { i18n } from '@renderer/lib/i18n'
-import type { SettingsSection } from '@renderer/stores/view'
+import type { SettingsPart } from '@renderer/stores/view'
 import type { Platform } from '@shared/platform'
 import {
   CATALOG,
@@ -66,6 +66,10 @@ export interface RowDef {
   open?: () => void
   /** Found by search but drawn by the page itself, as the environment line under the agents is. */
   searchOnly?: boolean
+  /** Drawn on the page but never a search result, as a part's state line under its rows is. */
+  unsearched?: boolean
+  /** This computer's own, in a host's section: it does not show while another host is chosen. */
+  here?: boolean
 }
 
 /** A row's words: its name and description, the words search also finds, and its English name. */
@@ -107,7 +111,7 @@ export function rowText(row: RowDef): RowText {
 }
 
 export interface SectionDef {
-  id: SettingsSection
+  id: SettingsPart
   title: string
   /** The page's one line under its title. */
   description: string

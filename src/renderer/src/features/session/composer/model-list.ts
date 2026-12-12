@@ -253,6 +253,8 @@ export interface ModelLists {
   several: boolean
   /** The model the agent's Default stands for, whose row carries the Default tag. */
   defaultValue: string | null
+  /** Whether the main list comes from the user's explicit favorite models. */
+  hasFavorites: boolean
 }
 
 /**
@@ -265,14 +267,16 @@ export function modelLists(
   choices: Choices,
   current: string | undefined,
   kept: KeptModels = {},
+  limit: number = MAIN_MODELS,
 ): ModelLists {
+  const cap = Math.max(1, limit)
   const all = choices.filter((c) => !c.shownAs).map((c, i) => readModel(c, i))
   markOlder(all)
   const byValue = new Map(all.map((r) => [r.value, r]))
   const several = new Set(all.filter((r) => !r.isDefault).map((r) => r.provider)).size > 1
   const picked: ModelRead[] = []
   const take = (read: ModelRead | undefined) => {
-    if (read && picked.length < MAIN_MODELS && !picked.includes(read)) picked.push(read)
+    if (read && picked.length < cap && !picked.includes(read)) picked.push(read)
   }
   const favorites = (kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
   favorites.forEach(take)
@@ -301,6 +305,7 @@ export function modelLists(
     more: all.filter((r) => !main.includes(r)),
     several,
     defaultValue: shownAs && byValue.has(shownAs) ? shownAs : null,
+    hasFavorites: favorites.length > 0,
   }
 }
 

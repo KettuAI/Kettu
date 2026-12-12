@@ -1,15 +1,87 @@
 {
-  "sequence": 1,
-  "updatedAt": "2026-12-07T00:00:00Z",
+  "sequence": 3,
+  "updatedAt": "2026-12-11T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
+    {
+      "id": "yuyu",
+      "name": "YUYU.API",
+      "zhName": "鱼鱼API",
+      "icon": "yuyu",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "description": "Unified LLM API",
+      "zhDescription": "多模型统一 API",
+      "currency": "USD",
+      "keyUrl": "https://yuyuapi.com/console/token",
+      "consoleName": "YUYU.API",
+      "zhConsoleName": "鱼鱼API",
+      "dashboardUrl": "https://yuyuapi.com/console",
+      "endpoints": {
+        "anthropic": "https://api.yuyuapi.com",
+        "chat": "https://api.yuyuapi.com/v1",
+        "responses": "https://api.yuyuapi.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": [
+        "claude",
+        "gpt",
+        "gemini",
+        "deepseek",
+        "qwen",
+        "glm",
+        "grok",
+        "kimi",
+        "minimax"
+      ],
+      "servedModelCounts": {
+        "claude": 12,
+        "gpt": 16,
+        "gemini": 8,
+        "deepseek": 6,
+        "qwen": 8
+      },
+      "models": [
+        {
+          "id": "claude-sonnet-4-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 3, "output": 15, "cacheRead": 0.3 }
+        },
+        {
+          "id": "gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 1.75, "output": 14, "cacheRead": 0.175 }
+        },
+        {
+          "id": "gemini-2.5-pro",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 1.25, "output": 10 }
+        },
+        {
+          "id": "deepseek-reasoner",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 0.55, "output": 2.19 }
+        }
+      ]
+    },
     {
       "id": "deepseek",
       "name": "DeepSeek",
       "icon": "deepseek",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "CNY",
       "keyUrl": "https://platform.deepseek.com/api_keys",
+      "consoleName": "DeepSeek Open Platform",
+      "zhConsoleName": "DeepSeek 开放平台",
+      "dashboardUrl": "https://platform.deepseek.com/usage",
       "endpoints": {
         "anthropic": "https://api.deepseek.com/anthropic",
         "chat": "https://api.deepseek.com/v1"
@@ -19,67 +91,92 @@
         "reader": "deepseek",
         "url": "https://api.deepseek.com/user/balance"
       },
+      "modelKeywords": ["deepseek", "r1", "v3", "reasoner"],
       "models": [
         {
           "id": "deepseek-reasoner",
           "contextWindow": 131072,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 4,
-            "output": 16,
-            "cacheRead": 1
-          }
+          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 1 }
         },
         {
           "id": "deepseek-chat",
           "contextWindow": 131072,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 2,
-            "output": 8,
-            "cacheRead": 0.5
-          }
+          "price": { "currency": "CNY", "input": 2, "output": 8, "cacheRead": 0.5 }
+        }
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Open Platform",
+      "zhName": "Kimi 开放平台",
+      "icon": "kimi",
+      "category": "official",
+      "catalogGroup": "common",
+      "currency": "CNY",
+      "keyUrl": "https://platform.moonshot.cn/console/api-keys",
+      "consoleName": "Kimi Open Platform",
+      "zhConsoleName": "Kimi 开放平台",
+      "dashboardUrl": "https://platform.moonshot.cn/console/account",
+      "endpoints": {
+        "anthropic": "https://api.moonshot.cn/anthropic",
+        "chat": "https://api.moonshot.cn/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "moonshot",
+        "url": "https://api.moonshot.cn/v1/users/me/balance"
+      },
+      "modelKeywords": ["kimi", "moonshot", "k2"],
+      "models": [
+        {
+          "id": "kimi-k2-0905-preview",
+          "contextWindow": 262144,
+          "recommended": true,
+          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 1 }
+        },
+        {
+          "id": "kimi-k2-turbo-preview",
+          "contextWindow": 262144,
+          "recommended": true,
+          "price": { "currency": "CNY", "input": 8, "output": 58, "cacheRead": 1 }
         }
       ]
     },
     {
       "id": "zhipu",
       "name": "Zhipu GLM",
+      "zhName": "智谱 GLM",
       "icon": "zhipu",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "CNY",
       "keyUrl": "https://open.bigmodel.cn/usercenter/apikeys",
+      "consoleName": "Zhipu Open Platform",
+      "zhConsoleName": "智谱开放平台",
+      "dashboardUrl": "https://open.bigmodel.cn/finance-center/finance/overview",
+      "noBalanceApi": true,
       "endpoints": {
         "anthropic": "https://open.bigmodel.cn/api/anthropic",
         "chat": "https://open.bigmodel.cn/api/paas/v4"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["glm", "zhipu", "chatglm"],
       "models": [
         {
           "id": "glm-4.6",
           "contextWindow": 200000,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 4,
-            "output": 16,
-            "cacheRead": 0.8
-          }
+          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 0.8 }
         },
         {
           "id": "glm-4.5-air",
           "contextWindow": 131072,
-          "price": {
-            "currency": "CNY",
-            "input": 0.8,
-            "output": 2,
-            "cacheRead": 0.16
-          }
+          "price": { "currency": "CNY", "input": 0.8, "output": 2, "cacheRead": 0.16 }
         }
       ]
     },
@@ -88,91 +185,129 @@
       "name": "MiniMax",
       "icon": "minimax",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "CNY",
       "keyUrl": "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+      "consoleName": "MiniMax Open Platform",
+      "zhConsoleName": "MiniMax 开放平台",
+      "dashboardUrl": "https://platform.minimaxi.com/user-center/payment/balance",
+      "noBalanceApi": true,
       "endpoints": {
         "anthropic": "https://api.minimaxi.com/anthropic",
         "chat": "https://api.minimaxi.com/v1"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["minimax", "m2"],
       "models": [
         {
           "id": "MiniMax-M2",
           "contextWindow": 204800,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 2.1,
-            "output": 8.4,
-            "cacheRead": 0.21
-          }
+          "price": { "currency": "CNY", "input": 2.1, "output": 8.4, "cacheRead": 0.21 }
         }
       ]
     },
     {
       "id": "bailian",
       "name": "Alibaba Bailian",
+      "zhName": "阿里云百炼",
       "icon": "bailian",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "CNY",
       "keyUrl": "https://bailian.console.aliyun.com/",
+      "consoleName": "Alibaba Bailian",
+      "zhConsoleName": "阿里云百炼",
+      "dashboardUrl": "https://billing-cost.console.aliyun.com/",
+      "noBalanceApi": true,
       "endpoints": {
         "anthropic": "https://dashscope.aliyuncs.com/apps/anthropic",
         "chat": "https://dashscope.aliyuncs.com/compatible-mode/v1"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["qwen", "qwq", "bailian", "dashscope", "deepseek"],
       "models": [
         {
           "id": "qwen3-coder-plus",
           "contextWindow": 1000000,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 4,
-            "output": 16,
-            "cacheRead": 0.8
-          }
+          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 0.8 }
         },
         {
           "id": "qwen3-max",
           "contextWindow": 262144,
           "reasoning": true,
-          "price": {
-            "currency": "CNY",
-            "input": 6,
-            "output": 24,
-            "cacheRead": 1.2
-          }
+          "price": { "currency": "CNY", "input": 6, "output": 24, "cacheRead": 1.2 }
         }
       ]
     },
     {
       "id": "ark",
       "name": "Volcengine Ark",
+      "zhName": "火山方舟",
       "icon": "ark",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "CNY",
       "keyUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+      "consoleName": "Volcengine Ark",
+      "zhConsoleName": "火山方舟",
+      "dashboardUrl": "https://console.volcengine.com/finance/fund/overview",
+      "noBalanceApi": true,
       "endpoints": {
         "anthropic": "https://ark.cn-beijing.volces.com/api/compatible",
         "chat": "https://ark.cn-beijing.volces.com/api/v3"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["doubao", "seed", "deepseek", "ark"],
       "models": [
         {
           "id": "doubao-seed-code",
           "contextWindow": 256000,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 1.2,
-            "output": 8
-          }
+          "price": { "currency": "CNY", "input": 1.2, "output": 8 }
+        }
+      ]
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "icon": "openai",
+      "category": "official",
+      "catalogGroup": "common",
+      "currency": "USD",
+      "keyUrl": "https://platform.openai.com/api-keys",
+      "consoleName": "OpenAI",
+      "zhConsoleName": "OpenAI 后台",
+      "dashboardUrl": "https://platform.openai.com/settings/organization/billing/overview",
+      "noBalanceApi": true,
+      "endpoints": {
+        "responses": "https://api.openai.com/v1",
+        "chat": "https://api.openai.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["gpt", "o3", "o4", "codex", "openai"],
+      "models": [
+        {
+          "id": "gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "xhigh"],
+          "recommended": true,
+          "price": { "currency": "USD", "input": 1.75, "output": 14, "cacheRead": 0.175 }
+        },
+        {
+          "id": "gpt-5.2-mini",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high"],
+          "price": { "currency": "USD", "input": 0.25, "output": 2, "cacheRead": 0.025 }
         }
       ]
     },
@@ -181,13 +316,19 @@
       "name": "Anthropic",
       "icon": "anthropic",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "USD",
       "keyUrl": "https://console.anthropic.com/settings/keys",
+      "consoleName": "Anthropic Console",
+      "zhConsoleName": "Anthropic 控制台",
+      "dashboardUrl": "https://console.anthropic.com/settings/billing",
+      "noBalanceApi": true,
       "endpoints": {
         "anthropic": "https://api.anthropic.com"
       },
       "authKind": "x-api-key",
       "balance": null,
+      "modelKeywords": ["claude", "opus", "sonnet", "haiku"],
       "models": [
         {
           "id": "claude-sonnet-4-5",
@@ -230,63 +371,196 @@
       ]
     },
     {
-      "id": "openai",
-      "name": "OpenAI",
-      "icon": "openai",
+      "id": "gemini",
+      "name": "Google Gemini",
+      "icon": "gemini",
       "category": "official",
+      "catalogGroup": "common",
       "currency": "USD",
-      "keyUrl": "https://platform.openai.com/api-keys",
+      "keyUrl": "https://aistudio.google.com/apikey",
+      "consoleName": "Google AI Studio",
+      "zhConsoleName": "Google AI Studio",
+      "dashboardUrl": "https://aistudio.google.com/usage",
+      "noBalanceApi": true,
       "endpoints": {
-        "responses": "https://api.openai.com/v1",
-        "chat": "https://api.openai.com/v1"
+        "chat": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["gemini", "google"],
       "models": [
         {
-          "id": "gpt-5.2",
-          "contextWindow": 400000,
+          "id": "gemini-2.5-pro",
+          "contextWindow": 1000000,
           "reasoning": true,
-          "reasoningLevels": ["low", "medium", "high", "xhigh"],
           "recommended": true,
-          "price": {
-            "currency": "USD",
-            "input": 1.75,
-            "output": 14,
-            "cacheRead": 0.175
-          }
+          "price": { "currency": "USD", "input": 1.25, "output": 10 }
         },
         {
-          "id": "gpt-5.2-mini",
-          "contextWindow": 400000,
+          "id": "gemini-2.5-flash",
+          "contextWindow": 1000000,
           "reasoning": true,
-          "reasoningLevels": ["low", "medium", "high"],
-          "price": {
-            "currency": "USD",
-            "input": 0.25,
-            "output": 2,
-            "cacheRead": 0.025
-          }
+          "recommended": true,
+          "price": { "currency": "USD", "input": 0.3, "output": 2.5 }
         }
       ]
     },
     {
-      "id": "kimi",
-      "name": "Kimi Coding",
-      "icon": "kimi",
-      "category": "coding_plan",
-      "currency": "CNY",
-      "keyUrl": "https://platform.moonshot.cn/console/api-keys",
-      "isCodingPlan": true,
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "icon": "openrouter",
+      "category": "aggregator",
+      "catalogGroup": "common",
+      "currency": "USD",
+      "keyUrl": "https://openrouter.ai/settings/keys",
+      "consoleName": "OpenRouter",
+      "zhConsoleName": "OpenRouter",
+      "dashboardUrl": "https://openrouter.ai/settings/credits",
       "endpoints": {
-        "anthropic": "https://api.kimi.com/coding",
-        "chat": "https://api.moonshot.cn/v1"
+        "anthropic": "https://openrouter.ai/api",
+        "chat": "https://openrouter.ai/api/v1"
       },
       "authKind": "bearer",
       "balance": {
-        "reader": "moonshot",
-        "url": "https://api.moonshot.cn/v1/users/me/balance"
+        "reader": "openrouter",
+        "url": "https://openrouter.ai/api/v1/credits"
       },
+      "modelKeywords": [
+        "claude",
+        "gpt",
+        "gemini",
+        "deepseek",
+        "qwen",
+        "grok",
+        "glm",
+        "mistral",
+        "kimi",
+        "minimax"
+      ],
+      "servedModelCounts": {
+        "claude": 14,
+        "gpt": 28,
+        "gemini": 12,
+        "deepseek": 8,
+        "qwen": 24,
+        "grok": 8
+      },
+      "models": [
+        {
+          "id": "anthropic/claude-sonnet-4.5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 3, "output": 15, "cacheRead": 0.3 }
+        },
+        {
+          "id": "openai/gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 1.75, "output": 14, "cacheRead": 0.175 }
+        },
+        {
+          "id": "deepseek/deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 0.55, "output": 2.19 }
+        }
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "name": "SiliconFlow",
+      "zhName": "硅基流动",
+      "icon": "siliconflow",
+      "category": "aggregator",
+      "catalogGroup": "common",
+      "currency": "CNY",
+      "keyUrl": "https://cloud.siliconflow.cn/account/ak",
+      "consoleName": "SiliconFlow",
+      "zhConsoleName": "硅基流动",
+      "dashboardUrl": "https://cloud.siliconflow.cn/expensebill",
+      "endpoints": {
+        "anthropic": "https://api.siliconflow.cn/v1",
+        "chat": "https://api.siliconflow.cn/v1"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "siliconflow",
+        "url": "https://api.siliconflow.cn/v1/user/info"
+      },
+      "modelKeywords": ["deepseek", "qwen", "glm", "kimi", "minimax"],
+      "servedModelCounts": {
+        "deepseek": 8,
+        "qwen": 18,
+        "glm": 6
+      },
+      "models": [
+        {
+          "id": "deepseek-ai/DeepSeek-R1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "CNY", "input": 4, "output": 16 }
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V3",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": { "currency": "CNY", "input": 2, "output": 8 }
+        }
+      ]
+    },
+    {
+      "id": "mimo",
+      "name": "Xiaomi MiMo",
+      "zhName": "小米 MiMo",
+      "icon": "mimo",
+      "category": "official",
+      "catalogGroup": "common",
+      "currency": "CNY",
+      "keyUrl": "https://platform.xiaomimimo.com/",
+      "consoleName": "Xiaomi MiMo",
+      "zhConsoleName": "小米 MiMo 平台",
+      "dashboardUrl": "https://platform.xiaomimimo.com/",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://api.xiaomimimo.com/anthropic",
+        "chat": "https://api.xiaomimimo.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["mimo", "xiaomi"],
+      "models": [
+        {
+          "id": "mimo-v2-flash",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "kimi-coding",
+      "name": "Kimi Coding",
+      "zhName": "Kimi 会员 · 编程",
+      "icon": "kimi",
+      "category": "coding_plan",
+      "catalogGroup": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://www.kimi.com/coding",
+      "consoleName": "Kimi Coding",
+      "zhConsoleName": "Kimi 编程会员",
+      "dashboardUrl": "https://www.kimi.com/coding",
+      "noBalanceApi": true,
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://api.kimi.com/coding"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["kimi", "coding"],
       "models": [
         {
           "id": "kimi-for-coding",
@@ -294,32 +568,29 @@
           "reasoning": true,
           "recommended": true,
           "price": null
-        },
-        {
-          "id": "kimi-k2-0905-preview",
-          "contextWindow": 262144,
-          "price": {
-            "currency": "CNY",
-            "input": 4,
-            "output": 16,
-            "cacheRead": 1
-          }
         }
       ]
     },
     {
       "id": "zhipu-coding",
-      "name": "Zhipu GLM Coding Plan",
+      "name": "GLM Coding Plan",
       "icon": "zhipu",
       "category": "coding_plan",
+      "catalogGroup": "coding_plan",
       "currency": "CNY",
       "keyUrl": "https://open.bigmodel.cn/usercenter/apikeys",
+      "consoleName": "Zhipu Open Platform",
+      "zhConsoleName": "智谱开放平台",
+      "dashboardUrl": "https://open.bigmodel.cn/finance-center/finance/overview",
+      "noBalanceApi": true,
       "isCodingPlan": true,
       "endpoints": {
-        "anthropic": "https://open.bigmodel.cn/api/anthropic"
+        "anthropic": "https://open.bigmodel.cn/api/anthropic",
+        "chat": "https://open.bigmodel.cn/api/coding/paas/v4"
       },
       "authKind": "bearer",
       "balance": null,
+      "modelKeywords": ["glm", "coding"],
       "models": [
         {
           "id": "glm-4.6",
@@ -331,96 +602,793 @@
       ]
     },
     {
-      "id": "openrouter",
-      "name": "OpenRouter",
-      "icon": "openrouter",
-      "category": "aggregator",
-      "currency": "USD",
-      "keyUrl": "https://openrouter.ai/settings/keys",
+      "id": "minimax-coding",
+      "name": "MiniMax Coding Plan",
+      "icon": "minimax",
+      "category": "coding_plan",
+      "catalogGroup": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+      "consoleName": "MiniMax Open Platform",
+      "zhConsoleName": "MiniMax 开放平台",
+      "dashboardUrl": "https://platform.minimaxi.com/user-center/payment/balance",
+      "noBalanceApi": true,
+      "isCodingPlan": true,
       "endpoints": {
-        "anthropic": "https://openrouter.ai/api",
-        "chat": "https://openrouter.ai/api/v1"
+        "anthropic": "https://api.minimaxi.com/anthropic",
+        "chat": "https://api.minimaxi.com/v1"
       },
       "authKind": "bearer",
-      "balance": {
-        "reader": "openrouter",
-        "url": "https://openrouter.ai/api/v1/credits"
-      },
+      "balance": null,
+      "modelKeywords": ["minimax", "coding"],
       "models": [
         {
-          "id": "anthropic/claude-sonnet-4.5",
-          "contextWindow": 200000,
+          "id": "MiniMax-M2",
+          "contextWindow": 204800,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "USD",
-            "input": 3,
-            "output": 15,
-            "cacheRead": 0.3
-          }
-        },
-        {
-          "id": "openai/gpt-5.2",
-          "contextWindow": 400000,
-          "reasoning": true,
-          "price": {
-            "currency": "USD",
-            "input": 1.75,
-            "output": 14,
-            "cacheRead": 0.175
-          }
-        },
-        {
-          "id": "deepseek/deepseek-r1",
-          "contextWindow": 131072,
-          "reasoning": true,
-          "price": {
-            "currency": "USD",
-            "input": 0.55,
-            "output": 2.19
-          }
+          "price": null
         }
       ]
     },
     {
-      "id": "siliconflow",
-      "name": "SiliconFlow",
-      "icon": "siliconflow",
-      "category": "aggregator",
+      "id": "bailian-coding",
+      "name": "Bailian Coding Plan",
+      "zhName": "百炼 Coding Plan",
+      "icon": "bailian",
+      "category": "coding_plan",
+      "catalogGroup": "coding_plan",
       "currency": "CNY",
-      "keyUrl": "https://cloud.siliconflow.cn/account/ak",
+      "keyUrl": "https://bailian.console.aliyun.com/",
+      "consoleName": "Alibaba Bailian",
+      "zhConsoleName": "阿里云百炼",
+      "dashboardUrl": "https://bailian.console.aliyun.com/",
+      "noBalanceApi": true,
+      "isCodingPlan": true,
       "endpoints": {
-        "anthropic": "https://api.siliconflow.cn/v1",
-        "chat": "https://api.siliconflow.cn/v1"
+        "anthropic": "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+        "chat": "https://coding.dashscope.aliyuncs.com/v1"
       },
       "authKind": "bearer",
-      "balance": {
-        "reader": "siliconflow",
-        "url": "https://api.siliconflow.cn/v1/user/info"
+      "balance": null,
+      "modelKeywords": ["qwen", "coding"],
+      "models": [
+        {
+          "id": "qwen3-coder-plus",
+          "contextWindow": 1000000,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "ark-coding",
+      "name": "Ark Coding Plan",
+      "zhName": "方舟 Coding Plan",
+      "icon": "ark",
+      "category": "coding_plan",
+      "catalogGroup": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+      "consoleName": "Volcengine Ark",
+      "zhConsoleName": "火山方舟",
+      "dashboardUrl": "https://console.volcengine.com/ark",
+      "noBalanceApi": true,
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://ark.cn-beijing.volces.com/api/coding",
+        "chat": "https://ark.cn-beijing.volces.com/api/coding/v3"
       },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["doubao", "seed", "coding"],
+      "models": [
+        {
+          "id": "doubao-seed-code",
+          "contextWindow": 256000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "mimo-coding",
+      "name": "MiMo Coding Plan",
+      "zhName": "MiMo 编程套餐",
+      "icon": "mimo",
+      "category": "coding_plan",
+      "catalogGroup": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://platform.xiaomimimo.com/",
+      "consoleName": "Xiaomi MiMo",
+      "zhConsoleName": "小米 MiMo 平台",
+      "dashboardUrl": "https://platform.xiaomimimo.com/",
+      "noBalanceApi": true,
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://api.xiaomimimo.com/anthropic",
+        "chat": "https://api.xiaomimimo.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["mimo", "coding"],
+      "models": [
+        {
+          "id": "mimo-v2-flash",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "grok",
+      "name": "xAI Grok",
+      "icon": "grok",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://console.x.ai/",
+      "consoleName": "xAI Console",
+      "zhConsoleName": "xAI 控制台",
+      "dashboardUrl": "https://console.x.ai/",
+      "noBalanceApi": true,
+      "endpoints": {
+        "responses": "https://api.x.ai/v1",
+        "chat": "https://api.x.ai/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["grok", "xai"],
+      "models": [
+        {
+          "id": "grok-4",
+          "contextWindow": 256000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 3, "output": 15 }
+        },
+        {
+          "id": "grok-code-fast-1",
+          "contextWindow": 256000,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 0.2, "output": 1.5 }
+        }
+      ]
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral",
+      "icon": "mistral",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://console.mistral.ai/api-keys/",
+      "consoleName": "Mistral Console",
+      "zhConsoleName": "Mistral 控制台",
+      "dashboardUrl": "https://console.mistral.ai/billing/",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.mistral.ai/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["mistral", "codestral", "devstral"],
+      "models": [
+        {
+          "id": "codestral-latest",
+          "contextWindow": 256000,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 0.3, "output": 0.9 }
+        },
+        {
+          "id": "mistral-large-latest",
+          "contextWindow": 131072,
+          "price": { "currency": "USD", "input": 2, "output": 6 }
+        }
+      ]
+    },
+    {
+      "id": "hunyuan",
+      "name": "Tencent Hunyuan",
+      "zhName": "腾讯混元",
+      "icon": "hunyuan",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://console.cloud.tencent.com/hunyuan/api-key",
+      "consoleName": "Tencent Cloud",
+      "zhConsoleName": "腾讯云混元",
+      "dashboardUrl": "https://console.cloud.tencent.com/expense/overview",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.hunyuan.cloud.tencent.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["hunyuan", "tencent"],
+      "models": [
+        {
+          "id": "hunyuan-t1-latest",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "qianfan",
+      "name": "Baidu Qianfan",
+      "zhName": "百度千帆",
+      "icon": "qianfan",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://console.bce.baidu.com/iam/#/iam/apikey/list",
+      "consoleName": "Baidu Qianfan",
+      "zhConsoleName": "百度智能云千帆",
+      "dashboardUrl": "https://console.bce.baidu.com/billing/",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://qianfan.baidubce.com/v2"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["ernie", "qianfan", "deepseek"],
+      "models": [
+        {
+          "id": "ernie-4.5-turbo-128k",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "stepfun",
+      "name": "StepFun",
+      "zhName": "阶跃星辰",
+      "icon": "stepfun",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://platform.stepfun.com/interface-key",
+      "consoleName": "StepFun",
+      "zhConsoleName": "阶跃星辰开放平台",
+      "dashboardUrl": "https://platform.stepfun.com/account",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.stepfun.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["step", "stepfun"],
+      "models": [
+        {
+          "id": "step-2-16k",
+          "contextWindow": 16384,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "spark",
+      "name": "iFlytek Spark",
+      "zhName": "讯飞星火",
+      "icon": "spark",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://console.xfyun.cn/services/cbm",
+      "consoleName": "iFlytek Spark",
+      "zhConsoleName": "讯飞开放平台",
+      "dashboardUrl": "https://console.xfyun.cn/services/cbm",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://spark-api-open.xf-yun.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["spark", "xfyun"],
+      "models": [
+        {
+          "id": "generalv3.5",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "baichuan",
+      "name": "Baichuan",
+      "zhName": "百川智能",
+      "icon": "baichuan",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://platform.baichuan-ai.com/console/apikey",
+      "consoleName": "Baichuan",
+      "zhConsoleName": "百川开放平台",
+      "dashboardUrl": "https://platform.baichuan-ai.com/console/finance",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.baichuan-ai.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["baichuan"],
+      "models": [
+        {
+          "id": "Baichuan4-Turbo",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "yi",
+      "name": "01.AI",
+      "zhName": "零一万物",
+      "icon": "yi",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://platform.lingyiwanwu.com/apikeys",
+      "consoleName": "01.AI",
+      "zhConsoleName": "零一万物开放平台",
+      "dashboardUrl": "https://platform.lingyiwanwu.com/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.lingyiwanwu.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["yi", "01ai"],
+      "models": [
+        {
+          "id": "yi-lightning",
+          "contextWindow": 16384,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "sensenova",
+      "name": "SenseNova",
+      "zhName": "商汤日日新",
+      "icon": "sensenova",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://console.sensecore.cn/aistudio/management/api-key",
+      "consoleName": "SenseNova",
+      "zhConsoleName": "商汤大装置",
+      "dashboardUrl": "https://console.sensecore.cn/",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.sensenova.cn/compatible-mode/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["sensenova"],
+      "models": [
+        {
+          "id": "SenseNova-V6-Pro",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "longcat",
+      "name": "Meituan LongCat",
+      "zhName": "美团 LongCat",
+      "icon": "longcat",
+      "category": "official",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://longcat.chat/platform/api_keys",
+      "consoleName": "LongCat Platform",
+      "zhConsoleName": "美团 LongCat 平台",
+      "dashboardUrl": "https://longcat.chat/platform",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://api.longcat.chat/anthropic",
+        "chat": "https://api.longcat.chat/openai/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["longcat", "meituan"],
+      "models": [
+        {
+          "id": "LongCat-Flash-Chat",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "together",
+      "name": "Together AI",
+      "icon": "together",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://api.together.xyz/settings/api-keys",
+      "consoleName": "Together AI",
+      "zhConsoleName": "Together AI",
+      "dashboardUrl": "https://api.together.xyz/settings/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.together.xyz/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["deepseek", "qwen", "llama", "mistral", "kimi"],
       "models": [
         {
           "id": "deepseek-ai/DeepSeek-R1",
           "contextWindow": 131072,
           "reasoning": true,
           "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 4,
-            "output": 16
-          }
-        },
-        {
-          "id": "deepseek-ai/DeepSeek-V3",
-          "contextWindow": 131072,
-          "recommended": true,
-          "price": {
-            "currency": "CNY",
-            "input": 2,
-            "output": 8
-          }
+          "price": null
         }
       ]
+    },
+    {
+      "id": "groq",
+      "name": "Groq",
+      "icon": "groq",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://console.groq.com/keys",
+      "consoleName": "GroqCloud",
+      "zhConsoleName": "GroqCloud",
+      "dashboardUrl": "https://console.groq.com/settings/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.groq.com/openai/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["llama", "qwen", "kimi", "gpt-oss"],
+      "models": [
+        {
+          "id": "llama-3.3-70b-versatile",
+          "contextWindow": 131072,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "fireworks",
+      "name": "Fireworks",
+      "icon": "fireworks",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://fireworks.ai/account/api-keys",
+      "consoleName": "Fireworks AI",
+      "zhConsoleName": "Fireworks AI",
+      "dashboardUrl": "https://fireworks.ai/account/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api.fireworks.ai/inference/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["deepseek", "qwen", "llama", "kimi"],
+      "models": [
+        {
+          "id": "accounts/fireworks/models/deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "novita",
+      "name": "Novita AI",
+      "icon": "novita",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://novita.ai/settings/key-management",
+      "consoleName": "Novita AI",
+      "zhConsoleName": "Novita AI",
+      "dashboardUrl": "https://novita.ai/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://api.novita.ai/anthropic",
+        "chat": "https://api.novita.ai/v3/openai"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["deepseek", "qwen", "glm", "kimi", "llama"],
+      "models": [
+        {
+          "id": "deepseek/deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "ppio",
+      "name": "PPIO",
+      "zhName": "PPIO 派欧云",
+      "icon": "ppio",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://ppinfra.com/settings/key-management",
+      "consoleName": "PPIO",
+      "zhConsoleName": "PPIO 派欧云",
+      "dashboardUrl": "https://ppinfra.com/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://api.ppinfra.com/anthropic",
+        "chat": "https://api.ppinfra.com/v3/openai"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["deepseek", "qwen", "glm", "kimi", "minimax"],
+      "models": [
+        {
+          "id": "deepseek/deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "qiniu",
+      "name": "Qiniu AI",
+      "zhName": "七牛云 AI",
+      "icon": "qiniu",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://portal.qiniu.com/ai-inference/api-key",
+      "consoleName": "Qiniu Cloud",
+      "zhConsoleName": "七牛云控制台",
+      "dashboardUrl": "https://portal.qiniu.com/financial/overview",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://api.qnaigc.com/v1",
+        "chat": "https://api.qnaigc.com/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["deepseek", "qwen", "claude", "glm"],
+      "models": [
+        {
+          "id": "deepseek-r1",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "zhName": "魔搭 ModelScope",
+      "icon": "modelscope",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "CNY",
+      "keyUrl": "https://modelscope.cn/my/myaccesstoken",
+      "consoleName": "ModelScope",
+      "zhConsoleName": "魔搭社区",
+      "dashboardUrl": "https://modelscope.cn/my/overview",
+      "noBalanceApi": true,
+      "endpoints": {
+        "chat": "https://api-inference.modelscope.cn/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["qwen", "deepseek", "glm"],
+      "models": [
+        {
+          "id": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+          "contextWindow": 262144,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "bedrock",
+      "name": "AWS Bedrock",
+      "icon": "bedrock",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://console.aws.amazon.com/bedrock/home#/api-keys",
+      "consoleName": "AWS Console",
+      "zhConsoleName": "AWS 控制台",
+      "dashboardUrl": "https://console.aws.amazon.com/billing/home",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://bedrock-runtime.us-east-1.amazonaws.com",
+        "chat": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["claude", "llama", "mistral", "nova", "deepseek"],
+      "servedModelCounts": {
+        "claude": 11,
+        "llama": 8
+      },
+      "models": [
+        {
+          "id": "anthropic.claude-sonnet-4-5-v1:0",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "vertex",
+      "name": "Google Vertex AI",
+      "icon": "vertex",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://console.cloud.google.com/vertex-ai",
+      "consoleName": "Google Cloud",
+      "zhConsoleName": "Google Cloud 控制台",
+      "dashboardUrl": "https://console.cloud.google.com/billing",
+      "noBalanceApi": true,
+      "endpoints": {
+        "anthropic": "https://us-central1-aiplatform.googleapis.com/v1",
+        "chat": "https://us-central1-aiplatform.googleapis.com/v1beta1/endpoints/openapi"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["gemini", "claude", "llama", "mistral"],
+      "servedModelCounts": {
+        "claude": 9,
+        "gemini": 10
+      },
+      "models": [
+        {
+          "id": "gemini-2.5-pro",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "azure",
+      "name": "Azure OpenAI",
+      "icon": "azure",
+      "category": "aggregator",
+      "catalogGroup": "more",
+      "currency": "USD",
+      "keyUrl": "https://ai.azure.com/",
+      "consoleName": "Azure AI Foundry",
+      "zhConsoleName": "Azure AI Foundry",
+      "dashboardUrl": "https://portal.azure.com/#view/Microsoft_Azure_CostManagement",
+      "noBalanceApi": true,
+      "endpoints": {
+        "responses": "https://models.inference.ai.azure.com",
+        "chat": "https://models.inference.ai.azure.com"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["gpt", "o3", "o4", "deepseek", "llama"],
+      "servedModelCounts": {
+        "gpt": 14
+      },
+      "models": [
+        {
+          "id": "gpt-5.2",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "magpie",
+      "name": "Magpie",
+      "icon": "magpie",
+      "category": "local",
+      "catalogGroup": "local",
+      "endpoints": {
+        "anthropic": "http://127.0.0.1:3425",
+        "chat": "http://127.0.0.1:3425/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["claude", "gpt", "gemini", "local"],
+      "models": []
+    },
+    {
+      "id": "cliproxy",
+      "name": "CLIProxyAPI",
+      "icon": "cliproxy",
+      "category": "local",
+      "catalogGroup": "local",
+      "endpoints": {
+        "anthropic": "http://127.0.0.1:8317",
+        "chat": "http://127.0.0.1:8317/v1",
+        "responses": "http://127.0.0.1:8317/v1"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "modelKeywords": ["claude", "gpt", "gemini", "local"],
+      "models": []
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "icon": "ollama",
+      "category": "local",
+      "catalogGroup": "local",
+      "endpoints": {
+        "anthropic": "http://127.0.0.1:11434",
+        "chat": "http://127.0.0.1:11434/v1"
+      },
+      "authKind": "none",
+      "balance": null,
+      "modelKeywords": ["llama", "qwen", "deepseek", "gemma", "local"],
+      "models": []
+    },
+    {
+      "id": "lmstudio",
+      "name": "LM Studio",
+      "icon": "lmstudio",
+      "category": "local",
+      "catalogGroup": "local",
+      "endpoints": {
+        "anthropic": "http://127.0.0.1:1234",
+        "chat": "http://127.0.0.1:1234/v1"
+      },
+      "authKind": "none",
+      "balance": null,
+      "modelKeywords": ["llama", "qwen", "deepseek", "local"],
+      "models": []
+    },
+    {
+      "id": "vllm",
+      "name": "vLLM",
+      "icon": "vllm",
+      "category": "local",
+      "catalogGroup": "local",
+      "endpoints": {
+        "chat": "http://127.0.0.1:8000/v1",
+        "responses": "http://127.0.0.1:8000/v1"
+      },
+      "authKind": "none",
+      "balance": null,
+      "modelKeywords": ["llama", "qwen", "deepseek", "local"],
+      "models": []
     }
   ]
 }

@@ -1,24 +1,11 @@
-import { ServerStack01Icon } from '@hugeicons/core-free-icons'
-import type { HarnessId } from '@shared/thread'
+import type { CSSProperties } from 'react'
+import { ComputerIcon, ServerStack01Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { AGENT_MARKS } from '@renderer/components/agents/marks'
+import { getBrandAsset } from './brand-icons'
 
-const PRESET_TO_HARNESS: Record<string, HarnessId> = {
-  anthropic: 'claude-code',
-  claude: 'claude-code',
-  openai: 'codex',
-  deepseek: 'deepseek',
-  kimi: 'kimi',
-  moonshot: 'kimi',
-  glm: 'glm',
-  zhipu: 'glm',
-  minimax: 'minimax',
-  qwen: 'qwen',
-  grok: 'grok',
-  xai: 'grok',
-  gemini: 'gemini',
-  google: 'gemini',
-}
+const LOCAL_MONOGRAM_IDS = new Set(['magpie'])
+const LOCAL_COMPUTER_IDS = new Set(['cliproxy', 'cliproxyapi', 'local'])
+const CUSTOM_SERVER_IDS = new Set(['custom', 'corp'])
 
 function monogramOf(name: string): string {
   const trimmed = name.trim()
@@ -37,59 +24,115 @@ function monogramOf(name: string): string {
   return letters[0]!.toUpperCase()
 }
 
-/** 渲染模型服务商品牌图标；未知厂商或本机反代以首字母方块或中性图标展示。 */
-export function ProviderMark({
-  name,
-  icon,
-  presetId,
-  local = false,
-  plain = false,
-  size = 24,
-}: {
-  name: string
+export interface ProviderMarkProps {
+  id?: string | null
+  name?: string
   icon?: string | null
   presetId?: string | null
   local?: boolean
+  isLocal?: boolean
   plain?: boolean
   size?: number
-}) {
-  const iconKey = (icon ?? '').trim().toLowerCase()
-  const presetKey = (presetId ?? '').trim().toLowerCase()
-  const byKnown =
-    (iconKey ? PRESET_TO_HARNESS[iconKey] : undefined) ??
-    (presetKey ? PRESET_TO_HARNESS[presetKey] : undefined)
-  const byName =
-    byKnown ??
-    Object.entries(PRESET_TO_HARNESS).find(([token]) => name.toLowerCase().includes(token))?.[1]
+  boxSize?: number
+}
 
-  if (byName && !plain) {
-    const { viewBox, Body } = AGENT_MARKS[byName]
+/** Renders a provider or model-maker vendor mark, falling back to a local/server icon or initials tile. */
+export function ProviderMark({
+  id,
+  name = '',
+  icon,
+  presetId,
+  local = false,
+  isLocal = false,
+  plain = false,
+  size = 20,
+  boxSize,
+}: ProviderMarkProps) {
+  const box = boxSize ?? size
+  const boxStyle: CSSProperties = { width: box, height: box }
+  const isLocalProxy = local || isLocal
+  const candidates = [icon, id, presetId]
+  const rawKey = (icon ?? id ?? presetId ?? '').trim().toLowerCase()
+
+  if (!plain) {
+    for (const candidate of candidates) {
+      const asset = getBrandAsset(candidate)
+      if (!asset) continue
+      if (asset.kind === 'img') {
+        return (
+          <span
+            aria-hidden
+            className="relative grid shrink-0 place-items-center text-primary"
+            style={boxStyle}
+          >
+            <img
+              src={asset.src}
+              width={size}
+              height={size}
+              alt=""
+              draggable={false}
+              className={asset.tile ? 'kmp-brand kmp-brand--tile' : 'kmp-brand'}
+            />
+          </span>
+        )
+      }
+      return (
+        <span
+          aria-hidden
+          className="relative grid shrink-0 place-items-center text-primary"
+          style={boxStyle}
+        >
+          <span
+            className="kmp-brand-svg"
+            style={{ width: size, height: size, fontSize: size }}
+            dangerouslySetInnerHTML={{ __html: asset.svg }}
+          />
+        </span>
+      )
+    }
+  }
+
+  const tileStyle = { '--kmp-s': `${size}px` } as CSSProperties
+  const iconSize = Math.max(11, Math.round(size * 0.62))
+
+  if (LOCAL_MONOGRAM_IDS.has(rawKey)) {
     return (
       <span
         aria-hidden
         className="relative grid shrink-0 place-items-center text-primary"
-        style={{ width: size, height: size }}
+        style={boxStyle}
       >
-        <svg
-          width={Math.round(size * 0.8)}
-          height={Math.round(size * 0.8)}
-          viewBox={viewBox}
-          className="block shrink-0"
-        >
-          <Body mono={false} />
-        </svg>
+        <span className="kmp-tile" style={tileStyle}>
+          {monogramOf(name || rawKey)}
+        </span>
       </span>
     )
   }
 
-  if (plain && !local) {
+  if (LOCAL_COMPUTER_IDS.has(rawKey) || (isLocalProxy && !name)) {
     return (
       <span
         aria-hidden
-        className="kmp-tile kmp-tile--plain shrink-0"
-        style={{ ['--kmp-s' as string]: `${size}px` }}
+        className="relative grid shrink-0 place-items-center text-primary"
+        style={boxStyle}
       >
-        <Icon icon={ServerStack01Icon} size={Math.max(12, Math.round(size * 0.56))} />
+        <span className="kmp-tile kmp-tile--plain" style={tileStyle}>
+          <Icon icon={ComputerIcon} size={iconSize} />
+        </span>
+      </span>
+    )
+  }
+
+  if (plain || CUSTOM_SERVER_IDS.has(rawKey) || !name.trim()) {
+    return (
+      <span
+        aria-hidden
+        className="relative grid shrink-0 place-items-center text-primary"
+        style={boxStyle}
+      >
+        <span className="kmp-tile kmp-tile--plain" style={tileStyle}>
+          <Icon icon={isLocalProxy ? ComputerIcon : ServerStack01Icon} size={iconSize} />
+        </span>
       </span>
     )
   }
@@ -97,10 +140,12 @@ export function ProviderMark({
   return (
     <span
       aria-hidden
-      className={local ? 'kmp-tile shrink-0' : 'kmp-tile kmp-tile--plain shrink-0'}
-      style={{ ['--kmp-s' as string]: `${size}px` }}
+      className="relative grid shrink-0 place-items-center text-primary"
+      style={boxStyle}
     >
-      {monogramOf(name)}
+      <span className={isLocalProxy ? 'kmp-tile' : 'kmp-tile kmp-tile--plain'} style={tileStyle}>
+        {monogramOf(name)}
+      </span>
     </span>
   )
 }

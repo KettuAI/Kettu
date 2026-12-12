@@ -47,7 +47,11 @@ import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ConfigWarningEntry } from './config-warning'
 import { CutTurnEnd } from './cut-turn'
-import { FailedTurnActions, LimitContinueLine } from './failed-turn'
+import {
+  FailedTurnActions,
+  LimitContinueLine,
+  ProtocolConversionFailedActions,
+} from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { splitLinks } from './text-links'
@@ -450,6 +454,9 @@ export const NoticeEntry = memo(function NoticeEntry({
           entryId={entryId}
           error={entry.description ? `${entry.title}\n${entry.description}` : entry.title}
         />
+      )}
+      {entry.cause === 'protocol_conversion_failed' && (
+        <ProtocolConversionFailedActions sessionId={sessionId} entryId={entryId} />
       )}
     </Alert>
   )

@@ -11,9 +11,11 @@ import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
+import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import { nodeThreadWorker } from './threads/store'
@@ -46,6 +48,20 @@ function isGrant(value: unknown): value is AttachmentGrant {
 
 function isHostDecision(value: unknown): value is 'session' | 'project' | 'deny' | 'timeout' {
   return value === 'session' || value === 'project' || value === 'deny' || value === 'timeout'
+}
+
+function protocolBridgeAnswerOf(message: { path: unknown; error: unknown }): ProtocolBridgeAnswer {
+  if (typeof message.path === 'string' && message.path.length > 0) {
+    return { path: message.path, error: null }
+  }
+  const error = message.error as { code?: unknown; message?: unknown } | null
+  return {
+    path: null,
+    error: {
+      code: isProtocolBridgeFailureCode(error?.code) ? error.code : 'unknown',
+      message: typeof error?.message === 'string' ? error.message : 'The install failed',
+    },
+  }
 }
 
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
@@ -298,6 +314,17 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) =>
             h.fileAccessReopenResult(message.callId, message.ok, message.error),
           )
+        }
+        break
+      case 'protocol-bridge-progress':
+        if (Number.isSafeInteger(message.callId) && Number.isFinite(message.percent)) {
+          withCreatedHost((h) => h.protocolBridgeProgress(message.callId, message.percent))
+        }
+        break
+      case 'protocol-bridge-result':
+        if (Number.isSafeInteger(message.callId)) {
+          const answer = protocolBridgeAnswerOf(message)
+          withCreatedHost((h) => h.protocolBridgeResult(message.callId, answer))
         }
         break
       case 'proxy-result':
