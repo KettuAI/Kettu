@@ -711,16 +711,16 @@ function dynamicIslandPermissions(
     sha256Verified,
     signingIdentity: entry.signingIdentity ?? 'KettuAI · Team 5PY8L3B2PV',
     summary:
-      'Receives session summaries and approval options only. Does not read files, keys, or screen.',
+      'Receives session status and approval options only. Does not access your files, keys, or screen.',
     locales: {
       en: {
-        title: 'Sandboxed stdio JSON IPC · No macOS TCC permissions',
+        title: 'Session summaries only · No system permissions required',
         description:
-          'Receives session summaries and approval options only. Does not read files, keys, or screen.',
+          'Receives session status and approval options only. Does not access your files, keys, or screen.',
       },
       'zh-CN': {
-        title: '受限 stdio JSON 通道 · 无需任何 macOS 系统敏感权限',
-        description: '仅通过受限管道接收会话摘要与审批选项，绝不读取本地文件、凭据密钥或屏幕画面。',
+        title: '仅读取会话摘要 · 无需系统敏感权限',
+        description: '只接收会话状态与审批选项，不读取你的本地文件、密钥或屏幕内容。',
       },
     },
   }
@@ -1859,7 +1859,7 @@ export class ClientNativePluginHost {
             notarized: Boolean(entry.notarized),
             sha256Verified,
             signingIdentity: entry.signingIdentity ?? null,
-            summary: 'Communicates via sandboxed stdio JSON IPC.',
+            summary: 'Runs locally with restricted access.',
           }
 
     const where = driver?.getWhere

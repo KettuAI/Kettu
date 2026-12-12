@@ -388,10 +388,6 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
 
   const sideRows: { label: string; value: ReactNode }[] = [
     {
-      label: t('nativePlugins.side.runtimeTier'),
-      value: t('nativePlugins.side.runtimeTierValue'),
-    },
-    {
       label: t('nativePlugins.side.scope'),
       value: t('nativePlugins.side.scopeValue', { platform: plugin.platformLabel }),
     },
@@ -410,13 +406,7 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
     },
     {
       label: t('nativePlugins.side.version'),
-      value: isIsland
-        ? t('nativePlugins.side.versionIndependent', {
-            version: plugin.installedVersion ?? manifest.version,
-          })
-        : t('nativePlugins.side.versionSynced', {
-            version: plugin.installedVersion ?? manifest.version,
-          }),
+      value: `v${plugin.installedVersion ?? manifest.version}`,
     },
     {
       label: t('nativePlugins.side.diskSize'),
@@ -479,10 +469,6 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
           <span className="k-mkt-head__name">
             <h1>{title}</h1>
             <KindTag kind="plugin" />
-            <span className="k-native-tag">
-              <Icon icon={LaptopIcon} size={11} />
-              {t('nativePlugins.tag', { platform: plugin.platformLabel })}
-            </span>
           </span>
           <span className="k-native-meta">
             <span>{manifest.publisher}</span>
@@ -689,7 +675,7 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
                 <div className="k-native-row__lead">
                   <Icon icon={Shield01Icon} size={15} />
                   <div className="k-native-row__text">
-                    <b>{permLocale?.title ?? 'Sandboxed stdio JSON IPC'}</b>
+                    <b>{permLocale?.title ?? t('nativePlugins.permissionsFallbackTitle')}</b>
                     <small>{permLocale?.description ?? permissions.summary}</small>
                   </div>
                 </div>
