@@ -15,7 +15,6 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Add01Icon,
   FlashIcon,
   Login03Icon,
   Settings02Icon,
@@ -39,7 +38,6 @@ import {
   type SessionProviderTarget,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import { resolveModelMenuVisibleCount } from '@shared/settings'
 import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
@@ -61,7 +59,11 @@ import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
-import { matchesModel, modelLists } from '@renderer/features/session/composer/model-list'
+import {
+  MAIN_MODELS,
+  matchesModel,
+  modelLists,
+} from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
 import {
@@ -133,7 +135,6 @@ import {
 import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { refreshLimits } from '@renderer/stores/usage'
 import { openAgentSettings } from '@renderer/stores/view'
 
@@ -398,8 +399,6 @@ export function AgentModelPicker({
       agents[0])
   const shownId: AgentId | null = isRolesView ? null : (shownStatus?.id ?? activeAgentId)
   const viewingCurrent = !isRolesView && shownId !== null && shownId === activeAgentId
-  const modelMenuSettings = useSettingsStore((s) => s.settings.modelMenu)
-  const visibleModelCount = resolveModelMenuVisibleCount(modelMenuSettings, shownId)
   const recentMenuModels = useRecentMenuModels(hostId, shownId)
 
   // Cached agent options & first-read hydration for viewed and active agents.
@@ -729,31 +728,23 @@ export function AgentModelPicker({
 
   const shownLists = useMemo(
     () =>
-      modelLists(
-        shownModelOpt?.choices ?? [],
-        shownModelValue,
-        {
-          pinned: shownOptions?.pinned,
-          ...(isBotMode ? { recent: shownOptions?.recent } : {}),
-        },
-        visibleModelCount,
-      ),
+      modelLists(shownModelOpt?.choices ?? [], shownModelValue, {
+        pinned: shownOptions?.pinned,
+        ...(isBotMode ? { recent: shownOptions?.recent } : {}),
+      }),
     [
       shownModelOpt?.choices,
       shownModelValue,
       shownOptions?.pinned,
       shownOptions?.recent,
       isBotMode,
-      visibleModelCount,
     ],
   )
 
   const basePicker = useMemo<ReturnType<typeof pickerModels>>(
     () =>
-      shownId
-        ? pickerModels(shownLists, shownId, t, visibleModelCount)
-        : { models: [], more: [], byValue: new Map() },
-    [shownLists, shownId, t, visibleModelCount],
+      shownId ? pickerModels(shownLists, shownId, t) : { models: [], more: [], byValue: new Map() },
+    [shownLists, shownId, t],
   )
 
   const providerById = useMemo(
@@ -847,6 +838,7 @@ export function AgentModelPicker({
     direct: PickerModel[]
     more: PickerModel[]
     sources: ReadonlyMap<string, RowSource>
+    order?: readonly string[]
   }>(() => {
     if (!useGroupedMenu || !shownHarnessId || !shownId) {
       return { direct: basePicker.models, more: basePicker.more, sources: new Map() }
@@ -1025,65 +1017,32 @@ export function AgentModelPicker({
       })
     }
 
-    // Cap direct menu items to visibleModelCount (default 4, range 3-8):
-    // currently active model always included, remaining filled by recent use then balanced across sources.
-    if (allRows.length <= visibleModelCount) {
-      return { direct: allRows, more: [], sources }
+    // Ranked by what the menu shows first: the active model, then recent use, then the healthy
+    // sources in turn, so every working source is represented; the card fills from the top of it.
+    const ranked: PickerModel[] = []
+    const rank = (row: PickerModel | undefined) => {
+      if (row && !ranked.includes(row)) ranked.push(row)
     }
-
-    const pickedIds = new Set<string>()
-    const tryPick = (id: string) => {
-      if (pickedIds.size < visibleModelCount && !pickedIds.has(id)) {
-        pickedIds.add(id)
-      }
-    }
-
-    if (activeMenuSelectionId && allRows.some((r) => r.id === activeMenuSelectionId)) {
-      tryPick(activeMenuSelectionId)
-    }
-
+    if (activeMenuSelectionId) rank(allRows.find((r) => r.id === activeMenuSelectionId))
     for (const recentId of recentMenuModels) {
-      const found = allRows.find((r) => r.id === recentId && !r.disabled)
-      if (found) tryPick(found.id)
+      rank(allRows.find((r) => r.id === recentId && !r.disabled))
     }
-
-    // Fill remaining slots round-robin across healthy source groups so every active source is represented.
-    const healthyGroups: PickerModel[][] = []
-    const groupMap = new Map<string, PickerModel[]>()
+    const healthyGroups = new Map<string, PickerModel[]>()
     for (const row of allRows) {
       if (row.disabled) continue
-      const gKey = sources.get(row.id)?.key ?? ''
-      let list = groupMap.get(gKey)
-      if (!list) {
-        list = []
-        groupMap.set(gKey, list)
-        healthyGroups.push(list)
-      }
-      list.push(row)
+      const key = sources.get(row.id)?.key ?? ''
+      healthyGroups.set(key, [...(healthyGroups.get(key) ?? []), row])
     }
-    let round = 0
-    while (pickedIds.size < visibleModelCount) {
-      let progressed = false
-      for (const gList of healthyGroups) {
-        const candidate = gList[round]
-        if (candidate) {
-          progressed = true
-          tryPick(candidate.id)
-          if (pickedIds.size >= visibleModelCount) break
-        }
-      }
-      if (!progressed) break
-      round++
+    const longest = Math.max(0, ...[...healthyGroups.values()].map((list) => list.length))
+    for (let round = 0; round < longest; round++) {
+      for (const list of healthyGroups.values()) rank(list[round])
     }
-    for (const row of allRows) {
-      if (pickedIds.size >= visibleModelCount) break
-      tryPick(row.id)
-    }
+    allRows.forEach(rank)
 
-    // Keep the source order (official first, then each provider) in both direct and More lists.
-    const direct = allRows.filter((r) => pickedIds.has(r.id))
-    const more = allRows.filter((r) => !pickedIds.has(r.id))
-    return { direct, more, sources }
+    const direct = ranked.slice(0, MAIN_MODELS)
+    const more = ranked.slice(MAIN_MODELS)
+    // Shown in source order (official first, then each provider) whatever the card fills with.
+    return { direct, more, sources, order: allRows.map((r) => r.id) }
   }, [
     useGroupedMenu,
     shownHarnessId,
@@ -1099,7 +1058,6 @@ export function AgentModelPicker({
     boundProviders,
     shownActiveProvider,
     shownActiveProviderRecord,
-    visibleModelCount,
     activeMenuSelectionId,
     recentMenuModels,
     t,
@@ -1624,12 +1582,8 @@ export function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={
-            !isRolesView &&
-            !useGroupedMenu &&
-            !shownLists.hasFavorites &&
-            !(shownId && modelMenuSettings?.perAgent?.[shownId])
-          }
+          fillList={!isRolesView && (useGroupedMenu || !shownLists.hasFavorites)}
+          order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
           triggerPending={pendingSwitch}
@@ -1748,27 +1702,6 @@ export function AgentModelPicker({
           busy={busyText}
           idleCaption={idleCaption}
           models={isRolesView ? roleRows : reading || cardBody ? [] : groupedModels}
-          listFooter={
-            !isRolesView &&
-            !reading &&
-            !cardBody &&
-            providerCapable &&
-            boundProviders.length === 0 &&
-            shownId ? (
-              <button
-                type="button"
-                className="kmp-connect"
-                onClick={() => {
-                  changeOpen(false)
-                  openHostSettingsItem(hostId, 'agents', shownId)
-                }}
-              >
-                <Glyph icon={Add01Icon} size={14} />
-                <span>{t('providers.connectRowTitle')}</span>
-                <span className="kmp-connect__d">{t('providers.connectRowHint')}</span>
-              </button>
-            ) : undefined
-          }
           more={
             isRolesView || reading || cardBody ? [] : useGroupedMenu ? groupedMore : basePicker.more
           }
@@ -1781,22 +1714,6 @@ export function AgentModelPicker({
               .split(/\s+/)
               .every((word) => hay.includes(word))
           }}
-          moreNote={
-            !isRolesView && shownId ? (
-              <span className="kettu-model-picker__note">
-                <button
-                  type="button"
-                  className="kettu-model-picker__customize"
-                  onClick={() => {
-                    changeOpen(false)
-                    openHostSettingsItem(hostId, 'agents', shownId)
-                  }}
-                >
-                  {t('providers.moreFooterCount', { count: visibleModelCount })}
-                </button>
-              </span>
-            ) : undefined
-          }
           value={selectedListValue}
           onChange={handlePick}
           efforts={shownEfforts}

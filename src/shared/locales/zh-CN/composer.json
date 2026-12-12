@@ -741,9 +741,6 @@
     "handoffToProviderCaption": "{{info}} · 按换智能体接续，prompt cache 从头建",
     "handoffInlineNote": "换过去按换智能体接续：对话留着，prompt cache 从头建",
     "handoffCaption": "换过去按换智能体接续",
-    "moreFooterCount": "直接显示 {{count}} 个",
-    "connectRowTitle": "接入模型 API",
-    "connectRowHint": "DeepSeek、Kimi、OpenRouter、本机反代…",
     "switchNotice": {
       "title": "下一轮起改用 {{target}}",
       "sameProtocol": "下一轮起生效，prompt cache 从头建。",

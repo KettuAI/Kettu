@@ -101,7 +101,6 @@ export const HOST_SETTING_KEYS = {
   mcp: 'all',
   marketplace: 'all',
   startModes: 'all',
-  modelMenu: 'all',
   idleSessions: 'all',
   workflow: 'all',
   startedSessions: 'all',
@@ -180,8 +179,6 @@ export interface HostSettingsPart {
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
-  /** How many models the model menu shows directly; absent from older hosts, which default to 4. */
-  modelMenu?: SettingsFile['modelMenu']
   idleSessions: SettingsFile['idleSessions']
   workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
     /** Workflow 功能总开关；旧版宿主缺省时默认开启。 */
@@ -447,10 +444,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
       if (
-        (section === 'git' ||
-          section === 'workflow' ||
-          section === 'startedSessions' ||
-          section === 'modelMenu') &&
+        (section === 'git' || section === 'workflow' || section === 'startedSessions') &&
         typeof value === 'object' &&
         value !== null &&
         !Array.isArray(value)

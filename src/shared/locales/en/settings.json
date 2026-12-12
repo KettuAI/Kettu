@@ -1974,21 +1974,6 @@
     },
     "signInCopied": "No project is open, so the sign-in command was copied.",
     "signInCopyFailed": "No project is open and the sign-in command could not be copied.",
-    "modelMenu": {
-      "group": "Model menu",
-      "keywords": "model menu count direct visible models picker more models",
-      "count": {
-        "name": "Models shown directly",
-        "description": "Always shows the current model, then fills with recently used models. Everything else moves into More models. Each agent can override this on its own page."
-      },
-      "agentCount": {
-        "name": "Show directly",
-        "description": "Applies to this agent’s model menu only; overrides the global setting when set."
-      },
-      "countOption": "{{count}} models",
-      "followGlobal": "Follow global · {{count}} models",
-      "followGlobalShort": "Follow global"
-    },
     "idle": {
       "group": "Idle sessions",
       "keywords": "idle release memory process prompt cache Claude Code",

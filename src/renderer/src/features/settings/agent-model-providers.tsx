@@ -25,11 +25,6 @@ import {
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import {
-  DEFAULT_MODEL_MENU_VISIBLE_COUNT,
-  MODEL_MENU_VISIBLE_COUNTS,
-  type ModelMenuVisibleCount,
-} from '@shared/settings'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -68,11 +63,9 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
-import { useApply } from './use-apply'
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
-const FOLLOW_GLOBAL_COUNT = '__follow_global__'
 
 function protocolDisplayName(protocol: ProviderProtocol): string {
   switch (protocol) {
@@ -114,16 +107,10 @@ function selectableModelsFor(provider: ModelProvider, currentModel?: string | nu
 
 export function AgentModelProvidersSection({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
-  const { hostId, request, useSettingsStore } = useHostScope()
+  const { hostId, request } = useHostScope()
   const { providers, config } = useAgentProviderConfig(hostId, status.id)
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
-  const [apply] = useApply()
-
-  const globalMenuCount = useSettingsStore(
-    (s) => s.settings.modelMenu?.visibleCount ?? DEFAULT_MODEL_MENU_VISIBLE_COUNT,
-  )
-  const agentMenuOverride = useSettingsStore((s) => s.settings.modelMenu?.perAgent?.[status.id])
 
   const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -301,46 +288,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   const agentNativeProtocols = supportedProtocolsForHarness(status.harnessId)
   const agentNativeLabel = formatNameList(agentNativeProtocols.map(protocolDisplayName))
 
-  const menuCountControl = (
-    <section className="kmp-sec" aria-label={t('agents.modelMenu.group')}>
-      <div className="kmp-sec__h">
-        <h2>{t('agents.modelMenu.group')}</h2>
-      </div>
-      <div className="kmp-card">
-        <div className="kmp-row">
-          <span className="kmp-row__l">
-            {t('agents.modelMenu.agentCount.name')}
-            <small>{t('agents.modelMenu.agentCount.description')}</small>
-          </span>
-          <span className="kmp-row__r">
-            <SettingSelect
-              label={t('agents.modelMenu.agentCount.name')}
-              value={agentMenuOverride ? String(agentMenuOverride) : FOLLOW_GLOBAL_COUNT}
-              options={[
-                {
-                  value: FOLLOW_GLOBAL_COUNT,
-                  label: t('agents.modelMenu.followGlobal', { count: globalMenuCount }),
-                },
-                ...MODEL_MENU_VISIBLE_COUNTS.map((n) => ({
-                  value: String(n),
-                  label: t('agents.modelMenu.countOption', { count: n }),
-                })),
-              ]}
-              onChange={(val) => {
-                const next =
-                  val === FOLLOW_GLOBAL_COUNT ? null : (Number(val) as ModelMenuVisibleCount)
-                apply({ modelMenu: { perAgent: { [status.id]: next } } })
-              }}
-            />
-          </span>
-        </div>
-      </div>
-    </section>
-  )
-
-  if (!supported) {
-    return menuCountControl
-  }
+  if (!supported) return null
 
   const showFastModel = status.harnessId === 'claude-code'
   // Gemini CLI takes a provider only through its process environment, never its own files.
@@ -662,8 +610,6 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </>
         )}
       </section>
-
-      {menuCountControl}
 
       <AddProviderDialog
         open={addState.open}
