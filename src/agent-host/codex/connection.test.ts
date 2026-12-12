@@ -3366,7 +3366,13 @@ describe('limits and subagents', () => {
     })
     await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 4)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-1', canCancel: true, description: 'Look around' },
+      {
+        kind: 'subagent',
+        sessionId: 'child-1',
+        canCancel: true,
+        title: 'Look around',
+        description: 'Look around',
+      },
       { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout' },
       { kind: 'subagent', sessionId: 'child-1', state: { kind: 'running' } },
       {
@@ -3381,6 +3387,462 @@ describe('limits and subagents', () => {
       },
     ])
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
+  })
+
+  it('buffers subagent title and state effects in toParent until the parent registers or reloads after idle unload', async () => {
+    const { server, connection, ignored } = await connect()
+    await connection.newSession('/project')
+
+    // Child notifications arrive before parent calls register().
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-early').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'EarlyScout',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-early', turn: turn('child-turn-1') })
+    await tick()
+
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout' },
+      { kind: 'subagent', sessionId: 'child-early', state: { kind: 'running' } },
+    ])
+
+    // Idle unload keeps buffering for a subsequent re-registration.
+    connection.unregister('thread-1', parent.target, { unload: true })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-after-unload').thread,
+        parentThreadId: 'thread-1',
+        agentRole: 'reviewer',
+      },
+    })
+    await tick()
+    const reloaded = threadTarget()
+    connection.register('thread-1', reloaded.target)
+    expect(reloaded.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-after-unload', canCancel: true, title: 'reviewer' },
+    ])
+
+    // Explicitly closed parent drops subsequent child effects instead of leaking pending entries.
+    connection.unregister('thread-1', reloaded.target)
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-after-close').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'Ghost',
+      },
+    })
+    await until(() => ignored.includes('update for a session Kettu closed'))
+  })
+
+  it('expires buffered parent subagent effects after the pending TTL elapses', async () => {
+    const { server, connection, ignored } = await connect()
+    let now = 1_000_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-stale').thread,
+          parentThreadId: 'parent-never-registered',
+          agentNickname: 'Stale',
+        },
+      })
+      await tick()
+
+      now += 61_000
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-fresh').thread,
+          parentThreadId: 'parent-later',
+          agentNickname: 'Fresh',
+        },
+      })
+      await until(() =>
+        ignored.some((entry) => entry.includes('for a session Kettu does not have')),
+      )
+
+      const staleParent = threadTarget()
+      connection.register('parent-never-registered', staleParent.target)
+      expect(staleParent.effects).toEqual([])
+
+      const freshParent = threadTarget()
+      connection.register('parent-later', freshParent.target)
+      expect(freshParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh' },
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('extracts subagent titles through the full fallback chain and never lets late tool items overwrite formal titles', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    // 1. thread.name takes precedence over nickname/role/preview.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-name').thread,
+        parentThreadId: 'thread-1',
+        name: '  Audit OAuth  ',
+        agentNickname: 'Scout',
+        agentRole: 'explorer',
+        preview: 'Fallback preview',
+      },
+    })
+    // 2. thread.title when name is absent.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-title').thread,
+        parentThreadId: 'thread-1',
+        title: 'Title field',
+        agentNickname: 'Scout',
+      },
+    })
+    // 3. source.subAgent.thread_spawn fallback (including parent_thread_id when parentThreadId is null).
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-nick').thread,
+        parentThreadId: null,
+        agentNickname: '   ',
+        agentRole: null,
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_nickname: 'Vega',
+              agent_role: 'worker',
+              agent_path: '/root/vega',
+            },
+          },
+        },
+      },
+    })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-role').thread,
+        parentThreadId: 'thread-1',
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_role: 'researcher',
+              agent_path: '/root/researcher_1',
+            },
+          },
+        },
+      },
+    })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-path').thread,
+        parentThreadId: 'thread-1',
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_path: '/root/worker/checker',
+            },
+          },
+        },
+      },
+    })
+    // 4. preview snippet fallback with preamble stripping.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-preview').thread,
+        parentThreadId: 'thread-1',
+        preview: '<kettu-guide>guide</kettu-guide>\nCheck   subagent\ntitle   fallback',
+      },
+    })
+    // 5. subAgent string variant when preview is empty.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-kind').thread,
+        parentThreadId: 'thread-1',
+        source: { subAgent: 'review' },
+      },
+    })
+    // Late collabAgentToolCall and subAgentActivity must not overwrite formal title on sub-name.
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'call-late',
+        tool: 'spawnAgent',
+        status: 'inProgress',
+        senderThreadId: 'thread-1',
+        receiverThreadIds: ['sub-name'],
+        prompt: 'Late prompt should stay in description only',
+        agentsStates: {},
+      },
+    })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-late',
+        kind: 'started',
+        agentThreadId: 'sub-name',
+        agentPath: '/root/late_path',
+      },
+    })
+
+    await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 9)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth' },
+      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field' },
+      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega' },
+      { kind: 'subagent', sessionId: 'sub-spawn-role', canCancel: true, title: 'researcher' },
+      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker' },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-preview',
+        canCancel: true,
+        title: 'Check subagent title fallback',
+      },
+      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review' },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-name',
+        canCancel: true,
+        description: 'Late prompt should stay in description only',
+      },
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true },
+    ])
+  })
+
+  it('backfills and preserves subagent titles during replay, including nested subagents and legacy rollouts', async () => {
+    const { server, connection } = await connect()
+    server.history.set('parent-hist', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-meta',
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: 'parent-hist',
+          receiverThreadIds: ['child-meta'],
+          prompt: 'Inspect parser',
+          agentsStates: {},
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-path',
+          kind: 'started',
+          agentThreadId: 'child-path-only',
+          agentPath: '/root/explorer_2',
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-user-msg',
+          tool: 'wait',
+          status: 'completed',
+          senderThreadId: 'parent-hist',
+          receiverThreadIds: ['child-user-msg'],
+          prompt: null,
+          agentsStates: {},
+        },
+      },
+    ])
+    server.history.set('child-meta', [
+      {
+        turnId: 'c-turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-grand',
+          kind: 'started',
+          agentThreadId: 'grandchild-1',
+          agentPath: '/root/scout/leaf',
+        },
+      },
+    ])
+    server.history.set('child-user-msg', [
+      {
+        turnId: 'u-turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'Verify error boundaries', text_elements: [] }],
+        },
+      },
+    ])
+    server.history.set('grandchild-1', [])
+
+    server.on('thread/read', (params) => {
+      const id = params.threadId as string
+      if (id === 'child-meta') {
+        return {
+          thread: {
+            ...threadResponse(id).thread,
+            parentThreadId: 'parent-hist',
+            agentNickname: 'Scout',
+          },
+        }
+      }
+      if (id === 'grandchild-1') {
+        return {
+          thread: {
+            ...threadResponse(id).thread,
+            parentThreadId: 'child-meta',
+            name: 'Leaf Verifier',
+          },
+        }
+      }
+      if (id === 'child-path-only') {
+        throw new FakeRpcError(-32002, 'thread not found')
+      }
+      return { thread: threadResponse(id).thread }
+    })
+
+    const parent = threadTarget()
+    parent.state.replaying = true
+    const childTargets = new Map<string, ReturnType<typeof threadTarget>>()
+    // Simulate host auto-attaching discovered subagents during replay.
+    const origApply = parent.target.apply
+    parent.target.apply = (output) => {
+      origApply(output)
+      for (const effect of output.effects) {
+        if (effect.kind === 'subagent' && !childTargets.has(effect.sessionId)) {
+          const child = threadTarget()
+          child.state.replaying = true
+          childTargets.set(effect.sessionId, child)
+          connection.register(effect.sessionId, child.target)
+        }
+      }
+    }
+    connection.register('parent-hist', parent.target)
+
+    await connection.loadSession('parent-hist', '/project')
+
+    const parentSubagents = parent.effects.filter((e) => e.kind === 'subagent')
+    expect(parentSubagents).toEqual([
+      {
+        kind: 'subagent',
+        sessionId: 'child-meta',
+        canCancel: true,
+        title: 'Inspect parser',
+        description: 'Inspect parser',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-path-only',
+        canCancel: true,
+        title: 'explorer_2',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-user-msg',
+        canCancel: true,
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-meta',
+        canCancel: true,
+        title: 'Scout',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-user-msg',
+        canCancel: true,
+        title: 'Verify error boundaries',
+      },
+    ])
+
+    const childMetaEffects = childTargets
+      .get('child-meta')!
+      .effects.filter((e) => e.kind === 'subagent')
+    expect(childMetaEffects).toEqual([
+      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'leaf' },
+      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'Leaf Verifier' },
+    ])
+  })
+
+  it('reuses thread/read metadata on legacy child replay and backfills titles when resuming a subagent directly', async () => {
+    const { server, connection } = await connect()
+    server.history.set('parent-legacy', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-legacy',
+          tool: 'wait',
+          status: 'completed',
+          senderThreadId: 'parent-legacy',
+          receiverThreadIds: ['child-legacy'],
+          prompt: null,
+          agentsStates: {},
+        },
+      },
+    ])
+    server.on('thread/items/list', (params) => {
+      if (params.threadId === 'child-legacy') {
+        throw new FakeRpcError(-32601, 'thread/items/list is not supported yet')
+      }
+      return { data: server.history.get(params.threadId as string) ?? [], nextCursor: null }
+    })
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse(params.threadId as string).thread,
+        parentThreadId: 'parent-legacy',
+        agentRole: 'debugger',
+        turns: [],
+      },
+    }))
+
+    const parent = threadTarget()
+    parent.state.replaying = true
+    const child = threadTarget()
+    child.state.replaying = true
+    connection.register('parent-legacy', parent.target)
+    connection.register('child-legacy', child.target)
+
+    await connection.loadSession('parent-legacy', '/project')
+
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true },
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger' },
+    ])
+    // Only one thread/read (with includeTurns: true) was needed for child-legacy.
+    expect(server.sent('thread/read').filter((r) => r.threadId === 'child-legacy')).toEqual([
+      { threadId: 'child-legacy', includeTurns: true },
+    ])
+
+    // Directly resuming a subagent thread also backfills its title on its parent.
+    server.on('thread/resume', (params) => ({
+      ...threadResponse(params.threadId as string),
+      thread: {
+        ...threadResponse(params.threadId as string).thread,
+        parentThreadId: 'parent-direct',
+        name: 'Direct Resumed Child',
+      },
+    }))
+    await connection.resumeSession('child-direct', '/project')
+    const directParent = threadTarget()
+    connection.register('parent-direct', directParent.target)
+    expect(directParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      {
+        kind: 'subagent',
+        sessionId: 'child-direct',
+        canCancel: true,
+        title: 'Direct Resumed Child',
+      },
+    ])
   })
 
   it('reports what it does not use', async () => {
