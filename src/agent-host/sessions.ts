@@ -541,6 +541,7 @@ import {
   type AllowProjectConfigResult,
   type ProjectConfigConsentRow,
   type ProjectConfigSkippedView,
+  type TrustGeminiFolderResult,
 } from '@shared/project-config-consent'
 import type { ProjectDeclaredMcpServer, ProjectMcpOverview } from '@shared/project-mcp-view'
 import type { ProjectHooksAnswers } from './project-hooks'
@@ -1169,6 +1170,8 @@ export interface SessionManagerDeps {
   projectHooks?: ProjectHooksAnswers
   /** Reads what a folder declares for an agent; without it Kettu runs none of its servers. */
   folderDeclared?(cwd: string, agentId: AgentId): Promise<FolderDeclared>
+  /** Adds `cwd` to Gemini CLI's `trustedFolders.json` and returns the resolved rule path. */
+  trustGeminiFolder?(agentId: AgentId, cwd: string): Promise<string>
   /** Notifies ports when a folder's project config authorization (allow/skip/reset) changes. */
   onProjectConfigConsentsChanged?(change?: {
     folder?: string
@@ -1874,6 +1877,7 @@ const TITLE_LENGTH = 60
 /** Release reason logged when an agent's sign-in or account changes. */
 const ACCOUNT_CHANGED_REASON = 'account changed'
 const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
+const GEMINI_FOLDER_TRUSTED_REASON = 'the folder was trusted in Gemini CLI'
 const PROJECT_CONFIG_CHANGED_REASON = "the folder's project config authorization changed"
 const MAX_SKIPPED_PREVIEW_FILES = 5
 
@@ -13081,6 +13085,78 @@ export class SessionManager {
     return { reloaded: true }
   }
 
+  /**
+   * Marks the current Gemini CLI session's folder as `TRUST_FOLDER` in Gemini CLI's
+   * `trustedFolders.json`, reattaches the session (or queues idle release if mid-turn), and
+   * optionally retries applying a permission mode option once reattached.
+   */
+  async trustGeminiFolder(
+    sessionId: string,
+    retryOption?: { optionId: string; value: string | boolean },
+  ): Promise<TrustGeminiFolderResult> {
+    const record = this.recordOf(sessionId)
+    if (harnessOf(record.agentId) !== 'gemini') {
+      throw new HostError('invalid_params', 'Folder trust is only supported for Gemini CLI.')
+    }
+    if (!this.deps.trustGeminiFolder) {
+      throw new HostError('invalid_params', 'Gemini CLI folder trust is unavailable on this host.')
+    }
+    const cwd = workDir(record)
+    const trustedFolder = await this.deps.trustGeminiFolder(record.agentId, cwd)
+    const folder = await this.folderKey(cwd)
+    void this.reattachFolder(folder, {
+      reason: GEMINI_FOLDER_TRUSTED_REASON,
+      excludeSessionId: sessionId,
+      harness: 'gemini',
+    })
+
+    const live = this.live.get(sessionId)
+    if (!live || !live.connection) {
+      let modeApplied = false
+      if (retryOption) {
+        await this.setConfigOptionInternal(sessionId, retryOption.optionId, retryOption.value, {
+          remember: true,
+        })
+        modeApplied = true
+      }
+      return { folder: trustedFolder, reloaded: true, ...(retryOption ? { modeApplied } : {}) }
+    }
+    if (this.holdReason(live) !== null) {
+      live.releaseAfterIdle = GEMINI_FOLDER_TRUSTED_REASON
+      this.refreshRelease(live)
+      return { folder: trustedFolder, reloaded: false, pending: true, modeApplied: false }
+    }
+    if (!this.canReopen(live)) {
+      return { folder: trustedFolder, reloaded: false, modeApplied: false }
+    }
+
+    const targetMode =
+      retryOption && typeof retryOption.value === 'string' ? retryOption.value : undefined
+    const emptyUnsaved = !live.saved && live.thread.order.length === 0
+    await this.detachStale(live)
+    if (live.closing || this.live.get(sessionId) !== live) {
+      return { folder: trustedFolder, reloaded: false, modeApplied: false }
+    }
+    if (emptyUnsaved) {
+      if (live.prepared && live.record.acpSessionId) {
+        this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
+      }
+      live.record.acpSessionId = ''
+    }
+    await this.attachClosed(live, targetMode)
+    if (live.closing || this.live.get(sessionId) !== live) {
+      return { folder: trustedFolder, reloaded: false, modeApplied: false }
+    }
+    let modeApplied = false
+    if (retryOption) {
+      await this.setConfigOptionInternal(sessionId, retryOption.optionId, retryOption.value, {
+        remember: true,
+      })
+      modeApplied = true
+    }
+    return { folder: trustedFolder, reloaded: true, ...(retryOption ? { modeApplied } : {}) }
+  }
+
   private hasAnySkippedProjectConfig(): boolean {
     return (
       this.deps.projectMcp?.hasAnySkipped() === true ||
@@ -13162,11 +13238,12 @@ export class SessionManager {
   /** 项目设置授权变更后，丢弃同目录未采纳的预热草稿，并让同目录其余会话空闲后重新挂载。 */
   private async reattachFolder(
     folder: string,
-    options?: { reason?: string; excludeSessionId?: string },
+    options?: { reason?: string; excludeSessionId?: string; harness?: HarnessId },
   ): Promise<void> {
     const reason = options?.reason ?? PROJECT_ALLOWED_REASON
     for (const live of [...this.live.values()]) {
       if (live.id === options?.excludeSessionId) continue
+      if (options?.harness && harnessOf(live.record.agentId) !== options.harness) continue
       const isDraft = Boolean(live.prepared && !live.prepared.adopting)
       if (!isDraft && (live.prepared || !live.connection || !this.canReopen(live))) continue
       let key: string

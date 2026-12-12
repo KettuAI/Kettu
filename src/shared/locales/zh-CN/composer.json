@@ -767,5 +767,14 @@
     "stashedMemoryOnly": "已保留当前草稿，上一条提示词已暂存到本次会话",
     "restore": "恢复",
     "attachmentsSkipped_other": "有 {{count}} 个附件无法恢复"
+  },
+  "geminiTrust": {
+    "title": "Gemini CLI 未信任当前目录",
+    "body": "「{{folder}}」还不在 Gemini CLI 的受信任目录列表中，无法切换到 {{mode}}。信任后会写入 Gemini CLI 的 trustedFolders.json 并重新连接。",
+    "action": "信任此目录并切换",
+    "busy": "正在信任并重连…",
+    "trustedSwitched": "已信任此目录并切换到 {{mode}}",
+    "trustedPending": "已信任此目录，当前回合结束后将自动重新连接生效",
+    "trusted": "已在 Gemini CLI 中信任此目录"
   }
 }

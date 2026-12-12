@@ -734,13 +734,31 @@ export class AgentProviderManager {
     if (!this.deps.harnessHomes) {
       throw new Error('Gemini CLI cannot use a model provider on this host')
     }
+    const agentEnv = this.deps.agents.envOf(agentId)
     const userHome =
-      getEnv(this.deps.agents.envOf(agentId), 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
+      getEnv(agentEnv, 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
       this.deps.home ||
       os.homedir()
     const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
     const home = await geminiProviderHome(root, userHome, launch.env.GEMINI_MODEL)
-    return { ...launch, env: { ...launch.env, GEMINI_CLI_HOME: home } }
+    // Point Gemini CLI directly at the user's real trustedFolders.json so trust updates apply
+    // immediately even on Windows where file symlinks fall back to copyFile.
+    const existingTrustedPath =
+      getEnv(launch.env, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim() ||
+      getEnv(agentEnv, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim()
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    return {
+      ...launch,
+      env: {
+        ...launch.env,
+        GEMINI_CLI_HOME: home,
+        ...(existingTrustedPath
+          ? {}
+          : {
+              GEMINI_CLI_TRUSTED_FOLDERS_PATH: p.join(userHome, '.gemini', 'trustedFolders.json'),
+            }),
+      },
+    }
   }
 
   private async enableTerminalForBinding(

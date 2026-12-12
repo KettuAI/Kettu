@@ -52,6 +52,30 @@ export interface AllowProjectConfigResult {
   pending?: boolean
 }
 
+/** Result of trusting a session's folder in Gemini CLI's `trustedFolders.json`. */
+export interface TrustGeminiFolderResult {
+  /** Resolved folder path written to Gemini CLI's `trustedFolders.json`. */
+  folder: string
+  /** True when the session reloaded (or was already detached so the next turn loads as trusted). */
+  reloaded: boolean
+  /** True when the session was busy mid-turn so reload is queued as soon as the turn finishes. */
+  pending?: boolean
+  /** True when the requested permission mode option was applied after trusting and reloading. */
+  modeApplied?: boolean
+}
+
+/**
+ * Whether an error from Gemini CLI's ACP `set_mode` / `set_config_option` failed because the
+ * current folder is not in Gemini CLI's trusted folders list.
+ */
+export function isGeminiUntrustedFolderError(message: string | null | undefined): boolean {
+  if (!message) return false
+  return (
+    /cannot enable privileged approval modes in an untrusted folder/i.test(message) ||
+    (/privileged approval/i.test(message) && /untrusted folder/i.test(message))
+  )
+}
+
 /** Minimal read-only shape of a folder's MCP consent entry, decoupled from storage internals. */
 export interface ProjectMcpFolderConsentInput {
   all?: true

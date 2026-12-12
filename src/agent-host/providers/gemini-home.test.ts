@@ -104,4 +104,40 @@ describe('geminiProviderHome', () => {
       model: { maxSessionTurns: 40 },
     })
   })
+
+  it('refreshes copied trustedFolders.json on Windows when symlink fails with EPERM', async () => {
+    const user = await tempDir()
+    const kettu = await tempDir()
+    const own = path.join(user, '.gemini')
+    await mkdir(own, { recursive: true })
+    await writeFile(path.join(own, 'trustedFolders.json'), JSON.stringify({ '/a': 'TRUST_FOLDER' }))
+
+    const epermSymlink = async () => {
+      const err = new Error('operation not permitted') as NodeJS.ErrnoException
+      err.code = 'EPERM'
+      throw err
+    }
+
+    const home = await geminiProviderHome(kettu, user, undefined, {
+      platform: 'win32',
+      createSymlink: epermSymlink,
+    })
+    const copiedTrust = path.join(home, '.gemini', 'trustedFolders.json')
+    expect((await lstat(copiedTrust)).isSymbolicLink()).toBe(false)
+    expect(await readJson(copiedTrust)).toEqual({ '/a': 'TRUST_FOLDER' })
+
+    // User later trusts another folder; next start must refresh the copied file instead of keeping stale data.
+    await writeFile(
+      path.join(own, 'trustedFolders.json'),
+      JSON.stringify({ '/a': 'TRUST_FOLDER', '/b': 'TRUST_FOLDER' }),
+    )
+    await geminiProviderHome(kettu, user, undefined, {
+      platform: 'win32',
+      createSymlink: epermSymlink,
+    })
+    expect(await readJson(copiedTrust)).toEqual({
+      '/a': 'TRUST_FOLDER',
+      '/b': 'TRUST_FOLDER',
+    })
+  })
 })
