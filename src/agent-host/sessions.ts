@@ -1509,6 +1509,8 @@ interface PendingRequest {
   outsideTurn: boolean
   /** The agent waits for nothing: the request outlasts its turn and never holds the session. */
   nonBlocking: boolean
+  /** Whether Kettu's command-safety heuristic flagged this request as high-risk/destructive. */
+  heuristicRisky: boolean
   /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
   sessionAllow?: {
     allowOnceId: string
@@ -29893,8 +29895,9 @@ export class SessionManager {
         ...(request.questions ? { questions: request.questions } : {}),
         plan: plan !== null,
         ...(elicitation ? { elicitation } : {}),
-        outsideTurn: live.turn === null && !request.nonBlocking,
+        outsideTurn: live.turn === null && !live.childRunning && !request.nonBlocking,
         nonBlocking: request.nonBlocking === true,
+        heuristicRisky,
         ...(sessionAllowAction && allowOnceForSession
           ? { sessionAllow: { allowOnceId: allowOnceForSession.id, action: sessionAllowAction } }
           : {}),
@@ -31043,13 +31046,21 @@ export class SessionManager {
 
   /**
    * 返回完全访问可自动放行的普通阻塞式工具权限请求的 `allow_once` 选项；
-   * 提问、计划、MCP 表单/链接、非阻塞卡片以及标为 `destructive` 的高危待审批卡片均返回 `null`，留待用户手动确认。
+   * 提问、计划、MCP 表单/链接、非阻塞卡片、回合外请求以及标为 `destructive` 或命中启发式高危判据的
+   * 待审批卡片均返回 `null`，留待用户手动确认。
    */
   private autoAllowOptionForFullAccess(
     target: Live,
     pending: PendingRequest,
   ): PermissionOption | null {
-    if (pending.questions || pending.plan || pending.elicitation || pending.nonBlocking) {
+    if (
+      pending.questions ||
+      pending.plan ||
+      pending.elicitation ||
+      pending.nonBlocking ||
+      pending.outsideTurn ||
+      pending.heuristicRisky
+    ) {
       return null
     }
     const entry = target.thread.byId[pending.toolEntryId]
@@ -31112,8 +31123,8 @@ export class SessionManager {
   }
 
   /**
-   * 在 Kettu 门控会话选择「本会话始终允许」后，自动放行挂起的普通非 `destructive` 工具权限请求，
-   * 跳过提问、计划、MCP 表单/链接、非阻塞及 `destructive` 高危卡片。
+   * 在 Kettu 门控会话选择「本会话始终允许」后，自动放行挂起的普通非高危工具权限请求，
+   * 跳过提问、计划、MCP 表单/链接、非阻塞、回合外以及 `destructive` / 启发式高危卡片。
    */
   private allowPendingForSessionGate(live: Live): void {
     let changed = false
@@ -31122,7 +31133,6 @@ export class SessionManager {
       if (!allow) continue
       this.settlePermission(live, requestId, { optionId: allow.id, kind: allow.kind, by: 'task' })
       pending.answer({ optionId: allow.id })
-      if (pending.outsideTurn) this.afterAnswer(live)
       changed = true
     }
     if (changed) this.touch(live.id)
@@ -31130,8 +31140,9 @@ export class SessionManager {
 
   /**
    * 在切换为完全访问时，对齐 `allowPendingForSessionGate()` 的安全口径，仅对 `root` 及其原生子代理中
-   * 普通非 `destructive` 的阻塞式工具权限请求自动用 `allow_once` 结算放行；
-   * 跳过提问、计划、MCP 表单/链接、非阻塞卡片以及 `risk === 'destructive'` 的高危待审批卡片，留待用户手动确认。
+   * 回合内普通非高危的阻塞式工具权限请求自动用 `allow_once` 结算放行；
+   * 跳过提问、计划、MCP 表单/链接、非阻塞卡片、回合外请求以及 `risk === 'destructive'` 或启发式高危的
+   * 待审批卡片，留待用户手动确认。
    */
   private allowPendingForFullAccess(root: Live): void {
     for (const target of this.fullAccessTargets(root)) {
@@ -31141,7 +31152,6 @@ export class SessionManager {
         if (!allow) continue
         this.settlePermission(target, requestId, { optionId: allow.id, kind: allow.kind })
         pending.answer({ optionId: allow.id })
-        if (pending.outsideTurn) this.afterAnswer(target)
         changed = true
       }
       if (changed) this.touch(target.id)
