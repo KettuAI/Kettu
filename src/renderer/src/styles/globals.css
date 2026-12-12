@@ -980,8 +980,22 @@ span[data-slot='spinner'] {
   overflow-wrap: anywhere;
   user-select: text;
 
+  /* Each chunk establishes its own block formatting context so toggling content-visibility
+     between auto and visible never shifts vertical margins or scroll height. */
   & > .markdown-chunk {
+    display: flow-root;
     min-width: 0;
+  }
+  /* Settled upper chunks of long replies skip off-screen layout, paint and accessibility work
+     even when the enclosing tail MessageScrollerItem stays content-visibility: visible. */
+  & > .markdown-chunk[data-chunk-contain] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 360px;
+    overflow-clip-margin: 10px;
+  }
+  & > .markdown-chunk[data-chunk-contain]:hover,
+  & > .markdown-chunk[data-chunk-contain]:focus-within {
+    content-visibility: visible;
   }
 
   & :where(p) {
@@ -991,9 +1005,45 @@ span[data-slot='spinner'] {
   & :where(ul, ol, blockquote, table, pre) {
     margin-block: 0.8em;
   }
-  /* Blocks sit in the chunks of markdown-impl.tsx, whose margins collapse through them. These
-     rules outrank the block rules below, so not even a heading adds space above the first block
-     or below the last. */
+  /* Flow-root chunks keep the previous chunk's trailing block margin inside its box, so the first
+     block of each following chunk subtracts the standard 0.8em gap to match collapsed spacing. */
+  &
+    > .markdown-chunk
+    + .markdown-chunk
+    > :is(ul, ol, pre, [data-block-frame], [data-math-block]):first-child {
+    margin-top: 0;
+  }
+  &
+    > .markdown-chunk
+    + .markdown-chunk
+    > :is([data-streamdown='blockquote'], [data-alert]):first-child {
+    margin-top: 0.1333em;
+  }
+  & > .markdown-chunk + .markdown-chunk > [data-table-frame]:first-child {
+    margin-top: 0.1em;
+  }
+  & > .markdown-chunk + .markdown-chunk > [data-streamdown='horizontal-rule']:first-child {
+    margin-top: 0.5333em;
+  }
+  & > .markdown-chunk + .markdown-chunk > [data-streamdown='heading-1']:first-child {
+    margin-top: max(0px, calc(1.2em - 0.8em / var(--type-ratio-h1)));
+  }
+  & > .markdown-chunk + .markdown-chunk > [data-streamdown='heading-2']:first-child {
+    margin-top: max(0px, calc(1.3333em - 0.8em / var(--type-ratio-h2)));
+  }
+  &
+    > .markdown-chunk
+    + .markdown-chunk
+    > :is(
+      [data-streamdown='heading-3'],
+      [data-streamdown='heading-4'],
+      [data-streamdown='heading-5'],
+      [data-streamdown='heading-6']
+    ):first-child {
+    margin-top: max(0px, calc(1.2em - 0.8em / var(--type-ratio-h3)));
+  }
+  /* Outrank the block rules below so not even a heading adds space above the first block or below
+     the last. */
   & > :first-child > :first-child,
   & > :first-child > :first-child > :first-child {
     margin-top: 0;
@@ -1536,6 +1586,14 @@ span[data-slot='spinner'] {
       text-underline-offset: 3px;
     }
   }
+}
+
+/* Lift chunk containment while in-session Find, reading-position restore, a popover, or a sticky
+   block is active so DOM range measurements and overlays never hit a skipped chunk. */
+:is([data-find-active], [data-return-item], [data-popover-open], [data-sticky-open])
+  .markdown
+  > .markdown-chunk[data-chunk-contain] {
+  content-visibility: visible;
 }
 
 /* Thoughts, progress notes and summaries: the same structure, quieter. */
