@@ -2199,9 +2199,9 @@
       "readyWithTools_other": "就绪 · {{count}} 个工具",
       "workflowMenu": "已在工作流菜单中可用",
       "builtIntoKettu": "Kettu 内置能力",
-      "builtInSummary": "制品、浏览器、会话与工作流 · 始终面向所有智能体开启",
-      "builtInSummaryWithSkills_one": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 始终面向所有智能体开启",
-      "builtInSummaryWithSkills_other": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 始终面向所有智能体开启"
+      "builtInSummary": "制品、浏览器、会话与工作流 · 内置 MCP 工具组与智能体可按需开关",
+      "builtInSummaryWithSkills_one": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 工具组、技能与智能体可按需开关",
+      "builtInSummaryWithSkills_other": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 工具组、技能与智能体可按需开关"
     },
     "mcpPage": {
       "lastUsed": "最近使用于 {{when}}",

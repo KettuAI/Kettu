@@ -2240,9 +2240,9 @@
       "readyWithTools_other": "Ready · {{count}} tools",
       "workflowMenu": "In the Workflow menu",
       "builtIntoKettu": "Built into Kettu",
-      "builtInSummary": "Artifacts, browser, sessions and workflows · always on for every agent",
-      "builtInSummaryWithSkills_one": "Artifacts, browser, sessions, workflows and {{count}} skill · always on for every agent",
-      "builtInSummaryWithSkills_other": "Artifacts, browser, sessions, workflows and {{count}} skills · always on for every agent"
+      "builtInSummary": "Artifacts, browser, sessions and workflows · configurable MCP tool groups per agent",
+      "builtInSummaryWithSkills_one": "Artifacts, browser, sessions, workflows and {{count}} built-in skill · configurable per agent",
+      "builtInSummaryWithSkills_other": "Artifacts, browser, sessions, workflows and {{count}} built-in skills · configurable per agent"
     },
     "mcpPage": {
       "lastUsed": "Last used {{when}}",
