@@ -491,6 +491,29 @@ describe('upstream English title localization setting (#3630)', () => {
   })
 })
 
+describe('autoArchiveFinishedSessions setting', () => {
+  it('defaults to true, persists false, and falls back to true for older hosts', async () => {
+    expect(DEFAULT_SETTINGS.general.autoArchiveFinishedSessions).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.autoArchiveFinishedSessions).toBe(true)
+
+    await save({ version: 1, general: { autoArchiveFinishedSessions: false } })
+    expect((await SettingsStore.load(dir)).get().general.autoArchiveFinishedSessions).toBe(false)
+
+    const patch = validateSettingsPatch({ general: { autoArchiveFinishedSessions: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.autoArchiveFinishedSessions).toBe(false)
+    expect(hostSettings(next, 'zh-CN').autoArchiveFinishedSessions).toBe(false)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.autoArchiveFinishedSessions).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.autoArchiveFinishedSessions).toBe(false)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.autoArchiveFinishedSessions
+    expect(withHostSettings(next, olderPart).general.autoArchiveFinishedSessions).toBe(true)
+  })
+})
+
 describe('custom session title naming constraints setting (#3815)', () => {
   const sample = '始终使用简体中文，12 字以内，保留英文技术词'
 
