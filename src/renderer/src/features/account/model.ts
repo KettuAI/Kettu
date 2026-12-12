@@ -101,8 +101,6 @@ export interface PlanCard {
   windows: CardWindow[]
   /** Windows drawn on the compact sidebar ring (dual-window selected pool for multi-pool agents). */
   ringWindows: CardWindow[]
-  /** Concise short label for the active pool on multi-pool agents (e.g. "Gemini", "Claude/GPT"). */
-  ringPoolLabel: string | null
   /** Exhausted secondary model pools when the compact ring shows an available primary pool. */
   exhaustedSecondary: SecondaryPoolExhaustion[]
   /** Every window and the plan, for the card's details. */
@@ -153,7 +151,6 @@ function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
 
 export interface RingSummaryResult {
   ringWindows: CardWindow[]
-  ringPoolLabel: string | null
   exhaustedSecondary: SecondaryPoolExhaustion[]
 }
 
@@ -165,7 +162,7 @@ export function ringSummaryFor(
   model?: ConfigOption,
 ): RingSummaryResult {
   if (windows.length === 0) {
-    return { ringWindows: [], ringPoolLabel: null, exhaustedSecondary: [] }
+    return { ringWindows: [], exhaustedSecondary: [] }
   }
   const summary = summarizeAgentPlanLimits(limits, {
     harnessId,
@@ -183,7 +180,6 @@ export function ringSummaryFor(
   }
   return {
     ringWindows: matched.length > 0 ? matched : [...windows],
-    ringPoolLabel: matched.length > 0 ? summary.poolLabel : null,
     exhaustedSecondary: summary.primaryReached ? [] : summary.exhaustedSecondary,
   }
 }
@@ -223,7 +219,6 @@ function persistedOpenCodeCards(entry: AccountAgent, now: number): PlanCard[] {
       tier: null,
       windows,
       ringWindows: windows,
-      ringPoolLabel: null,
       exhaustedSecondary: [],
       limits,
       balances: [],
@@ -263,7 +258,6 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
             tier: null,
             windows,
             ringWindows: windows,
-            ringPoolLabel: null,
             exhaustedSecondary: [],
             limits: providerLimits,
             balances,
@@ -277,7 +271,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
     const windows = cardWindows(limits, now)
     const balances = agent.balances ?? []
     if (windows.length === 0 && balances.length === 0) return []
-    const { ringWindows, ringPoolLabel, exhaustedSecondary } = ringSummaryFor(
+    const { ringWindows, exhaustedSecondary } = ringSummaryFor(
       agent.harnessId,
       limits,
       windows,
@@ -295,7 +289,6 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
         tier: planTier(agent.account),
         windows,
         ringWindows,
-        ringPoolLabel,
         exhaustedSecondary,
         limits,
         balances,

@@ -7,8 +7,6 @@ import type { ProviderBalance } from '@shared/agent-host'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
-import { AgentColorDot, AgentDotWrap } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
@@ -364,10 +362,6 @@ export function PlanRing() {
     shownAgent !== null &&
     shownKey !== null &&
     (card.key === shownKey || card.key.startsWith(`${shownKey}:`))
-  const cardDot = useAgentDot(
-    matchesShownAgent ? shownAgent.agentId : (card?.agentId ?? null),
-    matchesShownAgent ? shownAgent.hostId : (card?.hostId ?? null),
-  )
   const activeRingSummary =
     card && matchesShownAgent && activeModel && card.harnessId !== 'opencode'
       ? ringSummaryFor(card.harnessId, card.limits, card.windows, now, activeModel)
@@ -377,9 +371,6 @@ export function PlanRing() {
       ? limitsForModel(card.limits, activeModel)
       : undefined
   const windows = activeRingSummary?.ringWindows ?? card?.ringWindows ?? []
-  const poolLabel = activeRingSummary
-    ? activeRingSummary.ringPoolLabel
-    : (card?.ringPoolLabel ?? null)
   const exhaustedSecondary = activeRingSummary?.exhaustedSecondary ?? card?.exhaustedSecondary ?? []
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
@@ -451,40 +442,24 @@ export function PlanRing() {
               className={cn(
                 'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
                 balance && 'kettu-plan-ring__button--amount',
-                !balance && poolLabel && 'kettu-plan-ring__button--labeled',
               )}
             />
           }
         >
           {balance ? (
-            <span className="inline-flex items-center gap-1 tabular text-small text-secondary">
-              {cardDot && <AgentColorDot color={cardDot} size={5} />}
-              <span>{balanceText(balance, units)}</span>
-            </span>
+            <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
           ) : (
-            <>
-              <span className="kettu-plan-ring__wrap">
-                <AgentDotWrap color={cardDot} size={20}>
-                  <PlanRings
-                    rings={[...windows].reverse().map((w) => ({
-                      id: w.id,
-                      percent: shownPercent(w.percent, view),
-                      level: w.level,
-                    }))}
-                    size={20}
-                    {...ringSizes(windows.length)}
-                    track="neutral"
-                    className="size-5"
-                  />
-                </AgentDotWrap>
-                {secondaryNote && <span aria-hidden className="kettu-plan-ring__pool-dot" />}
-              </span>
-              {poolLabel && (
-                <span aria-hidden className="kettu-plan-ring__pool-label">
-                  {poolLabel}
-                </span>
-              )}
-            </>
+            <PlanRings
+              rings={[...windows].reverse().map((w) => ({
+                id: w.id,
+                percent: shownPercent(w.percent, view),
+                level: w.level,
+              }))}
+              size={20}
+              {...ringSizes(windows.length)}
+              track="neutral"
+              className="size-5"
+            />
           )}
         </HoverCardTrigger>
         <HoverCardContent
