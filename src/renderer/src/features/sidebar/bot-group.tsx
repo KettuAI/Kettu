@@ -57,6 +57,7 @@ import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
+  activeBotSessionsByBotId,
   botWorkTrees,
   sessionTitle,
   useSessionsStore,
@@ -171,6 +172,7 @@ function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
         sessionsById: s.byId,
         requestsById,
         away,
+        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
       }).runningSessions,
   )
   return Math.max(sessionRunning, pendingCount)

@@ -15,7 +15,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
 import { isRunning } from './session-menu-model'
 
@@ -39,7 +39,7 @@ export function RemoveProjectDialog({
   // A sub-agent is part of its session, so it is not counted on its own.
   const [sessions, running] = useSessionsStore(
     useShallow((s) => {
-      const own = Object.values(s.byId).filter(
+      const own = projectGroupSummaries(s.byId, project, hostId, projects).filter(
         (x) =>
           !x.scratch &&
           x.origin !== 'subagent' &&

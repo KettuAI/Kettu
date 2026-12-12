@@ -242,9 +242,11 @@ export function countBlockingHomeBadge(
   tasks: Readonly<Record<string, TaskSummary>>,
   sessionsById: Readonly<Record<string, SessionSummary>>,
   bots?: Readonly<Record<string, BotView>>,
+  waitingSessions?: Iterable<SessionSummary>,
 ): number {
   let blocking = 0
-  for (const summary of Object.values(sessionsById)) {
+  const candidates = waitingSessions ?? Object.values(sessionsById)
+  for (const summary of candidates) {
     if (summary.archivedAt !== null) continue
     if (summary.origin === 'bot_main') {
       const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
@@ -349,6 +351,8 @@ function isRunningRoutineRun(run: RoutineRun | null | undefined): run is Routine
 export interface RunningNowProjectionInput {
   tasks: Readonly<Record<string, TaskSummary>>
   sessionsById: Readonly<Record<string, SessionSummary>>
+  /** Optional pre-filtered active/waiting/paused sessions to avoid scanning all sessions. */
+  candidateSessions?: readonly SessionSummary[]
   routines?: Readonly<Record<string, RoutineView>>
   bots?: Readonly<Record<string, BotView>>
   requestsById?: Readonly<Record<string, BotRequest>>
@@ -422,13 +426,14 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       escalatedWorkIds.add(req.sessionId)
     }
   }
-  for (const summary of Object.values(sessionsById)) {
+  const sessionCandidates = input.candidateSessions ?? Object.values(sessionsById)
+  for (const summary of sessionCandidates) {
     if (summary.archivedAt !== null || summary.origin !== 'bot_main') continue
     if (userWaitingCount(summary) > 0) waitingBotMainIds.add(summary.id)
   }
 
   // 2. Active sessions (needs-you, actively running, starting, waiting background, or interrupted).
-  for (const summary of Object.values(sessionsById)) {
+  for (const summary of sessionCandidates) {
     if (summary.archivedAt !== null || summary.prepared) continue
     if (summary.origin === 'subagent') continue
     if (summary.parentId && sessionsById[summary.parentId] && userWaitingCount(summary) === 0) {

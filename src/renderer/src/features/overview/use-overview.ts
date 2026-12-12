@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { isBotRequestAwaitingApproval } from '@shared/bots'
 import { countBlockingHomeBadge, type HomeTab, type HomeTagTone } from '@shared/home-inbox'
@@ -10,7 +11,13 @@ import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queu
 import { routineHost } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  activeOverviewTree,
+  childSummaries,
+  runningNowSessionSummaries,
+  useSessionsStore,
+  waitingSessionSummaries,
+} from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
 import type { OverviewBadgeCounts } from './inbox-model'
@@ -43,6 +50,8 @@ export function useOverviewRows(): OverviewRow[] {
         requestsById,
         routines,
         sessionsById: byId,
+        routineSessions: runningNowSessionSummaries(byId),
+        getChildren: (parentId) => childSummaries(byId, parentId),
         routineHostOf: routineHost,
       }),
     [tasks, byId, bots, requestsById, routines],
@@ -52,24 +61,55 @@ export function useOverviewRows(): OverviewRow[] {
 let cachedBadge: {
   tasks: object
   byId: object
+  waitingSessions: readonly SessionSummary[]
   bots: object
+  tasksDependOnSessions: boolean
   counts: OverviewBadgeCounts
 } | null = null
+
+function tasksDependOnSessionMap(
+  tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
+): boolean {
+  for (const key in tasks) {
+    const task = tasks[key]
+    if (
+      task &&
+      task.archivedAt === null &&
+      task.status === 'running' &&
+      !task.error &&
+      task.needsYou &&
+      (!task.needKinds || task.needKinds.length === 0)
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 function computeBadge(
   tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
   byId: ReturnType<typeof useSessionsStore.getState>['byId'],
   bots: ReturnType<typeof useBotsStore.getState>['byId'],
 ): OverviewBadgeCounts {
-  if (cachedBadge?.tasks !== tasks || cachedBadge.byId !== byId || cachedBadge.bots !== bots) {
-    const waiting = countBlockingHomeBadge(tasks, byId, bots)
-    if (cachedBadge && cachedBadge.counts.waiting === waiting) {
-      cachedBadge = { tasks, byId, bots, counts: cachedBadge.counts }
-    } else {
-      cachedBadge = { tasks, byId, bots, counts: { waiting } }
-    }
+  const waitingSessions = waitingSessionSummaries(byId)
+  if (
+    cachedBadge &&
+    cachedBadge.tasks === tasks &&
+    cachedBadge.bots === bots &&
+    cachedBadge.waitingSessions === waitingSessions &&
+    (!cachedBadge.tasksDependOnSessions || cachedBadge.byId === byId)
+  ) {
+    return cachedBadge.counts
   }
-  return cachedBadge.counts
+  const waiting = countBlockingHomeBadge(tasks, byId, bots, waitingSessions)
+  const tasksDependOnSessions =
+    cachedBadge && cachedBadge.tasks === tasks
+      ? cachedBadge.tasksDependOnSessions
+      : tasksDependOnSessionMap(tasks)
+  const counts =
+    cachedBadge && cachedBadge.counts.waiting === waiting ? cachedBadge.counts : { waiting }
+  cachedBadge = { tasks, byId, waitingSessions, bots, tasksDependOnSessions, counts }
+  return counts
 }
 
 /**
