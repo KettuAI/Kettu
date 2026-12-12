@@ -564,5 +564,30 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: 'gemini-4-hydrogen',
     })
     expect(resolvedCustom.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBeUndefined()
+
+    // Untrusted (held) folder uses a separate held provider home with ignoreLocalEnv + folderTrust
+    // enabled and omits GEMINI_CLI_TRUSTED_FOLDERS_PATH so folderConfigOff's empty trust list wins.
+    agentEnv = {}
+    const resolvedHeld = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+      projectTrusted: false,
+    })
+    expect(resolvedHeld.launch.env.GEMINI_CLI_HOME).toBe(
+      path.join(harnessHomes, 'gemini', 'gemini-held'),
+    )
+    expect(resolvedHeld.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBeUndefined()
+    const heldSettings = JSON.parse(
+      await readFile(
+        path.join(resolvedHeld.launch.env.GEMINI_CLI_HOME!, '.gemini', 'settings.json'),
+        'utf8',
+      ),
+    ) as Record<string, unknown>
+    expect(heldSettings).toEqual({
+      security: { auth: { selectedType: 'gateway' }, folderTrust: { enabled: true } },
+      model: { name: 'gemini-4-hydrogen' },
+      advanced: { ignoreLocalEnv: true },
+    })
   })
 })

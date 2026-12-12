@@ -1,14 +1,20 @@
 // The files that hold a folder's own config back for an `acp-folders` agent whose switch is a
-// setting: Kettu's copy of the system settings the harness reads, which wins over the user's and
-// the folder's own, written before each start. The user's own settings are never changed.
+// setting, written before each start. The user's own settings are never changed.
 
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
 import type { Platform } from '@shared/platform'
+import { resolveGeminiHome } from './acp/gemini-auth'
 import { getEnv, type Env } from './find-command'
+import { syncGeminiHome, type SymlinkFn } from './providers/gemini-home'
 
 type Json = Record<string, unknown>
+
+export interface GeminiFolderHoldOptions {
+  createSymlink?: SymlinkFn
+}
 
 function isRecord(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -79,28 +85,48 @@ export async function qwenFolderHold(
   }
 }
 
+function applyGeminiHoldSettings(settings: Json): Json {
+  return withValue(
+    withValue(settings, ['advanced', 'ignoreLocalEnv'], true),
+    ['security', 'folderTrust', 'enabled'],
+    true,
+  )
+}
+
 /**
  * Gemini CLI still takes `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT` and
  * `GOOGLE_CLOUD_LOCATION` from a folder's `.env` in a folder it does not trust, so Kettu's held
- * process ignores a folder's `.env` there; the home folder's is still read. The folders the user
- * trusts in Gemini CLI run on a process with the user's own settings.
+ * process ignores a folder's `.env` there; the home folder's is still read.
+ *
+ * Gemini CLI 0.68+ skips `GEMINI_CLI_SYSTEM_SETTINGS_PATH` unless the file is owned by root, so
+ * the held process runs with an isolated user-owned `GEMINI_CLI_HOME` whose `.gemini/settings.json`
+ * sets `advanced.ignoreLocalEnv: true` and `security.folderTrust.enabled: true` (while mirroring
+ * the user's OAuth credentials, extensions, and home `.env` without modifying the user's own
+ * settings) alongside an empty `GEMINI_CLI_TRUSTED_FOLDERS_PATH`. `GEMINI_CLI_SYSTEM_SETTINGS_PATH`
+ * is still provided for older Gemini CLI versions.
  */
 export async function geminiFolderHold(
   dir: string,
   env: Env,
   platform: Platform,
+  options?: GeminiFolderHoldOptions,
 ): Promise<Record<string, string>> {
+  const userHome = resolveGeminiHome(env, undefined, platform) ?? os.homedir()
+  const heldHome = await syncGeminiHome(path.join(dir, 'gemini-home'), userHome, {
+    platform,
+    createSymlink: options?.createSymlink,
+    mirrorRootEntries: ['.env', '.agents'],
+    transformSettings: applyGeminiHoldSettings,
+  })
   const current = systemPath(env, platform, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH', {
     darwin: '/Library/Application Support/GeminiCli/settings.json',
     win32: 'C:\\ProgramData\\gemini-cli\\settings.json',
     linux: '/etc/gemini-cli/settings.json',
   })
-  const settings = withValue(await systemSettings(current), ['advanced', 'ignoreLocalEnv'], true)
+  const system = applyGeminiHoldSettings(await systemSettings(current))
   return {
-    GEMINI_CLI_SYSTEM_SETTINGS_PATH: await writePrivate(
-      dir,
-      'gemini-system-settings.json',
-      settings,
-    ),
+    GEMINI_CLI_HOME: heldHome,
+    GEMINI_CLI_TRUSTED_FOLDERS_PATH: await writePrivate(dir, 'gemini-trusted-folders.json', {}),
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: await writePrivate(dir, 'gemini-system-settings.json', system),
   }
 }

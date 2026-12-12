@@ -2,12 +2,26 @@
 // Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
 import { harnessOf } from '@shared/agents'
+import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
-import type { Env } from '../find-command'
+import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections } from '../folder-connections'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
+
+function mergeEnv(
+  base: Env,
+  overrides: Readonly<Record<string, string | undefined>>,
+  platform: Platform,
+): Env {
+  const merged: Env = { ...base }
+  for (const [key, value] of Object.entries(overrides)) {
+    deleteEnv(merged, key, platform)
+    merged[key] = value
+  }
+  return merged
+}
 
 function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
@@ -47,29 +61,33 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
   restoreConfig,
   connect: (context) => {
     const off = context.folderConfigOff ?? {}
+    const platform: Platform = context.platform ?? (process.platform as Platform)
     const start = (env: Env, cwd?: string, signal?: AbortSignal, extraArgs?: readonly string[]) => {
       const startedAt = Date.now()
       const args = extraArgs?.length ? [...context.spec.args, ...extraArgs] : context.spec.args
+      const launchEnv = context.spec.env ? mergeEnv(env, context.spec.env, platform) : env
       const child = context.spawn({
         command: context.spec.command,
         args,
         ...(cwd ? { cwd } : {}),
-        env: { ...env, ...context.spec.env },
+        env: launchEnv,
         ...(signal ? { signal } : {}),
       })
       return connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
           ...context,
-          env,
+          env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
       )
     }
     return new FolderConnections({
-      make: (held) => start(held ? { ...context.env, ...off } : context.env),
-      makeForProvider: (held, providerEnv, cwd, signal, providerArgs) =>
-        start({ ...context.env, ...(held ? off : {}), ...providerEnv }, cwd, signal, providerArgs),
+      make: (held) => start(held ? mergeEnv(context.env, off, platform) : context.env),
+      makeForProvider: (held, providerEnv, cwd, signal, providerArgs) => {
+        const base = held ? mergeEnv(context.env, off, platform) : context.env
+        return start(mergeEnv(base, providerEnv, platform), cwd, signal, providerArgs)
+      },
     })
   },
 }

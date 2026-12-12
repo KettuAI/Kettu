@@ -575,6 +575,8 @@ export class AgentProviderManager {
     agentId: AgentId
     providerId: string
     model: string
+    /** Whether the session's folder is trusted (false applies folder hold on Gemini CLI 0.68+). */
+    projectTrusted?: boolean
   }): Promise<PreparedSessionProviderLaunch> {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) {
@@ -622,6 +624,7 @@ export class AgentProviderManager {
           baseUrl: endpoint,
           apiKey,
         }),
+        params.projectTrusted,
       )
 
       // Refresh cached OpenCode provider mirror when a session picks a newly bound provider.
@@ -702,6 +705,7 @@ export class AgentProviderManager {
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
         }),
+        params.projectTrusted,
       )
     } catch (error) {
       lease.release()
@@ -729,6 +733,7 @@ export class AgentProviderManager {
     agentId: AgentId,
     harnessId: HarnessId,
     launch: SessionProviderLaunchSpec,
+    projectTrusted?: boolean,
   ): Promise<SessionProviderLaunchSpec> {
     if (harnessId !== 'gemini') return launch
     if (!this.deps.harnessHomes) {
@@ -739,10 +744,25 @@ export class AgentProviderManager {
       getEnv(agentEnv, 'GEMINI_CLI_HOME', this.deps.platform)?.trim() ||
       this.deps.home ||
       os.homedir()
-    const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
-    const home = await geminiProviderHome(root, userHome, launch.env.GEMINI_MODEL)
-    // Point Gemini CLI directly at the user's real trustedFolders.json so trust updates apply
-    // immediately even on Windows where file symlinks fall back to copyFile.
+    const held = projectTrusted === false
+    const safeAgentId = agentId.replace(/[^\w.~-]/g, '_')
+    const root = path.join(
+      this.deps.harnessHomes,
+      'gemini',
+      held ? `${safeAgentId}-held` : safeAgentId,
+    )
+    const home = await geminiProviderHome(
+      root,
+      userHome,
+      launch.env.GEMINI_MODEL,
+      held
+        ? { platform: this.deps.platform, ignoreLocalEnv: true, enforceFolderTrust: true }
+        : { platform: this.deps.platform },
+    )
+    // For trusted folders, point Gemini CLI directly at the user's real trustedFolders.json so
+    // trust updates apply immediately even on Windows where file symlinks fall back to copyFile.
+    // For untrusted (held) folders, leave GEMINI_CLI_TRUSTED_FOLDERS_PATH unset so folderConfigOff's
+    // empty trust list stays in effect.
     const existingTrustedPath =
       getEnv(launch.env, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim() ||
       getEnv(agentEnv, 'GEMINI_CLI_TRUSTED_FOLDERS_PATH', this.deps.platform)?.trim()
@@ -752,7 +772,7 @@ export class AgentProviderManager {
       env: {
         ...launch.env,
         GEMINI_CLI_HOME: home,
-        ...(existingTrustedPath
+        ...(held || existingTrustedPath
           ? {}
           : {
               GEMINI_CLI_TRUSTED_FOLDERS_PATH: p.join(userHome, '.gemini', 'trustedFolders.json'),

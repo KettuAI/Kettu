@@ -12484,6 +12484,7 @@ export class SessionManager {
         agentId: record.agentId,
         providerId: record.provider.providerId,
         model: record.provider.model,
+        projectTrusted: project.trusted,
       })
       record.provider = {
         providerId: prepared.providerId,
