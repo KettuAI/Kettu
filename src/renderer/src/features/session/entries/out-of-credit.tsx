@@ -37,7 +37,7 @@ export function OutOfCreditEnd({
     >
       <HugeiconsIcon icon={Wallet01Icon} strokeWidth={1.9} aria-hidden />
       <AlertTitle className="flex flex-wrap items-baseline gap-x-2">
-        <span>{title}</span>
+        <span className="min-w-0">{title}</span>
         {description && (
           <CollapsibleTrigger className="group/details inline-flex items-center gap-0.5 rounded-sm font-normal text-tertiary outline-none focus-ring hover:text-primary">
             {t('thread.outOfCredit.details')}
@@ -51,9 +51,9 @@ export function OutOfCreditEnd({
         )}
       </AlertTitle>
       {description && (
-        <CollapsibleContent className={cn(PANEL, 'col-start-2')}>
+        <CollapsibleContent className={cn(PANEL, 'col-start-2 min-w-0')}>
           <div
-            className="relative mt-1.5 rounded-md bg-code-block py-2 pr-9 pl-2.5"
+            className="relative mt-1.5 min-w-0 rounded-md bg-code-block py-2 pr-9 pl-2.5"
             data-selectable=""
           >
             <p className="font-mono text-xs break-all whitespace-pre-wrap text-secondary">

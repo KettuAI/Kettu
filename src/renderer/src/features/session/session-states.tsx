@@ -359,10 +359,10 @@ export function FailedState({
 }) {
   return (
     <div
-      className="flex animate-in flex-col gap-2.5 rounded-xl bg-card px-3.5 py-3 shadow-card fade-in animation-duration-(--duration-base)"
+      className="flex min-w-0 animate-in flex-col gap-2.5 rounded-xl bg-card px-3.5 py-3 shadow-card fade-in animation-duration-(--duration-base)"
       role="alert"
     >
-      <div className="flex items-start gap-2">
+      <div className="flex min-w-0 items-start gap-2">
         <HugeiconsIcon
           icon={AlertCircleIcon}
           strokeWidth={1.9}
@@ -370,8 +370,8 @@ export function FailedState({
           className="mt-px size-4 shrink-0 text-danger"
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-ui font-medium">{title}</span>
-          <span className="text-ui text-muted-foreground" data-selectable="">
+          <span className="text-ui font-medium wrap-anywhere">{title}</span>
+          <span className="text-ui wrap-anywhere text-muted-foreground" data-selectable="">
             {message}
           </span>
         </div>
@@ -379,7 +379,7 @@ export function FailedState({
       {detail && (
         <pre
           data-selectable=""
-          className="max-h-40 overflow-auto rounded-lg bg-muted px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap text-muted-foreground"
+          className="max-h-40 min-w-0 overflow-auto rounded-lg bg-muted px-2.5 py-2 font-mono text-meta leading-relaxed wrap-anywhere whitespace-pre-wrap text-muted-foreground"
         >
           {detail}
         </pre>
@@ -521,7 +521,7 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
         </Button>
       </div>
       {error && (
-        <p role="alert" className="px-1 text-xs text-danger">
+        <p role="alert" className="min-w-0 px-1 text-xs wrap-anywhere text-danger">
           {error}
         </p>
       )}
@@ -565,7 +565,7 @@ export function ArchivedProjectComposer({ project }: { project: Project }) {
         </Button>
       </div>
       {error && (
-        <p role="alert" className="px-1 text-xs text-danger">
+        <p role="alert" className="min-w-0 px-1 text-xs wrap-anywhere text-danger">
           {error}
         </p>
       )}

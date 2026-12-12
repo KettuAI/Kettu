@@ -2662,9 +2662,11 @@
   color: var(--thread-muted);
 }
 .ks-card-error {
+  min-width: 0;
   margin-top: 6px;
   font-size: var(--text-small);
   color: var(--danger);
+  overflow-wrap: anywhere;
 }
 .ks-add {
   color: var(--thread-add);
@@ -6060,6 +6062,7 @@
 /* Thread-end plan limit reached notice card, aligned with mobile LimitReachedNotice. */
 .ks-limit-notice {
   display: flex;
+  min-width: 0;
   align-items: flex-start;
   gap: var(--space-3);
   margin-top: 14px;
@@ -6083,6 +6086,7 @@
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ks-limit-notice__head {
   display: flex;

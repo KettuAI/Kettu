@@ -51,14 +51,16 @@ export function FailedTurnActions({
   return (
     <>
       <FailedActions
-        className="col-start-2 mt-2"
+        className="col-start-2 mt-2 min-w-0"
         onRetry={retry}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
       />
-      {failed && <p className="col-start-2 mt-1 text-small text-danger">{failed}</p>}
+      {failed && (
+        <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
+      )}
     </>
   )
 }
@@ -96,7 +98,7 @@ export function ProtocolConversionFailedActions({
   }
   return (
     <>
-      <div className="col-start-2 mt-2 flex flex-wrap items-center gap-1.5">
+      <div className="col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
         <Button type="button" size="compact" onClick={useAnotherProvider}>
           {t('protocolConversion.useAnotherProvider')}
         </Button>
@@ -114,7 +116,9 @@ export function ProtocolConversionFailedActions({
           {t('common:actions.retry')}
         </Button>
       </div>
-      {failed && <p className="col-start-2 mt-1 text-small text-danger">{failed}</p>}
+      {failed && (
+        <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
+      )}
     </>
   )
 }
@@ -148,7 +152,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   return (
     <div
       className={cn(
-        'col-start-2 mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-small',
+        'col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-small',
         planned ? 'text-foreground' : 'text-secondary',
       )}
     >
@@ -159,7 +163,9 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
           aria-hidden
           className="mt-0.5 size-3.5 shrink-0"
         />
-        <span className={cn('min-w-0 tabular', planned && 'font-medium')}>{statusText}</span>
+        <span className={cn('min-w-0 wrap-anywhere tabular', planned && 'font-medium')}>
+          {statusText}
+        </span>
       </span>
       {planned && (
         <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
