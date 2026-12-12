@@ -1509,7 +1509,7 @@ function DeleteArchivedDialog({
             {description}
           </AlertDialogDescription>
           {shownSkipped > 0 && (
-            <p className="text-small text-secondary">
+            <p className="min-w-0 max-w-full text-small wrap-anywhere text-secondary">
               {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
             </p>
           )}
@@ -1533,7 +1533,11 @@ function DeleteArchivedDialog({
                   <span className="k-ar-dlg-row__t" title={entry.title}>
                     {entry.title}
                   </span>
-                  {botOwner && <span className="k-ar-dlg-row__subs">{botOwner}</span>}
+                  {botOwner && (
+                    <span className="k-ar-dlg-row__subs" title={botOwner}>
+                      {botOwner}
+                    </span>
+                  )}
                   {entry.subSessionCount > 0 && (
                     <span className="k-ar-dlg-row__subs k-num">
                       {t('archived.subSessions', { count: entry.subSessionCount })}
@@ -1560,7 +1564,9 @@ function DeleteArchivedDialog({
                   botId={item.live.id}
                   size={20}
                 />
-                <span className="k-ar-dlg-bot__name">{item.name}</span>
+                <span className="k-ar-dlg-bot__name" title={item.name}>
+                  {item.name}
+                </span>
                 <span className="k-ar-dlg-bot__go">
                   {t('archived.openBotRecord')}
                   <Icon icon={ArrowRight01Icon} size={13} />
