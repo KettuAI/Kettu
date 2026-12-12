@@ -662,9 +662,9 @@
   }
 }
 
-:root[data-reduce-motion='on'] .kfc-sel-pop,
-:root[data-reduce-motion='on'] .kfc-capsule,
-:root[data-reduce-motion='on'] .kfc-panel,
-:root[data-reduce-motion='on'] .kfc-corner {
+:root[data-reduce-motion='always'] .kfc-sel-pop,
+:root[data-reduce-motion='always'] .kfc-capsule,
+:root[data-reduce-motion='always'] .kfc-panel,
+:root[data-reduce-motion='always'] .kfc-corner {
   animation: none;
 }

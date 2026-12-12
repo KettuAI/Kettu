@@ -217,9 +217,10 @@
 }
 .kmp-sec__h {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-1) var(--space-3);
   min-height: 28px;
   margin-bottom: 6px;
 }
@@ -249,7 +250,15 @@
 }
 .kmp-sec__act {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: calc(2px * var(--spacing-scale));
+}
+.kmp-sec__sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 calc(2px * var(--spacing-scale));
+  background: var(--shell-line-soft);
 }
 
 .kmp-card {

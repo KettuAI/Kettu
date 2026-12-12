@@ -8,20 +8,20 @@ import type { ProviderModel } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import {
+  filterProviderModels,
   formatContextWindow,
   formatModelPriceAmount,
   groupModelsByVendor,
   groupModelsIntoFamilies,
   type ModelChipItem,
   type ModelFamilyGroup,
+  type ModelPickerFilterTab,
   type ModelVendorGroup,
 } from './helpers'
 
 const DEFAULT_VISIBLE_FAMILIES = 7
 const DEFAULT_VISIBLE_VENDORS = 7
 const DEFAULT_VENDOR_VISIBLE_FAMILIES = 3
-
-type FilterTab = 'all' | 'sel' | 'new'
 
 export interface ModelFamilyPickerProps {
   models: readonly ProviderModel[]
@@ -30,8 +30,13 @@ export interface ModelFamilyPickerProps {
   showLegend?: boolean
   /** Always show toolbar (filter + tabs) even for medium lists; auto-shown when models > 6. */
   showToolbar?: boolean
+  query?: string
+  onQueryChange?: (query: string) => void
+  tab?: ModelPickerFilterTab
+  onTabChange?: (tab: ModelPickerFilterTab) => void
   onToggleModel: (modelId: string, nextEnabled: boolean) => void
   onBatchSetEnabled: (modelIds: readonly string[], nextEnabled: boolean) => void
+  onBatchInvert?: (modelIds: readonly string[]) => void
   /** Optional hook to edit context length / metadata on a model (e.g., unknown context dot). */
   onEditModel?: (model: ProviderModel) => void
 }
@@ -55,13 +60,22 @@ export function ModelFamilyPicker({
   compact = false,
   showLegend = false,
   showToolbar,
+  query: controlledQuery,
+  onQueryChange,
+  tab: controlledTab,
+  onTabChange,
   onToggleModel,
   onBatchSetEnabled,
+  onBatchInvert,
   onEditModel,
 }: ModelFamilyPickerProps) {
   const { t } = useTranslation('settings')
-  const [query, setQuery] = useState('')
-  const [tab, setTab] = useState<FilterTab>('all')
+  const [uncontrolledQuery, setUncontrolledQuery] = useState('')
+  const [uncontrolledTab, setUncontrolledTab] = useState<ModelPickerFilterTab>('all')
+  const query = controlledQuery ?? uncontrolledQuery
+  const setQuery = onQueryChange ?? setUncontrolledQuery
+  const tab = controlledTab ?? uncontrolledTab
+  const setTab = onTabChange ?? setUncontrolledTab
   const [expandedAllFamilies, setExpandedAllFamilies] = useState(false)
   const [expandedAllVendors, setExpandedAllVendors] = useState(false)
   const [vendorOpenMap, setVendorOpenMap] = useState<Record<string, boolean>>({})
@@ -73,17 +87,13 @@ export function ModelFamilyPicker({
   const totalCount = models.length
   const selectedCount = useMemo(() => models.filter((m) => m.enabled).length, [models])
   const newCount = useMemo(() => models.filter((m) => m.isNew).length, [models])
+  const effectiveTab: ModelPickerFilterTab = tab === 'new' && newCount === 0 ? 'all' : tab
   const trimmedQuery = query.trim()
 
-  const filteredModels = useMemo(() => {
-    const q = trimmedQuery.toLowerCase()
-    return models.filter((m) => {
-      if (tab === 'sel' && !m.enabled) return false
-      if (tab === 'new' && !m.isNew) return false
-      if (!q) return true
-      return m.id.toLowerCase().includes(q) || (m.name?.toLowerCase().includes(q) ?? false)
-    })
-  }, [models, tab, trimmedQuery])
+  const filteredModels = useMemo(
+    () => filterProviderModels(models, trimmedQuery, effectiveTab),
+    [models, effectiveTab, trimmedQuery],
+  )
 
   const vendorGroups = useMemo(
     () => (trimmedQuery ? null : groupModelsByVendor(filteredModels, defaultBrandKey)),
@@ -221,7 +231,7 @@ export function ModelFamilyPicker({
   }
 
   const visibleFlatFamilies =
-    expandedAllFamilies || trimmedQuery.length > 0 || tab !== 'all'
+    expandedAllFamilies || trimmedQuery.length > 0 || effectiveTab !== 'all'
       ? flatFamilies
       : flatFamilies.slice(0, DEFAULT_VISIBLE_FAMILIES)
   const hiddenFlatFamilies = flatFamilies.length - visibleFlatFamilies.length
@@ -230,7 +240,7 @@ export function ModelFamilyPicker({
     .reduce((acc, fam) => acc + fam.items.length, 0)
 
   const visibleVendors = vendorGroups
-    ? expandedAllVendors || tab !== 'all'
+    ? expandedAllVendors || effectiveTab !== 'all'
       ? vendorGroups
       : vendorGroups.slice(0, DEFAULT_VISIBLE_VENDORS)
     : []
@@ -258,7 +268,7 @@ export function ModelFamilyPicker({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === 'all'}
+              aria-selected={effectiveTab === 'all'}
               onClick={() => setTab('all')}
             >
               {t('providers.models.tabAll')}
@@ -266,7 +276,7 @@ export function ModelFamilyPicker({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === 'sel'}
+              aria-selected={effectiveTab === 'sel'}
               onClick={() => setTab('sel')}
             >
               {t('providers.models.tabSelected')} <small>{selectedCount}</small>
@@ -275,7 +285,7 @@ export function ModelFamilyPicker({
               <button
                 type="button"
                 role="tab"
-                aria-selected={tab === 'new'}
+                aria-selected={effectiveTab === 'new'}
                 onClick={() => setTab('new')}
               >
                 {t('providers.models.tabNew')} <small>{newCount}</small>
@@ -345,6 +355,17 @@ export function ModelFamilyPicker({
                 ? t('providers.models.clearAllFiltered', { count: filteredModels.length })
                 : t('providers.models.selectAllFiltered', { count: filteredModels.length })}
             </button>
+            {onBatchInvert && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => onBatchInvert(filteredModels.map((m) => m.id))}
+                >
+                  {t('providers.models.invertShort')}
+                </button>
+              </>
+            )}
           </p>
         )}
 
