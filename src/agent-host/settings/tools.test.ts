@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
-import { CHANGE_SETTINGS, SETTINGS_TOOLS, SettingsTools, type SettingsToolsDeps } from './tools'
+import { SETTINGS_PARTS, SETTINGS_SECTIONS, settingsPlace } from '@shared/settings-catalog'
+import {
+  CHANGE_SETTINGS,
+  FIND_SETTINGS,
+  SETTINGS_TOOLS,
+  SettingsTools,
+  type SettingsToolsDeps,
+} from './tools'
 
 type SchemaNode = Record<string, unknown>
 
@@ -67,7 +74,7 @@ function makeTools(initial: Partial<SettingsFile> = {}) {
     setPluginSetting: vi.fn(async () => {}),
     local: async () => ({
       agents: [{ id: 'codex', name: 'Codex', harnessId: 'codex' }],
-      harnesses: [],
+      harnesses: [{ id: 'codex', name: 'Codex' }],
       modes: {},
       plugins: [],
       facts: {},
@@ -155,5 +162,30 @@ describe('SettingsTools change_settings runtime value validation (#5289)', () =>
       changes: [{ id: 'general.send-key', value: { nested: true } }],
     })
     expect(badObject.isError).toBe(true)
+  })
+})
+
+describe('standalone Harnesses settings section', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+
+  it('keeps harnesses as its own top-level section separate from agents', () => {
+    expect(SETTINGS_SECTIONS).toContain('harnesses')
+    expect(SETTINGS_SECTIONS.indexOf('harnesses')).toBe(SETTINGS_SECTIONS.indexOf('agents') + 1)
+    expect(Object.hasOwn(SETTINGS_PARTS, 'harnesses')).toBe(false)
+    expect(settingsPlace('harnesses', null)).toEqual({ section: 'harnesses', item: null })
+    expect(settingsPlace('harnesses', 'codex')).toEqual({ section: 'harnesses', item: 'codex' })
+  })
+
+  it('reports harness settings under sections.harnesses in find_settings', async () => {
+    const { tools } = makeTools()
+    const res = await tools.call(caller, FIND_SETTINGS, { query: 'harnesses.autoUpdate.name' })
+    expect(res.isError).not.toBe(true)
+    const structured = res.structuredContent as {
+      rows: Array<{ id: string; place: string }>
+    }
+    const row = structured.rows.find((item) => item.id === 'harnesses.auto-update:codex')
+    expect(row).toBeDefined()
+    expect(row?.place).toContain('sections.harnesses')
+    expect(row?.place).not.toContain('sections.agents')
   })
 })

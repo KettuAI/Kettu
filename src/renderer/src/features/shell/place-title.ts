@@ -115,9 +115,9 @@ function itemName({ section, item }: SettingsPlace): string | null {
   const own = at > 0 ? item.slice(at + 1) : item
   switch (section) {
     case 'agents':
-      return part === 'harnesses'
-        ? (AGENT_NAMES[own as HarnessId] ?? null)
-        : agentName(item as AgentId)
+      return agentName(item as AgentId)
+    case 'harnesses':
+      return AGENT_NAMES[item as HarnessId] ?? null
     case 'providers':
       return providerName(item)
     case 'remote':

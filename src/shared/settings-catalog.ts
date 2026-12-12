@@ -65,6 +65,7 @@ export const SETTINGS_SECTIONS = [
   'browser',
   'remote',
   'agents',
+  'harnesses',
   'providers',
   'memory',
   'workflows',
@@ -84,7 +85,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
  * now. Links, catalog rows and saved places still name them, so they open that part of it.
  */
 export const SETTINGS_PARTS = {
-  harnesses: 'agents',
   hosts: 'remote',
   devices: 'permissions',
   sync: 'account',

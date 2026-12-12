@@ -30,8 +30,6 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
-import { updateOffer } from '@shared/agent-update-offer'
-import { isHarnessInstalled } from '@shared/harness-install-state'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   AGENT_COLORS,
@@ -91,7 +89,6 @@ import {
   addableHarnesses,
   cancelAgentSignIn,
   clearAgentCredentials,
-  harnessStatuses,
   signInAgent,
   usePlanReadings,
   useSignInPage,
@@ -146,8 +143,6 @@ import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { FavoriteModelsGroup } from './favorite-models'
-import { AgentHarnessGroup, HarnessUpdateAll } from './harness-section'
-import { openInstall } from './harness-install'
 import { PlaceRow } from './places'
 import {
   Choice,
@@ -201,14 +196,6 @@ function useAddable(): AgentStatus[] {
   return useAgentsStore(useShallow((s) => addableHarnesses(s.order, s.byId)))
 }
 
-/** Harnesses not on the machine yet, which adding an agent installs first. */
-function useInstallable(): AgentStatus[] {
-  const { useAgentsStore } = useHostScope()
-  return useAgentsStore(
-    useShallow((s) => harnessStatuses(s.order, s.byId).filter((h) => !isHarnessInstalled(h))),
-  )
-}
-
 /**
  * What the account line says. A missing program or a failed start comes first. An email is shown
  * as itself; an account without one is named by how it signs in or its plan, and an agent that
@@ -246,10 +233,7 @@ function accountIdentity(
 
 /** One agent in the list: its name, then its account and plan, and its plan usage at the end. */
 export function AgentListItem({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const harness = useAgentsStore((s) => s.byId[status.harnessId])
-  const updatable = !!harness && harness.task?.state !== 'running' && updateOffer(harness) !== null
   const dot = useScopedDot(status)
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
@@ -298,7 +282,6 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
           <span className="k-name">{status.name}</span>
           {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
           {off && <Pill>{t('agents.turnedOff')}</Pill>}
-          {updatable && <Pill tone="primary">{t('agents.update.available')}</Pill>}
         </>
       }
       right={off ? null : end}
@@ -317,41 +300,32 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The list's own actions: update the harnesses that have an update, and add an agent. */
+/** The list's own action: add an agent. */
 export function AgentsGroupActions() {
-  return (
-    <>
-      <HarnessUpdateAll />
-      <AddAgentButton primary />
-    </>
-  )
+  return <AddAgentButton primary />
 }
 
-/** Adding stays discoverable before the first harness is installed: the dialog installs it. */
+/** Adding stays discoverable before the first harness is installed. */
 function AddAgentButton({ primary = false }: { primary?: boolean }) {
   const { t } = useTranslation('settings')
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const addable = useAddable()
-  const installable = useInstallable()
+  const add = (): void => {
+    if (addable.length === 0) openHarnessSettings(null)
+    else setOpen(true)
+  }
   return (
     <>
       <SetButton
         ref={trigger}
         variant={primary ? 'primary' : 'ghost'}
         icon={<Icon icon={Add01Icon} size={14} />}
-        disabled={addable.length === 0 && installable.length === 0}
-        onClick={() => setOpen(true)}
+        onClick={add}
       >
         {t('agents.add.button')}
       </SetButton>
-      <AddAgentDialog
-        open={open}
-        onOpenChange={setOpen}
-        harnesses={addable}
-        installable={installable}
-        finalFocus={trigger}
-      />
+      <AddAgentDialog open={open} onOpenChange={setOpen} harnesses={addable} finalFocus={trigger} />
     </>
   )
 }
@@ -373,7 +347,11 @@ export function AgentsFooter() {
   const { t } = useTranslation('settings')
   return (
     <p className="ui-sg-hint">
-      {t('agents.footer')}
+      {t('agents.footerBefore')}
+      <button type="button" onClick={() => openHarnessSettings(null)} className="k-link">
+        {t('sections.harnesses')}
+      </button>
+      {t('agents.footerAfter')}
       <span className="block">{t('agents.registrationNote')}</span>
     </p>
   )
@@ -400,22 +378,17 @@ function AddAgentDialog({
   open,
   onOpenChange,
   harnesses,
-  installable,
   finalFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   harnesses: AgentStatus[]
-  /** Harnesses to install first; picking one offers its install in place of the form. */
-  installable: AgentStatus[]
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
   finalFocus: RefObject<HTMLElement | null>
 }) {
   const { api, hostId, request, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const [harness, setHarness] = useState<HarnessId>(
-    harnesses[0]?.harnessId ?? installable[0]?.harnessId ?? 'claude-code',
-  )
+  const [harness, setHarness] = useState<HarnessId>(harnesses[0]?.harnessId ?? 'claude-code')
   const [name, setName] = useState('')
   const [pickedColor, setPickedColor] = useState<AgentColor>('teal')
   const [colorTouched, setColorTouched] = useState(false)
@@ -435,10 +408,7 @@ function AddAgentDialog({
   const [error, setError] = useState<string | null>(null)
   const folderProbeSeq = useRef(0)
   const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
-  const toInstall = installable.find((h) => h.harnessId === harness) ?? null
-  const chosen = toInstall
-    ? undefined
-    : (harnesses.find((h) => h.harnessId === harness) ?? harnesses[0])
+  const chosen = harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]
   const canUseDefault = chosen?.registered === false
   const multiple = !!chosen && MULTI_AGENT_HARNESSES.includes(chosen.harnessId)
   const selectedFolder = folder === 'default' && !canUseDefault ? 'new' : folder
@@ -604,7 +574,6 @@ function AddAgentDialog({
           <div className="k-agy-head">
             <div className="k-agy-head__row">
               <div className="k-agy-head__lead">
-                {toInstall && <AgentTile agent={toInstall.harnessId} size={36} />}
                 {chosen && (
                   <AgentTile
                     agent={chosen.harnessId}
@@ -643,31 +612,22 @@ function AddAgentDialog({
               <SettingSelect
                 label={t('agents.add.harness')}
                 fullWidth
-                value={toInstall?.harnessId ?? chosen?.harnessId ?? harness}
-                options={[
-                  ...harnesses.map((h) => {
-                    const ver = harnessVersion(h)
-                    return {
-                      value: h.harnessId,
-                      label: h.harnessName,
-                      icon: <AgentMark agent={h.harnessId} size={16} />,
-                      meta: ver ? `v${ver}` : undefined,
-                      hint:
-                        h.harnessId === 'antigravity'
-                          ? t('agents.antigravity.harnessMenuHint')
-                          : MULTI_AGENT_HARNESSES.includes(h.harnessId)
-                            ? t('agents.add.harnessMultiHint')
-                            : undefined,
-                    }
-                  }),
-                  ...installable.map((h) => ({
+                value={chosen?.harnessId ?? harness}
+                options={harnesses.map((h) => {
+                  const ver = harnessVersion(h)
+                  return {
                     value: h.harnessId,
                     label: h.harnessName,
                     icon: <AgentMark agent={h.harnessId} size={16} />,
-                    meta: t('harnesses.groups.notInstalled'),
-                    hint: t('agents.add.installHint'),
-                  })),
-                ]}
+                    meta: ver ? `v${ver}` : undefined,
+                    hint:
+                      h.harnessId === 'antigravity'
+                        ? t('agents.antigravity.harnessMenuHint')
+                        : MULTI_AGENT_HARNESSES.includes(h.harnessId)
+                          ? t('agents.add.harnessMultiHint')
+                          : undefined,
+                  }
+                })}
                 onChange={(next) => {
                   setHarness(next)
                   setPicked(null)
@@ -679,421 +639,409 @@ function AddAgentDialog({
               />
             </div>
 
-            {toInstall ? (
-              <p className="ui-sg-hint" data-wrap="">
-                {t('agents.add.installFirst', { name: toInstall.harnessName })}
-              </p>
-            ) : (
-              <>
-                {!useDefault && (
-                  <div className="kettu-sd__field">
-                    <div className="k-agy-field-head">
-                      <label htmlFor="agent-name">{t('agents.add.nameAndColor')}</label>
-                      <span className="k-agy-field-head__aux">
-                        {t('agents.add.nameAndColorHint')}
-                      </span>
-                    </div>
-                    <div className="k-agy-name-row">
-                      <input
-                        id="agent-name"
-                        value={name}
-                        autoFocus
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder={t('agents.add.namePlaceholder')}
-                        aria-invalid={tooLong || undefined}
-                        className="ui-sg-input k-agy-input"
-                        onChange={(event) => setName(event.target.value)}
+            {!useDefault && (
+              <div className="kettu-sd__field">
+                <div className="k-agy-field-head">
+                  <label htmlFor="agent-name">{t('agents.add.nameAndColor')}</label>
+                  <span className="k-agy-field-head__aux">{t('agents.add.nameAndColorHint')}</span>
+                </div>
+                <div className="k-agy-name-row">
+                  <input
+                    id="agent-name"
+                    value={name}
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={t('agents.add.namePlaceholder')}
+                    aria-invalid={tooLong || undefined}
+                    className="ui-sg-input k-agy-input"
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <RadioGroup
+                    aria-label={t('agents.color.name')}
+                    value={pickedColor}
+                    onValueChange={(next) => {
+                      if (isAgentColor(next)) {
+                        setPickedColor(next)
+                        setColorTouched(true)
+                      }
+                    }}
+                    className="k-agy-swatches"
+                  >
+                    {AGENT_COLORS.map((option) => (
+                      <RadioGroupItem
+                        key={option}
+                        value={option}
+                        aria-label={t(`agents.color.${option}`)}
+                        title={t(`agents.color.${option}`)}
+                        style={{ backgroundColor: `var(--agent-${option})` }}
+                        className="size-4 shadow-none data-checked:border-0 data-checked:shadow-[0_0_0_2px_var(--bg-surface),0_0_0_3.5px_var(--control-on)]"
                       />
-                      <RadioGroup
-                        aria-label={t('agents.color.name')}
-                        value={pickedColor}
-                        onValueChange={(next) => {
-                          if (isAgentColor(next)) {
-                            setPickedColor(next)
-                            setColorTouched(true)
-                          }
-                        }}
-                        className="k-agy-swatches"
-                      >
-                        {AGENT_COLORS.map((option) => (
-                          <RadioGroupItem
-                            key={option}
-                            value={option}
-                            aria-label={t(`agents.color.${option}`)}
-                            title={t(`agents.color.${option}`)}
-                            style={{ backgroundColor: `var(--agent-${option})` }}
-                            className="size-4 shadow-none data-checked:border-0 data-checked:shadow-[0_0_0_2px_var(--bg-surface),0_0_0_3.5px_var(--control-on)]"
-                          />
-                        ))}
-                      </RadioGroup>
-                    </div>
-                    {tooLong && (
-                      <span className="kettu-sd__error">
-                        {t('agents.add.nameTooLong', { count: AGENT_NAME_CHARS })}
-                      </span>
-                    )}
-                  </div>
+                    ))}
+                  </RadioGroup>
+                </div>
+                {tooLong && (
+                  <span className="kettu-sd__error">
+                    {t('agents.add.nameTooLong', { count: AGENT_NAME_CHARS })}
+                  </span>
                 )}
+              </div>
+            )}
 
-                {isAddedAgy ? (
+            {isAddedAgy ? (
+              <>
+                {agyTooOld && chosen?.isolation ? (
+                  <div className="k-agy-slot flex-col items-stretch gap-3" data-tone="warn">
+                    <div className="k-agy-slot__lead items-start">
+                      <span className="mt-0.5 text-warning">
+                        <Icon icon={Alert02Icon} size={15} />
+                      </span>
+                      <div className="k-agy-slot__text">
+                        <span className="k-agy-slot__title">
+                          {t('agents.antigravity.versionTooOldTitle', {
+                            version: chosen.version ?? '',
+                          })}
+                        </span>
+                        <span className="k-agy-slot__sub">
+                          {t('agents.antigravity.versionTooOld', {
+                            version: chosen.version ?? '',
+                            minVersion: chosen.isolation.minVersion,
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <SetButton
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          onOpenChange(false)
+                          openHarnessSettings(chosen.harnessId)
+                        }}
+                      >
+                        {t('agents.antigravity.updateHarnessButton')}
+                      </SetButton>
+                    </div>
+                  </div>
+                ) : (
                   <>
-                    {agyTooOld && chosen?.isolation ? (
-                      <div className="k-agy-slot flex-col items-stretch gap-3" data-tone="warn">
-                        <div className="k-agy-slot__lead items-start">
-                          <span className="mt-0.5 text-warning">
-                            <Icon icon={Alert02Icon} size={15} />
+                    <div className="kettu-sd__field">
+                      <div className="k-agy-field-head">
+                        <span className="k-agy-field-head__label">
+                          {t('agents.antigravity.configModeLabel')}
+                        </span>
+                        <span className="k-agy-field-head__aux">
+                          {t('agents.antigravity.configModeAux')}
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label={t('agents.antigravity.configModeLabel')}
+                        className="k-agy-cards-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={agyConfigMode === 'isolated'}
+                          data-active={agyConfigMode === 'isolated' || undefined}
+                          className="k-agy-card"
+                          onClick={() => setAgyConfigMode('isolated')}
+                        >
+                          <span className="k-agy-card__top">
+                            <span className="k-agy-card__title">
+                              <Icon icon={Shield01Icon} size={14} />
+                              {t('agents.antigravity.configIsolatedTitle')}
+                            </span>
+                            <span className="k-agy-radio" aria-hidden="true" />
                           </span>
-                          <div className="k-agy-slot__text">
-                            <span className="k-agy-slot__title">
-                              {t('agents.antigravity.versionTooOldTitle', {
-                                version: chosen.version ?? '',
-                              })}
+                          <span className="k-agy-card__desc">
+                            {t('agents.antigravity.configIsolatedHint')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={agyConfigMode === 'shared'}
+                          data-active={agyConfigMode === 'shared' || undefined}
+                          className="k-agy-card"
+                          onClick={() => setAgyConfigMode('shared')}
+                        >
+                          <span className="k-agy-card__top">
+                            <span className="k-agy-card__title">
+                              <Icon icon={Link01Icon} size={14} />
+                              {t('agents.antigravity.configSharedTitle')}
                             </span>
-                            <span className="k-agy-slot__sub">
-                              {t('agents.antigravity.versionTooOld', {
-                                version: chosen.version ?? '',
-                                minVersion: chosen.isolation.minVersion,
-                              })}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex justify-end">
-                          <SetButton
-                            size="sm"
-                            variant="primary"
+                            <span className="k-agy-radio" aria-hidden="true" />
+                          </span>
+                          <span className="k-agy-card__desc">
+                            {t('agents.antigravity.configSharedHint')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="kettu-sd__field">
+                      <div className="k-agy-field-head">
+                        <span className="k-agy-field-head__label">
+                          {t('agents.antigravity.storageLabel')}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {canUseDefault && (
+                            <button
+                              type="button"
+                              className="k-agy-link-btn"
+                              onClick={() => {
+                                setFolder('default')
+                                setPicked(null)
+                                setFolderProbe(null)
+                              }}
+                            >
+                              {t('agents.add.folderDefault')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="k-agy-link-btn"
                             onClick={() => {
-                              onOpenChange(false)
-                              openHarnessSettings(chosen.harnessId)
+                              if (selectedFolder === 'existing') {
+                                setFolder('new')
+                                setPicked(null)
+                                setFolderProbe(null)
+                              } else {
+                                void pick()
+                              }
                             }}
                           >
-                            {t('agents.antigravity.updateHarnessButton')}
-                          </SetButton>
+                            {selectedFolder === 'existing'
+                              ? t('agents.antigravity.restoreAutoFolder')
+                              : t('agents.antigravity.switchExistingFolder')}
+                          </button>
                         </div>
                       </div>
-                    ) : (
-                      <>
-                        <div className="kettu-sd__field">
-                          <div className="k-agy-field-head">
-                            <span className="k-agy-field-head__label">
-                              {t('agents.antigravity.configModeLabel')}
-                            </span>
-                            <span className="k-agy-field-head__aux">
-                              {t('agents.antigravity.configModeAux')}
-                            </span>
+
+                      {selectedFolder === 'existing' && picked ? (
+                        <div
+                          className="k-agy-slot"
+                          data-tone={folderProbe?.usable ? 'ok' : undefined}
+                        >
+                          <div className="k-agy-slot__lead">
+                            {probingFolder ? (
+                              <LoadingDots decorative className="size-3.5" />
+                            ) : folderProbe?.usable ? (
+                              <Icon icon={CheckmarkCircle02Icon} size={15} />
+                            ) : (
+                              <Icon icon={FolderOpenIcon} size={15} />
+                            )}
+                            <div className="k-agy-slot__text">
+                              <span className="k-agy-slot__title">
+                                {probingFolder
+                                  ? t('agents.antigravity.folderProbing')
+                                  : folderProbe?.usable
+                                    ? folderProbe.email
+                                      ? t('agents.antigravity.folderHasToken', {
+                                          email: folderProbe.email,
+                                        })
+                                      : t('agents.antigravity.folderHasTokenUnknown')
+                                    : t('agents.antigravity.folderEmpty')}
+                              </span>
+                              <span className="k-agy-slot__sub k-mono">{picked}</span>
+                            </div>
                           </div>
-                          <div
-                            role="radiogroup"
-                            aria-label={t('agents.antigravity.configModeLabel')}
-                            className="k-agy-cards-2"
-                          >
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={agyConfigMode === 'isolated'}
-                              data-active={agyConfigMode === 'isolated' || undefined}
-                              className="k-agy-card"
-                              onClick={() => setAgyConfigMode('isolated')}
-                            >
-                              <span className="k-agy-card__top">
-                                <span className="k-agy-card__title">
-                                  <Icon icon={Shield01Icon} size={14} />
-                                  {t('agents.antigravity.configIsolatedTitle')}
-                                </span>
-                                <span className="k-agy-radio" aria-hidden="true" />
-                              </span>
-                              <span className="k-agy-card__desc">
-                                {t('agents.antigravity.configIsolatedHint')}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={agyConfigMode === 'shared'}
-                              data-active={agyConfigMode === 'shared' || undefined}
-                              className="k-agy-card"
-                              onClick={() => setAgyConfigMode('shared')}
-                            >
-                              <span className="k-agy-card__top">
-                                <span className="k-agy-card__title">
-                                  <Icon icon={Link01Icon} size={14} />
-                                  {t('agents.antigravity.configSharedTitle')}
-                                </span>
-                                <span className="k-agy-radio" aria-hidden="true" />
-                              </span>
-                              <span className="k-agy-card__desc">
-                                {t('agents.antigravity.configSharedHint')}
-                              </span>
-                            </button>
-                          </div>
+                          <SetButton size="sm" onClick={() => void pick()}>
+                            {t('agents.antigravity.changeFolder')}
+                          </SetButton>
                         </div>
-
-                        <div className="kettu-sd__field">
-                          <div className="k-agy-field-head">
-                            <span className="k-agy-field-head__label">
-                              {t('agents.antigravity.storageLabel')}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {canUseDefault && (
-                                <button
-                                  type="button"
-                                  className="k-agy-link-btn"
-                                  onClick={() => {
-                                    setFolder('default')
-                                    setPicked(null)
-                                    setFolderProbe(null)
-                                  }}
-                                >
-                                  {t('agents.add.folderDefault')}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="k-agy-link-btn"
-                                onClick={() => {
-                                  if (selectedFolder === 'existing') {
-                                    setFolder('new')
-                                    setPicked(null)
-                                    setFolderProbe(null)
-                                  } else {
-                                    void pick()
-                                  }
-                                }}
-                              >
-                                {selectedFolder === 'existing'
-                                  ? t('agents.antigravity.restoreAutoFolder')
-                                  : t('agents.antigravity.switchExistingFolder')}
-                              </button>
-                            </div>
-                          </div>
-
-                          {selectedFolder === 'existing' && picked ? (
-                            <div
-                              className="k-agy-slot"
-                              data-tone={folderProbe?.usable ? 'ok' : undefined}
-                            >
-                              <div className="k-agy-slot__lead">
-                                {probingFolder ? (
-                                  <LoadingDots decorative className="size-3.5" />
-                                ) : folderProbe?.usable ? (
-                                  <Icon icon={CheckmarkCircle02Icon} size={15} />
-                                ) : (
-                                  <Icon icon={FolderOpenIcon} size={15} />
-                                )}
-                                <div className="k-agy-slot__text">
-                                  <span className="k-agy-slot__title">
-                                    {probingFolder
-                                      ? t('agents.antigravity.folderProbing')
-                                      : folderProbe?.usable
-                                        ? folderProbe.email
-                                          ? t('agents.antigravity.folderHasToken', {
-                                              email: folderProbe.email,
-                                            })
-                                          : t('agents.antigravity.folderHasTokenUnknown')
-                                        : t('agents.antigravity.folderEmpty')}
-                                  </span>
-                                  <span className="k-agy-slot__sub k-mono">{picked}</span>
-                                </div>
-                              </div>
-                              <SetButton size="sm" onClick={() => void pick()}>
-                                {t('agents.antigravity.changeFolder')}
-                              </SetButton>
-                            </div>
-                          ) : (
-                            <div className="k-agy-slot">
-                              <div className="k-agy-slot__lead">
-                                <Icon icon={FolderOpenIcon} size={15} />
-                                <span className="k-agy-slot__title k-mono font-normal text-secondary">
-                                  {agySlugPreview(name)}
-                                </span>
-                              </div>
-                              <span className="k-agy-tag">
-                                {t('agents.antigravity.autoManaged')}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <SettingsField label={t('agents.add.folder')}>
-                    <RadioGroup
-                      aria-label={t('agents.add.folder')}
-                      value={selectedFolder}
-                      onValueChange={(next) => setFolder(next as typeof folder)}
-                      className="kettu-sd__choices"
-                    >
-                      {canUseDefault && (
-                        <Choice
-                          value="default"
-                          checked={useDefault}
-                          title={t('agents.add.folderDefault')}
-                          description={t('agents.add.folderDefaultHint', {
-                            name: chosen?.harnessName ?? '',
-                          })}
-                        />
-                      )}
-                      {multiple && (
-                        <>
-                          <Choice
-                            value="new"
-                            checked={selectedFolder === 'new'}
-                            title={t('agents.add.folderNew')}
-                            description={t('agents.add.folderNewHint')}
-                          />
-                          <Choice
-                            value="existing"
-                            checked={selectedFolder === 'existing'}
-                            title={t('agents.add.folderExisting')}
-                            description={t('agents.add.folderExistingHint')}
-                            extra={
-                              selectedFolder === 'existing' && (
-                                <span className="k-end k-shrink">
-                                  {picked && <PathText path={picked} />}
-                                  <SetButton
-                                    icon={<Icon icon={FolderOpenIcon} size={14} />}
-                                    onClick={() => void pick()}
-                                  >
-                                    {t('agents.add.choose')}
-                                  </SetButton>
-                                </span>
-                              )
-                            }
-                          />
-                        </>
-                      )}
-                    </RadioGroup>
-                  </SettingsField>
-                )}
-
-                {keyOnly && (
-                  <SettingsField label={t('agents.add.site')} hint={t('agents.add.siteHint')}>
-                    <SettingSelect
-                      label={t('agents.add.site')}
-                      fullWidth
-                      value={site}
-                      options={CODEBUDDY_SITES.map((value) => ({
-                        value,
-                        label: t(`agents.codebuddy.site.${value}`),
-                      }))}
-                      onChange={setSite}
-                    />
-                  </SettingsField>
-                )}
-
-                {!useDefault && (takesKey || keyOnly) && (
-                  <SettingsField
-                    label={t('agents.add.login')}
-                    hint={keyOnly && t('agents.keyOnly.note', { name: chosen?.harnessName ?? '' })}
-                  >
-                    <RadioGroup
-                      aria-label={t('agents.add.login')}
-                      value={loginMode}
-                      onValueChange={(next) => setLogin(next as Login)}
-                      className="kettu-sd__choices"
-                    >
-                      {!keyOnly && (
-                        <Choice
-                          value="terminal"
-                          checked={loginMode === 'terminal'}
-                          title={t('agents.add.loginTerminal')}
-                          description={t('agents.add.loginTerminalHint', {
-                            name: chosen?.harnessName ?? '',
-                          })}
-                        />
-                      )}
-                      <Choice
-                        value="api-key"
-                        checked={loginMode === 'api-key'}
-                        title={t('agents.add.loginKey')}
-                        description={t(
-                          chosen?.harnessId === 'deepseek'
-                            ? 'agents.add.loginKeyHintDeepSeek'
-                            : chosen?.harnessId === 'codebuddy'
-                              ? 'agents.add.loginKeyHintCodebuddy'
-                              : chosen?.harnessId === 'glm'
-                                ? 'agents.add.loginKeyHintGlm'
-                                : 'agents.add.loginKeyHintOpenAi',
-                        )}
-                        extra={
-                          loginMode === 'api-key' &&
-                          chosen && <ApiKeyFields status={chosen} value={key} onChange={setKey} />
-                        }
-                      />
-                    </RadioGroup>
-                  </SettingsField>
-                )}
-
-                {!agyTooOld && (
-                  <SettingsField
-                    label={t('agents.proxy.name')}
-                    hint={
-                      shownProxyIssue ? (
-                        <span className="kettu-sd__error">
-                          {t(
-                            shownProxyIssue === 'socks-credentials'
-                              ? 'agents.proxy.socksCredentials'
-                              : 'agents.proxy.invalid',
-                          )}
-                        </span>
-                      ) : proxyMode === 'follow' ? (
-                        globalProxy.mode === 'custom' ? (
-                          t('agents.proxy.addFollowCustomHint', {
-                            url: redactProxyCredentials(globalProxy.url),
-                          })
-                        ) : (
-                          t('agents.proxy.addFollowEnvironmentHint')
-                        )
-                      ) : proxyMode === 'direct' ? (
-                        t('agents.proxy.addDirectHint')
                       ) : (
-                        t('agents.proxy.addCustomHint')
-                      )
-                    }
-                  >
-                    <div className="kettu-sd__stack">
-                      <Segmented<AgentProxyMode>
-                        label={t('agents.proxy.name')}
-                        value={proxyMode}
-                        options={[
-                          { value: 'follow', label: t('agents.proxy.follow') },
-                          { value: 'direct', label: t('agents.proxy.direct') },
-                          { value: 'custom', label: t('agents.proxy.custom') },
-                        ]}
-                        onChange={(next) => {
-                          setProxyMode(next)
-                          setProxyTouched(false)
-                        }}
-                      />
-                      {proxyMode === 'custom' && (
-                        <>
-                          <input
-                            value={proxyUrl}
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label={t('agents.proxy.url')}
-                            aria-invalid={shownProxyIssue !== null || undefined}
-                            placeholder="http://proxy.example.com:8080"
-                            className={DIALOG_MONO_FIELD}
-                            onChange={(event) => setProxyUrl(event.target.value)}
-                            onBlur={() => setProxyTouched(true)}
-                          />
-                          <input
-                            value={proxyNoProxy}
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label={t('agents.proxy.noProxyFor')}
-                            placeholder="localhost, 127.0.0.1, .internal"
-                            className={DIALOG_MONO_FIELD}
-                            onChange={(event) => setProxyNoProxy(event.target.value)}
-                          />
-                        </>
+                        <div className="k-agy-slot">
+                          <div className="k-agy-slot__lead">
+                            <Icon icon={FolderOpenIcon} size={15} />
+                            <span className="k-agy-slot__title k-mono font-normal text-secondary">
+                              {agySlugPreview(name)}
+                            </span>
+                          </div>
+                          <span className="k-agy-tag">{t('agents.antigravity.autoManaged')}</span>
+                        </div>
                       )}
                     </div>
-                  </SettingsField>
+                  </>
                 )}
               </>
+            ) : (
+              <SettingsField label={t('agents.add.folder')}>
+                <RadioGroup
+                  aria-label={t('agents.add.folder')}
+                  value={selectedFolder}
+                  onValueChange={(next) => setFolder(next as typeof folder)}
+                  className="kettu-sd__choices"
+                >
+                  {canUseDefault && (
+                    <Choice
+                      value="default"
+                      checked={useDefault}
+                      title={t('agents.add.folderDefault')}
+                      description={t('agents.add.folderDefaultHint', {
+                        name: chosen?.harnessName ?? '',
+                      })}
+                    />
+                  )}
+                  {multiple && (
+                    <>
+                      <Choice
+                        value="new"
+                        checked={selectedFolder === 'new'}
+                        title={t('agents.add.folderNew')}
+                        description={t('agents.add.folderNewHint')}
+                      />
+                      <Choice
+                        value="existing"
+                        checked={selectedFolder === 'existing'}
+                        title={t('agents.add.folderExisting')}
+                        description={t('agents.add.folderExistingHint')}
+                        extra={
+                          selectedFolder === 'existing' && (
+                            <span className="k-end k-shrink">
+                              {picked && <PathText path={picked} />}
+                              <SetButton
+                                icon={<Icon icon={FolderOpenIcon} size={14} />}
+                                onClick={() => void pick()}
+                              >
+                                {t('agents.add.choose')}
+                              </SetButton>
+                            </span>
+                          )
+                        }
+                      />
+                    </>
+                  )}
+                </RadioGroup>
+              </SettingsField>
+            )}
+
+            {keyOnly && (
+              <SettingsField label={t('agents.add.site')} hint={t('agents.add.siteHint')}>
+                <SettingSelect
+                  label={t('agents.add.site')}
+                  fullWidth
+                  value={site}
+                  options={CODEBUDDY_SITES.map((value) => ({
+                    value,
+                    label: t(`agents.codebuddy.site.${value}`),
+                  }))}
+                  onChange={setSite}
+                />
+              </SettingsField>
+            )}
+
+            {!useDefault && (takesKey || keyOnly) && (
+              <SettingsField
+                label={t('agents.add.login')}
+                hint={keyOnly && t('agents.keyOnly.note', { name: chosen?.harnessName ?? '' })}
+              >
+                <RadioGroup
+                  aria-label={t('agents.add.login')}
+                  value={loginMode}
+                  onValueChange={(next) => setLogin(next as Login)}
+                  className="kettu-sd__choices"
+                >
+                  {!keyOnly && (
+                    <Choice
+                      value="terminal"
+                      checked={loginMode === 'terminal'}
+                      title={t('agents.add.loginTerminal')}
+                      description={t('agents.add.loginTerminalHint', {
+                        name: chosen?.harnessName ?? '',
+                      })}
+                    />
+                  )}
+                  <Choice
+                    value="api-key"
+                    checked={loginMode === 'api-key'}
+                    title={t('agents.add.loginKey')}
+                    description={t(
+                      chosen?.harnessId === 'deepseek'
+                        ? 'agents.add.loginKeyHintDeepSeek'
+                        : chosen?.harnessId === 'codebuddy'
+                          ? 'agents.add.loginKeyHintCodebuddy'
+                          : chosen?.harnessId === 'glm'
+                            ? 'agents.add.loginKeyHintGlm'
+                            : 'agents.add.loginKeyHintOpenAi',
+                    )}
+                    extra={
+                      loginMode === 'api-key' &&
+                      chosen && <ApiKeyFields status={chosen} value={key} onChange={setKey} />
+                    }
+                  />
+                </RadioGroup>
+              </SettingsField>
+            )}
+
+            {!agyTooOld && (
+              <SettingsField
+                label={t('agents.proxy.name')}
+                hint={
+                  shownProxyIssue ? (
+                    <span className="kettu-sd__error">
+                      {t(
+                        shownProxyIssue === 'socks-credentials'
+                          ? 'agents.proxy.socksCredentials'
+                          : 'agents.proxy.invalid',
+                      )}
+                    </span>
+                  ) : proxyMode === 'follow' ? (
+                    globalProxy.mode === 'custom' ? (
+                      t('agents.proxy.addFollowCustomHint', {
+                        url: redactProxyCredentials(globalProxy.url),
+                      })
+                    ) : (
+                      t('agents.proxy.addFollowEnvironmentHint')
+                    )
+                  ) : proxyMode === 'direct' ? (
+                    t('agents.proxy.addDirectHint')
+                  ) : (
+                    t('agents.proxy.addCustomHint')
+                  )
+                }
+              >
+                <div className="kettu-sd__stack">
+                  <Segmented<AgentProxyMode>
+                    label={t('agents.proxy.name')}
+                    value={proxyMode}
+                    options={[
+                      { value: 'follow', label: t('agents.proxy.follow') },
+                      { value: 'direct', label: t('agents.proxy.direct') },
+                      { value: 'custom', label: t('agents.proxy.custom') },
+                    ]}
+                    onChange={(next) => {
+                      setProxyMode(next)
+                      setProxyTouched(false)
+                    }}
+                  />
+                  {proxyMode === 'custom' && (
+                    <>
+                      <input
+                        value={proxyUrl}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.url')}
+                        aria-invalid={shownProxyIssue !== null || undefined}
+                        placeholder="http://proxy.example.com:8080"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyUrl(event.target.value)}
+                        onBlur={() => setProxyTouched(true)}
+                      />
+                      <input
+                        value={proxyNoProxy}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.noProxyFor')}
+                        placeholder="localhost, 127.0.0.1, .internal"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyNoProxy(event.target.value)}
+                      />
+                    </>
+                  )}
+                </div>
+              </SettingsField>
             )}
 
             {error && <p className="kettu-sd__error">{error}</p>}
@@ -1112,29 +1060,15 @@ function AddAgentDialog({
               <DialogClose render={<SetButton size="md" variant="secondary" />}>
                 {t('common:actions.cancel')}
               </DialogClose>
-              {toInstall ? (
-                <SetButton
-                  size="md"
-                  variant="primary"
-                  onClick={() => {
-                    onOpenChange(false)
-                    reset()
-                    void openInstall(toInstall.harnessId, hostId)
-                  }}
-                >
-                  {t('agents.install.button')}
-                </SetButton>
-              ) : (
-                <SetButton
-                  size="md"
-                  variant="primary"
-                  type="submit"
-                  loading={busy}
-                  disabled={!valid && !busy}
-                >
-                  {submitLabel}
-                </SetButton>
-              )}
+              <SetButton
+                size="md"
+                variant="primary"
+                type="submit"
+                loading={busy}
+                disabled={!valid && !busy}
+              >
+                {submitLabel}
+              </SetButton>
             </div>
           </div>
         </form>
@@ -1693,8 +1627,6 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
 
         <FavoriteModelsGroup key={status.id} status={status} />
 
-        <AgentHarnessGroup harnessId={status.harnessId} />
-
         <ConfigurationGroup status={status} />
 
         <AgentCapabilitiesGroup status={status} />
@@ -1947,10 +1879,19 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
   const { hostId, useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const details = useAgentsStore((s) => s.details[status.id])
+  const version = harnessVersion(status)
   return (
     <section className="k-group" aria-label={t('agents.configuration')}>
       <GroupLabel group={{ id: 'configuration', label: t('agents.configuration') }} />
       <RowGroup>
+        <RowFrame text={<RowText name={t('agents.harness')} />}>
+          <span className="k-fact">
+            {version ? `${status.harnessName} ${version}` : status.harnessName}
+          </span>
+          <SetButton variant="ghost" onClick={() => openHarnessSettings(status.harnessId)}>
+            {t('agents.openHarnessButton')}
+          </SetButton>
+        </RowFrame>
         {takesStartMode(status.id) && (
           <StartModeRow key={`start-mode-${status.id}`} status={status} />
         )}

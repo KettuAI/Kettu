@@ -426,11 +426,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...take(agents, ['continue-after-limit']),
         ...take(conversation, ['auto-switch-account-on-limit']),
       ]),
-      // A harness is set on its agents' pages; search still finds it and opens its own page.
-      ...harnesses.rows.map((row) => ({ ...row, searchOnly: true })),
-      ...edge(harnesses, 'footer'),
     ],
-    [agents, harnesses],
+    [agents],
   )
 
   const workflowsPage: SectionDef = {
@@ -570,6 +567,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     [
       remotePage,
       agentsPage,
+      harnesses,
       providers,
       memory,
       workflowsPage,
