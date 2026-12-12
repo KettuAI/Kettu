@@ -221,6 +221,13 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
         ? root.planType.trim()
         : null
   const rateLimit = object(root.rate_limit ?? root.rateLimit)
+  const allowed = typeof rateLimit?.allowed === 'boolean' ? rateLimit.allowed : null
+  const limitReached =
+    typeof rateLimit?.limit_reached === 'boolean'
+      ? rateLimit.limit_reached
+      : typeof rateLimit?.limitReached === 'boolean'
+        ? rateLimit.limitReached
+        : null
   const credits = parseWhamCredits(root.credits)
   const spendControl = parseWhamSpendControl(root.spend_control ?? root.spendControl)
   const reachedType =
@@ -252,6 +259,8 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
     ...(spendControl.individualLimit ? { individualLimit: spendControl.individualLimit } : {}),
     ...(spendControl.reached !== null ? { spendControlReached: spendControl.reached } : {}),
     ...(reachedType ? { rateLimitReachedType: reachedType } : {}),
+    ...(allowed !== null ? { allowed } : {}),
+    ...(limitReached !== null ? { limitReached } : {}),
   }
 
   const byId: Record<string, RateLimitSnapshot | undefined> = { codex: primarySnapshot }
@@ -259,6 +268,14 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
     const entry = object(rawEntry)
     if (!entry) continue
     const entryRateLimit = object(entry.rate_limit ?? entry.rateLimit)
+    const entryAllowed =
+      typeof entryRateLimit?.allowed === 'boolean' ? entryRateLimit.allowed : null
+    const entryLimitReached =
+      typeof entryRateLimit?.limit_reached === 'boolean'
+        ? entryRateLimit.limit_reached
+        : typeof entryRateLimit?.limitReached === 'boolean'
+          ? entryRateLimit.limitReached
+          : null
     const limitId =
       typeof entry.metered_feature === 'string' && entry.metered_feature.trim()
         ? entry.metered_feature.trim()
@@ -288,6 +305,8 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
         entryRateLimit?.secondary_window ?? entryRateLimit?.secondaryWindow,
         now,
       ),
+      ...(entryAllowed !== null ? { allowed: entryAllowed } : {}),
+      ...(entryLimitReached !== null ? { limitReached: entryLimitReached } : {}),
     }
   }
 
@@ -300,7 +319,11 @@ export function parseCodexWhamUsage(usage: unknown, now: number): CodexWhamUsage
     // ChatGPT wham/usage 省略 spend_control.individual_limit.unit 时默认按 credit 计价（对齐官方 Codex CLI）。
     { defaultSpendUnit: 'credits' },
   )
-  return { planType, ...mapped }
+  return {
+    planType,
+    ...mapped,
+    authoritativeSpendControl: true,
+  }
 }
 
 /** How many credits the account holds, from its usage; null when the reply names none. */

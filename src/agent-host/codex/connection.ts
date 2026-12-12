@@ -366,11 +366,15 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   return 'workspace-write'
 }
 
+type McpServerTransport = { command: string } | { url: string }
+
 interface ConfiguredMcpServers {
   /** Every `mcp_servers` key present in the layers Codex will load for this thread. */
   names: ReadonlySet<string>
   /** Subset of `names` that are enabled (not explicitly `enabled: false`) in those layers. */
   enabled: ReadonlySet<string>
+  /** Minimal transport (`command` or `url`) from active layers, preserved on disabled overrides. */
+  transports: ReadonlyMap<string, McpServerTransport>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -380,6 +384,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function mcpServerTable(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || !isRecord(value.mcp_servers)) return {}
   return value.mcp_servers
+}
+
+function mcpServerTransport(value: unknown): McpServerTransport | null {
+  if (!isRecord(value)) return null
+  const command =
+    typeof value.command === 'string' && value.command.trim() !== '' ? value.command : null
+  const url = typeof value.url === 'string' && value.url.trim() !== '' ? value.url : null
+  if (command && url) return null
+  if (command) return { command }
+  if (url) return { url }
+  return null
 }
 
 /**
@@ -393,6 +408,7 @@ function extractConfiguredMcp(
 ): ConfiguredMcpServers {
   const names = new Set<string>()
   const enabledState = new Map<string, boolean>()
+  const transports = new Map<string, McpServerTransport>()
   const effective = mcpServerTable(response.config)
   if (Array.isArray(response.layers) && response.layers.length > 0) {
     const allLayerNames = new Set<string>()
@@ -409,6 +425,8 @@ function extractConfiguredMcp(
         } else if (!enabledState.has(name)) {
           enabledState.set(name, true)
         }
+        const transport = mcpServerTransport(raw)
+        if (transport) transports.set(name, transport)
       }
     }
     // Include keys from `config.mcp_servers` that did not originate from any reported layer.
@@ -416,15 +434,19 @@ function extractConfiguredMcp(
       if (allLayerNames.has(name)) continue
       names.add(name)
       enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
+      const transport = mcpServerTransport(raw)
+      if (transport) transports.set(name, transport)
     }
   } else {
     for (const [name, raw] of Object.entries(effective)) {
       names.add(name)
       enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
+      const transport = mcpServerTransport(raw)
+      if (transport) transports.set(name, transport)
     }
   }
   const enabled = new Set([...names].filter((name) => enabledState.get(name) !== false))
-  return { names, enabled }
+  return { names, enabled, transports }
 }
 
 /**
@@ -485,14 +507,18 @@ function sessionConfig(
   }
   // Codex merges an entry into its own one of the same name, so its own copy is only turned off.
   // When Codex reported its active layers, omit `{ enabled: false }` for keys absent from those
-  // layers (such as an untrusted `.codex/config.toml`), since Codex rejects a transport-less
-  // `{ enabled: false }` override with no base server definition.
+  // layers (such as an untrusted `.codex/config.toml`), and preserve the active layer's minimal
+  // transport (`command` or `url`) so Codex 0.177.1+ workspace routing reloads still deserialize a
+  // valid disabled `McpServerConfig` instead of rejecting a transport-less `{ enabled: false }`.
   const off = [
     ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
     ...(options.projectServers ?? []),
     ...autoReplaced,
   ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
-  for (const name of new Set(off)) entries.push([name, { enabled: false }])
+  for (const name of new Set(off)) {
+    const transport = configured?.transports.get(name)
+    entries.push([name, transport ? { ...transport, enabled: false } : { enabled: false }])
+  }
   if (entries.length > 0) config.mcp_servers = Object.fromEntries(entries)
   if (options.memory) {
     features.memories = false

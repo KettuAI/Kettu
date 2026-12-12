@@ -68,7 +68,12 @@ import {
   type CodexPlace,
   type CodexWhamUsage,
 } from './vendor-usage/codex'
-import { chatGptPlanLabel, mergeCodexWhamSupplement, planName } from './codex/account'
+import {
+  chatGptPlanLabel,
+  mergeCodexWhamSupplement,
+  planName,
+  pruneStaleCodexSpendLimits,
+} from './codex/account'
 import type { VendorUsage } from './vendor-usage/common'
 import type { ToolListing } from './tool-gateway'
 import {
@@ -5431,14 +5436,25 @@ export class AgentManager {
     }
     const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
     const modelsMayHaveChanged = accountModelsMayHaveChanged(slot, before, slot.account)
+    const codexWorkspaceChanged =
+      slot.def.id === 'codex' &&
+      before !== null &&
+      (identityChanged ||
+        (before.kind === 'account' &&
+          slot.account.kind === 'account' &&
+          before.label !== 'ChatGPT' &&
+          slot.account.label !== 'ChatGPT' &&
+          before.label !== slot.account.label))
     if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
-      if (slot.def.id === 'codex' && before !== null && identityChanged) {
-        slot.balances = []
-        slot.resets = null
-        slot.resetsError = null
-        slot.resetsReadAt = 0
-      }
+    }
+    if (codexWorkspaceChanged) {
+      slot.limits.clear()
+      slot.limitsReadAt = 0
+      slot.balances = []
+      slot.resets = null
+      slot.resetsError = null
+      slot.resetsReadAt = 0
     }
     this.emit(slot)
     if (identityChanged) {
@@ -5680,6 +5696,15 @@ export class AgentManager {
       Math.abs(before.resetsAt - limit.resetsAt) < 60_000
     const keep = limit.usedPercent === null && before?.usedPercent != null && samePeriod
     slot.limits.set(limit.window, keep ? { ...limit, usedPercent: before.usedPercent } : limit)
+    if (slot.def.id === 'codex') {
+      const current = [...slot.limits.values()]
+      const pruned = pruneStaleCodexSpendLimits(current, {
+        olderThanObservedAt: limit.observedAt,
+      })
+      if (pruned.length !== current.length) {
+        slot.limits = new Map(pruned.map((item) => [item.window, item]))
+      }
+    }
     this.emit(slot)
   }
 
@@ -6225,9 +6250,13 @@ export class AgentManager {
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
-    const merged = throughGateway(slot)
+    const mergedRaw = throughGateway(slot)
       ? []
       : mergeReadLimits([...slot.limits.values()], limits, now)
+    const merged =
+      slot.def.id === 'codex' && limits.length === 0
+        ? pruneStaleCodexSpendLimits(mergedRaw)
+        : mergedRaw
     slot.limits.clear()
     for (const limit of merged) slot.limits.set(limit.window, limit)
     this.emit(slot)
@@ -8846,9 +8875,10 @@ export class AgentManager {
       slot.account = entry.account
       // Drop persisted limits for harnesses that do not read plan limits, and any window an
       // earlier run kept under one of Claude Code's other names.
-      const kept = this.hasLimits(agentId)
+      const keptRaw = this.hasLimits(agentId)
         ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
         : []
+      const kept = slot.def.id === 'codex' ? pruneStaleCodexSpendLimits(keptRaw) : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
       if (slot.def.id === 'antigravity' && kept.length > 0) {
