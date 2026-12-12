@@ -364,43 +364,6 @@
   white-space: nowrap;
 }
 
-/* "+ Connect a model provider" row for agents with no providers */
-.kmp-connect {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 32px;
-  margin: 2px 0 0;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: none;
-  font-size: 13px;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-.kmp-connect > span:nth-child(2) {
-  white-space: nowrap;
-  flex: none;
-}
-.kmp-connect svg {
-  color: var(--text-tertiary);
-  flex: none;
-}
-.kmp-connect:hover {
-  background: var(--bg-hover);
-}
-.kmp-connect__d {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* More models fly card grouped headers & disabled rows */
 .kmp-fly-group {
   display: flex;

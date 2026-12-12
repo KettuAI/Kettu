@@ -222,6 +222,8 @@ export type ModelPickerProps = {
   idleCaption?: string;
   /** Kettu: promote leading More models into the main list while the open menu keeps its height */
   fillList?: boolean;
+  /** Kettu: the ids in the order the list and More models show them, whatever the fill promotes */
+  order?: readonly string[];
   /** Kettu: identity of the currently shown card (e.g. viewed agent or roles) */
   cardKey?: string;
   /** Kettu: directional entrance when switching cards via the rail */
@@ -668,6 +670,7 @@ export function ModelPicker({
   busy,
   idleCaption,
   fillList = false,
+  order,
   cardKey,
   cardEnter,
   cardBody,
@@ -733,8 +736,11 @@ export function ModelPicker({
     fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
       ? Math.min(fillState.count, more.length)
       : 0;
-  const visibleModels = promoted > 0 ? models.concat(more.slice(0, promoted)) : models;
-  const remainingMore = promoted > 0 ? more.slice(promoted) : more;
+  const place = order ? new Map(order.map((id, i) => [id, i])) : null;
+  const inOrder = (list: PickerModel[]) =>
+    place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
+  const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
+  const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
   const shownMore = remainingMore.filter((m) => (moreFilter ? moreFilter(m, q) : m.name.toLowerCase().includes(q)));
   const anyRated = visibleModels.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
 

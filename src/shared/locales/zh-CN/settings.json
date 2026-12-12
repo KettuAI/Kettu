@@ -1965,21 +1965,6 @@
     },
     "signInCopied": "当前没有打开项目，已复制登录命令。",
     "signInCopyFailed": "当前没有打开项目，也无法复制登录命令。",
-    "modelMenu": {
-      "group": "模型菜单",
-      "keywords": "模型菜单 直接显示 模型数量 更多模型",
-      "count": {
-        "name": "直接显示的模型数",
-        "description": "当前正在用的模型始终直接显示，其余按最近使用排序；多出来的收进「更多模型」。每个智能体页里可以单独覆盖。"
-      },
-      "agentCount": {
-        "name": "直接显示",
-        "description": "只作用于这个智能体的模型菜单；设了以后以这里的数量为准。"
-      },
-      "countOption": "{{count}} 个",
-      "followGlobal": "跟随全局 · {{count}} 个",
-      "followGlobalShort": "跟随全局"
-    },
     "idle": {
       "group": "空闲会话",
       "keywords": "空闲 释放 内存 进程 prompt cache Claude Code",

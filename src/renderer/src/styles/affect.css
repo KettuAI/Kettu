@@ -12244,23 +12244,6 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__fly-group:first-child {
   padding-top: 2px;
 }
-/* More models' foot: where the models come from, and Customize… at its end. */
-.kettu-model-picker__note {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.kettu-model-picker__customize {
-  flex: none;
-  margin-left: auto;
-  border-radius: var(--radius-sm);
-  color: var(--ui-mdpc-text);
-  transition: color var(--duration-fast) var(--ease-standard);
-}
-.kettu-model-picker__customize:hover {
-  color: var(--ui-mdpc-ink);
-}
 /* The agent menu's Default tag after a model's name. */
 .kettu-model-tag {
   flex: none;
@@ -15640,7 +15623,24 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   width: min(420px, calc(100vw - 32px));
 }
 .kettu-agent-picker .ui-mdpc__pop[data-rail] {
+  /* One height for every agent, about Claude Code's card with four models, its effort and a row of
+     switches, and a whole fifth row for an agent with only one setting. The list fills what an
+     agent's own rows leave; a short window caps it. */
+  height: 386px;
   min-height: 0;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+}
+.kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__empty ~ .ui-mdpc__spring {
+  display: none;
 }
 .kettu-agent-picker .ui-mdpc__trigger .kettu-agent-picker__glyph {
   overflow: visible;

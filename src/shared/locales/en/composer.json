@@ -772,9 +772,6 @@
     "handoffToProviderCaption": "{{info}} · hands off like switching agents, prompt cache rebuilds",
     "handoffInlineNote": "Hands off like switching agents: keeps conversation, rebuilds prompt cache",
     "handoffCaption": "Hands off like switching agents",
-    "moreFooterCount": "Showing {{count}} directly",
-    "connectRowTitle": "Connect a model provider",
-    "connectRowHint": "DeepSeek, Kimi, OpenRouter, local proxy…",
     "switchNotice": {
       "title": "Next turn switches to {{target}}",
       "sameProtocol": "Takes effect on the next turn; prompt cache rebuilds from scratch.",
