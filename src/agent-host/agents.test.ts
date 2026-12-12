@@ -1978,6 +1978,35 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
       await h.cleanup()
     }
   })
+
+  it('clears cached Codex limits when switching ChatGPT plans/workspaces so stale monthly caps do not carry over', async () => {
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Enterprise', email: 'member@corp.example' },
+      modelsForPlan: () => modelConfig(['gpt-5.3-mini']),
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+      h.agents.setLimit('codex', {
+        window: 'monthly',
+        label: 'Monthly',
+        usedPercent: 100,
+        resetsAt: 1_798_761_600_000,
+        state: 'reached',
+        observedAt: 1_770_000_000_000,
+      })
+      expect(h.agents.limitsOf('codex').map((l) => l.window)).toEqual(['monthly'])
+
+      h.emitAccount({
+        kind: 'account',
+        label: 'ChatGPT Business Premium',
+        email: 'member@corp.example',
+      })
+      expect(h.agents.limitsOf('codex')).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
 
 describe('AgentManager.cachedUsageLimits', () => {
@@ -2063,5 +2092,93 @@ describe('AgentManager.cachedUsageLimits', () => {
     // Returned snapshots are defensive clones that cannot mutate internal cached limits.
     all[0]!.limits[0]!.usedPercent = 99
     expect(agents.cachedUsageLimits('codex')[0]?.limits[0]?.usedPercent).toBe(35)
+  })
+
+  it('prunes stale reached Codex monthly spend-control limits on restore and live setLimit', async () => {
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const enterpriseFolder = await tempFolder('kettu-codex-ent-')
+    const settings = makeSettings({
+      addedAgents: [
+        {
+          id: 'codex~ent',
+          name: 'Codex Enterprise',
+          configDir: enterpriseFolder,
+          created: true,
+        },
+      ],
+    })
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      settings: () => settings,
+      detect,
+    })
+
+    // 1. restore(): stale reached monthly alongside active 7d (1% used) is pruned on Codex,
+    // whereas pure-Enterprise monthly (no 5h/7d window) is preserved.
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: {
+            kind: 'account',
+            label: 'ChatGPT Business Premium',
+            email: 'member@biz.example',
+          },
+          limits: [
+            {
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 1,
+              resetsAt: 1_770_600_000_000,
+              state: 'ok',
+              observedAt: 1_770_000_000_000,
+            },
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt: 1_798_761_600_000,
+              state: 'reached',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+        'codex~ent': {
+          account: {
+            kind: 'account',
+            label: 'ChatGPT Enterprise',
+            email: 'member@ent.example',
+          },
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt: 1_798_761_600_000,
+              state: 'reached',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+      },
+    })
+
+    expect(agents.limitsOf('codex').map((l) => l.window)).toEqual(['seven_day'])
+    expect(agents.limitsOf('codex~ent').map((l) => l.window)).toEqual(['monthly'])
+
+    // 2. setLimit(): a fresher live 7d update clears an older stale reached monthly limit.
+    agents.setLimit('codex~ent', {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 1,
+      resetsAt: 1_770_600_000_000,
+      state: 'ok',
+      observedAt: 1_770_000_060_000,
+    })
+    expect(agents.limitsOf('codex~ent').map((l) => l.window)).toEqual(['seven_day'])
   })
 })

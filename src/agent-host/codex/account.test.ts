@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { windowParts } from '@shared/plan-limits'
+import { holdingLimit, summarizeAgentPlanLimits, windowParts } from '@shared/plan-limits'
+import { resolveLimitReachedNotice } from '@shared/limit-reached-notice'
 import { parseCodexWhamUsage, readCodexResets } from '../vendor-usage/codex'
 import {
   chatGptPlanLabel,
@@ -14,6 +15,7 @@ import {
   mapRateLimitsSnapshot,
   mergeCodexWhamSupplement,
   planName,
+  pruneStaleCodexSpendLimits,
   rateLimitsPlanType,
 } from './account'
 
@@ -694,5 +696,354 @@ describe('/backend-api/wham/usage parsing and merge supplement', () => {
       },
     })
     expect(apiKeyRead).toBeNull()
+  })
+})
+
+describe('ChatGPT Business / Enterprise extra-credit spend controls vs included 5h/7d windows', () => {
+  const NEXT_WEEK_SEC = Math.floor((NOW + 7 * 24 * 60 * 60 * 1000) / 1000)
+  const NEXT_WEEK_MS = NEXT_WEEK_SEC * 1000
+
+  it('does not report monthly limit reached when Business/Business Premium 7d window has ~99% left and spend_control is $0 or reached', () => {
+    // 1. $0 extra-credit cap (admin left extra credits disabled) alongside 7d 1% used.
+    const zeroCap = parseCodexWhamUsage(
+      {
+        plan_type: 'self_serve_business_prolite',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: {
+            used_percent: 1,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+          secondary_window: null,
+        },
+        credits: { has_credits: false, unlimited: false, balance: '0' },
+        spend_control: {
+          reached: true,
+          individual_limit: {
+            source: 'workspace_spend_controls',
+            unit: 'usd',
+            limit: '0',
+            used: '0',
+            remaining: '0',
+            remaining_percent: 0,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW,
+    )!
+    expect(zeroCap.limits).toEqual([
+      expect.objectContaining({
+        window: 'seven_day',
+        usedPercent: 1,
+        resetsAt: NEXT_WEEK_MS,
+        state: 'ok',
+      }),
+    ])
+    expect(zeroCap.balances).toEqual([])
+    expect(zeroCap.planBlocked).toBeUndefined()
+
+    // 2. Exhausted workspace extra-credit cap with overage_limit_reached while included 7d has 99% left.
+    const overageCapReached = parseCodexWhamUsage(
+      {
+        plan_type: 'team',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: {
+            used_percent: 1,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+          secondary_window: null,
+        },
+        credits: {
+          has_credits: false,
+          unlimited: false,
+          balance: '0',
+          overage_limit_reached: true,
+        },
+        spend_control: {
+          reached: true,
+          individual_limit: {
+            source: 'workspace_spend_controls',
+            unit: 'usd',
+            limit: '50.00',
+            used: '50.00',
+            remaining: '0',
+            remaining_percent: 0,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW,
+    )!
+    expect(overageCapReached.limits.map((l) => l.window)).toEqual(['seven_day'])
+    expect(overageCapReached.limits[0]).toMatchObject({ usedPercent: 1, state: 'ok' })
+    expect(overageCapReached.balances).toEqual([])
+
+    // Verify downstream composer/notice/summary selectors show NO warning and NO limit-reached state.
+    expect(holdingLimit(overageCapReached.limits, undefined, NOW)).toBeNull()
+    expect(
+      resolveLimitReachedNotice({
+        status: 'ready',
+        origin: 'user',
+        limits: overageCapReached.limits,
+        agentName: 'Codex',
+        accountLabel: 'ChatGPT Business',
+        now: NOW,
+      }),
+    ).toBeNull()
+    const summary = summarizeAgentPlanLimits(overageCapReached.limits, {
+      harnessId: 'codex',
+      now: NOW,
+    })
+    expect(summary.primary?.window).toBe('seven_day')
+    expect(summary.primaryReached).toBe(false)
+  })
+
+  it('ignores exhausted extra-credit individualLimit on app-server snapshots when included 5h/7d windows have capacity', () => {
+    const direct = mapRateLimitsSnapshot(
+      {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'self_serve_business_prolite',
+        primary: { usedPercent: 1, windowDurationMins: 10_080, resetsAt: NEXT_WEEK_SEC },
+        secondary: null,
+        individualLimit: {
+          unit: 'usd',
+          used: '50.00',
+          limit: '50.00',
+          remainingPercent: 0,
+          resetsAt: RESET_SEC,
+        },
+        spendControlReached: true,
+        credits: { hasCredits: false, unlimited: false, balance: '0', overageLimitReached: true },
+      },
+      NOW,
+    )
+    expect(direct.limits.map((l) => l.window)).toEqual(['seven_day'])
+    expect(direct.limits[0]).toMatchObject({ usedPercent: 1, state: 'ok' })
+    expect(direct.balances).toEqual([])
+
+    // Multi-bucket response: bucket has included 7d at 1% while top-level carries exhausted spend control.
+    const multiBucket = mapRateLimitsResponse(
+      {
+        rateLimits: {
+          limitId: 'codex',
+          limitName: null,
+          planType: 'self_serve_business_prolite',
+          primary: null,
+          secondary: null,
+          individualLimit: {
+            unit: 'usd',
+            used: '50.00',
+            limit: '50.00',
+            remainingPercent: 0,
+            resetsAt: RESET_SEC,
+          },
+          spendControlReached: true,
+        },
+        rateLimitsByLimitId: {
+          codex: {
+            limitId: 'codex',
+            limitName: null,
+            planType: 'self_serve_business_prolite',
+            primary: { usedPercent: 1, windowDurationMins: 10_080, resetsAt: NEXT_WEEK_SEC },
+            secondary: null,
+          },
+        },
+      },
+      NOW,
+    )
+    expect(multiBucket.limits.map((l) => l.window)).toEqual(['seven_day'])
+    expect(multiBucket.limits[0]).toMatchObject({ usedPercent: 1, state: 'ok' })
+  })
+
+  it('keeps genuine explicitly-blocked hard spend caps and prevents overage caps from overshadowing shorter 7d resets', () => {
+    // Hard workspace spend limit where wham/usage explicitly reports allowed: false, limit_reached: true.
+    const hardBlocked = parseCodexWhamUsage(
+      {
+        plan_type: 'enterprise',
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: {
+            used_percent: 1,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+          secondary_window: null,
+        },
+        spend_control: {
+          reached: true,
+          individual_limit: {
+            unit: 'usd',
+            limit: '500.00',
+            used: '500.00',
+            remaining: '0',
+            remaining_percent: 0,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW,
+    )!
+    expect(hardBlocked.planBlocked).toBe(true)
+    expect(hardBlocked.limits.map((l) => [l.window, l.state])).toEqual([
+      ['seven_day', 'ok'],
+      ['monthly', 'reached'],
+    ])
+
+    // Included 7d exhausted (resets next week) + $0 / depleted overage cap resetting much later:
+    // must keep seven_day reset instead of overshadowing with monthly Jan 1 reset.
+    const weeklyExhaustedWithOverageDepleted = parseCodexWhamUsage(
+      {
+        plan_type: 'team',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+          secondary_window: null,
+        },
+        credits: {
+          has_credits: false,
+          unlimited: false,
+          balance: '0',
+          overage_limit_reached: true,
+        },
+        spend_control: {
+          reached: true,
+          individual_limit: {
+            unit: 'usd',
+            limit: '50.00',
+            used: '50.00',
+            remaining: '0',
+            remaining_percent: 0,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW,
+    )!
+    expect(weeklyExhaustedWithOverageDepleted.limits.map((l) => l.window)).toEqual(['seven_day'])
+    expect(weeklyExhaustedWithOverageDepleted.limits[0]).toMatchObject({
+      usedPercent: 100,
+      resetsAt: NEXT_WEEK_MS,
+      state: 'reached',
+    })
+  })
+
+  it('clears stale reached monthly limits during wham/usage supplement merges and live pruning', () => {
+    const weeklyOk = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 1,
+      resetsAt: NEXT_WEEK_MS,
+      state: 'ok' as const,
+      observedAt: NOW,
+    }
+    const staleMonthly = {
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      resetsAt: RESET_MS,
+      state: 'reached' as const,
+      observedAt: NOW - 60_000,
+    }
+
+    // 1. wham/usage without primary_window carrying exhausted spend_control (allowed: true) must
+    // NOT inject monthly reached beside an active app-server 7d window.
+    const whamSpendOnly = parseCodexWhamUsage(
+      {
+        plan_type: 'team',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: null,
+        },
+        spend_control: {
+          reached: true,
+          individual_limit: {
+            unit: 'usd',
+            limit: '50.00',
+            used: '50.00',
+            remaining: '0',
+            remaining_percent: 0,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW + 1_000,
+    )!
+    const noInject = mergeCodexWhamSupplement([weeklyOk], [], whamSpendOnly)
+    expect(noInject.limits).toEqual([weeklyOk])
+
+    // 2. Authoritative wham/usage without spend_control clears stale reached monthly window.
+    const whamClear = parseCodexWhamUsage(
+      {
+        plan_type: 'self_serve_business_prolite',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: {
+            used_percent: 1,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+          secondary_window: null,
+        },
+      },
+      NOW + 2_000,
+    )!
+    const cleared = mergeCodexWhamSupplement([weeklyOk, staleMonthly], [], whamClear)
+    expect(cleared.limits).toEqual([weeklyOk])
+
+    // 3. Enterprise pure-monthly cap recovers from reached -> ok when fresher wham/usage reports headroom.
+    const whamRecovered = parseCodexWhamUsage(
+      {
+        plan_type: 'enterprise_cbp_usage_based',
+        spend_control: {
+          reached: false,
+          individual_limit: {
+            unit: 'usd',
+            limit: '5682.00',
+            used: '958.26',
+            remaining_percent: 83,
+            reset_at: RESET_SEC,
+          },
+        },
+      },
+      NOW + 3_000,
+    )!
+    const recovered = mergeCodexWhamSupplement([staleMonthly], [], whamRecovered)
+    expect(recovered.limits).toEqual([
+      expect.objectContaining({
+        window: 'monthly',
+        usedPercent: 17,
+        state: 'ok',
+        amount: { used: 958.26, total: 5682, unit: 'USD' },
+      }),
+    ])
+
+    // 4. pruneStaleCodexSpendLimits drops older stale exhausted monthly when fresher 7d arrives,
+    // preserves same-timestamp explicitly-blocked monthly, and preserves pure-Enterprise monthly.
+    expect(
+      pruneStaleCodexSpendLimits([weeklyOk, staleMonthly], { olderThanObservedAt: NOW }),
+    ).toEqual([weeklyOk])
+    expect(
+      pruneStaleCodexSpendLimits(
+        [weeklyOk, { ...staleMonthly, observedAt: NOW }],
+        { olderThanObservedAt: NOW },
+      ),
+    ).toHaveLength(2)
+    expect(pruneStaleCodexSpendLimits([staleMonthly])).toEqual([staleMonthly])
   })
 })

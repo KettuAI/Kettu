@@ -877,7 +877,7 @@ describe('sessions', () => {
           url: 'http://127.0.0.1:4567/mcp/servers/magpie',
           http_headers: {},
         },
-        magpie: { enabled: false },
+        magpie: { command: 'npx', enabled: false },
         'chrome-devtools-kettu': {
           url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
           http_headers: {},
@@ -936,8 +936,117 @@ describe('sessions', () => {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
         http_headers: {},
       },
-      'chrome-devtools': { enabled: false },
+      'chrome-devtools': { command: 'npx', enabled: false },
     })
+  })
+
+  it('preserves minimal stdio/http transport on disabled overrides without leaking untrusted project configs or secrets', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          shared: { command: 'node', args: ['user.js'] },
+          'proj-stdio': {
+            command: 'npx',
+            args: ['-y', 'proj-stdio'],
+            env: { SECRET_TOKEN: 'do-not-leak' },
+          },
+          'proj-http': {
+            url: 'https://mcp.project.example/v1',
+            http_headers: { Authorization: 'Bearer secret-header' },
+          },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'project', dotCodexFolder: '/repo/.codex' },
+          disabledReason: 'untrusted',
+          config: {
+            mcp_servers: {
+              'proj-stdio': {
+                command: 'npx',
+                args: ['-y', 'proj-stdio'],
+                env: { SECRET_TOKEN: 'do-not-leak' },
+              },
+              'proj-http': {
+                url: 'https://mcp.project.example/v1',
+                http_headers: { Authorization: 'Bearer secret-header' },
+              },
+              'proj-enable-only': { enabled: true },
+              shared: { url: 'https://project-override.example/mcp' },
+            },
+          },
+        },
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              'proj-enable-only': { command: 'uvx', args: ['base-server'], enabled: false },
+              shared: { command: 'node', args: ['user.js'] },
+            },
+          },
+        },
+      ],
+    }))
+
+    // Untrusted: project-only servers are omitted (never leaked), and `shared` keeps the user
+    // layer's `command` rather than taking the untrusted project layer's `url`.
+    await connection.newSession('/repo/sub', {
+      projectServers: ['proj-stdio', 'proj-http', 'absent-server'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'shared-kettu',
+          url: 'http://127.0.0.1:4567/mcp/servers/shared',
+          headers: [],
+          replaces: ['shared'],
+        },
+      ],
+    })
+    const untrusted = server.sent('thread/start')[0] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(untrusted.config.mcp_servers).toEqual({
+      'shared-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/shared',
+        http_headers: {},
+      },
+      shared: { command: 'node', enabled: false },
+    })
+    expect(untrusted.config.mcp_servers['proj-stdio']).toBeUndefined()
+    expect(untrusted.config.mcp_servers['proj-http']).toBeUndefined()
+    expect(untrusted.config.mcp_servers['absent-server']).toBeUndefined()
+
+    // Trusted: preserves `command` for stdio, `url` for http, inherits user `command` when the
+    // project layer only sets `enabled: true`, replaces user `command` with project `url` cleanly
+    // (never emitting both), omits absent servers, and never copies env/http_headers secrets.
+    await connection.newSession('/repo/sub', {
+      projectTrusted: true,
+      projectServers: ['proj-stdio', 'proj-http', 'proj-enable-only', 'absent-server'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'shared-kettu',
+          url: 'http://127.0.0.1:4567/mcp/servers/shared',
+          headers: [],
+          replaces: ['shared'],
+        },
+      ],
+    })
+    const trusted = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(trusted.config.mcp_servers).toEqual({
+      'shared-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/shared',
+        http_headers: {},
+      },
+      shared: { url: 'https://project-override.example/mcp', enabled: false },
+      'proj-stdio': { command: 'npx', enabled: false },
+      'proj-http': { url: 'https://mcp.project.example/v1', enabled: false },
+      'proj-enable-only': { command: 'uvx', enabled: false },
+    })
+    expect(trusted.config.mcp_servers['absent-server']).toBeUndefined()
   })
 
   it('handles whitespace-normalized names, built-in server clashes and fallback projectServers clashes', async () => {
@@ -1002,12 +1111,12 @@ describe('sessions', () => {
     }
     expect(guarded.config.mcp_servers).toEqual({
       'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
-      kettu: { enabled: false },
+      kettu: { command: 'npx', enabled: false },
       'chrome_devtools-kettu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome',
         http_headers: {},
       },
-      chrome_devtools: { enabled: false },
+      chrome_devtools: { command: 'npx', enabled: false },
     })
   })
 

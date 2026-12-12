@@ -541,6 +541,10 @@ export interface RateLimitSnapshot {
   spendControlReached?: boolean | null
   /** 后端上报的限额触达类型（如 `workspace_member_usage_limit_reached`）。 */
   rateLimitReachedType?: string | null
+  /** `/backend-api/wham/usage` 返回的速率限额是否允许继续请求（可选）。 */
+  allowed?: boolean | null
+  /** `/backend-api/wham/usage` 返回的速率限额是否已触达（可选）。 */
+  limitReached?: boolean | null
 }
 
 export interface GetAccountRateLimitsResponse {
