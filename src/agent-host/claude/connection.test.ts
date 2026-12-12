@@ -6234,6 +6234,28 @@ describe('the connection', () => {
     expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
   })
 
+  it('reads the plan limits and account away from a session on a model provider', async () => {
+    const s = await setup()
+    const env = {
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'provider-key',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_MODEL: 'deepseek-chat',
+    }
+    await s.connection.newSession('/repo', { providerLaunch: { env, claudeFlagEnv: env } })
+    const provider = s.sdk.queries.at(-1)!
+    provider.accountInfo = async () => ({
+      tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+      apiProvider: 'firstParty',
+    })
+
+    const limits = await s.connection.readLimits?.()
+
+    expect(limits).not.toEqual([])
+    expect(s.accounts.at(-1)).toEqual(expect.objectContaining({ kind: 'account' }))
+    expect(provider.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {
     const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-cfg-'))
     dirs.push(configDir)

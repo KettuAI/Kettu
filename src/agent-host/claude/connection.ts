@@ -3131,7 +3131,10 @@ export class ClaudeConnection implements AgentConnection {
   async readLimits(): Promise<PlanLimit[]> {
     // Reported again even when unchanged, since the reader may have forgotten it.
     this.account = null
-    const open = [...this.sessions.values()].find((session) => session.query && !session.stale)
+    // A session on a model provider answers for the provider, not the agent's own sign-in.
+    const open = [...this.sessions.values()].find(
+      (session) => session.query && !session.stale && !session.options.providerLaunch,
+    )
     let temporary: Session | null = null
     if (!open) {
       try {
