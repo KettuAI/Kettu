@@ -569,8 +569,14 @@ export interface SessionRecord {
    */
   systemPromptSentTo?: string
   /**
-   * 按底层 acpSessionId 冻结的静态系统提示词前缀快照，防止空闲释放重连或宿主重启后
-   * 因动态 memory / botContext 变动改写 system prompt 前缀而击穿提示词缓存。
+   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
+   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
+   * bloating `sessions.json`.
+   */
+  promptPrefixRef?: PromptPrefixRef
+  /**
+   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
+   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
    */
   promptPrefixSnapshot?: PromptPrefixSnapshot
   /**
@@ -650,12 +656,24 @@ export interface RewoundRecord {
   lastTurn?: LastTurn
 }
 
-/** 按底层 acpSessionId 冻结的静态提示词前缀快照（仅新建、renew 或 compaction 后刷新）。 */
-export interface PromptPrefixSnapshot {
-  acpSessionId: string
+export const PROMPT_PREFIX_HASH_RE = /^[0-9a-f]{64}$/
+
+/** Content-addressed static prompt prefix payload stored outside `sessions.json`. */
+export interface PromptPrefixPayload {
   memory: { text: string } | null
   botContext: string | null
   systemPromptAppend?: string | null
+}
+
+/** Compact reference stored in `sessions.json` pointing to a deduplicated prefix payload on disk. */
+export interface PromptPrefixRef {
+  acpSessionId: string
+  hash: string
+}
+
+/** Legacy inline prompt prefix snapshot (migrated to `PromptPrefixRef` at load time). */
+export interface PromptPrefixSnapshot extends PromptPrefixPayload {
+  acpSessionId: string
 }
 
 /** The values of the last request a session made outside Kettu, as its agent recorded them. */
@@ -1413,34 +1431,60 @@ function configValuesOf(value: unknown): { config?: Record<string, string | bool
   return Object.keys(config).length > 0 ? { config } : {}
 }
 
-function promptPrefixSnapshotOf(value: unknown): {
-  promptPrefixSnapshot?: PromptPrefixSnapshot
-} {
-  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+export function isPromptPrefixHash(value: unknown): value is string {
+  return isString(value) && PROMPT_PREFIX_HASH_RE.test(value)
+}
+
+export function parsePromptPrefixPayload(value: unknown): PromptPrefixPayload | null {
+  if (!isRecord(value)) return null
   let memory: { text: string } | null
   if (value.memory === null) {
     memory = null
   } else if (isRecord(value.memory) && isString(value.memory.text)) {
     memory = { text: value.memory.text }
   } else {
-    return {}
+    return null
   }
   let botContext: string | null
   if (value.botContext === null || isString(value.botContext)) {
     botContext = value.botContext
   } else {
-    return {}
+    return null
   }
   const hasAppend = 'systemPromptAppend' in value && value.systemPromptAppend !== undefined
   if (hasAppend && value.systemPromptAppend !== null && !isString(value.systemPromptAppend)) {
-    return {}
+    return null
   }
+  return {
+    memory,
+    botContext,
+    ...(hasAppend ? { systemPromptAppend: value.systemPromptAppend as string | null } : {}),
+  }
+}
+
+function promptPrefixRefOf(value: unknown): {
+  promptPrefixRef?: PromptPrefixRef
+} {
+  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+  if (!isPromptPrefixHash(value.hash)) return {}
+  return {
+    promptPrefixRef: {
+      acpSessionId: value.acpSessionId,
+      hash: value.hash,
+    },
+  }
+}
+
+function promptPrefixSnapshotOf(value: unknown): {
+  promptPrefixSnapshot?: PromptPrefixSnapshot
+} {
+  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+  const payload = parsePromptPrefixPayload(value)
+  if (!payload) return {}
   return {
     promptPrefixSnapshot: {
       acpSessionId: value.acpSessionId,
-      memory,
-      botContext,
-      ...(hasAppend ? { systemPromptAppend: value.systemPromptAppend as string | null } : {}),
+      ...payload,
     },
   }
 }
@@ -1773,6 +1817,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.systemPromptSentTo) && item.systemPromptSentTo !== ''
         ? { systemPromptSentTo: item.systemPromptSentTo }
         : {}),
+      ...promptPrefixRefOf(item.promptPrefixRef),
       ...promptPrefixSnapshotOf(item.promptPrefixSnapshot),
       ...(item.suggestRoute === 'marker' ||
       item.suggestRoute === 'tool' ||

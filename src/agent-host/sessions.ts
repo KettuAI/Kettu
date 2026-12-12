@@ -577,6 +577,8 @@ import { watchSettings, type PreparedRecords, type WatchTarget } from './prepare
 import type { Projects } from './projects'
 import type { LastRequest, OutsideReader } from './outside-sessions'
 import type { CacheTtlReader } from './prompt-cache'
+import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
+import { mapLimit } from './map-limit'
 import type { ModelRequestsReader, RequestsTarget } from './model-requests/reader'
 import type {
   LastRequest as SessionLastRequest,
@@ -657,6 +659,8 @@ import {
   type JsonFile,
   type OutsideValues,
   type PendingCarry,
+  type PromptPrefixPayload,
+  type PromptPrefixSnapshot,
   type ReturnedFile,
   type RewoundRecord,
   type RunningSessionSnapshot,
@@ -815,6 +819,9 @@ const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
 
 /** What a step may do without asking until it reports: edit and run commands in its folder. */
 const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
+
+/** Debounce delay before sweeping unreferenced external prompt prefix files on disk. */
+const PROMPT_PREFIX_SWEEP_DELAY_MS = 15_000
 
 export interface SessionTimings {
   /** 结构、状态、权限等常规补丁的最大推送间隔（毫秒）。 */
@@ -1162,6 +1169,8 @@ export interface SessionManagerDeps {
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
   worktrees?: WorktreeManager
   file: JsonFile<SessionsFile>
+  /** External content-addressed store for frozen prompt prefixes; defaults next to `sessions.json`. */
+  promptPrefixes?: PromptPrefixStore
   /** Live snapshot of actively running user sessions for restart/crash interruption detection. */
   runningSessions?: JsonFile<RunningSessionsFile>
   /** Messages no session took, kept until a window takes them back. */
@@ -3074,9 +3083,20 @@ export class SessionManager {
   readonly hostId: string
   /** Unsubscribe callbacks for direct JsonFile write observers owned by SessionManager. */
   private readonly fileWatchers: (() => void)[] = []
+  /** Content-addressed external store for frozen prompt prefix payloads. */
+  private readonly promptPrefixes: PromptPrefixStore
+  /** Debounced GC timer sweeping unreferenced prompt prefix files after drops/archives/deletes. */
+  private promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
+  /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
+  private promptPrefixSweepPending = false
 
   constructor(private readonly deps: SessionManagerDeps) {
     this.hostId = deps.hostId ?? 'local'
+    this.promptPrefixes =
+      deps.promptPrefixes ??
+      new PromptPrefixStore(path.join(path.dirname(deps.file.file), 'prompt-prefixes'), {
+        log: (level, message) => deps.diagnostics.log(level, message),
+      })
     const baseTimings = { ...SESSION_TIMINGS, ...deps.timings }
     // 兼容仅覆盖 `flushMs` 的测试/配置（如 `{ flushMs: 0 }`），未显式指定 `streamFlushMs` 时跟随 `flushMs`。
     if (deps.timings?.flushMs !== undefined && deps.timings.streamFlushMs === undefined) {
@@ -3155,6 +3175,7 @@ export class SessionManager {
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
+    await this.migrateAndSweepPromptPrefixes()
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
     await this.deps.projectMcp?.load()
@@ -3173,6 +3194,7 @@ export class SessionManager {
   }
 
   async flush(): Promise<void> {
+    await this.promptPrefixes.flush()
     await Promise.all([
       this.deps.file.flush(),
       this.deps.runningSessions?.flush(),
@@ -3182,6 +3204,9 @@ export class SessionManager {
       this.deps.options?.flush(),
       this.deps.prepared?.flush(),
     ])
+    if (this.promptPrefixSweepPending) {
+      await this.sweepPromptPrefixes()
+    }
   }
 
   // Lookups.
@@ -9733,6 +9758,7 @@ export class SessionManager {
       'sessionAlwaysAllow',
       'waitingDecisions',
       'memorySentAt',
+      'promptPrefixRef',
       'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
@@ -9847,6 +9873,7 @@ export class SessionManager {
       'memorySentAt',
       'memorySentTo',
       'systemPromptSentTo',
+      'promptPrefixRef',
       'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
@@ -12685,13 +12712,9 @@ export class SessionManager {
       }
     }
     const skills = (await this.deps.skills?.(record, reached)) ?? {}
-    // 同一 acpSessionId 重连时字节级复用首次附着冻结的静态前缀快照，防止动态 memory / botContext 变动击穿提示词缓存。
-    const frozen =
-      !options?.freshPrefix &&
-      record.acpSessionId !== '' &&
-      record.promptPrefixSnapshot?.acpSessionId === record.acpSessionId
-        ? record.promptPrefixSnapshot
-        : null
+    // Reuse the frozen static prefix snapshot byte-for-byte when reconnecting to the same
+    // acpSessionId so dynamic memory or botContext changes do not invalidate the prompt cache.
+    const frozen = await this.loadFrozenPromptPrefix(record, options?.freshPrefix === true)
     const memory = frozen
       ? frozen.memory
         ? { text: frozen.memory.text }
@@ -13486,6 +13509,7 @@ export class SessionManager {
         this.deps.prepared?.remove(live.record.agentId, live.record.acpSessionId)
       }
       live.record.acpSessionId = ''
+      this.clearPromptPrefix(live.record)
     }
     await this.attachClosed(live, targetMode)
     if (live.closing || this.live.get(sessionId) !== live) {
@@ -14113,9 +14137,8 @@ export class SessionManager {
       if (live.record.origin === 'bot_main') {
         this.dirtyBotContextSessions.add(live.id)
       }
-      // 压缩完成后旧前缀缓存已重建，清除已冻结的系统提示词前缀快照，以便后续重连按最新状态重新生成。
-      if (live.record.promptPrefixSnapshot) {
-        delete live.record.promptPrefixSnapshot
+      // Compaction rebuilds the context prefix, so drop the frozen snapshot to refresh on reconnect.
+      if (this.clearPromptPrefix(live.record)) {
         this.save(live)
       }
       if (live.turn) live.turn.cacheCheck.compacted = true
@@ -16301,6 +16324,7 @@ export class SessionManager {
     live.closing = true
     const { agentId, acpSessionId, projectPath } = live.record
     const connected = live.connection !== null && !!acpSessionId
+    this.clearPromptPrefix(live.record)
     if (this.live.get(live.id) === live) this.dropLive(live)
     this.forget(live.id, [prepared.portId])
     const runtime = this.deps.agents.runtime(agentId)
@@ -17882,7 +17906,7 @@ export class SessionManager {
         modelSpeeds = setup.modelSpeeds
         resumed = !takeover
       }
-      if (live.record.promptPrefixSnapshot?.acpSessionId !== acpSessionId) {
+      if (!this.hasPromptPrefixFor(live.record, acpSessionId)) {
         this.freezePromptPrefix(
           live.record,
           attach,
@@ -20312,7 +20336,7 @@ export class SessionManager {
         modelSpeeds = setup.modelSpeeds
         version = setup.harnessVersion
         resumed = !takeover
-        if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
+        if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
           this.freezePromptPrefix(
             record,
             attach,
@@ -20404,7 +20428,7 @@ export class SessionManager {
         modelLevels = loaded.modelLevels
         modelSpeeds = loaded.modelSpeeds
         resumed = !takeover
-        if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
+        if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
           this.freezePromptPrefix(
             record,
             attach,
@@ -20781,7 +20805,149 @@ export class SessionManager {
     })
   }
 
-  /** 按 acpSessionId 冻结首次附着生成的静态系统提示词前缀快照。 */
+  private referencedPromptPrefixHashes(): Set<string> {
+    const hashes = new Set<string>()
+    for (const record of this.records.values()) {
+      if (record.promptPrefixRef?.hash) hashes.add(record.promptPrefixRef.hash)
+    }
+    for (const live of this.live.values()) {
+      if (live.record.promptPrefixRef?.hash) hashes.add(live.record.promptPrefixRef.hash)
+    }
+    return hashes
+  }
+
+  private hasPromptPrefixFor(record: SessionRecord, acpSessionId: string): boolean {
+    return acpSessionId !== '' && record.promptPrefixRef?.acpSessionId === acpSessionId
+  }
+
+  private clearPromptPrefix(record: SessionRecord, scheduleSweep = true): boolean {
+    const had = record.promptPrefixRef !== undefined || record.promptPrefixSnapshot !== undefined
+    if (!had) return false
+    delete record.promptPrefixRef
+    delete record.promptPrefixSnapshot
+    if (scheduleSweep) this.schedulePromptPrefixSweep()
+    return true
+  }
+
+  private schedulePromptPrefixSweep(): void {
+    if (this.deps.file.readOnly) return
+    this.promptPrefixSweepPending = true
+    if (this.stopped || this.promptPrefixSweepTimer !== null) return
+    this.promptPrefixSweepTimer = setTimeout(() => {
+      this.promptPrefixSweepTimer = null
+      void this.sweepPromptPrefixes()
+    }, PROMPT_PREFIX_SWEEP_DELAY_MS)
+    this.promptPrefixSweepTimer.unref?.()
+  }
+
+  private async sweepPromptPrefixes(): Promise<number> {
+    if (this.promptPrefixSweepTimer !== null) {
+      clearTimeout(this.promptPrefixSweepTimer)
+      this.promptPrefixSweepTimer = null
+    }
+    this.promptPrefixSweepPending = false
+    if (this.deps.file.readOnly) return 0
+    return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+  }
+
+  /**
+   * Migrates legacy inline `promptPrefixSnapshot` payloads from `sessions.json` into the
+   * content-addressed store, drops snapshots/refs on archived or stale records, and sweeps any
+   * unreferenced hash files on disk.
+   */
+  private async migrateAndSweepPromptPrefixes(): Promise<void> {
+    if (this.deps.file.readOnly) return
+    const toMigrate: Array<{ record: SessionRecord; snapshot: PromptPrefixSnapshot }> = []
+    const dirtyIds: string[] = []
+    for (const record of this.records.values()) {
+      if (this.isArchived(record)) {
+        if (this.clearPromptPrefix(record, false)) dirtyIds.push(record.id)
+        continue
+      }
+      const snapshot = record.promptPrefixSnapshot
+      if (snapshot) {
+        if (record.acpSessionId !== '' && snapshot.acpSessionId === record.acpSessionId) {
+          toMigrate.push({ record, snapshot })
+        } else {
+          delete record.promptPrefixSnapshot
+          dirtyIds.push(record.id)
+        }
+      }
+      if (
+        record.promptPrefixRef &&
+        (record.acpSessionId === '' || record.promptPrefixRef.acpSessionId !== record.acpSessionId)
+      ) {
+        delete record.promptPrefixRef
+        dirtyIds.push(record.id)
+      }
+    }
+    if (toMigrate.length > 0) {
+      const byHash = new Map<
+        string,
+        {
+          payload: PromptPrefixPayload
+          entries: Array<{ record: SessionRecord; acpSessionId: string }>
+        }
+      >()
+      for (const { record, snapshot } of toMigrate) {
+        const payload: PromptPrefixPayload = {
+          memory: snapshot.memory ? { text: snapshot.memory.text } : null,
+          botContext: snapshot.botContext,
+          ...(snapshot.systemPromptAppend !== undefined
+            ? { systemPromptAppend: snapshot.systemPromptAppend }
+            : {}),
+        }
+        const { hash } = hashPromptPrefixPayload(payload)
+        let group = byHash.get(hash)
+        if (!group) {
+          group = { payload, entries: [] }
+          byHash.set(hash, group)
+        }
+        group.entries.push({ record, acpSessionId: snapshot.acpSessionId })
+      }
+      await mapLimit([...byHash.values()], 8, async (group) => {
+        const { hash, persisted } = await this.promptPrefixes.put(group.payload)
+        if (!persisted) return
+        for (const { record, acpSessionId } of group.entries) {
+          record.promptPrefixRef = { acpSessionId, hash }
+          delete record.promptPrefixSnapshot
+          dirtyIds.push(record.id)
+        }
+      })
+    }
+    if (dirtyIds.length > 0) {
+      this.saveIndex(dirtyIds)
+    }
+    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+  }
+
+  private async loadFrozenPromptPrefix(
+    record: SessionRecord,
+    freshPrefix: boolean,
+  ): Promise<PromptPrefixPayload | null> {
+    if (freshPrefix || record.acpSessionId === '') return null
+    const ref = record.promptPrefixRef
+    if (ref && ref.acpSessionId === record.acpSessionId) {
+      const payload = await this.promptPrefixes.get(ref.hash)
+      if (payload) return payload
+      // Missing or corrupt blob on disk: drop the dangling ref so this attach re-freezes cleanly.
+      delete record.promptPrefixRef
+      if (this.records.get(record.id) === record) this.saveIndex(record.id)
+    }
+    const legacy = record.promptPrefixSnapshot
+    if (legacy && legacy.acpSessionId === record.acpSessionId) {
+      return {
+        memory: legacy.memory ? { text: legacy.memory.text } : null,
+        botContext: legacy.botContext,
+        ...(legacy.systemPromptAppend !== undefined
+          ? { systemPromptAppend: legacy.systemPromptAppend }
+          : {}),
+      }
+    }
+    return null
+  }
+
+  /** Freezes the initial static prompt prefix payload for `acpSessionId` in the external store. */
   private freezePromptPrefix(
     record: SessionRecord,
     attach: SessionOptions,
@@ -20789,23 +20955,31 @@ export class SessionManager {
     supportsSystemPromptAppend: boolean,
   ): void {
     if (!acpSessionId) return
-    record.promptPrefixSnapshot = {
-      acpSessionId,
+    const previousHash = record.promptPrefixRef?.hash
+    const payload: PromptPrefixPayload = {
       memory: attach.memory ? { text: attach.memory.text } : null,
       botContext: attach.botContext ?? null,
       ...(supportsSystemPromptAppend
         ? { systemPromptAppend: attach.systemPromptAppend ?? null }
         : {}),
     }
+    const hash = this.promptPrefixes.putQueued(payload)
+    record.promptPrefixRef = { acpSessionId, hash }
+    delete record.promptPrefixSnapshot
+    if (previousHash !== undefined && previousHash !== hash) {
+      this.schedulePromptPrefixSweep()
+    }
   }
 
-  /** 在 renew 新建底层会话前清除旧快照并重新拼装最新静态前缀，同时保留外层附着标记。 */
+  /** Drops any frozen prefix before renewing an underlying session and builds fresh attach options. */
   private async freshAttachForRenew(
     live: Live,
     runtime: AgentRuntime,
     previous: SessionOptions,
   ): Promise<SessionOptions> {
-    delete live.record.promptPrefixSnapshot
+    if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
+      this.saveIndex(live.id)
+    }
     const fresh = await this.attachOptions(live.id, live.record, runtime, { freshPrefix: true })
     return {
       ...fresh,
@@ -20856,7 +21030,9 @@ export class SessionManager {
     modelLevels?: Record<string, ConfigOption | null>
     modelSpeeds?: Record<string, ConfigOption | null>
   }> {
-    delete live.record.promptPrefixSnapshot
+    if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
+      this.saveIndex(live.id)
+    }
     const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
     live.scope = newTurnScope()
@@ -21929,6 +22105,7 @@ export class SessionManager {
       record.acpSessionId = ''
       delete record.configDir
     }
+    this.clearPromptPrefix(record)
     record.agentId = agentId
     if (provider !== undefined) {
       if (provider === null) {
@@ -24235,6 +24412,7 @@ export class SessionManager {
     delete record.sessionAlwaysAllow
     delete record.waitingDecisions
     delete record.memorySentAt
+    delete record.promptPrefixRef
     delete record.promptPrefixSnapshot
     if (record.earlier) {
       const keptIds = cut ? new Set(entries.map((entry) => entry.id)) : null
@@ -24491,6 +24669,7 @@ export class SessionManager {
       'interrupted',
       'sessionAlwaysAllow',
       'waitingDecisions',
+      'promptPrefixRef',
       'promptPrefixSnapshot',
       'memorySentTo',
       'systemPromptSentTo',
@@ -24605,6 +24784,7 @@ export class SessionManager {
       'memorySentAt',
       'memorySentTo',
       'systemPromptSentTo',
+      'promptPrefixRef',
       'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
@@ -28331,15 +28511,18 @@ export class SessionManager {
         delete record.systemPromptSentTo
         delete record.memorySentTo
         delete record.suggestRoute
-        delete record.promptPrefixSnapshot
+        this.clearPromptPrefix(record)
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
         if (record.memorySentTo === from) record.memorySentTo = cut.sessionId
-        if (record.promptPrefixSnapshot?.acpSessionId === from) {
-          record.promptPrefixSnapshot = {
-            ...record.promptPrefixSnapshot,
+        if (record.promptPrefixRef?.acpSessionId === from) {
+          record.promptPrefixRef = {
+            ...record.promptPrefixRef,
             acpSessionId: cut.sessionId,
           }
+          delete record.promptPrefixSnapshot
+        } else {
+          this.clearPromptPrefix(record)
         }
       }
       const renamed = Object.entries(cut.refs ?? {})
@@ -32476,8 +32659,12 @@ export class SessionManager {
     }
     await this.closeAll(all, true)
     let clearedAnyInterrupted = false
+    const clearedPrefixIds: string[] = []
     for (const item of all) {
       this.dropContinue(item.id)
+      if (this.clearPromptPrefix(item) && item.id !== sessionId && this.records.has(item.id)) {
+        clearedPrefixIds.push(item.id)
+      }
       if (item.interrupted !== undefined) {
         delete item.interrupted
         clearedAnyInterrupted = true
@@ -32498,6 +32685,7 @@ export class SessionManager {
     delete record.pinnedAt
     delete record.pinScope
     record.archivedAt = this.now()
+    if (clearedPrefixIds.length > 0) this.saveIndex(clearedPrefixIds)
     this.saveRecord(sessionId)
     if (clearedAnyInterrupted) this.writeIndexNow()
     this.deps.events.ended(all.map((item) => item.id))
@@ -35307,7 +35495,7 @@ export class SessionManager {
     record.branch = fresh.branch
     record.acpSessionId = ''
     live.scope = newTurnScope()
-    delete record.promptPrefixSnapshot
+    this.clearPromptPrefix(record)
     delete record.systemPromptSentTo
     delete record.memorySentTo
     delete record.memorySentAt
@@ -36167,6 +36355,7 @@ export class SessionManager {
         if (live.lastWrite === pending) break
       }
     }
+    if (!live.saved) this.clearPromptPrefix(live.record)
     this.dropLive(live)
     this.updateBadge()
     // A session that never reached the index has nothing to come back to.
@@ -36257,7 +36446,10 @@ export class SessionManager {
     this.endSide([sessionId], true)
     void this.discardHeldUnqueued(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const hadPrefix =
+      record?.promptPrefixRef !== undefined || record?.promptPrefixSnapshot !== undefined
     const known = this.records.delete(sessionId) || this.lastSummaries.has(sessionId)
+    if (hadPrefix) this.schedulePromptPrefixSweep()
     this.unindexRecordLinks(sessionId)
     this.serializedRecords.delete(sessionId)
     this.dirtySerializedIds.delete(sessionId)
@@ -37336,6 +37528,8 @@ export class SessionManager {
     this.suggestRuns.clear()
     if (this.followTimer) clearInterval(this.followTimer)
     this.followTimer = null
+    if (this.promptPrefixSweepTimer) clearTimeout(this.promptPrefixSweepTimer)
+    this.promptPrefixSweepTimer = null
     for (const unsubscribe of this.fileWatchers.splice(0)) unsubscribe()
   }
 }
