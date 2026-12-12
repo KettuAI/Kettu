@@ -159,6 +159,8 @@ export interface DaemonInstallEnvInput {
   checksums: string
   sources: readonly string[]
   packageFile?: string
+  /** Active self-hosted relay URL to automatically add to NO_PROXY when a proxy is active. */
+  ownRelayUrl?: string | null
 }
 
 export interface DaemonInstallEnvResult {
@@ -178,6 +180,8 @@ export interface DaemonUpdaterDeps {
   arch?: string
   /** 读取当前代理配置（settings.json 中的 proxy），用于注入 install.sh 环境。 */
   proxy?: () => ProxySettings
+  /** 读取当前启用的自建中继 URL，用于自动合并进 install.sh 环境的 NO_PROXY。 */
+  ownRelayUrl?: () => string | null
   /** Returns whether cloud/download mirror services are enabled and whether GitHub-only is chosen. */
   releaseOptions: () => ReleaseSourceOptions
   fetch: typeof fetch
@@ -236,7 +240,12 @@ function toSharedPlatform(platform: NodeJS.Platform): Platform {
  * - 当下载源受限于单一源（如用户选择 GitHub-only、`cloud.enabled=false` 或 `KETTU_RELEASES_URL`）时显式透传 `KETTU_RELEASES_URL` 兜底。
  */
 export function buildDaemonInstallEnv(input: DaemonInstallEnvInput): DaemonInstallEnvResult {
-  const effective = applyProxy(input.baseEnv, input.proxy, toSharedPlatform(input.platform))
+  const effective = applyProxy(
+    input.baseEnv,
+    input.proxy,
+    toSharedPlatform(input.platform),
+    input.ownRelayUrl ? { ownRelayUrl: input.ownRelayUrl } : undefined,
+  )
   const fullEnv: NodeJS.ProcessEnv = { ...effective }
   const overrides: Record<string, string> = {}
 
@@ -1361,6 +1370,7 @@ export class DaemonUpdater implements AdminUpdates {
           checksums: verified.release.checksums,
           sources: this.sources(),
           packageFile,
+          ownRelayUrl: this.deps.ownRelayUrl?.() ?? null,
         })
 
         let handle: InstallExecutionHandle | void

@@ -4,7 +4,10 @@
 // on, on that machine's loopback alone.
 
 import { spawn } from 'node:child_process'
-import { Duplex } from 'node:stream'
+import { createReadStream } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import path from 'node:path'
+import { Duplex, type Writable } from 'node:stream'
 import { t } from '@shared/hosts-text'
 import { MAX_FAILURE_DETAIL, type SshAddress } from '@shared/remote/hosts'
 import type { Platform } from '@shared/platform'
@@ -13,8 +16,15 @@ import type { Transport } from '@shared/remote/transport'
 import installScript from '../../tools/daemon/install.sh?raw'
 import uninstallScript from '../../tools/daemon/uninstall.sh?raw'
 import { quotePosix } from '../agent-host/quote'
+import { downloadVerifiedPackage } from '../daemon/package-download'
 import { signedChecksums, type SignedRequests } from '../daemon/signed-release'
-import { CHECKSUMS_ENV, RELEASES_ENV, releaseSources } from '../daemon/update'
+import {
+  checksumForFile,
+  CHECKSUMS_ENV,
+  daemonPackageFile,
+  RELEASES_ENV,
+  releaseSources,
+} from '../daemon/update'
 import { CLOSE_GRACE_MS } from './limits'
 import { streamTransport } from './stream-transport'
 
@@ -136,9 +146,51 @@ export function runSsh(
   script: string,
   options: { timeoutMs: number; signal: AbortSignal },
 ): Promise<SshRun | null> {
+  return spawnSshCommand(program, address, 'sh -s', options, (stdin) => {
+    stdin.end(script)
+  })
+}
+
+/**
+ * Streams a local file's raw bytes into `remoteCommand` over SSH stdin without buffering the whole
+ * archive in memory. Settles once ssh exits, times out, or `signal` aborts; null when aborted.
+ */
+export function pipeFileOverSsh(
+  program: SshProgram,
+  address: SshAddress,
+  remoteCommand: string,
+  filePath: string,
+  options: { timeoutMs: number; signal: AbortSignal },
+): Promise<SshRun | null> {
+  return spawnSshCommand(program, address, remoteCommand, options, (stdin, fail) => {
+    const stream = createReadStream(filePath)
+    const cleanup = (): void => {
+      stream.destroy()
+    }
+    options.signal.addEventListener('abort', cleanup, { once: true })
+    stream.once('error', (error: Error) => {
+      options.signal.removeEventListener('abort', cleanup)
+      stdin.destroy()
+      fail(error.message)
+    })
+    stdin.once('close', () => {
+      options.signal.removeEventListener('abort', cleanup)
+      stream.destroy()
+    })
+    stream.pipe(stdin)
+  })
+}
+
+function spawnSshCommand(
+  program: SshProgram,
+  address: SshAddress,
+  remoteCommand: string,
+  options: { timeoutMs: number; signal: AbortSignal },
+  feedStdin: (stdin: Writable, fail: (message: string) => void) => void,
+): Promise<SshRun | null> {
   return new Promise((resolve) => {
     if (options.signal.aborted) return resolve(null)
-    const args = [...program.args, ...OPTIONS, ...addressArgs(address), 'sh -s']
+    const args = [...program.args, ...OPTIONS, ...addressArgs(address), remoteCommand]
     const child = spawn(program.command, args, {
       env: program.env ?? process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -169,7 +221,7 @@ export function runSsh(
     child.stderr
       .setEncoding('utf8')
       .on('data', (chunk: string) => (stderr = keepEnd(stderr, chunk)))
-    // ssh that exits before reading all of the script breaks the pipe; its exit says why.
+    // ssh that exits before reading all of stdin breaks the pipe; its exit says why.
     child.stdin.on('error', () => {})
     child.once('error', (error: NodeJS.ErrnoException) => {
       const missing = error.code === 'ENOENT'
@@ -180,7 +232,11 @@ export function runSsh(
     child.once('close', exited)
     // A process ssh leaves behind, as a ControlPersist master, may hold its output open.
     child.once('exit', (code) => setTimeout(() => exited(code), OUTPUT_WAIT_MS).unref())
-    child.stdin.end(script)
+    feedStdin(child.stdin, (message) => {
+      stderr = keepEnd(stderr, `${message}\n`)
+      child.kill()
+      finish({ code: 1, stdout, stderr, problem: null })
+    })
   })
 }
 
@@ -344,6 +400,25 @@ export function installRun(
   ].join('\n')
 }
 
+/** A verified remote install script together with its signed release checksums text. */
+export interface VerifiedInstallPlan {
+  script: string
+  checksums: string
+}
+
+/**
+ * Resolves the signed release checksums for `version` and builds the remote `installRun` script,
+ * returning both so a local-relay fallback can reuse the verified checksums without re-fetching.
+ */
+export async function verifiedInstallPlan(
+  version: string,
+  requests: SignedRequests,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<VerifiedInstallPlan> {
+  const checksums = await signedChecksums(requests, releaseSources(env[RELEASES_ENV]), version)
+  return { script: installRun(version, checksums, env), checksums }
+}
+
 /**
  * `installRun` for `version` with the checksums taken, signed, from the first place that serves
  * them, which are the places the machine downloads the package from. Rejects, saying why, when
@@ -354,8 +429,361 @@ export async function verifiedInstallRun(
   requests: SignedRequests,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
-  const checksums = await signedChecksums(requests, releaseSources(env[RELEASES_ENV]), version)
-  return installRun(version, checksums, env)
+  const plan = await verifiedInstallPlan(version, requests, env)
+  return plan.script
+}
+
+const REMOTE_DOWNLOAD_FAILURE_PATTERNS = [
+  /kettu install:\s*Could not download\b/i,
+  /kettu install:\s*Downloading needs curl or wget\b/i,
+  /\bCould not download\s+https?:\/\//i,
+  /\bcurl:\s*\((?:6|7|28|35|52|56|60)\)/i,
+  /\b(?:SSL_ERROR_SYSCALL|Could not resolve host|Failed to connect to|Connection timed out|Operation timed out|Connection reset by peer|Network is unreachable|No route to host|Temporary failure in name resolution)\b/i,
+]
+
+const NON_DOWNLOAD_INSTALL_PATTERNS = [
+  /Installed the Kettu daemon/i,
+  /Could not set up the service/i,
+  /service is not set up/i,
+  /cannot run the Kettu daemon/i,
+  /needs glibc/i,
+  /systems with musl/i,
+  /Apple silicon/i,
+  /is not the Kettu daemon's/i,
+  /links to .+, not to a Kettu daemon/i,
+]
+
+/**
+ * Whether a failed remote `install.sh` run failed while downloading the package (network, TLS,
+ * timeout, or missing `curl`/`wget`) and should automatically fall back to local download + SSH
+ * pipe transfer.
+ */
+export function isRemoteDownloadFailure(run: SshRun): boolean {
+  if (run.code === 0 || run.code === null || run.code === 255 || run.problem !== null) {
+    return false
+  }
+  const combined = `${run.stdout}\n${run.stderr}`
+  if (NON_DOWNLOAD_INSTALL_PATTERNS.some((pattern) => pattern.test(combined))) return false
+  return REMOTE_DOWNLOAD_FAILURE_PATTERNS.some((pattern) => pattern.test(combined))
+}
+
+const SAFE_PACKAGE_FILE = /^kettu-daemon-(?:linux|darwin)-(?:x64|arm64)\.tar\.gz$/
+const SHA256_HEX = /^[0-9a-f]{64}$/i
+const ARCHIVE_MARK = `${MARK} archive `
+const CLEANUP_TIMEOUT_MS = 10_000
+
+/**
+ * Maps a remote machine's `uname -s` / `uname -m` (and optional macOS Rosetta indicator) to its
+ * release archive filename, or null when unsupported.
+ */
+export function remotePackageFile(
+  system: SshSetupReport['system'],
+  rosetta = false,
+): string | null {
+  if (!system) return null
+  const platform: NodeJS.Platform | null =
+    system.os === 'Linux' ? 'linux' : system.os === 'Darwin' ? 'darwin' : null
+  if (!platform) return null
+  let arch: string | null = null
+  if (system.arch === 'x86_64' || system.arch === 'amd64') {
+    arch = platform === 'darwin' && rosetta ? 'arm64' : 'x64'
+  } else if (system.arch === 'aarch64' || system.arch === 'arm64') {
+    arch = 'arm64'
+  }
+  if (!arch) return null
+  try {
+    return daemonPackageFile(platform, arch)
+  } catch {
+    return null
+  }
+}
+
+/** Probed remote OS, CPU architecture, and Rosetta translation status. */
+export interface ProbedRemoteSystem {
+  os: string
+  arch: string
+  rosetta: boolean
+}
+
+/** Script that probes `uname -s`, `uname -m`, and (on macOS) Rosetta translation status. */
+export function probeSystemScript(): string {
+  return [
+    `os=$(uname -s 2>/dev/null || true)`,
+    `arch=$(uname -m 2>/dev/null || true)`,
+    `rosetta=0`,
+    `if [ "$os" = Darwin ]; then`,
+    `  if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then rosetta=1; fi`,
+    `fi`,
+    `printf '${MARK} probe %s %s %s\\n' "$os" "$arch" "$rosetta"`,
+    '',
+  ].join('\n')
+}
+
+/** Parses the output of `probeSystemScript()`. */
+export function parseProbedSystem(stdout: string): ProbedRemoteSystem | null {
+  for (const line of stdout.replace(/\r/g, '').split('\n')) {
+    if (!line.startsWith(`${MARK} probe `)) continue
+    const [os = '', arch = '', rosetta = '0'] = line
+      .slice(`${MARK} probe `.length)
+      .trim()
+      .split(' ')
+    if (!os || !arch) return null
+    return { os, arch, rosetta: rosetta === '1' }
+  }
+  return null
+}
+
+/** Probes the remote machine's OS, arch, and macOS Rosetta status over SSH. */
+export async function probeRemoteSystem(
+  program: SshProgram,
+  address: SshAddress,
+  options: { timeoutMs: number; signal: AbortSignal },
+): Promise<ProbedRemoteSystem | null> {
+  const run = await runSsh(program, address, probeSystemScript(), options)
+  if (!run || run.code !== 0) return null
+  return parseProbedSystem(run.stdout)
+}
+
+/**
+ * Builds the shell-portable remote command that receives a verified daemon tarball on stdin,
+ * writes it into a private `0700` temp directory, verifies its SHA-256 on the remote host, and
+ * prints its path. Uses no single quotes, backslashes, or `!` inside the outer single-quoted
+ * `sh -c` argument so it executes identically under sh, bash, zsh, csh, tcsh, and fish.
+ */
+export function transferArchiveCommand(fileName: string, expectedSha256: string): string {
+  if (!SAFE_PACKAGE_FILE.test(fileName)) {
+    throw new Error(`Unsupported daemon archive name: ${fileName}`)
+  }
+  const expected = expectedSha256.trim().toLowerCase()
+  if (!SHA256_HEX.test(expected)) {
+    throw new Error(`Invalid SHA-256 digest for ${fileName}`)
+  }
+  const inner = [
+    'set -eu',
+    'umask 077',
+    'base=${TMPDIR:-/tmp}',
+    'd=$(mktemp -d "$base/kettu-ssh-install.XXXXXX")',
+    `f="$d/${fileName}"`,
+    'cat > "$f" || { rm -rf "$d"; exit 1; }',
+    'if command -v sha256sum >/dev/null 2>&1; then set -- $(sha256sum "$f"); got=$1',
+    'elif command -v shasum >/dev/null 2>&1; then set -- $(shasum -a 256 "$f"); got=$1',
+    'else rm -rf "$d"; echo "kettu install: Checking the download needs sha256sum or shasum" >&2; exit 1',
+    'fi',
+    `case "$got" in ${expected}) ;; *) rm -rf "$d"; echo "kettu install: Transferred package does not match its checksum" >&2; exit 1 ;; esac`,
+    `echo "${ARCHIVE_MARK}$f"`,
+  ].join('; ')
+  return `sh -c '${inner}'`
+}
+
+/** Extracts and validates the remote archive path printed by `transferArchiveCommand()`. */
+export function parseTransferredArchive(stdout: string): string | null {
+  for (const line of stdout.replace(/\r/g, '').split('\n')) {
+    if (!line.startsWith(ARCHIVE_MARK)) continue
+    const value = line.slice(ARCHIVE_MARK.length).trim()
+    if (!value || !value.startsWith('/')) return null
+    if (/[\r\n\0]/.test(value)) return null
+    if (value.split('/').includes('..')) return null
+    if (!SAFE_PACKAGE_FILE.test(path.posix.basename(value))) return null
+    return value
+  }
+  return null
+}
+
+/**
+ * Builds the remote `install.sh` script that installs from an already-transferred local archive
+ * (`--local-archive`), running `install.sh` inside a subshell so an outer `EXIT`/`INT`/`TERM` trap
+ * always removes the remote temporary directory without colliding with `install.sh`'s own trap.
+ */
+export function localArchiveInstallRun(
+  version: string,
+  checksums: string,
+  archivePath: string,
+  cleanupDir?: string,
+): string {
+  const quotedArchive = quotePosix(archivePath)
+  const quotedCleanup = cleanupDir ? quotePosix(cleanupDir) : null
+  return [
+    'exec 2>&1',
+    ...(quotedCleanup
+      ? [
+          `cleanup_relay_dir() { rm -rf -- ${quotedCleanup}; }`,
+          'trap cleanup_relay_dir EXIT INT TERM',
+        ]
+      : []),
+    '(',
+    `set -- --version ${quotePosix(version)} --local-archive ${quotedArchive}`,
+    `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
+    `export ${CHECKSUMS_ENV}`,
+    installScript,
+    ')',
+    '',
+  ].join('\n')
+}
+
+export interface RelayInstallOptions {
+  program: SshProgram
+  address: SshAddress
+  version: string
+  /** Known remote system from `setupScript`, or null to probe over SSH. */
+  system: SshSetupReport['system']
+  requests: SignedRequests
+  /** Pre-verified signed checksums if already fetched for the direct attempt. */
+  checksums?: string
+  env?: NodeJS.ProcessEnv
+  timeoutMs?: number
+  signal: AbortSignal
+  log?: (level: 'info' | 'warn', message: string) => void
+  /** Local temp parent directory for staged package downloads (tests may inject). */
+  tmpDir?: string
+}
+
+/**
+ * Local-relayed SSH daemon install fallback for air-gapped or restricted-network remote hosts:
+ * probes the remote OS/arch (if needed), downloads and SHA-256-verifies the daemon package locally
+ * against signed release checksums, streams the archive over SSH into a private temp dir with
+ * remote SHA-256 verification, runs `install.sh --local-archive`, and cleans up all temp files.
+ */
+export async function relayInstallOverSsh(options: RelayInstallOptions): Promise<SshRun | null> {
+  const {
+    program,
+    address,
+    version,
+    requests,
+    env = process.env,
+    timeoutMs = INSTALL_TIMEOUT_MS,
+    signal,
+    log,
+    tmpDir,
+  } = options
+  if (signal.aborted) return null
+
+  const needsProbe =
+    !options.system ||
+    (options.system.os === 'Darwin' &&
+      (options.system.arch === 'x86_64' || options.system.arch === 'amd64'))
+  let fileName = needsProbe ? null : remotePackageFile(options.system)
+  if (!fileName) {
+    const probed = await probeRemoteSystem(program, address, {
+      timeoutMs: SETUP_TIMEOUT_MS,
+      signal,
+    })
+    if (signal.aborted) return null
+    fileName = probed
+      ? remotePackageFile({ os: probed.os, arch: probed.arch }, probed.rosetta)
+      : remotePackageFile(options.system)
+  }
+  if (!fileName) {
+    const desc = options.system ? `${options.system.os} ${options.system.arch}`.trim() : 'unknown'
+    return {
+      code: 1,
+      stdout: '',
+      stderr: `kettu install: The Kettu daemon has no package for remote system (${desc})\n`,
+      problem: null,
+    }
+  }
+
+  const sources = releaseSources(env[RELEASES_ENV])
+  let checksums = options.checksums
+  if (!checksums) {
+    try {
+      checksums = await signedChecksums(requests, sources, version)
+    } catch (error) {
+      if (signal.aborted) return null
+      return {
+        code: 1,
+        stdout: '',
+        stderr: `kettu install: ${(error as Error).message}\n`,
+        problem: null,
+      }
+    }
+  }
+
+  const expectedSha256 = checksumForFile(checksums, fileName)
+  if (!expectedSha256) {
+    return {
+      code: 1,
+      stdout: '',
+      stderr: `kettu install: The signed checksums list no ${fileName}; nothing was installed\n`,
+      problem: null,
+    }
+  }
+
+  log?.(
+    'info',
+    `Remote download failed; falling back to local download and SSH relay for ${fileName} (v${version})`,
+  )
+
+  let downloaded: Awaited<ReturnType<typeof downloadVerifiedPackage>>
+  try {
+    downloaded = await downloadVerifiedPackage({
+      version,
+      fileName,
+      expectedSha256,
+      sources,
+      userAgent: requests.userAgent,
+      fetch: requests.fetch,
+      signal,
+      ...(tmpDir ? { tmpDir } : {}),
+      onLog: (message) => log?.('info', `Local relay download: ${message}`),
+    })
+  } catch (error) {
+    if (signal.aborted) return null
+    return {
+      code: 1,
+      stdout: '',
+      stderr: `kettu install: Local relay download failed: ${(error as Error).message}\n`,
+      problem: null,
+    }
+  }
+
+  let remoteDir: string | null = null
+  let remoteCleanedByInstall = false
+  try {
+    log?.(
+      'info',
+      `Verified local package ${fileName} (${downloaded.bytes} bytes, sha256 ${downloaded.sha256.slice(0, 12)}...); transferring over SSH`,
+    )
+    const transferCmd = transferArchiveCommand(fileName, expectedSha256)
+    const transfer = await pipeFileOverSsh(program, address, transferCmd, downloaded.filePath, {
+      timeoutMs,
+      signal,
+    })
+    if (!transfer) return null
+    if (transfer.problem || transfer.code !== 0) return transfer
+
+    const remoteArchive = parseTransferredArchive(transfer.stdout)
+    if (!remoteArchive) {
+      return {
+        code: 1,
+        stdout: transfer.stdout,
+        stderr:
+          transfer.stderr ||
+          'kettu install: Could not determine transferred archive path on remote host\n',
+        problem: null,
+      }
+    }
+    remoteDir = path.posix.dirname(remoteArchive)
+
+    log?.('info', `Remote package verified over SSH; installing Kettu daemon v${version}`)
+    const script = localArchiveInstallRun(version, checksums, remoteArchive, remoteDir)
+    const install = await runSsh(program, address, script, { timeoutMs, signal })
+    if (install && install.problem === null && install.code !== null && install.code !== 255) {
+      remoteCleanedByInstall = true
+    }
+    if (install?.code === 0) {
+      log?.('info', `Local-relayed SSH daemon install succeeded for v${version}`)
+    }
+    return install
+  } finally {
+    await rm(downloaded.stageDir, { recursive: true, force: true }).catch(() => {})
+    if (remoteDir && !remoteCleanedByInstall) {
+      const cleanupController = new AbortController()
+      await runSsh(program, address, `rm -rf -- ${quotePosix(remoteDir)}\n`, {
+        timeoutMs: CLEANUP_TIMEOUT_MS,
+        signal: cleanupController.signal,
+      }).catch(() => {})
+    }
+  }
 }
 
 /**

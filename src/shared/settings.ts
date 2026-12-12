@@ -659,6 +659,7 @@ export type ZoomStep = -1 | 0 | 1
 
 export type ProxySettings =
   | { mode: 'environment' }
+  | { mode: 'off' }
   | {
       mode: 'custom'
       url: string
@@ -804,6 +805,7 @@ export function resolveEffectiveAgentProxy(
       noProxy: agentProxy.noProxy,
     }
   }
+  if (globalProxy.mode === 'off') return { kind: 'direct' }
   if (globalProxy.mode === 'custom') {
     return {
       kind: 'custom',
@@ -841,6 +843,7 @@ export function resolveEffectiveBrowserProxy(
       noProxy: browserProxy.noProxy,
     }
   }
+  if (globalProxy.mode === 'off') return { kind: 'direct' }
   if (appliesCustomProxyToBrowser(globalProxy)) {
     return {
       kind: 'custom',
@@ -1145,6 +1148,8 @@ export interface HostSettings {
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings
+  /** Active self-hosted relay URL (`remote.ownRelay.url` when enabled), auto-bypassed in NO_PROXY. */
+  ownRelayUrl?: string | null
   /** Per-agent proxy overrides; absent from older hosts or test fixtures, which follow global. */
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']

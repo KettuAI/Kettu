@@ -86,6 +86,7 @@ import {
   type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
+  type ProxyReport,
   type TerminalReport,
   type WebAdminReport,
 } from './control'
@@ -103,7 +104,8 @@ import {
   NO_SYSTEM_ENCRYPTION,
   prepareDataFolder,
 } from './key'
-import { proxiedFetch } from './proxy'
+import { applyDaemonProcessProxy, ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
@@ -471,6 +473,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: remotePatch })
       return running.relayReport()
     },
+    'proxy.get': async () => {
+      starting()
+      return proxyReport()
+    },
+    'proxy.set': async ({ proxy }) => {
+      starting()
+      changeSettings({ proxy })
+      syncProcessProxy()
+      await settings.flush()
+      return proxyReport()
+    },
     'report.build': async ({ request }) =>
       daemonReport(
         starting(),
@@ -598,8 +611,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   // The text main's modules write follows the daemon's language, as its hosts' does.
   const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
   setLocale(resolveLocale(settings.get().general.language, systemLocale))
+  const syncProcessProxy = (): void => {
+    const current = settings.get()
+    applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrl(current))
+  }
+  syncProcessProxy()
   settings.onChange((next, changed) => {
     if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
+    if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
   })
   try {
     relayKey = await loadRelayHostKey(options.dataPath)
@@ -656,7 +675,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       file: accountFile(options.dataPath),
       api: new AccountApi(
         accountBase,
-        proxiedFetch(() => settings.get().proxy, options.env),
+        proxiedFetch(
+          () => settings.get().proxy,
+          options.env,
+          () => ownRelayBypassUrl(settings.get()),
+        ),
       ),
       client: DAEMON_CLIENT,
       cipher: NO_SYSTEM_ENCRYPTION,
@@ -861,7 +884,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
       return runMarketCall(call, {
         base: accountBase,
-        fetch: proxiedFetch(() => settings.get().proxy, options.env),
+        fetch: proxiedFetch(
+          () => settings.get().proxy,
+          options.env,
+          () => ownRelayBypassUrl(settings.get()),
+        ),
         withToken: (run) =>
           signed
             ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
@@ -930,7 +957,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return checked
       },
     })
-  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
+  const updaterFetch = proxiedFetch(
+    () => settings.get().proxy,
+    options.env,
+    () => ownRelayBypassUrl(settings.get()),
+  )
   const themesDir = path.join(options.dataPath, 'themes')
   const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
   const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
@@ -1153,6 +1184,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
     proxy: () => settings.get().proxy,
+    ownRelayUrl: () => ownRelayBypassUrl(settings.get()),
     logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
@@ -1342,6 +1374,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   function directReport(): DirectReport {
     const { port, web, addresses } = settings.get().remote.direct
     return { port, web, own: addresses, status: starting().directStatus() }
+  }
+
+  function proxyReport(): ProxyReport {
+    const current = settings.get()
+    return buildProxyReport(current.proxy, options.env, ownRelayBypassUrl(current), true)
   }
 
   /** Applies a change to the settings, refused with the store's reason when it is not valid. */
