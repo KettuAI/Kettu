@@ -401,4 +401,104 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     ).rejects.toThrow(/401 invalid custom key/)
     expect(failing.authRequired).not.toHaveBeenCalled()
   })
+
+  it('switches models under the same custom provider without reusing a stale prepared thread', async () => {
+    const { sessions, repoDir, receivedOptions } = await createHarness({
+      providerOverrides: {
+        models: [
+          {
+            id: 'deepseek-chat',
+            name: 'DeepSeek Chat',
+            contextWindow: 128_000,
+            price: null,
+            enabled: true,
+            source: 'preset',
+          },
+          {
+            id: 'deepseek-reasoner',
+            name: 'DeepSeek Reasoner',
+            contextWindow: 128_000,
+            price: null,
+            enabled: true,
+            source: 'preset',
+          },
+        ],
+      },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'deepseek',
+            model: 'deepseek-chat',
+          },
+        },
+      },
+    })
+
+    // 1) Initial prepare warms up the default model (deepseek-chat).
+    const firstPrepared = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: repoDir },
+      'win-1',
+    )
+    expect(firstPrepared.provider?.model).toBe('deepseek-chat')
+    expect(receivedOptions).toHaveLength(1)
+    expect(receivedOptions[0].providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe('deepseek-chat')
+
+    // 2) Creating a session with a different model under the same provider (even passing the
+    // stale preparedId) must NOT adopt the old prepared thread.
+    const createdExplicit = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        preparedId: firstPrepared.id,
+        provider: { providerId: 'deepseek', model: 'deepseek-reasoner' },
+      },
+      'win-1',
+    )
+    expect(createdExplicit.id).not.toBe(firstPrepared.id)
+    expect(createdExplicit.provider).toMatchObject({
+      providerId: 'deepseek',
+      model: 'deepseek-reasoner',
+    })
+    expect(receivedOptions).toHaveLength(2)
+    expect(receivedOptions[1].providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe(
+      'deepseek-reasoner',
+    )
+
+    // 3) Calling prepare again with another model under the same provider must not hit the old
+    // preparedKey cache; it opens a fresh prepared thread for the new model.
+    const secondPrepared = await sessions.prepare(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-reasoner' },
+      },
+      'win-1',
+    )
+    expect(secondPrepared.id).not.toBe(firstPrepared.id)
+    expect(secondPrepared.provider?.model).toBe('deepseek-reasoner')
+    expect(receivedOptions).toHaveLength(3)
+    expect(receivedOptions[2].providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe(
+      'deepseek-reasoner',
+    )
+
+    // 4) Creating without an explicit preparedId while switching back to deepseek-chat must not
+    // implicitly adopt the deepseek-reasoner prepared slot.
+    const createdImplicit = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    expect(createdImplicit.id).not.toBe(secondPrepared.id)
+    expect(createdImplicit.provider).toMatchObject({
+      providerId: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    expect(receivedOptions).toHaveLength(4)
+    expect(receivedOptions[3].providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe('deepseek-chat')
+  })
 })

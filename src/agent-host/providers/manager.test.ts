@@ -373,4 +373,108 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
     expect(updated.bindings[0]?.convert).toBe(false)
   })
+
+  it('syncs legacy defaultSelection.model when updateBinding or setSelectedProviders changes mainModel', async () => {
+    const root = await makeTempDir()
+    const customProvider = makeProvider({
+      id: 'magpie',
+      name: 'Magpie',
+      kind: 'local',
+      isLocal: true,
+      endpoints: { responses: 'http://127.0.0.1:3425/v1' },
+      models: [
+        {
+          id: 'codex/model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'codex/model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [{ providerId: 'magpie', mainModel: 'codex/model-a' }],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'magpie',
+          model: 'codex/model-a',
+        },
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [customProvider],
+        getProvider: async (id) => (id === 'magpie' ? customProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'magpie-token',
+        importProvider: async () => customProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Updating mainModel via updateBinding keeps legacy defaultSelection.model in sync.
+    const afterUpdate = await manager.updateBinding('codex', {
+      providerId: 'magpie',
+      mainModel: 'codex/model-b',
+    })
+    expect(afterUpdate.bindings[0]?.mainModel).toBe('codex/model-b')
+    expect(afterUpdate.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+      model: 'codex/model-b',
+    })
+
+    // Clearing mainModel drops the stale model from defaultSelection so fallback logic applies.
+    const afterClear = await manager.updateBinding('codex', {
+      providerId: 'magpie',
+      mainModel: '',
+    })
+    expect(afterClear.bindings[0]?.mainModel).toBeUndefined()
+    expect(afterClear.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+    })
+
+    // Updating mainModel through setSelectedProviders also syncs defaultSelection.model.
+    const afterSelect = await manager.setSelectedProviders('codex', [
+      { providerId: 'magpie', mainModel: 'codex/model-a' },
+    ])
+    expect(afterSelect.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'magpie',
+      model: 'codex/model-a',
+    })
+  })
 })

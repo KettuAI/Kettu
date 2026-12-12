@@ -12447,7 +12447,7 @@ export class SessionManager {
     const def = cfg?.defaultSelection
     if (def?.kind === 'provider') {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
-      const model = def.model?.trim() || binding?.mainModel || ''
+      const model = def.model?.trim() || binding?.mainModel?.trim() || ''
       if (model) {
         return {
           provider: { providerId: def.providerId, model },
@@ -15775,8 +15775,17 @@ export class SessionManager {
       const held = this.live.get(params.preparedId)
       const heldPid = held?.record.provider?.providerId ?? null
       const wantedPid = resolved.provider?.providerId ?? null
+      const heldModel = held?.record.provider?.model?.trim() || null
+      const wantedModel = resolved.provider?.model?.trim() || null
       const heldExplicit = held?.record.explicitOfficial === true
-      if (held && (heldPid !== wantedPid || heldExplicit !== resolved.explicitOfficial)) return null
+      if (
+        held &&
+        (heldPid !== wantedPid ||
+          heldModel !== wantedModel ||
+          heldExplicit !== resolved.explicitOfficial)
+      ) {
+        return null
+      }
       return { preparedId: params.preparedId, explicit: true }
     }
     if (
@@ -21242,23 +21251,28 @@ export class SessionManager {
   }
 
   private conversionFailureTitle(failure: { stage: string | null }): string {
-    return failure.stage === 'download'
-      ? t('notice.protocolBridgeDownloadFailed')
-      : t('notice.protocolConversionFailed')
+    if (failure.stage === 'download') return t('notice.protocolBridgeDownloadFailed')
+    if (failure.stage === 'upstream') return t('notice.protocolBridgeUpstreamFailed')
+    return t('notice.protocolConversionFailed')
   }
 
   private formatConversionFailureDescription(failure: {
     statusCode: number | null
     detail: string
+    stage?: string | null
   }): string {
     const detail = failure.detail.trim()
+    const fallback =
+      failure.stage === 'upstream'
+        ? t('notice.protocolBridgeUpstreamFallback')
+        : t('notice.protocolConversionFallback')
     if (failure.statusCode !== null) {
       return t('notice.protocolConversionDetailWithStatus', {
         status: failure.statusCode,
-        detail: detail || t('notice.protocolConversionFallback'),
+        detail: detail || fallback,
       })
     }
-    return detail || t('notice.protocolConversionFallback')
+    return detail || fallback
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -36727,13 +36741,14 @@ function turnCacheSample(
   return null
 }
 
-/** 预建会话缓存键：智能体、目录、父会话以及生效的服务商与官方隔离标志。 */
+/** 预建会话缓存键：智能体、目录、父会话以及生效的服务商、模型与官方隔离标志。 */
 function preparedKey(params: PrepareParams): string {
   return JSON.stringify([
     params.agentId,
     params.projectPath,
     params.parentId ?? null,
     params.provider?.providerId ?? null,
+    params.provider?.model?.trim() || null,
     params.explicitOfficial === true,
   ])
 }
