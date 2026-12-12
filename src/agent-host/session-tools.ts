@@ -2302,7 +2302,8 @@ export class SessionTools {
     for (const { status, state } of listed) {
       if (state !== 'ready') continue
       const missing =
-        (only !== undefined || status.harnessId === 'cursor') && !this.deps.agentOptions(status.id)
+        (only !== undefined || status.harnessId === 'cursor' || status.harnessId === 'hermes') &&
+        !this.deps.agentOptions(status.id)
       const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
       if (missing || stale) {
         await this.deps.readOptions(status.id).catch(() => {})

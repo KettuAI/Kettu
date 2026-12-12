@@ -81,6 +81,7 @@ import {
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
 import { cursorModelsConfigOption, parseCursorModelList } from './acp/cursor-config'
+import { fingerprintHermesConfig, readHermesConfigOption } from './acp/hermes-config'
 import {
   GEMINI_UNVERIFIED_OAUTH_INITIALIZE_MS,
   geminiOAuthAuthError,
@@ -869,6 +870,8 @@ class Slot {
   claudeProbedFingerprint: string | null = null
   /** 忙碌会话全部空闲后触发的 Claude Code 延迟刷新任务。 */
   claudeIdleFlush: Promise<void> | null = null
+  /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
+  hermesConfigFingerprint: string | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
@@ -6494,6 +6497,48 @@ export class AgentManager {
     return config
   }
 
+  private hermesConfigOptions(slot: Slot) {
+    const env = this.openCodeEnv(slot)
+    return {
+      env,
+      home: this.openCodeHome(env),
+      platform: this.deps.platform,
+      chosen: this.chosenFolder(slot),
+    }
+  }
+
+  private async hasStaleHermesConfig(slot: Slot): Promise<boolean> {
+    if (!this.hooks.optionsKnown(slot.id)) return false
+    const last =
+      slot.hermesConfigFingerprint ?? this.hooks.optionsMeta?.(slot.id)?.configFingerprint ?? null
+    if (last === null) return false
+    const current = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
+    return current !== last
+  }
+
+  /**
+   * Populates Hermes Agent's cached `model` option directly from `config.yaml` without spawning
+   * an unprompted ACP session. Degrades cleanly when `config.yaml` is missing, unreadable, or
+   * malformed.
+   */
+  private async readHermesConfigModels(
+    slot: Slot,
+    log: (message: string) => void,
+  ): Promise<ConfigOption[] | null> {
+    const read = await readHermesConfigOption(this.hermesConfigOptions(slot))
+    if (!read.option) {
+      if (read.path) {
+        log(`no recognizable models found in ${read.path}`)
+      }
+      return null
+    }
+    const config = [read.option]
+    this.hooks.optionsSeen(slot.id, config, this.deps.reportsDir)
+    slot.hermesConfigFingerprint = read.fingerprint
+    this.hooks.optionsFingerprintSeen?.(slot.id, read.fingerprint)
+    return config
+  }
+
   /** Cursor's sign-in, account and plan from its CLI's `about`; null when that cannot be read. */
   private async readCursorSignIn(slot: Slot): Promise<CursorSignIn | null> {
     const run = await this.runCursorCli(slot, ['about', '--format', 'json'])
@@ -7702,6 +7747,11 @@ export class AgentManager {
         }
         return await this.readCursorCliModels(slot, log, { strict: false })
       }
+      if (slot.def.id === 'hermes') {
+        const stale = await this.hasStaleHermesConfig(slot)
+        if (!start && this.hooks.optionsKnown(agentId) && !stale) return null
+        return await this.readHermesConfigModels(slot, log)
+      }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) return null
       const config = await this.readInHiddenSession(slot, runtime, log, folder)
@@ -7770,6 +7820,18 @@ export class AgentManager {
       const log = (message: string): void =>
         this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
       await this.readCursorCliModels(slot, log, { strict: true })
+      return
+    }
+    if (slot.def.id === 'hermes') {
+      await this.afterOpenings(slot)
+      await slot.limitsRun?.catch(() => {})
+      await slot.optionsRun?.catch(() => {})
+      if (slot.signIn === 'required') return
+      const stale = await this.hasStaleHermesConfig(slot)
+      if (this.hooks.optionsKnown(agentId) && !stale) return
+      const log = (message: string): void =>
+        this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+      await this.readHermesConfigModels(slot, log)
       return
     }
     let openCodeCheck: OpenCodeConfigCheck | null = null
@@ -7896,7 +7958,10 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (
       !slot ||
-      (slot.def.id !== 'opencode' && slot.def.id !== 'codex' && slot.def.id !== 'claude-code')
+      (slot.def.id !== 'opencode' &&
+        slot.def.id !== 'codex' &&
+        slot.def.id !== 'claude-code' &&
+        slot.def.id !== 'hermes')
     ) {
       return false
     }
@@ -7909,6 +7974,9 @@ export class AgentManager {
       return false
     }
     if (slot.state === 'failed') return false
+    if (slot.def.id === 'hermes') {
+      return await this.hasStaleHermesConfig(slot)
+    }
     if (slot.def.id === 'claude-code') {
       if (!slot.runtime) {
         if (slot.h.detection === null) await this.detectAll()
@@ -7967,7 +8035,12 @@ export class AgentManager {
   async refreshStaleConfigOptions(): Promise<void> {
     if (this.stopped) return
     for (const slot of this.slots.values()) {
-      if (slot.def.id !== 'opencode' && slot.def.id !== 'codex' && slot.def.id !== 'claude-code') {
+      if (
+        slot.def.id !== 'opencode' &&
+        slot.def.id !== 'codex' &&
+        slot.def.id !== 'claude-code' &&
+        slot.def.id !== 'hermes'
+      ) {
         continue
       }
       if (!this.has(slot.id)) continue
@@ -8021,8 +8094,17 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (
       !slot ||
-      (slot.def.id !== 'opencode' && slot.def.id !== 'codex' && slot.def.id !== 'claude-code')
+      (slot.def.id !== 'opencode' &&
+        slot.def.id !== 'codex' &&
+        slot.def.id !== 'claude-code' &&
+        slot.def.id !== 'hermes')
     ) {
+      return
+    }
+    if (slot.def.id === 'hermes') {
+      const fingerprint = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
+      slot.hermesConfigFingerprint = fingerprint
+      this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
       return
     }
     if (slot.def.id === 'claude-code') {

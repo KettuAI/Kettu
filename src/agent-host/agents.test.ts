@@ -20,6 +20,7 @@ import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
+import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
@@ -1339,6 +1340,211 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
       })
       await expect(h.agents.readOptions('cursor')).resolves.toBeUndefined()
       expect(h.seen).toEqual([])
+    } finally {
+      await h.cleanup()
+    }
+  })
+})
+
+describe('AgentManager Hermes model discovery from config.yaml (#5219)', () => {
+  async function createHermesHarness(
+    options: {
+      baseEnv?: Env
+      initiallyKnown?: boolean
+    } = {},
+  ) {
+    const root = await tempFolder('kettu-agents-hermes-models-')
+    const program = path.join(root, process.platform === 'win32' ? 'hermes.cmd' : 'hermes')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const seen: ConfigOption[][] = []
+    let known = options.initiallyKnown ?? false
+    let fingerprint: string | null = null
+    let launchCount = 0
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root, ...(options.baseEnv ?? {}) },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const agents = new AgentManager({
+      catalog: [HERMES],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.0',
+      env,
+      diagnostics: new Diagnostics(),
+      homeDir: root,
+      launcher: {
+        launch: () => {
+          launchCount++
+          throw new Error('ACP launch should not be needed to discover Hermes config.yaml models')
+        },
+      },
+      settings: () => makeSettings({ agents: { hermes: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '0.2.0' }),
+      timings: { optionsMs: 5_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => known,
+      optionsMeta: () =>
+        known ? { observedAt: Date.now(), configFingerprint: fingerprint } : null,
+      optionsFingerprintSeen: (_id, fp) => {
+        fingerprint = fp
+      },
+      optionsSeen: (_id, config) => {
+        known = true
+        seen.push(config)
+      },
+      configChanged: () => {},
+    }
+    return {
+      root,
+      agents,
+      seen,
+      launchCount: () => launchCount,
+      setKnown: (value: boolean) => {
+        known = value
+      },
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('populates Hermes models from HERMES_HOME config.yaml without launching hermes acp', async () => {
+    const customRoot = await tempFolder('kettu-hermes-nonascii-')
+    const hermesHome = path.join(customRoot, '编程AI', 'hermes-config')
+    await mkdir(hermesHome, { recursive: true })
+    await writeFile(
+      path.join(hermesHome, 'config.yaml'),
+      [
+        'model:',
+        '  default: SenseNova-V6-Pro',
+        '  provider: 商汤',
+        'custom_providers:',
+        '  - name: 商汤',
+        '    api_key: sk-secret-never-expose',
+        '    models:',
+        '      - id: SenseNova-V6-Pro',
+        '        name: SenseNova V6 Pro',
+        '      - SenseChat-5',
+        '  - name: OpenRouter',
+        '    models:',
+        '      - anthropic/claude-sonnet-4',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const h = await createHermesHarness({ baseEnv: { HERMES_HOME: hermesHome } })
+    try {
+      await h.agents.readFirstOptions('hermes')
+      expect(h.launchCount()).toBe(0)
+      expect(h.seen).toEqual([
+        [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'SenseNova-V6-Pro',
+            choices: [
+              { value: 'SenseNova-V6-Pro', name: 'SenseNova V6 Pro', group: '商汤' },
+              { value: 'SenseChat-5', name: 'SenseChat-5', group: '商汤' },
+              {
+                value: 'anthropic/claude-sonnet-4',
+                name: 'anthropic/claude-sonnet-4',
+                group: 'OpenRouter',
+              },
+            ],
+          },
+        ],
+      ])
+      expect(JSON.stringify(h.seen)).not.toContain('sk-secret')
+
+      // Unchanged config.yaml does not overwrite cached options on subsequent calls.
+      await h.agents.readFirstOptions('hermes')
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toHaveLength(1)
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(false)
+
+      // Editing config.yaml marks Hermes options stale and refreshes them via readOptions().
+      await writeFile(
+        path.join(hermesHome, 'config.yaml'),
+        [
+          'model:',
+          '  default: deepseek-r1',
+          'custom_providers:',
+          '  - name: api.hcnsec.cn',
+          '    models:',
+          '      - deepseek-r1',
+          '      - deepseek-v3',
+          '      - deepseek-chat',
+        ].join('\n'),
+        'utf8',
+      )
+      expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(true)
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toHaveLength(2)
+      expect(h.seen[1]?.[0]?.value).toBe('deepseek-r1')
+      expect(h.seen[1]?.[0]?.choices?.map((c) => c.value)).toEqual([
+        'deepseek-r1',
+        'deepseek-v3',
+        'deepseek-chat',
+      ])
+      expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('degrades cleanly without throwing when Hermes config.yaml is missing or malformed', async () => {
+    const h = await createHermesHarness()
+    try {
+      await expect(h.agents.readFirstOptions('hermes')).resolves.toBeUndefined()
+      await expect(h.agents.readOptions('hermes')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
+
+      await mkdir(path.join(h.root, '.hermes'), { recursive: true })
+      await writeFile(path.join(h.root, '.hermes', 'config.yaml'), ':\n  - [bad yaml', 'utf8')
+      await expect(h.agents.readFirstOptions('hermes')).resolves.toBeUndefined()
+      await expect(h.agents.readOptions('hermes')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('preserves richer ACP-supplied Hermes options when config.yaml has not changed', async () => {
+    const h = await createHermesHarness({ initiallyKnown: true })
+    try {
+      await mkdir(path.join(h.root, '.hermes'), { recursive: true })
+      await writeFile(path.join(h.root, '.hermes', 'config.yaml'), 'model: fallback-only\n', 'utf8')
+      await h.agents.readFirstOptions('hermes')
+      await h.agents.readOptions('hermes')
+      expect(h.seen).toEqual([])
+      expect(h.launchCount()).toBe(0)
     } finally {
       await h.cleanup()
     }

@@ -286,6 +286,14 @@ import {
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
 } from './cursor-config'
+import {
+  SESSION_MODELS_META,
+  mergeHermesModelConfig,
+  readHermesConfigOption,
+  readHermesSessionModelState,
+  sessionModelStateConfigOption,
+  withModelChoiceValue,
+} from './hermes-config'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import { resolveHiddenPermission } from './hidden-permission'
 import {
@@ -871,6 +879,12 @@ export class AcpConnection implements AgentConnection {
   private ompElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
+  private readonly legacyModelSessions = new Set<string>()
+  /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
+  private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
+  /** Latest Hermes `config.yaml` model option read for this connection. */
+  private hermesConfigOption: ConfigOption | null = null
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
@@ -1635,6 +1649,32 @@ export class AcpConnection implements AgentConnection {
    * 随后由 `mapSessionUpdate` 识别标记并保留已有上下文计数。
    */
   private normalizeIncomingMessage(message: AnyMessage): AnyMessage {
+    if (!('method' in message) && 'result' in message) {
+      const result = message.result
+      if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
+        const record = result as Record<string, unknown>
+        const models = readHermesSessionModelState(record.models)
+        if (models) {
+          const meta =
+            typeof record._meta === 'object' &&
+            record._meta !== null &&
+            !Array.isArray(record._meta)
+              ? { ...(record._meta as Record<string, unknown>) }
+              : {}
+          if (!(SESSION_MODELS_META in meta)) {
+            meta[SESSION_MODELS_META] = models
+            return {
+              ...message,
+              result: {
+                ...record,
+                _meta: meta,
+              },
+            } as AnyMessage
+          }
+        }
+      }
+      return message
+    }
     if (!('method' in message) || message.method !== methods.client.session.update) return message
     const params = message.params as {
       sessionId?: unknown
@@ -1774,11 +1814,28 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
 
+  private get hermes(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'hermes'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
-      if ((this.cursor || this.agy) && update.sessionUpdate === 'config_option_update') {
-        const next = mergeConfig(ctx.thread.session.config, this.config(update.configOptions, null))
+      if (
+        (this.cursor || this.agy || this.hermes || this.legacyModelSessions.has(sessionId)) &&
+        update.sessionUpdate === 'config_option_update'
+      ) {
+        const mapped = this.config(update.configOptions, null)
+        if (mapped.some((option) => option.category === 'model')) {
+          this.legacyModelSessions.delete(sessionId)
+        }
+        const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
+        const next = this.hermes
+          ? mergeHermesModelConfig(mergedBase, this.hermesConfigOption)
+          : mergedBase
         if (this.agy) this.agySessionConfigs.set(sessionId, next)
+        if (this.hermes || this.legacyModelSessions.has(sessionId)) {
+          this.sessionModelConfigs.set(sessionId, next)
+        }
         return {
           patches: [
             {
@@ -2354,6 +2411,9 @@ export class AcpConnection implements AgentConnection {
     this.grokAccess.clear()
     this.ompAccess.clear()
     this.cursorBooleanSelects.clear()
+    this.legacyModelSessions.clear()
+    this.sessionModelConfigs.clear()
+    this.hermesConfigOption = null
     this.connection.close()
     this.transport.close()
   }
@@ -2361,8 +2421,15 @@ export class AcpConnection implements AgentConnection {
   private config(
     options: Parameters<typeof mapConfig>[0],
     modes: Parameters<typeof mapConfig>[1],
+    meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
+    if (meta && !mapped.some((option) => option.category === 'model')) {
+      const modelOption = sessionModelStateConfigOption(
+        readHermesSessionModelState(meta[SESSION_MODELS_META]),
+      )
+      if (modelOption) mapped.push(modelOption)
+    }
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     return mapped
@@ -2853,23 +2920,30 @@ export class AcpConnection implements AgentConnection {
       this.openedAgy(response.sessionId, cwd, options)
       this.agyMetrics?.onNewSession(response.sessionId)
     }
+    const hasNativeModelOption = (response.configOptions ?? []).some(
+      (option) => option.category === 'model',
+    )
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
-      this.config(response.configOptions, response.modes),
+      this.config(response.configOptions, response.modes, response._meta),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     return {
       sessionId: response.sessionId,
-      config: await this.openedGemini(
+      config: await this.openedHermes(
         response.sessionId,
-        await this.openedOmp(
+        await this.openedGemini(
           response.sessionId,
-          cwd,
-          await this.openedGrok(response.sessionId, openedConfig, options),
+          await this.openedOmp(
+            response.sessionId,
+            cwd,
+            await this.openedGrok(response.sessionId, openedConfig, options),
+            options,
+          ),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
     }
   }
@@ -2923,22 +2997,29 @@ export class AcpConnection implements AgentConnection {
     if (this.agySwarm?.snapshotOf(sessionId)) {
       await this.agySwarm.refresh(sessionId)
     }
+    const hasNativeModelOption = (response.configOptions ?? []).some(
+      (option) => option.category === 'model',
+    )
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
-      this.config(response.configOptions, response.modes),
+      this.config(response.configOptions, response.modes, response._meta),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     return {
-      config: await this.openedGemini(
+      config: await this.openedHermes(
         sessionId,
-        await this.openedOmp(
+        await this.openedGemini(
           sessionId,
-          cwd,
-          await this.openedGrok(sessionId, openedConfig, options),
+          await this.openedOmp(
+            sessionId,
+            cwd,
+            await this.openedGrok(sessionId, openedConfig, options),
+            options,
+          ),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
     }
   }
@@ -2967,8 +3048,15 @@ export class AcpConnection implements AgentConnection {
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
     }
+    const hasNativeModelOption = (response.configOptions ?? []).some(
+      (option) => option.category === 'model',
+    )
     return {
-      config: this.config(response.configOptions, response.modes),
+      config: await this.openedHermes(
+        sessionId,
+        this.config(response.configOptions, response.modes, response._meta),
+        hasNativeModelOption,
+      ),
     }
   }
 
@@ -3031,7 +3119,10 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.restarted(sessionId)
     void this.agySwarm?.refresh(sessionId)
     const previousAccess = this.agy ? this.agyAccess.get(sessionId) : undefined
-    const resumedConfig = this.config(response.configOptions, response.modes)
+    const hasNativeModelOption = (response.configOptions ?? []).some(
+      (option) => option.category === 'model',
+    )
+    const resumedConfig = this.config(response.configOptions, response.modes, response._meta)
     const preserved = previousAccess
       ? mergePreservedConfig(
           previousAccess.rawMode !== null
@@ -3046,15 +3137,19 @@ export class AcpConnection implements AgentConnection {
     })
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     return {
-      config: await this.openedGemini(
+      config: await this.openedHermes(
         sessionId,
-        await this.openedOmp(
+        await this.openedGemini(
           sessionId,
-          cwd,
-          await this.openedGrok(sessionId, openedConfig, options),
+          await this.openedOmp(
+            sessionId,
+            cwd,
+            await this.openedGrok(sessionId, openedConfig, options),
+            options,
+          ),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
     }
   }
@@ -3191,9 +3286,12 @@ export class AcpConnection implements AgentConnection {
     const sourceModel = this.agy
       ? agyModelOptionOf(this.agyKnownConfig(sessionId))?.value
       : undefined
+    const hasNativeModelOption = (response.configOptions ?? []).some(
+      (option) => option.category === 'model',
+    )
     let baseConfig = await this.ensureAgyModelForSession(
       response.sessionId,
-      this.config(response.configOptions, response.modes),
+      this.config(response.configOptions, response.modes, response._meta),
       {
         applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
         preferredModel: sourceModel,
@@ -3215,15 +3313,19 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     return {
       sessionId: response.sessionId,
-      config: await this.openedGemini(
+      config: await this.openedHermes(
         response.sessionId,
-        await this.openedOmp(
+        await this.openedGemini(
           response.sessionId,
-          cwd,
-          await this.openedGrok(response.sessionId, forkedConfig, options),
+          await this.openedOmp(
+            response.sessionId,
+            cwd,
+            await this.openedGrok(response.sessionId, forkedConfig, options),
+            options,
+          ),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
     }
   }
@@ -3263,6 +3365,8 @@ export class AcpConnection implements AgentConnection {
     this.agyPoisonedSessions.delete(sessionId)
     this.grokAccess.delete(sessionId)
     this.ompAccess.delete(sessionId)
+    this.legacyModelSessions.delete(sessionId)
+    this.sessionModelConfigs.delete(sessionId)
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
@@ -4318,6 +4422,16 @@ export class AcpConnection implements AgentConnection {
           fallbackString: true,
         })
       : value
+    const isModelSwitch = typeof wireValue === 'string' && this.isModelOption(sessionId, optionId)
+    if (isModelSwitch && this.legacyModelSessions.has(sessionId)) {
+      try {
+        return await this.requestSessionModel(sessionId, optionId, wireValue)
+      } catch (error) {
+        if (!(error instanceof AgentRequestError && error.code === -32601)) throw error
+        // Agent did not accept legacy `session/set_model`; fall back to `session/set_config_option`.
+        this.legacyModelSessions.delete(sessionId)
+      }
+    }
     let response
     try {
       response = await this.call(() =>
@@ -4330,6 +4444,15 @@ export class AcpConnection implements AgentConnection {
       )
     } catch (error) {
       if (
+        isModelSwitch &&
+        (this.hermes || optionId === 'model') &&
+        error instanceof AgentRequestError &&
+        error.code === -32601
+      ) {
+        this.legacyModelSessions.add(sessionId)
+        return await this.requestSessionModel(sessionId, optionId, wireValue)
+      }
+      if (
         this.agy &&
         isAgyModelOptionId(optionId, this.agyKnownConfig(sessionId)) &&
         isAgyPoisonedModelError(error)
@@ -4339,6 +4462,11 @@ export class AcpConnection implements AgentConnection {
       throw error
     }
     const mapped = this.config(response.configOptions, null)
+    if (this.hermes) {
+      const reconciled = mergeHermesModelConfig(mapped, this.hermesConfigOption)
+      this.sessionModelConfigs.set(sessionId, reconciled)
+      return reconciled
+    }
     if (this.agy) {
       const merged = mergePreservedConfig(this.agySessionConfigs.get(sessionId) ?? [], mapped)
       this.agySessionConfigs.set(sessionId, merged)
@@ -4348,6 +4476,84 @@ export class AcpConnection implements AgentConnection {
       }
     }
     return mapped
+  }
+
+  private isModelOption(sessionId: string, optionId: string): boolean {
+    if (optionId === 'model') return true
+    const known =
+      this.targets.get(sessionId)?.context().thread.session.config ??
+      this.sessionModelConfigs.get(sessionId) ??
+      []
+    return known.some((option) => option.id === optionId && option.category === 'model')
+  }
+
+  /**
+   * Sends ACP `session/set_model` for agents (such as Hermes ACP) that expose session models via
+   * `SessionModelState` rather than `configOptions`, returning the updated `ConfigOption[]`.
+   */
+  private async requestSessionModel(
+    sessionId: string,
+    optionId: string,
+    modelId: string,
+  ): Promise<ConfigOption[]> {
+    const rawResponse = await this.call(() =>
+      this.connection.agent.request('session/set_model', { sessionId, modelId }),
+    )
+    const responseRecord =
+      typeof rawResponse === 'object' && rawResponse !== null
+        ? (rawResponse as {
+            configOptions?: Parameters<typeof mapConfig>[0]
+            _meta?: Record<string, unknown> | null
+          })
+        : null
+    if (Array.isArray(responseRecord?.configOptions)) {
+      const mapped = this.config(responseRecord.configOptions, null, responseRecord._meta)
+      const reconciled = this.hermes
+        ? mergeHermesModelConfig(mapped, this.hermesConfigOption)
+        : mapped
+      this.sessionModelConfigs.set(sessionId, reconciled)
+      return reconciled
+    }
+    const current =
+      this.sessionModelConfigs.get(sessionId) ??
+      this.targets.get(sessionId)?.context().thread.session.config ??
+      []
+    const base = this.hermes ? mergeHermesModelConfig(current, this.hermesConfigOption) : current
+    const updated = withModelChoiceValue(base, optionId, modelId)
+    this.sessionModelConfigs.set(sessionId, updated)
+    return updated
+  }
+
+  /**
+   * Reconciles live ACP session options with Hermes's `config.yaml` model catalog and records
+   * sessions whose model option originated from legacy `SessionModelState` (`models`) so
+   * in-session switches route cleanly to `session/set_model`.
+   */
+  private async openedHermes(
+    sessionId: string,
+    config: ConfigOption[],
+    hasNativeModelOption: boolean,
+  ): Promise<ConfigOption[]> {
+    let next = config
+    if (this.hermes) {
+      const read = await readHermesConfigOption({
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+      })
+      this.hermesConfigOption = read.option
+      next = mergeHermesModelConfig(config, read.option)
+    }
+    const hasModel = next.some((option) => option.category === 'model')
+    if (!hasNativeModelOption && hasModel) {
+      this.legacyModelSessions.add(sessionId)
+    } else if (hasNativeModelOption) {
+      this.legacyModelSessions.delete(sessionId)
+    }
+    if (this.hermes || this.legacyModelSessions.has(sessionId)) {
+      this.sessionModelConfigs.set(sessionId, next)
+    }
+    return next
   }
 
   /**
