@@ -265,6 +265,7 @@ import {
   harnessOf,
   hasTrailingRetryableNotice,
   isSkillCommand,
+  lastVisibleEntry,
   retryableTurn,
   samePendingInterSessionTasks,
   toPendingInterSessionTasks,
@@ -447,7 +448,13 @@ import {
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
-import { isValidAgyModelId, pickFallbackAgyModel } from './acp/agy-model'
+import {
+  agyModelOptionOf,
+  hasEmptyAgyModelTable,
+  isAgyPoisonedModelError,
+  isValidAgyModelId,
+  pickFallbackAgyModel,
+} from './acp/agy-model'
 import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
@@ -1431,6 +1438,8 @@ interface Turn {
   interSession: boolean
   /** True when a user explicitly retried a failed `bot_work` turn and may recreate a removed clean worktree. */
   recoverGoneWorktree?: boolean
+  /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
+  retryNoticeId: string | null
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
@@ -1781,6 +1790,8 @@ interface Live {
   agyCompletedSubagentIds: Set<string>
   /** Deferred release reason queued while this session was busy or held; released once idle. */
   releaseAfterIdle: string | null
+  /** True when this session's current `agy acp` subprocess had an empty/poisoned model table. */
+  agyPoisonedProcess: boolean
   /** The version of the harness's program its agent runs, when the agent says. */
   harnessVersion: string | null
   /**
@@ -2085,11 +2096,14 @@ interface BotTargetWait {
   readonly resolve: (answer: BotTargetAccessAnswer) => void
 }
 
-/** The latest plan's progress; null without a plan, or for one without steps. */
+/** The latest plan's progress in the current turn; null without one, or for an empty plan. */
 function planProgress({ order, byId }: ThreadState): PlanProgress | null {
   for (let i = order.length - 1; i >= 0; i--) {
     const entry = byId[order[i]!]
-    if (entry?.kind !== 'plan') continue
+    if (!entry) continue
+    // A non-steered user prompt starts a new turn; never leak a prior turn's plan into it.
+    if (entry.kind === 'user' && !entry.steered) return null
+    if (entry.kind !== 'plan') continue
     const { items } = entry
     if (items.length === 0) return null
     const index = items.findIndex((item) => item.status === 'in_progress')
@@ -2178,8 +2192,13 @@ function limitWindowOf(turn: LastTurn | undefined): CancelledLimitWindow | null 
 
 /** Whether a patch can change the latest plan, which the session's summary carries. */
 function changesPlan(thread: ThreadState, patch: Patch): boolean {
-  if (patch.op === 'entry.add') return patch.entry.kind === 'plan'
-  if (patch.op === 'entry.update') return thread.byId[patch.id]?.kind === 'plan'
+  if (patch.op === 'entry.add') {
+    return patch.entry.kind === 'plan' || (patch.entry.kind === 'user' && !patch.entry.steered)
+  }
+  if (patch.op === 'entry.update') {
+    const kind = thread.byId[patch.id]?.kind
+    return kind === 'plan' || kind === 'user'
+  }
   return patch.op === 'thread.reset' || patch.op === 'thread.truncate'
 }
 
@@ -7005,7 +7024,7 @@ export class SessionManager {
       kind: 'bot_change',
       id: this.nextId(live),
       ...ask,
-      expiresAt: Date.now() + waitMs,
+      expiresAt: this.now() + waitMs,
       outcome: null,
       after: agentEntryBefore(live.thread),
     }
@@ -7083,6 +7102,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`bot:${entryId}`)
+      live.lateCards.delete(entryId)
       const entry = live.thread.byId[entryId]
       if (entry?.kind === 'bot_change' && entry.outcome === null) {
         if (answer.decision !== 'confirm') {
@@ -12218,6 +12238,7 @@ export class SessionManager {
       unloadTimer: null,
       agyCompletedSubagentIds: new Set(),
       releaseAfterIdle: null,
+      agyPoisonedProcess: false,
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
@@ -16156,6 +16177,11 @@ export class SessionManager {
       config: setup.config,
       error: null,
     })
+    live.agyPoisonedProcess =
+      !live.record.provider &&
+      harnessOf(agentId) === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
     this.save(live)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
@@ -17361,6 +17387,9 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.checkpoint(live)
+    if (live.agyPoisonedProcess && !live.turn) {
+      await this.evictPoisonedAgySession(live, 'omitted model restore failed')
+    }
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
@@ -17975,6 +18004,38 @@ export class SessionManager {
     }
   }
 
+  /**
+   * 回收因启动模型表为空或模型查找失败而毒化的 Antigravity（`agy acp`）子进程连接：
+   * 仅在当前无活跃后台工作/子代理时断开并关闭底层会话子进程，确保下次发送或重试拉起全新进程。
+   */
+  private async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
+    if (live.record.provider || harnessOf(live.record.agentId) !== 'antigravity') return
+    live.agyPoisonedProcess = false
+    if (!this.canReopen(live)) return
+    const canDetachNow =
+      !live.background && live.scheduled === 0 && this.workingSubagents(live).length === 0
+    if (!canDetachNow) {
+      if (live.connection) live.releaseAfterIdle = reason
+      return
+    }
+    const agentId = live.record.agentId
+    const runtime = this.deps.agents.runtime(agentId)
+    const hadCloseSession = runtime?.init.capabilities.closeSession === true
+    if (live.connection) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id} (${agentId}): evicting poisoned agy acp connection (${reason})`,
+      )
+      this.deps.diagnostics.event(agentId, 'agy poisoned process evicted', `${live.id}: ${reason}`)
+      await this.detachStale(live)
+    } else if (live.detaching) {
+      await live.detaching.catch(() => {})
+    }
+    if (!hadCloseSession) {
+      await this.deps.agents.recycleUnhealthy?.(agentId, reason).catch(() => {})
+    }
+  }
+
   private agentSignedIn(agentId: AgentId): void {
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
@@ -18112,6 +18173,7 @@ export class SessionManager {
         portId,
         this.isInterSessionEntry(live.thread, failed.prompt),
         options?.recoverGoneWorktree,
+        failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
       )
       return true
     }
@@ -18395,7 +18457,7 @@ export class SessionManager {
   /** 检查会话最近一次失败报错或末尾失败提示是否属于缺少有效模型/执行器配置。 */
   private hasMissingModelFailure(live: Live): boolean {
     const missingModelRe =
-      /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|failed\s+to\s+construct\s+executor|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效/i
+      /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model\s+(?:key|id)\b|could\s+not\s+restore\s+omitted\s+model|failed\s+to\s+construct\s+executor|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效/i
     if (
       typeof live.record.lastTurn?.error === 'string' &&
       missingModelRe.test(live.record.lastTurn.error)
@@ -18420,8 +18482,22 @@ export class SessionManager {
    * - 已有历史答复或无法重建会话时，通过 `readConfig`/`readOptions` 重刷选项列表后向当前会话下发模型配置。
    */
   private async recoverMissingStartOptionsForRetry(live: Live): Promise<void> {
-    if (live.record.provider || this.hasConfiguredModel(live)) return
+    if (live.record.provider) return
     const { agentId } = live.record
+    const isAgy = harnessOf(agentId) === 'antigravity'
+    if (isAgy) {
+      if (live.detaching) await live.detaching.catch(() => {})
+      if (
+        live.connection !== null &&
+        (live.agyPoisonedProcess ||
+          this.hasMissingModelFailure(live) ||
+          live.connection.isAgySessionPoisoned?.(live.record.acpSessionId) === true)
+      ) {
+        await this.evictPoisonedAgySession(live, 'retry poisoned agy process')
+      }
+      if (live.closing || this.live.get(live.id) !== live) return
+    }
+    if (this.hasConfiguredModel(live)) return
     const remembered = this.deps.options?.rememberedOf(agentId) ?? {}
     const cachedConfig = this.deps.options?.get(agentId)?.config ?? []
     const hasModelSignal =
@@ -18438,7 +18514,6 @@ export class SessionManager {
       ...live.record.config,
       ...live.startValues,
     }
-    const isAgy = harnessOf(agentId) === 'antigravity'
     if (isAgy) {
       for (const [key, value] of Object.entries(targetValues)) {
         const isModelKey =
@@ -19887,6 +19962,7 @@ export class SessionManager {
       : carryMode(desiredOwn, config)
     const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
     const attemptedOmitted = new Set<string>()
+    let agyOmittedModelFailed = false
     if (isAgyResumed) {
       const missingNonMode = restoreOrder(
         desiredOwn.filter(
@@ -19913,9 +19989,16 @@ export class SessionManager {
               )
               config = mergePreservedConfig(config, updated)
             } catch (error) {
+              const mappedRestoreError = agentError(error)
+              if (
+                option.category === 'model' &&
+                isAgyPoisonedModelError(mappedRestoreError.message)
+              ) {
+                agyOmittedModelFailed = true
+              }
               this.deps.diagnostics.log(
                 'warn',
-                `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id}: ${agentError(error).message}`,
+                `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id}: ${mappedRestoreError.message}`,
               )
             }
           }
@@ -19959,6 +20042,17 @@ export class SessionManager {
         stop: () => gone() || connection.isClosed,
         resend: resumed ? resentOnResume(record.agentId, values) : undefined,
       })
+    }
+    if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
+      const modelOption = agyModelOptionOf(config)
+      const brokenModelOption =
+        modelOption !== undefined &&
+        !isValidAgyModelId(modelOption.value) &&
+        pickFallbackAgyModel(modelOption) === null
+      live.agyPoisonedProcess =
+        agyOmittedModelFailed ||
+        connection.isAgySessionPoisoned?.(record.acpSessionId) === true ||
+        brokenModelOption
     }
     if (isAgyResumed) {
       // Preserve previously known non-mode options (such as model and thought_level) if upstream
@@ -21306,6 +21400,7 @@ export class SessionManager {
     this.clearExtensionUi(live)
     this.clearPendingConfig(live)
     live.agentTurn = false
+    live.agyPoisonedProcess = false
     live.agyCompletedSubagentIds.clear()
     if (!connection) {
       this.releaseLiveBridgeLease(live)
@@ -22579,6 +22674,7 @@ export class SessionManager {
     portId: string | null = null,
     interSession = false,
     recoverGoneWorktree?: boolean,
+    retryNoticeId: string | null = null,
   ): void {
     const turn = this.openTurn(
       live,
@@ -22589,6 +22685,7 @@ export class SessionManager {
       false,
       interSession,
       recoverGoneWorktree,
+      retryNoticeId,
     )
     if (live.record.origin === 'routine' && !live.routineTurnStarted) {
       live.routineTurnStarted = true
@@ -22607,6 +22704,7 @@ export class SessionManager {
     byAgent: boolean,
     interSession = false,
     recoverGoneWorktree?: boolean,
+    retryNoticeId: string | null = null,
   ): Turn {
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
@@ -22638,6 +22736,7 @@ export class SessionManager {
       priorLimit,
       interSession,
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
+      retryNoticeId,
       hadOutput: false,
       ends: [],
       suggestion: null,
@@ -22654,6 +22753,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    live.planProgressDirty = true
     live.cutNoticeId = null
     this.stopSuggesting(live.id)
     live.sender =
@@ -26610,7 +26710,31 @@ export class SessionManager {
       sameTurnLimitWindow(previousLimitWindow, currentLimit)
         ? trailingSameErrorNotice(live.thread, mapped.message)
         : null
-    const noticeId = reuseNotice ? existingNoticeId : (reusedLimitNotice?.id ?? this.nextId(live))
+    // 用户手动点击「重试」后在未产生新正文输出的情况下再次以普通回合错误失败，
+    // 且线程末尾紧邻上一条可见条目仍是触发本次重试的 `turn_failed` 提示卡时，原地复用/更新原卡片，
+    // 避免在同一用户消息下方连续堆叠失去操作按钮的重复失败卡。
+    const trailingVisible =
+      !reusedLimitNotice &&
+      !turn.byAgent &&
+      !turn.hadOutput &&
+      !reuseNotice &&
+      turn.retryNoticeId !== null &&
+      !conversionFailure &&
+      !authRequired &&
+      !closed &&
+      !isOutOfCredit(mapped) &&
+      !contextOverflow
+        ? lastVisibleEntry(live.thread)
+        : null
+    const reusedManualRetryNotice =
+      trailingVisible?.id === turn.retryNoticeId &&
+      trailingVisible.kind === 'notice' &&
+      trailingVisible.severity === 'error' &&
+      trailingVisible.cause === 'turn_failed'
+        ? trailingVisible
+        : null
+    const reusedErrorNotice = reusedLimitNotice ?? reusedManualRetryNotice
+    const noticeId = reuseNotice ? existingNoticeId : (reusedErrorNotice?.id ?? this.nextId(live))
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
     if (contextOverflow) live.contextOverflowNoticeShown = true
@@ -26654,17 +26778,17 @@ export class SessionManager {
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
-    if (reusedLimitNotice) {
+    if (reusedErrorNotice) {
       // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
       const nextDescription = noticeDetails.description ?? ''
       if (
-        reusedLimitNotice.title !== noticeDetails.title ||
-        (reusedLimitNotice.description ?? '') !== nextDescription
+        reusedErrorNotice.title !== noticeDetails.title ||
+        (reusedErrorNotice.description ?? '') !== nextDescription
       ) {
         this.emit(live, [
           {
             op: 'entry.update',
-            id: reusedLimitNotice.id,
+            id: reusedErrorNotice.id,
             changes: {
               severity: 'error',
               title: noticeDetails.title,
@@ -26734,6 +26858,16 @@ export class SessionManager {
         updatedAt: now,
         error: { message: mapped.message },
       })
+      if (
+        !live.record.provider &&
+        harnessOf(live.record.agentId) === 'antigravity' &&
+        (live.agyPoisonedProcess ||
+          isAgyPoisonedModelError(error) ||
+          isAgyPoisonedModelError(mapped.message) ||
+          live.connection?.isAgySessionPoisoned?.(live.record.acpSessionId) === true)
+      ) {
+        void this.evictPoisonedAgySession(live, 'model lookup failure')
+      }
     }
     this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
@@ -30175,9 +30309,16 @@ export class SessionManager {
         this.settleMcp(live.id, entryId, { decision: 'ended' })
         continue
       }
-      // End unanswered Bot confirmation cards when the turn finishes.
+      // A Bot confirmation card waits its own time past the turn; closing or stopping the
+      // session settles it as ended.
       if (requestId.startsWith('bot:')) {
-        this.settleBot(live.id, entryId, { decision: 'ended' })
+        const entry = live.thread.byId[entryId]
+        const expired = entry?.kind === 'bot_change' && this.now() >= entry.expiresAt
+        if (keepNonBlocking && this.botWaits.has(entryId) && !expired) {
+          live.lateCards.add(entryId)
+        } else {
+          this.settleBot(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+        }
         continue
       }
       // A Bot target authorization card waits its own time past the turn; closing or stopping the
@@ -30931,7 +31072,20 @@ export class SessionManager {
           )
           this.touch(live.id)
         }
+        if (live.agyPoisonedProcess && !live.turn) {
+          await this.evictPoisonedAgySession(live, 'omitted model restore failed')
+        }
       } catch (error) {
+        if (
+          !live.record.provider &&
+          harnessOf(live.record.agentId) === 'antigravity' &&
+          !live.turn &&
+          (live.agyPoisonedProcess ||
+            isAgyPoisonedModelError(error) ||
+            live.connection?.isAgySessionPoisoned?.(live.record.acpSessionId) === true)
+        ) {
+          await this.evictPoisonedAgySession(live, 'model config error')
+        }
         throw agentError(error)
       }
     })

@@ -135,7 +135,9 @@ import {
 } from './agy-task-log'
 import {
   agyModelOptionOf,
+  hasEmptyAgyModelTable,
   isAgyModelOptionId,
+  isAgyPoisonedModelError,
   isValidAgyModelId,
   pickFallbackAgyModel,
   sanitizeAgyModelChoices,
@@ -858,6 +860,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyAccess = new Map<string, AgyAccess>()
   /** 按会话缓存 Antigravity 最新已知配置（含隐藏会话），供模型前置校验与回退使用。 */
   private readonly agySessionConfigs = new Map<string, ConfigOption[]>()
+  /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
+  private readonly agyPoisonedSessions = new Set<string>()
   /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
   private readonly grokAccess = new Map<string, GrokAccess>()
   /** Per-session Kettu-managed permission state for OMP sessions. */
@@ -2345,6 +2349,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCleanResumes.clear()
     this.agySuppressedMessages.clear()
     this.agySessionConfigs.clear()
+    this.agyPoisonedSessions.clear()
     this.grokAccess.clear()
     this.ompAccess.clear()
     this.cursorBooleanSelects.clear()
@@ -3254,6 +3259,7 @@ export class AcpConnection implements AgentConnection {
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
     this.agySessionConfigs.delete(sessionId)
+    this.agyPoisonedSessions.delete(sessionId)
     this.grokAccess.delete(sessionId)
     this.ompAccess.delete(sessionId)
     this.agyPlans.delete(sessionId)
@@ -3576,6 +3582,9 @@ export class AcpConnection implements AgentConnection {
       }
     } catch (error) {
       failed = true
+      if (this.agy && isAgyPoisonedModelError(error)) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
       if (this.prompting.get(sessionId) === promptToken) {
         this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
       }
@@ -4291,20 +4300,34 @@ export class AcpConnection implements AgentConnection {
           fallbackString: true,
         })
       : value
-    const response = await this.call(() =>
-      this.connection.agent.request(
-        methods.agent.session.setConfigOption,
-        typeof wireValue === 'boolean'
-          ? { sessionId, configId: optionId, type: 'boolean', value: wireValue }
-          : { sessionId, configId: optionId, value: wireValue },
-      ),
-    )
+    let response
+    try {
+      response = await this.call(() =>
+        this.connection.agent.request(
+          methods.agent.session.setConfigOption,
+          typeof wireValue === 'boolean'
+            ? { sessionId, configId: optionId, type: 'boolean', value: wireValue }
+            : { sessionId, configId: optionId, value: wireValue },
+        ),
+      )
+    } catch (error) {
+      if (
+        this.agy &&
+        isAgyModelOptionId(optionId, this.agyKnownConfig(sessionId)) &&
+        isAgyPoisonedModelError(error)
+      ) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
+      throw error
+    }
     const mapped = this.config(response.configOptions, null)
     if (this.agy) {
-      this.agySessionConfigs.set(
-        sessionId,
-        mergePreservedConfig(this.agySessionConfigs.get(sessionId) ?? [], mapped),
-      )
+      const merged = mergePreservedConfig(this.agySessionConfigs.get(sessionId) ?? [], mapped)
+      this.agySessionConfigs.set(sessionId, merged)
+      const modelOption = agyModelOptionOf(merged)
+      if (modelOption && isValidAgyModelId(modelOption.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
     }
     return mapped
   }
@@ -4338,6 +4361,10 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
+  isAgySessionPoisoned(sessionId: string): boolean {
+    return this.agy && this.agyPoisonedSessions.has(sessionId)
+  }
+
   /** 返回 Antigravity 会话当前已知的合并配置快照（覆盖顺序：缓存 < 目标状态 < 托管态）。 */
   private agyKnownConfig(sessionId: string): ConfigOption[] {
     const cached = this.agySessionConfigs.get(sessionId) ?? []
@@ -4358,12 +4385,25 @@ export class AcpConnection implements AgentConnection {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
     const modelOption = agyModelOptionOf(current)
+    if (hasEmptyAgyModelTable(current)) {
+      this.agyPoisonedSessions.add(sessionId)
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId} initialized with an empty model table; marking subprocess for eviction`,
+      )
+      this.agySessionConfigs.set(sessionId, current)
+      return current
+    }
     if (!modelOption || isValidAgyModelId(modelOption.value)) {
+      if (modelOption && isValidAgyModelId(modelOption.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
       this.agySessionConfigs.set(sessionId, current)
       return current
     }
     const fallback = pickFallbackAgyModel(modelOption, options.preferredModel)
     if (fallback === null) {
+      this.agyPoisonedSessions.add(sessionId)
       this.hooks.log(
         'warn',
         `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}) with no valid fallback choice`,
@@ -4373,6 +4413,7 @@ export class AcpConnection implements AgentConnection {
     }
     if (!options.applyRemote) {
       current = withAgyModelValue(current, modelOption.id, fallback)
+      this.agyPoisonedSessions.delete(sessionId)
       this.agySessionConfigs.set(sessionId, current)
       return current
     }
@@ -4383,7 +4424,14 @@ export class AcpConnection implements AgentConnection {
     try {
       const updated = await this.requestConfig(sessionId, modelOption.id, fallback)
       current = mergePreservedConfig(current, updated)
+      const afterModel = agyModelOptionOf(current)
+      if (afterModel && isValidAgyModelId(afterModel.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
     } catch (error) {
+      if (isAgyPoisonedModelError(error)) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
       this.hooks.log(
         'warn',
         `agy session ${sessionId} failed to apply fallback model ${fallback}: ${(error as Error).message}`,
@@ -4407,6 +4455,7 @@ export class AcpConnection implements AgentConnection {
         this.agySessionConfigs.set(sessionId, merged)
         const afterModel = agyModelOptionOf(merged)
         if (!afterModel || isValidAgyModelId(afterModel.value)) {
+          this.agyPoisonedSessions.delete(sessionId)
           this.targets.get(sessionId)?.apply({
             patches: [{ op: 'session.update', changes: { config: merged } }],
             effects: [],
@@ -4420,6 +4469,7 @@ export class AcpConnection implements AgentConnection {
         )
       }
     }
+    this.agyPoisonedSessions.add(sessionId)
     throw new AgentRequestError(
       'agent_error',
       t('antigravity.model.notSpecified', { agent: this.hooks.name ?? 'Google Antigravity' }),

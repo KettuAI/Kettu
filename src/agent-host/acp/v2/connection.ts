@@ -62,7 +62,9 @@ import type { Platform } from '@shared/platform'
 import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
 import {
   agyModelOptionOf,
+  hasEmptyAgyModelTable,
   isAgyModelOptionId,
+  isAgyPoisonedModelError,
   isValidAgyModelId,
   pickFallbackAgyModel,
   sanitizeAgyModelChoices,
@@ -360,6 +362,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyModes = new Map<string, ConfigOption>()
   /** 按会话缓存 Antigravity 最新已知配置，用于 `prompt` / `setConfigOption` 模型前置校验。 */
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
+  /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
+  private readonly agyPoisonedSessions = new Set<string>()
   private version: string | null = null
   private fullAccess = false
   private agyAppDataDirRouting = false
@@ -956,6 +960,7 @@ export class AcpV2Connection implements AgentConnection {
     this.cancelTraces.clear()
     this.cursorBooleanSelects.clear()
     this.agyConfigs.clear()
+    this.agyPoisonedSessions.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -1169,12 +1174,25 @@ export class AcpV2Connection implements AgentConnection {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
     const modelOption = agyModelOptionOf(current)
+    if (hasEmptyAgyModelTable(current)) {
+      this.agyPoisonedSessions.add(sessionId)
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId} initialized with an empty model table; marking subprocess for eviction`,
+      )
+      this.agyConfigs.set(sessionId, current)
+      return current
+    }
     if (!modelOption || isValidAgyModelId(modelOption.value)) {
+      if (modelOption && isValidAgyModelId(modelOption.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
       this.agyConfigs.set(sessionId, current)
       return current
     }
     const fallback = pickFallbackAgyModel(modelOption, options.preferredModel)
     if (fallback === null) {
+      this.agyPoisonedSessions.add(sessionId)
       this.hooks.log(
         'warn',
         `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}) with no valid fallback choice`,
@@ -1184,6 +1202,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     if (!options.applyRemote) {
       current = withAgyModelValue(current, modelOption.id, fallback)
+      this.agyPoisonedSessions.delete(sessionId)
       this.agyConfigs.set(sessionId, current)
       return current
     }
@@ -1194,7 +1213,14 @@ export class AcpV2Connection implements AgentConnection {
     try {
       const updated = await this.setConfigOption(sessionId, modelOption.id, fallback)
       current = mergePreservedConfig(current, updated)
+      const afterModel = agyModelOptionOf(current)
+      if (afterModel && isValidAgyModelId(afterModel.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
     } catch (error) {
+      if (isAgyPoisonedModelError(error)) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
       this.hooks.log(
         'warn',
         `agy session ${sessionId} failed to apply fallback model ${fallback}: ${(error as Error).message}`,
@@ -1218,6 +1244,7 @@ export class AcpV2Connection implements AgentConnection {
         this.agyConfigs.set(sessionId, merged)
         const afterModel = agyModelOptionOf(merged)
         if (!afterModel || isValidAgyModelId(afterModel.value)) {
+          this.agyPoisonedSessions.delete(sessionId)
           this.targets.get(sessionId)?.apply({
             patches: [{ op: 'session.update', changes: { config: merged } }],
             effects: [],
@@ -1231,6 +1258,7 @@ export class AcpV2Connection implements AgentConnection {
         )
       }
     }
+    this.agyPoisonedSessions.add(sessionId)
     throw new AgentRequestError(
       'agent_error',
       t('antigravity.model.notSpecified', { agent: this.hooks.name ?? 'Google Antigravity' }),
@@ -1525,6 +1553,7 @@ export class AcpV2Connection implements AgentConnection {
     this.agyAppDataDirs.delete(sessionId)
     this.agyModes.delete(sessionId)
     this.agyConfigs.delete(sessionId)
+    this.agyPoisonedSessions.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1660,6 +1689,9 @@ export class AcpV2Connection implements AgentConnection {
       }
     } catch (error) {
       if (run.activePrompt === active) run.activePrompt = null
+      if (this.agy && isAgyPoisonedModelError(error)) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
       throw error
     }
 
@@ -1668,6 +1700,9 @@ export class AcpV2Connection implements AgentConnection {
       this.logCancelTiming(sessionId, { stopReason: result.stopReason, failed: false })
       return result
     } catch (error) {
+      if (this.agy && isAgyPoisonedModelError(error)) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
       this.logCancelTiming(sessionId, { stopReason: null, failed: true })
       throw error
     }
@@ -1857,22 +1892,40 @@ export class AcpV2Connection implements AgentConnection {
     const wireValue = this.cursor
       ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects)
       : value
-    const response = await this.call(() =>
-      this.connection.agent.request(
-        methods.agent.session.setConfigOption,
-        typeof wireValue === 'boolean'
-          ? { sessionId, configId: optionId, type: 'boolean' as const, value: wireValue }
-          : { sessionId, configId: optionId, type: 'id' as const, value: wireValue },
-      ),
-    )
+    let response
+    try {
+      response = await this.call(() =>
+        this.connection.agent.request(
+          methods.agent.session.setConfigOption,
+          typeof wireValue === 'boolean'
+            ? { sessionId, configId: optionId, type: 'boolean' as const, value: wireValue }
+            : { sessionId, configId: optionId, type: 'id' as const, value: wireValue },
+        ),
+      )
+    } catch (error) {
+      if (
+        this.agy &&
+        isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId)) &&
+        isAgyPoisonedModelError(error)
+      ) {
+        this.agyPoisonedSessions.add(sessionId)
+      }
+      throw error
+    }
     const mapped = this.mapConfig(response.configOptions)
     if (this.agy) {
-      this.agyConfigs.set(
-        sessionId,
-        mergePreservedConfig(this.agyConfigs.get(sessionId) ?? [], mapped),
-      )
+      const merged = mergePreservedConfig(this.agyConfigs.get(sessionId) ?? [], mapped)
+      this.agyConfigs.set(sessionId, merged)
+      const modelOption = agyModelOptionOf(merged)
+      if (modelOption && isValidAgyModelId(modelOption.value)) {
+        this.agyPoisonedSessions.delete(sessionId)
+      }
     }
     return mapped
+  }
+
+  isAgySessionPoisoned(sessionId: string): boolean {
+    return this.agy && this.agyPoisonedSessions.has(sessionId)
   }
 
   async authenticate(methodId: string, client?: SignInClient): Promise<void> {

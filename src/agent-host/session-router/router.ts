@@ -73,6 +73,8 @@ class Child {
   readonly startedAt: number
   /** Non-null when this child serves a scoped control slot (e.g. per-store `session/list`). */
   readonly scopedControlKey: string | null
+  /** Set when child stderr indicates an empty/poisoned startup model table (e.g. agy offline start). */
+  poisonedModelTable = false
 
   constructor(proc: ChildProcess, startedAt = Date.now(), scopedControlKey: string | null = null) {
     this.proc = proc
@@ -723,6 +725,10 @@ export class SessionRouter {
     if (!child || child.ending || child.gone) return
     if (slot.active > 0 || slot.starting !== null) return
     if (child.outgoing.size > 0 || child.pendingHostRequests > 0) return
+    if (child.poisonedModelTable) {
+      this.retireScopedControl(slot)
+      return
+    }
     slot.idleTimer = setTimeout(() => {
       slot.idleTimer = null
       this.retireScopedControl(slot)
@@ -803,6 +809,10 @@ export class SessionRouter {
     if (!control || control.ending || control.gone) return
     if (this.controlActive > 0 || this.controlStarting !== null) return
     if (control.outgoing.size > 0 || control.pendingHostRequests > 0) return
+    if (control.poisonedModelTable) {
+      this.retireControl()
+      return
+    }
     this.controlIdleTimer = setTimeout(() => {
       this.controlIdleTimer = null
       this.retireControl()
@@ -1237,7 +1247,16 @@ export class SessionRouter {
     }
     if (proc.stderr) {
       child.stderrDone = new Promise<void>((resolve) => {
-        readLines(proc.stderr!, (line) => writeProcessStderr(`${line}\n`), resolve)
+        readLines(
+          proc.stderr!,
+          (line) => {
+            if (/FetchAvailableModels\s+failed|failed\s+to\s+get\s+model\s+config/i.test(line)) {
+              child.poisonedModelTable = true
+            }
+            writeProcessStderr(`${line}\n`)
+          },
+          resolve,
+        )
         proc.stderr?.on('error', () => resolve())
       })
     }

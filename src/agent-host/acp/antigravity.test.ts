@@ -6659,6 +6659,105 @@ describe("agy's binary media reads", () => {
 
     connection.close()
   })
+
+  it('marks agy sessions poisoned on empty model table, Unknown model ID, or unknown model key (#5190)', async () => {
+    let nextSessionId = 0
+    let sessionModelOptions: Array<{
+      id: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+    let failSetModelWithUnknownId = false
+    let failPromptWithUnknownKey = false
+
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'agy', version: '1.5.28' },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        nextSessionId += 1
+        return {
+          sessionId: `agy-poison-${nextSessionId}`,
+          configOptions: [...sessionModelOptions],
+        }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { configId, value } = ctx.params
+        if (configId === 'model' && failSetModelWithUnknownId) {
+          throw RequestError.invalidParams('Unknown model ID')
+        }
+        sessionModelOptions = sessionModelOptions.map((option) =>
+          option.id === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionModelOptions] }
+      })
+      .onRequest(methods.agent.session.prompt, () => {
+        if (failPromptWithUnknownKey) {
+          throw RequestError.internalError(
+            'unknown model key MODEL_PLACEHOLDER_M532: model not found',
+          )
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // 1. Empty startup model table marks the session poisoned immediately.
+    sessionModelOptions = []
+    const emptySession = await connection.newSession('/repo')
+    expect(connection.isAgySessionPoisoned(emptySession.sessionId)).toBe(true)
+
+    // 2. Healthy session starts clean, turns poisoned when setConfigOption throws Unknown model ID,
+    //    and clears once a valid model update succeeds.
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+    const healthySession = await connection.newSession('/repo')
+    expect(connection.isAgySessionPoisoned(healthySession.sessionId)).toBe(false)
+
+    failSetModelWithUnknownId = true
+    await expect(
+      connection.setConfigOption(healthySession.sessionId, 'model', 'gemini-4-neon'),
+    ).rejects.toThrow(/Unknown model ID/i)
+    expect(connection.isAgySessionPoisoned(healthySession.sessionId)).toBe(true)
+
+    failSetModelWithUnknownId = false
+    await connection.setConfigOption(healthySession.sessionId, 'model', 'gemini-4-neon')
+    expect(connection.isAgySessionPoisoned(healthySession.sessionId)).toBe(false)
+
+    // 3. Prompt failing with unknown model key marks the session poisoned, cleared on closeSession.
+    failPromptWithUnknownKey = true
+    await expect(
+      connection.prompt(healthySession.sessionId, [{ type: 'text', text: 'go' }]),
+    ).rejects.toThrow(/unknown model key/i)
+    expect(connection.isAgySessionPoisoned(healthySession.sessionId)).toBe(true)
+
+    await connection.closeSession(healthySession.sessionId)
+    expect(connection.isAgySessionPoisoned(healthySession.sessionId)).toBe(false)
+
+    connection.close()
+  })
 })
 
 describe('agy 1.5.25+ autoReview approval metadata', () => {

@@ -27201,3 +27201,832 @@ describe('message & external ID isolation across carried forks, boundaries, and 
     db.close()
   })
 })
+
+describe('evict poisoned agy acp subprocess on empty model table or model lookup failure (#5190)', () => {
+  it('evicts poisoned agy subprocess when resuming a stored session fails to restore omitted model with Unknown model ID', async () => {
+    const repo = path.join(dir, 'repo-5190-resume')
+    await mkdir(repo, { recursive: true })
+
+    const modeOption = (): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [{ value: 'default', name: 'Default' }],
+    })
+    const modelOption = (value: string): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value,
+      choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    })
+
+    let poisoned = true
+    const closedSessions: string[] = []
+    const resumeCalls: number[] = []
+    const promptCalls: string[] = []
+    let resumeSeq = 0
+
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: 'acp-unexpected',
+        config: [modeOption(), modelOption('gemini-4-neon')],
+      }),
+      resumeSession: async () => {
+        resumeSeq += 1
+        resumeCalls.push(resumeSeq)
+        return {
+          config: poisoned ? [modeOption()] : [modeOption(), modelOption('gemini-4-neon')],
+        }
+      },
+      setConfigOption: async (_acpId: string, id: string, value: string | boolean) => {
+        if (poisoned && id === 'model') {
+          throw new Error('Unknown model ID')
+        }
+        return [modeOption(), modelOption(String(value))]
+      },
+      closeSession: async (acpId: string) => {
+        closedSessions.push(acpId)
+      },
+      prompt: async (acpId: string) => {
+        promptCalls.push(acpId)
+        if (poisoned) throw new Error('unknown model key MODEL_PLACEHOLDER_M532: model not found')
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const storedEntries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Earlier turn' }] },
+      { kind: 'agent', id: 'a:2', markdown: 'Earlier reply', attachments: [], streaming: false },
+      { kind: 'turn_end', id: 'te:3', stopReason: 'end_turn', durationMs: 500 },
+    ]
+    const stored: StoredThread = {
+      head: { agentId: 'antigravity', acpSessionId: 'acp-agy-stored' },
+      session: {
+        ...EMPTY_SESSION,
+        config: [modeOption(), modelOption('gemini-4-neon')],
+      },
+      entries: storedEntries.map((entry, pos) => ({ pos, entry })),
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        entries: storedEntries,
+        from: 0,
+        older: null,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-5190-resume',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-agy-stored',
+          projectPath: repo,
+          title: 'Stored agy session',
+          model: 'gemini-4-neon',
+          config: { model: 'gemini-4-neon', mode: 'default' },
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // Reattaching while agy subprocess has an empty model table triggers omitted-model restore
+    // failure and immediately evicts the poisoned subprocess via closeSession.
+    await sessions.open('sess-5190-resume')
+    await sessions.setConfigOption('sess-5190-resume', 'mode', 'default')
+    await vi.waitFor(() => {
+      expect(closedSessions).toEqual(['acp-agy-stored'])
+    })
+    expect(resumeCalls).toEqual([1])
+
+    // Once network recovers, the next user prompt reattaches on a fresh subprocess and succeeds.
+    poisoned = false
+    await sessions.prompt('sess-5190-resume', [{ type: 'text', text: 'continue after recovery' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary('sess-5190-resume').lastTurn?.reason).toBe('end_turn')
+    })
+    expect(resumeCalls).toEqual([1, 2])
+    expect(promptCalls).toEqual(['acp-agy-stored'])
+  })
+
+  it('evicts poisoned agy subprocess on unknown model key turn failure even with record.model set, so retry succeeds', async () => {
+    const repo = path.join(dir, 'repo-5190-retry')
+    await mkdir(repo, { recursive: true })
+
+    const healthyConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+
+    let processPoisoned = true
+    const closedSessions: string[] = []
+    let resumeCount = 0
+    let promptCount = 0
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-agy-live', config: healthyConfig }),
+      resumeSession: async () => {
+        resumeCount += 1
+        return { config: healthyConfig }
+      },
+      closeSession: async (acpId: string) => {
+        closedSessions.push(acpId)
+      },
+      prompt: async () => {
+        promptCount += 1
+        if (processPoisoned) {
+          throw new Error('unknown model key MODEL_PLACEHOLDER_M532: model not found')
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'trigger unknown model key' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+    // Record already had a model, yet unknown model key must still evict the poisoned subprocess.
+    expect(sessions.summary(created.id).model).toBe('gemini-4-neon')
+    await vi.waitFor(() => {
+      expect(closedSessions).toEqual(['acp-agy-live'])
+    })
+
+    // Retrying attaches a fresh subprocess via resumeSession and succeeds.
+    processPoisoned = false
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+    })
+    expect(resumeCount).toBe(1)
+    expect(promptCount).toBe(2)
+  })
+
+  it('calls agents.recycleUnhealthy for single-process Antigravity without closeSession on poisoned model failure', async () => {
+    const repo = path.join(dir, 'repo-5190-single-proc')
+    await mkdir(repo, { recursive: true })
+
+    const recycleUnhealthy = vi.fn(async () => {})
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-agy-single', config: [] }),
+      prompt: async () => {
+        throw new Error(
+          'failed to construct executor: plan model not specified; you must specify a valid model',
+        )
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          recycleUnhealthy,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'run' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+    await vi.waitFor(() => {
+      expect(recycleUnhealthy).toHaveBeenCalledWith('antigravity', expect.any(String))
+    })
+  })
+})
+
+describe('create_bot confirmation card survives normal turn end (#5220)', () => {
+  function makeCreateBotAsk() {
+    return {
+      action: 'create' as const,
+      botId: null,
+      bot: {
+        name: 'Helper Bot',
+        handle: 'helper-bot',
+        description: 'Assists with repo tasks',
+        avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+        agentId: 'claude-code' as const,
+        model: null,
+        effort: null,
+        targets: [],
+        scope: { level: 'read' as const, web: false },
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+      },
+      before: null,
+      sessions: null,
+    }
+  }
+
+  function createBotCardFixture() {
+    const pendingTurns = new Map<string, () => void>()
+    let acpSeq = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-bot-card-${++acpSeq}`, config: [] }),
+      resumeSession: async (acpSessionId: string) => ({ sessionId: acpSessionId, config: [] }),
+      closeSession: async () => {},
+      prompt: async (acpSessionId: string) => {
+        await new Promise<void>((resolve) => {
+          pendingTurns.set(acpSessionId, resolve)
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async (acpSessionId: string) => {
+        pendingTurns.get(acpSessionId)?.()
+        pendingTurns.delete(acpSessionId)
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      has: () => true,
+      isDisabled: () => false,
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const finishTurn = async (acpSessionId: string) => {
+      await vi.waitFor(() => expect(pendingTurns.has(acpSessionId)).toBe(true))
+      const done = pendingTurns.get(acpSessionId)!
+      pendingTurns.delete(acpSessionId)
+      done()
+    }
+    return { agents, finishTurn }
+  }
+
+  it('keeps an unexpired create_bot card open past normal turn end and accepts late confirmation', async () => {
+    const repo = path.join(dir, 'repo-5220-confirm')
+    await mkdir(repo, { recursive: true })
+    const fixture = createBotCardFixture()
+    const { sessions } = manager({}, { agents: fixture.agents })
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'create a bot for me' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).status).toBe('running')
+    })
+
+    const asked = sessions.botAsked(created.id, makeCreateBotAsk(), 600_000)
+    expect(asked).not.toBeNull()
+
+    // Turn finishes normally while user is still reading the card.
+    const acpId = (await sessions.snapshot(created.id)).session.acpSessionId!
+    await fixture.finishTurn(acpId)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).status).toBe('ready')
+    })
+
+    // Card must NOT be prematurely settled as ended.
+    const afterTurn = (await sessions.snapshot(created.id)).entries.find(
+      (e) => e.id === asked!.entryId,
+    )
+    expect(afterTurn?.kind).toBe('bot_change')
+    if (afterTurn?.kind === 'bot_change') {
+      expect(afterTurn.outcome).toBeNull()
+    }
+
+    // Clicking Confirm after turn end resolves the waiter cleanly.
+    sessions.answerBotChange(created.id, asked!.entryId, 'confirm', undefined, undefined, 'bot-1')
+    await expect(asked!.answer).resolves.toEqual({
+      decision: 'confirm',
+      keepSessions: undefined,
+      createdBotId: 'bot-1',
+    })
+  })
+
+  it('expires an unanswered create_bot card after its timer elapses past turn end, and ends on stop/close', async () => {
+    const repo = path.join(dir, 'repo-5220-expire-end')
+    await mkdir(repo, { recursive: true })
+    const fixture = createBotCardFixture()
+    const db = ThreadDb.open(path.join(dir, 'bot-card-5220.db'), log)
+    const threads: Partial<ThreadStore> = {
+      page: async (sessionId, before, from, images) =>
+        db.page(sessionId, before ?? null, from, images),
+      tail: async (sessionId, from, images) => db.tail(sessionId, from, images),
+      entry: async (sessionId, entryId, images) => db.entry(sessionId, entryId, images),
+      load: async (sessionId) => db.load(sessionId),
+      write: async (sessionId, change) => db.write(sessionId, change),
+    }
+    try {
+      const { sessions } = manager(
+        {},
+        { agents: fixture.agents, threads, timings: { checkpointMs: 10 } },
+      )
+      await sessions.load()
+
+      // 1. Timer expiry after normal turn end settles as expired.
+      const s1 = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'create bot 1' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(s1.id).status).toBe('running'))
+      const ask1 = sessions.botAsked(s1.id, makeCreateBotAsk(), 80)!
+      await fixture.finishTurn((await sessions.snapshot(s1.id)).session.acpSessionId!)
+      await vi.waitFor(() => expect(sessions.summary(s1.id).status).toBe('ready'))
+
+      await expect(ask1.answer).resolves.toEqual({ decision: 'expired' })
+      const expiredEntry = (await sessions.snapshot(s1.id)).entries.find(
+        (e) => e.id === ask1.entryId,
+      )
+      expect(expiredEntry).toMatchObject({ kind: 'bot_change', outcome: { kind: 'expired' } })
+
+      // 2. Closing the session settles an unanswered create_bot card as ended and persists it.
+      const s2 = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'create bot 2' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(s2.id).status).toBe('running'))
+      const ask2 = sessions.botAsked(s2.id, makeCreateBotAsk(), 600_000)!
+      await fixture.finishTurn((await sessions.snapshot(s2.id)).session.acpSessionId!)
+      await vi.waitFor(() => expect(sessions.summary(s2.id).status).toBe('ready'))
+      await sessions.close(s2.id)
+      await expect(ask2.answer).resolves.toEqual({ decision: 'ended' })
+      const storedAfterClose = db.load(s2.id)
+      expect(storedAfterClose).not.toBeNull()
+      const endedEntry = storedAfterClose?.entries.find((e) => e.entry.id === ask2.entryId)?.entry
+      expect(endedEntry).toMatchObject({ kind: 'bot_change', outcome: { kind: 'ended' } })
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', () => {
+  it('reuses or updates the trailing turn_failed notice on output-free retry failures and appends a fresh notice when output was emitted', async () => {
+    const repo = path.join(dir, 'repo-5152-retry')
+    await mkdir(repo, { recursive: true })
+
+    let registeredTarget: SessionTarget | null = null
+    let nextError = 'temporary upstream 503'
+    let emitBeforeFail = false
+
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: SessionTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-5152', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async () => {
+        if (emitBeforeFail && registeredTarget) {
+          const id = registeredTarget.context().nextId()
+          registeredTarget.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id,
+                  markdown: 'Partial assistant progress',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        throw new Error(nextError)
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'do the task' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+
+    const initialNotices = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'notice',
+    )
+    expect(initialNotices).toHaveLength(1)
+    const firstNoticeId = initialNotices[0]!.id
+    expect(initialNotices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: 'temporary upstream 503',
+    })
+
+    // 1. Manual retry failing with the same error and no output reuses the exact notice without stacking.
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).status).toBe('ready')
+    })
+    const afterSameRetry = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'notice',
+    )
+    expect(afterSameRetry).toHaveLength(1)
+    expect(afterSameRetry[0]!.id).toBe(firstNoticeId)
+
+    // 2. Manual retry failing with a different ordinary error and no output updates the same notice in place.
+    nextError = 'gateway timeout 504'
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      const notices = sessions.summary(created.id).lastTurn?.error
+      expect(notices).toBe('gateway timeout 504')
+    })
+    const afterChangedRetry = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'notice',
+    )
+    expect(afterChangedRetry).toHaveLength(1)
+    expect(afterChangedRetry[0]!.id).toBe(firstNoticeId)
+    expect(afterChangedRetry[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: 'gateway timeout 504',
+    })
+
+    // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.
+    emitBeforeFail = true
+    nextError = 'stream interrupted mid-reply'
+    await sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(sessions.summary(created.id).lastTurn?.error).toBe('stream interrupted mid-reply')
+    })
+    const afterOutputRetry = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'notice',
+    )
+    expect(afterOutputRetry).toHaveLength(2)
+    expect(afterOutputRetry[0]!.id).toBe(firstNoticeId)
+    expect(afterOutputRetry[1]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: 'stream interrupted mid-reply',
+    })
+  })
+})
+
+describe('planProgress turn boundary filtering (#5236)', () => {
+  it('stops at non-steered user boundaries on new turns while preserving current-turn plans across steered messages', async () => {
+    const repo = path.join(dir, 'repo-5236-plan')
+    await mkdir(repo, { recursive: true })
+
+    let registeredTarget: SessionTarget | null = null
+    let finishCurrentTurn: (() => void) | null = null
+    let turnNumber = 0
+
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: SessionTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-5236', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async () => {
+        turnNumber += 1
+        await new Promise<void>((resolve) => {
+          finishCurrentTurn = resolve
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {
+        finishCurrentTurn?.()
+      },
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Turn 1 with plan' }],
+    })
+    await vi.waitFor(() => expect(turnNumber).toBe(1))
+
+    // Emit an active 3-step plan during Turn 1.
+    const planId = registeredTarget!.context().nextId()
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'plan',
+            id: planId,
+            items: [
+              { content: 'Step 1', status: 'completed', priority: 'medium' },
+              { content: 'Step 2', status: 'in_progress', priority: 'medium' },
+              { content: 'Step 3', status: 'pending', priority: 'medium' },
+            ],
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 1, total: 3 })
+
+    // A steered user message mid-turn stays in the same turn and preserves active plan progress.
+    const steeredId = registeredTarget!.context().nextId()
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'user',
+            id: steeredId,
+            content: [{ type: 'text', text: 'mid-turn steer' }],
+            steered: true,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 1, total: 3 })
+
+    // Mark all 3 steps completed and end Turn 1 -> Turn 1's completed summary stays intact until Turn 2 starts.
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.update',
+          id: planId,
+          changes: {
+            items: [
+              { content: 'Step 1', status: 'completed', priority: 'medium' },
+              { content: 'Step 2', status: 'completed', priority: 'medium' },
+              { content: 'Step 3', status: 'completed', priority: 'medium' },
+            ],
+          },
+        },
+      ],
+      effects: [],
+    })
+    finishCurrentTurn!()
+    finishCurrentTurn = null
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 3, total: 3 })
+
+    // Start Turn 2 (non-steered user message) without a new plan -> must clear Turn 1's completed plan immediately.
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Turn 2 without plan' }])
+    await vi.waitFor(() => expect(turnNumber).toBe(2))
+    expect(sessions.summary(created.id).plan).toBeNull()
+
+    // Emit an INCOMPLETE plan in Turn 2, finish Turn 2, then start Turn 3 without a plan:
+    // Turn 2's incomplete plan remains visible until Turn 3 starts, then clears at the new user boundary.
+    const plan2Id = registeredTarget!.context().nextId()
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'plan',
+            id: plan2Id,
+            items: [
+              { content: 'Task A', status: 'completed', priority: 'medium' },
+              { content: 'Task B', status: 'in_progress', priority: 'medium' },
+            ],
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 1, total: 2 })
+
+    finishCurrentTurn!()
+    finishCurrentTurn = null
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(sessions.summary(created.id).plan).toMatchObject({ done: 1, total: 2 })
+
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Turn 3 fresh question' }])
+    await vi.waitFor(() => expect(turnNumber).toBe(3))
+    expect(sessions.summary(created.id).plan).toBeNull()
+
+    finishCurrentTurn!()
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+  })
+})

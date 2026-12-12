@@ -86,6 +86,7 @@ import {
   inspectGeminiSavedAuth,
   isGeminiOAuthPromptStderr,
 } from './acp/gemini-auth'
+import { isAgyPoisonedModelError } from './acp/agy-model'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
@@ -809,6 +810,10 @@ class Slot {
   proxyRestartPending = false
   /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
   proxyIdleFlush: Promise<void> | null = null
+  /** Deferred recycle queued when an unhealthy subprocess (e.g. empty-model agy) could not stop yet. */
+  unhealthyRestartPending = false
+  /** Pending idle recycle flush for an unhealthy subprocess. */
+  unhealthyIdleFlush: Promise<void> | null = null
   /** 已反映在缓存模型列表中的 Codex 配置与 model_catalog_json 指纹。 */
   codexOptionsFingerprint: string | null = null
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
@@ -2313,6 +2318,7 @@ export class AgentManager {
         : null
       slot.runtime = runtime
       slot.proxyRestartPending = false
+      slot.unhealthyRestartPending = false
       if (openCodeStartSnapshot) {
         slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
         slot.openCodeRuntimeProjectFingerprints.clear()
@@ -2592,6 +2598,7 @@ export class AgentManager {
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
+    slot.unhealthyRestartPending = false
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -4967,6 +4974,10 @@ export class AgentManager {
       this.scheduleClaudePendingFlush(slot)
       return
     }
+    if (live === 0 && slot.unhealthyRestartPending && !this.stopped) {
+      this.scheduleUnhealthyPendingFlush(slot)
+      return
+    }
     if (live > 0 || !slot.runtime) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
@@ -5006,6 +5017,51 @@ export class AgentManager {
     ) {
       this.scheduleClaudePendingFlush(slot)
     }
+    if (!this.stopped && this.hooks.liveSessions(agentId) === 0 && slot.unhealthyRestartPending) {
+      this.scheduleUnhealthyPendingFlush(slot)
+    }
+  }
+
+  /**
+   * Immediately recycles an unhealthy agent runtime when no sessions remain attached, or queues
+   * an immediate recycle once the runtime becomes idle (instead of keeping it alive for `idleMs`).
+   */
+  async recycleUnhealthy(agentId: AgentId, reason = 'unhealthy subprocess'): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot || !slot.runtime || this.stopped) return
+    const live = this.hooks.liveSessions(agentId)
+    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    if (live === 0 && busy === 0) {
+      slot.unhealthyRestartPending = false
+      this.deps.diagnostics.event(agentId, 'unhealthy recycle', reason)
+      await this.stopProcess(slot)
+      return
+    }
+    if (!slot.runtime.init.capabilities.closeSession) {
+      slot.unhealthyRestartPending = true
+    }
+  }
+
+  private scheduleUnhealthyPendingFlush(slot: Slot): void {
+    if (slot.unhealthyIdleFlush || this.stopped) return
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer)
+      slot.idleTimer = null
+    }
+    slot.unhealthyIdleFlush = (async () => {
+      try {
+        if (this.stopped || !slot.unhealthyRestartPending) return
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        if ((this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id) > 0) return
+        slot.unhealthyRestartPending = false
+        if (slot.runtime) {
+          this.deps.diagnostics.event(slot.id, 'unhealthy recycle', 'idle after poisoned state')
+          await this.stopProcess(slot)
+        }
+      } finally {
+        slot.unhealthyIdleFlush = null
+      }
+    })()
   }
 
   async stop(agentId: AgentId): Promise<void> {
@@ -5028,6 +5084,7 @@ export class AgentManager {
     }
     slot.idleTimer = slot.progressTimer = null
     slot.proxyRestartPending = false
+    slot.unhealthyRestartPending = false
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -5072,6 +5129,7 @@ export class AgentManager {
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
+    slot.unhealthyRestartPending = false
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -10769,6 +10827,20 @@ export class AgentManager {
   private onStderr(slot: Slot, text: string): void {
     this.deps.diagnostics.stderr(slot.id, text)
     slot.runStderr.push(text)
+    if (
+      harnessOf(slot.id) === 'antigravity' &&
+      slot.runtime &&
+      !this.stopped &&
+      isAgyPoisonedModelError(text)
+    ) {
+      this.deps.diagnostics.event(slot.id, 'agy model table error', text.trim().slice(0, 200))
+      if (!slot.runtime.init.capabilities.closeSession || this.hooks.liveSessions(slot.id) === 0) {
+        slot.unhealthyRestartPending = true
+        if (this.hooks.liveSessions(slot.id) === 0) {
+          this.scheduleUnhealthyPendingFlush(slot)
+        }
+      }
+    }
     if (slot.state === 'starting') {
       if (slot.def.id === 'gemini' && slot.onStartAuthPrompt && isGeminiOAuthPromptStderr(text)) {
         const trigger = slot.onStartAuthPrompt
