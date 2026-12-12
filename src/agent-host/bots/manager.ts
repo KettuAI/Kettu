@@ -3833,6 +3833,7 @@ export class BotManager {
       ...(draft.chatLevel && isBotGrantLevel(draft.chatLevel)
         ? { chatLevel: draft.chatLevel }
         : {}),
+      ...(draft.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
       createdAt: now,
@@ -3955,6 +3956,10 @@ export class BotManager {
       collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
       if (isDefaultBotCollab(collab)) delete next.collab
       else next.collab = collab
+    }
+    if (changes.showWorkInProjects !== undefined) {
+      if (changes.showWorkInProjects === false) next.showWorkInProjects = false
+      else delete next.showWorkInProjects
     }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
@@ -4184,6 +4189,11 @@ export class BotManager {
       } else {
         delete next.collab
       }
+      if (item.showWorkInProjects === false) {
+        next.showWorkInProjects = false
+      } else {
+        delete next.showWorkInProjects
+      }
       const syncOutcome: { roleChanged: boolean; warning?: string } = { roleChanged: false }
       await this.writeBot(current.id, async () => {
         const cached = this.roles.get(current.id)
@@ -4282,6 +4292,7 @@ export class BotManager {
       ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
+      ...(item.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy: { kind: 'user', at: now },
       createdAt: now,

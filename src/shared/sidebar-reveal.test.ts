@@ -561,11 +561,20 @@ describe('computeSessionRevealPlan', () => {
       origin: 'bot_work',
       status: 'running',
       lastTurn: null,
+      bot: { botId: 'bot-visible', role: 'work' },
+    })
+    const hiddenBotWork = makeSession({
+      id: 'bw-hidden',
+      origin: 'bot_work',
+      status: 'running',
+      lastTurn: null,
+      bot: { botId: 'bot-hidden', role: 'work' },
     })
     const readyBotWork = makeSession({
       id: 'bw-done',
       origin: 'bot_work',
       status: 'ready',
+      bot: { botId: 'bot-visible', role: 'work' },
     })
     const cycleA = makeSession({ id: 'cyc-a', parentId: 'cyc-b' })
     const cycleB = makeSession({ id: 'cyc-b', parentId: 'cyc-a' })
@@ -577,6 +586,7 @@ describe('computeSessionRevealPlan', () => {
       rt: routine,
       bm: botMain,
       'bw-run': inFlightBotWork,
+      'bw-hidden': hiddenBotWork,
       'bw-done': readyBotWork,
       'cyc-a': cycleA,
       'cyc-b': cycleB,
@@ -607,10 +617,32 @@ describe('computeSessionRevealPlan', () => {
       ok: false,
       reason: 'unlisted',
     })
-    expect(computeSessionRevealPlan({ sessionId: 'bw-run', sessionsById, projects })).toEqual({
+    expect(computeSessionRevealPlan({ sessionId: 'bw-run', sessionsById, projects })).toMatchObject(
+      {
+        ok: true,
+        targetSessionId: 'bw-run',
+        expandCollapsedKeys: ['/workspace/alpha'],
+      },
+    )
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'bw-hidden',
+        sessionsById,
+        projects,
+        hiddenBotIds: new Set(['bot-hidden']),
+      }),
+    ).toEqual({
       ok: false,
       reason: 'unlisted',
     })
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 'bw-hidden',
+        sessionsById,
+        projects,
+        hiddenBotIds: new Set(['bot-hidden']),
+      }),
+    ).toBe('unlisted')
     expect(
       computeSessionRevealPlan({ sessionId: 'bw-done', sessionsById, projects }),
     ).toMatchObject({

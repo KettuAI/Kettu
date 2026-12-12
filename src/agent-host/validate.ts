@@ -1667,6 +1667,9 @@ function botDraft(value: unknown): BotDraft {
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
     ...(o.chatLevel === undefined ? {} : { chatLevel: grantLevel(o.chatLevel) }),
+    ...(o.showWorkInProjects === undefined
+      ? {}
+      : { showWorkInProjects: flag(o, 'showWorkInProjects') }),
     ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
@@ -1707,6 +1710,7 @@ function botChanges(value: unknown): BotChanges {
     'chatLevel',
     'notify',
     'collab',
+    'showWorkInProjects',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1837,6 +1841,9 @@ function botChanges(value: unknown): BotChanges {
         return id
       })
     }
+  }
+  if (o.showWorkInProjects !== undefined) {
+    changes.showWorkInProjects = flag(o, 'showWorkInProjects')
   }
   return changes
 }

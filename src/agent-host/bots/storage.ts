@@ -1189,6 +1189,8 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
+    // Kept only when turned off so existing and default Bots stay on without extra fields.
+    ...(o.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
     ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),

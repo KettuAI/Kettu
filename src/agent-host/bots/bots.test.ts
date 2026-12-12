@@ -8862,6 +8862,26 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('collab')
   })
 
+  it('persists showWorkInProjects only when disabled and defaults to shown', async () => {
+    const bot = await make('Builder', 'builder')
+    const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('showWorkInProjects')
+    expect(bot.showWorkInProjects).toBeUndefined()
+
+    const hidden = await manager.update(bot.id, { showWorkInProjects: false })
+    expect(hidden.showWorkInProjects).toBe(false)
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ showWorkInProjects: false })
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    expect((await manager.get(bot.id)).showWorkInProjects).toBe(false)
+
+    const shownAgain = await manager.update(bot.id, { showWorkInProjects: true })
+    expect(shownAgain.showWorkInProjects).toBeUndefined()
+    expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('showWorkInProjects')
+  })
+
   it('brings back only the job’s answer and the files saved for it, and keeps it once it ends', async () => {
     const chief = await make('Chief', 'chief')
     const x = await make('X Ops', 'x-ops')

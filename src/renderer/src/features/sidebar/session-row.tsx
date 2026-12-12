@@ -54,7 +54,11 @@ import {
 import { useSessionDragSource } from '@renderer/features/split/session-drag-model'
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
-import { useBotsStore } from '@renderer/stores/bots'
+import {
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
@@ -264,13 +268,14 @@ export const SessionRow = memo(function SessionRow({
   const computedStatus = rowStatus(node, hasChildren && !expanded)
   const childWaiting =
     hasChildren && !expanded ? Math.max(0, node.permissionCount - node.own.permissionCount) : 0
-  // 项目侧边栏中的 bot_work 对用户只读，其自身权限由 Bot 处理或上报至主对话，行尾不展示需用户直接审批的黄点。
+  // Bot work sessions are read-only in the project sidebar; Bot-handled permissions show as running instead of a yellow user-approval dot.
   const baseStatus =
-    summary.origin === 'bot_work' && node.own.permissionCount > 0
+    summary.origin === 'bot_work' &&
+    (node.own.permissionCount > 0 || summary.status === 'awaiting_permission')
       ? {
           ...computedStatus,
           waiting: childWaiting,
-          running: computedStatus.running || node.own.permissionCount > 0,
+          running: true,
         }
       : computedStatus
   const status =
@@ -352,7 +357,14 @@ export const SessionRow = memo(function SessionRow({
       const view = useViewStore.getState()
       const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
-        { ...view, hosts: sidebarHosts(), away: awayHosts() },
+        {
+          ...view,
+          hosts: sidebarHosts(),
+          away: awayHosts(),
+          hiddenBotIds: parseHiddenProjectBotIds(
+            hiddenProjectBotIdsKey(useBotsStore.getState().byId),
+          ),
+        },
         useSessionsStore.getState().byId,
         projectsState.projects,
         {},

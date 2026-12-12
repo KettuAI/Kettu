@@ -117,6 +117,7 @@ export interface HostSyncBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
+  showWorkInProjects?: Bot['showWorkInProjects']
 }
 
 /** 经 provider 脱敏后的便携定时任务模板（远端模板恒为暂停态）。 */
