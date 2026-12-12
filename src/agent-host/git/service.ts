@@ -57,6 +57,7 @@ import {
 import {
   canChangeRepository,
   canMutateGitHubReference,
+  canToolProduceGitEvent,
   computeGitEvents,
   listNewCommits,
 } from './events'
@@ -106,6 +107,7 @@ export interface GitServiceOptions {
   exec?: Exec
   watch?: WatchFn
   debounceMs?: number
+  editDebounceMs?: number
   now?: () => number
 }
 
@@ -320,6 +322,7 @@ export function createGitService(
 ): GitServiceApi {
   let env = deps.env
   const now = options.now ?? Date.now
+  const editDebounceMs = options.editDebounceMs ?? EDIT_TOOL_REFRESH_DEBOUNCE_MS
   const runner = options.exec ? { exec: options.exec, killAll() {} } : createExec(() => env)
   const exec = runner.exec
   const log = deps.log
@@ -1072,13 +1075,19 @@ export function createGitService(
     const active = resolveState(state)
     if (disposed) return
     clearEditRefreshTimer(active)
+    if (!isLive(active)) {
+      bumpWorktreeEpoch(active)
+      active.statusAt = 0
+      return
+    }
     active.editRefreshTimer = setTimeout(() => {
       active.editRefreshTimer = null
       if (disposed) return
       const current = resolveState(active)
+      if (!isLive(current)) return
       bumpWorktreeEpoch(current)
       refreshInBackground(current)
-    }, EDIT_TOOL_REFRESH_DEBOUNCE_MS)
+    }, editDebounceMs)
     active.editRefreshTimer.unref()
   }
 
@@ -1813,6 +1822,7 @@ export function createGitService(
     outcome: ToolCallOutcome,
   ): Promise<void> {
     const initial = resolveState(state)
+    clearEditRefreshTimer(initial)
     const knownNoPullRequest =
       initial.pullRequest?.value === null ? initial.pullRequest.branch : undefined
     bumpWorktreeEpoch(initial)
@@ -2681,12 +2691,8 @@ export function createGitService(
       const call = state.calls.get(key)
       state.calls.delete(key)
       if (!canChangeRepository(outcome.toolKind)) return
-      // 纯文件编辑类工具不会产生 commit/push/PR 事件，按仓库防抖合并 git status 刷新，避免连续改文件引发子进程风暴。
-      if (
-        outcome.toolKind === 'edit' ||
-        outcome.toolKind === 'delete' ||
-        outcome.toolKind === 'move'
-      ) {
+      // Coalesce refreshes when the tool cannot emit branch, commit, push, or PR session events.
+      if (!canToolProduceGitEvent(outcome)) {
         scheduleEditRefresh(state)
         return
       }
@@ -2704,8 +2710,13 @@ export function createGitService(
       for (const [key, call] of state.calls) {
         if (call.sessionId === sessionId) state.calls.delete(key)
       }
+      clearEditRefreshTimer(state)
       bumpWorktreeEpoch(state)
-      refreshInBackground(state)
+      if (isLive(state)) {
+        refreshInBackground(state)
+      } else {
+        state.statusAt = 0
+      }
     },
 
     onChanged: changed.on,
