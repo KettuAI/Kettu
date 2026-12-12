@@ -62,9 +62,10 @@ function HoverCardContent({
       >
         <PreviewCardPrimitive.Popup
           data-slot="hover-card-content"
+          data-kettu-slot="popover"
           data-overlay-layer=""
           className={cn(
-            'z-50 w-64 origin-(--transform-origin) rounded-xl bg-popover p-2.5 text-sm text-popover-foreground shadow-menu outline-hidden transition-[opacity,transform] duration-200 ease-out-quint data-[ending-style]:duration-(--duration-fast) data-[ending-style]:ease-standard data-[side=bottom]:[--hover-y:-4px] data-[side=inline-end]:[--hover-x:-4px] data-[side=inline-start]:[--hover-x:4px] data-[side=left]:[--hover-x:4px] data-[side=right]:[--hover-x:-4px] data-[side=top]:[--hover-y:4px] data-[starting-style]:opacity-0 data-[starting-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] data-[ending-style]:opacity-0 data-[ending-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
+            'z-50 w-64 origin-(--transform-origin) rounded-xl bg-popover p-2.5 text-sm text-popover-foreground shadow-menu outline-hidden transition-[opacity,transform] duration-(--duration-frame-rise) ease-out-quint data-[ending-style]:duration-(--duration-fast) data-[ending-style]:ease-standard data-[side=bottom]:[--hover-y:-4px] data-[side=inline-end]:[--hover-x:-4px] data-[side=inline-start]:[--hover-x:4px] data-[side=left]:[--hover-x:4px] data-[side=right]:[--hover-x:-4px] data-[side=top]:[--hover-y:4px] data-[starting-style]:opacity-0 data-[starting-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] data-[ending-style]:opacity-0 data-[ending-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
             className,
           )}
           {...props}

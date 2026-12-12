@@ -113,14 +113,14 @@
 .kbf__pose,
 .kbf__p {
   transition:
-    transform 0.55s var(--kbf-spring),
-    opacity 0.3s;
+    transform calc(0.55s * var(--motion-scale)) var(--kbf-spring),
+    opacity calc(0.3s * var(--motion-scale));
 }
 .kbf__look {
-  transition: transform 0.4s var(--kbf-spring);
+  transition: transform calc(0.4s * var(--motion-scale)) var(--kbf-spring);
 }
 .kbf__eye {
-  transition: transform 0.35s var(--kbf-spring);
+  transition: transform calc(0.35s * var(--motion-scale)) var(--kbf-spring);
 }
 .kbf__dot circle {
   fill: var(--bot-figure-ink);
@@ -129,7 +129,7 @@
 .kbf__closed,
 .kbf__happy {
   inset: 0;
-  transition: opacity 0.2s;
+  transition: opacity calc(0.2s * var(--motion-scale));
 }
 .kbf__closed path,
 .kbf__happy path {
@@ -145,27 +145,27 @@
 .kbf__glow {
   background: var(--c);
   opacity: 0;
-  transition: opacity 0.4s;
+  transition: opacity calc(0.4s * var(--motion-scale));
 }
 
 /* States every animal shares. */
 .kbf[data-state='idle'] .kbf__loop {
-  animation: kbf-breathe 3.6s ease-in-out infinite;
+  animation: kbf-breathe calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-state='idle'] .kbf__dot {
-  animation: kbf-blink 4.4s infinite;
+  animation: kbf-blink calc(4.4s * var(--motion-scale)) infinite;
 }
 .kbf[data-state='working'] .kbf__glow {
-  animation: kbf-heat 1.6s ease-in-out infinite;
+  animation: kbf-heat calc(1.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-state='working'] .kbf__eye {
   transform: scaleY(0.7);
 }
 .kbf[data-state='working'] .kbf__look {
-  animation: kbf-dart 2.2s ease-in-out infinite;
+  animation: kbf-dart calc(2.2s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-state='needs'] .kbf__loop {
-  animation: kbf-hop 1.6s ease-in-out infinite;
+  animation: kbf-hop calc(1.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-state='needs'] .kbf__eye {
   transform: scale(1.3);
@@ -180,11 +180,11 @@
   opacity: 0.55;
 }
 .kbf[data-state='paused'] :is(.kbf__pose, .kbf__p) {
-  transition-duration: 0.75s;
+  transition-duration: calc(0.75s * var(--motion-scale));
   transition-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
 }
 .kbf[data-state='done'] .kbf__loop {
-  animation: kbf-hop1 0.7s ease-out 1;
+  animation: kbf-hop1 calc(0.7s * var(--motion-scale)) ease-out 1;
 }
 .kbf[data-state='done'] .kbf__dot {
   opacity: 0;
@@ -199,7 +199,7 @@
   top: 7.5%;
   width: 19%;
   height: 19%;
-  animation: kbf-mark-in 0.4s var(--kbf-spring) both;
+  animation: kbf-mark-in calc(0.4s * var(--motion-scale)) var(--kbf-spring) both;
 }
 .kbf-mark svg circle {
   stroke: var(--bg-app);
@@ -233,7 +233,7 @@
 }
 .kbf-mark__ping {
   inset: 0;
-  animation: kbf-ping 1.9s ease-in-out infinite;
+  animation: kbf-ping calc(1.9s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf-mark--done svg circle {
   fill: var(--success);
@@ -241,7 +241,7 @@
 .kbf-mark--z span {
   font: 800 0.6em / 1 var(--ui-face);
   color: var(--text-tertiary);
-  animation: kbf-z 3s ease-out infinite;
+  animation: kbf-z calc(3s * var(--motion-scale)) ease-out infinite;
 }
 .kbf-mark--z span:first-child {
   left: 0;
@@ -251,7 +251,7 @@
   left: 45%;
   top: 0;
   font-size: 0.45em;
-  animation-delay: 1.5s;
+  animation-delay: calc(1.5s * var(--motion-scale));
 }
 
 /* Quiet, as where many avatars sit together: every motion plays once, so a change of state still
@@ -281,13 +281,13 @@
 
 /* Each animal's own moves. */
 .kbf[data-fig='whale'][data-state='idle'] .kbf-tail > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='whale'][data-state='working'] .kbf__loop {
-  animation: kbf-swim 1s ease-in-out infinite;
+  animation: kbf-swim calc(1s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='whale'][data-state='working'] .kbf-tail > .kbf__a {
-  animation: kbf-wag 0.5s ease-in-out infinite;
+  animation: kbf-wag calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='whale'][data-state='working'] .kbf-spout,
 .kbf[data-fig='whale'][data-state='needs'] .kbf-spout,
@@ -295,13 +295,13 @@
   opacity: 1;
 }
 .kbf[data-fig='whale'][data-state='working'] .kbf-spout > .kbf__a {
-  animation: kbf-spout 1s ease-in-out infinite;
+  animation: kbf-spout calc(1s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='whale'][data-state='needs'] .kbf-spout {
   transform: scale(1.25);
 }
 .kbf[data-fig='whale'][data-state='needs'] .kbf-spout > .kbf__a {
-  animation: kbf-spout 0.6s ease-in-out infinite;
+  animation: kbf-spout calc(0.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='whale'][data-state='paused'] .kbf__pose {
   transform: translateY(6%) rotate(4deg);
@@ -310,22 +310,23 @@
   transform: rotate(-24deg);
 }
 .kbf[data-fig='whale'][data-state='done'] .kbf-spout > .kbf__a {
-  animation: kbf-spoutBig 0.9s ease-out 1 both;
+  animation: kbf-spoutBig calc(0.9s * var(--motion-scale)) ease-out 1 both;
 }
 .kbf[data-fig='fox'][data-state='idle'] .kbf-tail > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='fox'][data-state='working'] .kbf-tail > .kbf__a {
-  animation: kbf-wag 0.5s ease-in-out infinite;
+  animation: kbf-wag calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='fox'][data-state='working'] .kbf-head > .kbf__a {
-  animation: kbf-nod 1s ease-in-out infinite;
+  animation: kbf-nod calc(1s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='fox'][data-state='working'] .kbf-earL > .kbf__a {
-  animation: kbf-flickL 1s ease-in-out infinite;
+  animation: kbf-flickL calc(1s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='fox'][data-state='working'] .kbf-earR > .kbf__a {
-  animation: kbf-flickR 1s ease-in-out infinite 0.5s;
+  animation: kbf-flickR calc(1s * var(--motion-scale)) ease-in-out infinite
+    calc(0.5s * var(--motion-scale));
 }
 .kbf[data-fig='fox'][data-state='needs'] .kbf-head {
   transform: rotate(-8deg);
@@ -345,17 +346,17 @@
   transform: scaleY(0.45);
 }
 .kbf[data-fig='elephant'][data-state='idle'] .kbf-trunk > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='elephant'][data-state='working'] .kbf-trunk > .kbf__a {
-  animation: kbf-trunk 0.8s ease-in-out infinite;
+  animation: kbf-trunk calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='elephant'][data-state='working'] .kbf-earL > .kbf__a,
 .kbf[data-fig='elephant'][data-state='working'] .kbf-earR > .kbf__a {
-  animation: kbf-flapX 0.8s ease-in-out infinite;
+  animation: kbf-flapX calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='elephant'][data-state='working'] .kbf-earR > .kbf__a {
-  animation-delay: 0.4s;
+  animation-delay: calc(0.4s * var(--motion-scale));
 }
 .kbf[data-fig='elephant'][data-state='needs'] .kbf-trunk {
   transform: rotate(-38deg);
@@ -372,13 +373,13 @@
   transform: scaleX(0.75);
 }
 .kbf[data-fig='penguin'][data-state='working'] .kbf__loop {
-  animation: kbf-waddle 0.6s ease-in-out infinite;
+  animation: kbf-waddle calc(0.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='penguin'][data-state='working'] .kbf-flipL > .kbf__a {
-  animation: kbf-flipL 0.3s ease-in-out infinite;
+  animation: kbf-flipL calc(0.3s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='penguin'][data-state='working'] .kbf-flipR > .kbf__a {
-  animation: kbf-flipR 0.3s ease-in-out infinite;
+  animation: kbf-flipR calc(0.3s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='penguin'][data-state='needs'] .kbf-flipL {
   transform: rotate(45deg);
@@ -396,16 +397,17 @@
   transform: translateY(2%);
 }
 .kbf[data-fig='rabbit'][data-state='idle'] .kbf-earR > .kbf__a {
-  animation: kbf-twitch 5s ease-in-out infinite;
+  animation: kbf-twitch calc(5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='rabbit'][data-state='working'] .kbf__loop {
-  animation: kbf-bob 0.5s ease-in-out infinite;
+  animation: kbf-bob calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='rabbit'][data-state='working'] .kbf-earL > .kbf__a {
-  animation: kbf-flickL 0.5s ease-in-out infinite;
+  animation: kbf-flickL calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='rabbit'][data-state='working'] .kbf-earR > .kbf__a {
-  animation: kbf-flickR 0.5s ease-in-out infinite 0.25s;
+  animation: kbf-flickR calc(0.5s * var(--motion-scale)) ease-in-out infinite
+    calc(0.25s * var(--motion-scale));
 }
 .kbf[data-fig='rabbit'][data-state='needs'] .kbf-earL,
 .kbf[data-fig='rabbit'][data-state='needs'] .kbf-earR {
@@ -418,13 +420,14 @@
   transform: rotate(18deg) scaleY(0.5);
 }
 .kbf[data-fig='bear'][data-state='working'] .kbf-head > .kbf__a {
-  animation: kbf-nod 1.2s ease-in-out infinite;
+  animation: kbf-nod calc(1.2s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bear'][data-state='working'] .kbf-legL > .kbf__a {
-  animation: kbf-kickL 0.6s ease-in-out infinite;
+  animation: kbf-kickL calc(0.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bear'][data-state='working'] .kbf-legR > .kbf__a {
-  animation: kbf-kickR 0.6s ease-in-out infinite 0.3s;
+  animation: kbf-kickR calc(0.6s * var(--motion-scale)) ease-in-out infinite
+    calc(0.3s * var(--motion-scale));
 }
 .kbf[data-fig='bear'][data-state='needs'] .kbf-head {
   transform: rotate(-8deg);
@@ -437,13 +440,13 @@
   transform: rotate(9deg) translateY(2%);
 }
 .kbf[data-fig='owl'][data-state='idle'] .kbf-head > .kbf__a {
-  animation: kbf-swivel 5s ease-in-out infinite;
+  animation: kbf-swivel calc(5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='owl'][data-state='working'] .kbf-wingL > .kbf__a {
-  animation: kbf-wingL 0.5s ease-in-out infinite;
+  animation: kbf-wingL calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='owl'][data-state='working'] .kbf-wingR > .kbf__a {
-  animation: kbf-wingR 0.5s ease-in-out infinite;
+  animation: kbf-wingR calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='owl'][data-state='needs'] .kbf-head {
   transform: rotate(-14deg);
@@ -456,16 +459,16 @@
   transform: scaleX(0.9);
 }
 .kbf[data-fig='lion'][data-state='idle'] .kbf-tail > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lion'][data-state='working'] .kbf-mane > .kbf__a {
-  animation: kbf-mane 0.8s ease-in-out infinite;
+  animation: kbf-mane calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lion'][data-state='working'] .kbf-head > .kbf__a {
-  animation: kbf-nod 0.8s ease-in-out infinite;
+  animation: kbf-nod calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lion'][data-state='working'] .kbf-tail > .kbf__a {
-  animation: kbf-wag 0.4s ease-in-out infinite;
+  animation: kbf-wag calc(0.4s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lion'][data-state='needs'] .kbf-head {
   transform: rotate(-8deg);
@@ -484,17 +487,18 @@
 }
 .kbf[data-fig='turtle'][data-state='idle'] .kbf-flipFL > .kbf__a,
 .kbf[data-fig='turtle'][data-state='idle'] .kbf-flipFR > .kbf__a {
-  animation: kbf-sway 3s ease-in-out infinite;
+  animation: kbf-sway calc(3s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='turtle'][data-state='working'] .kbf__loop {
-  animation: kbf-swim 1s ease-in-out infinite;
+  animation: kbf-swim calc(1s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='turtle'][data-state='working'] .kbf-flipFL > .kbf__a,
 .kbf[data-fig='turtle'][data-state='working'] .kbf-flipBL > .kbf__a {
-  animation: kbf-paddle 0.5s ease-in-out infinite;
+  animation: kbf-paddle calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='turtle'][data-state='working'] .kbf-flipFR > .kbf__a {
-  animation: kbf-paddle 0.5s ease-in-out infinite 0.25s;
+  animation: kbf-paddle calc(0.5s * var(--motion-scale)) ease-in-out infinite
+    calc(0.25s * var(--motion-scale));
 }
 .kbf[data-fig='turtle'][data-state='needs'] .kbf-head {
   transform: translate(3%, -4%) rotate(-8deg);
@@ -508,16 +512,16 @@
   transform: scale(0.55);
 }
 .kbf[data-fig='snail'][data-state='idle'] .kbf-neck > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='snail'][data-state='working'] .kbf__loop {
-  animation: kbf-swim 0.8s ease-in-out infinite;
+  animation: kbf-swim calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='snail'][data-state='working'] .kbf-neck > .kbf__a {
-  animation: kbf-stretch 0.8s ease-in-out infinite;
+  animation: kbf-stretch calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='snail'][data-state='working'] .kbf-shell > .kbf__a {
-  animation: kbf-sway 0.8s ease-in-out infinite;
+  animation: kbf-sway calc(0.8s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='snail'][data-state='needs'] .kbf-neck {
   transform: scaleY(1.12) rotate(-6deg);
@@ -527,16 +531,16 @@
 }
 .kbf[data-fig='bat'][data-state='idle'] .kbf-wingL > .kbf__a,
 .kbf[data-fig='bat'][data-state='idle'] .kbf-wingR > .kbf__a {
-  animation: kbf-breatheY 3.6s ease-in-out infinite;
+  animation: kbf-breatheY calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bat'][data-state='working'] .kbf__loop {
-  animation: kbf-bob 0.4s ease-in-out infinite;
+  animation: kbf-bob calc(0.4s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bat'][data-state='working'] .kbf-wingL > .kbf__a {
-  animation: kbf-batL 0.4s ease-in-out infinite;
+  animation: kbf-batL calc(0.4s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bat'][data-state='working'] .kbf-wingR > .kbf__a {
-  animation: kbf-batR 0.4s ease-in-out infinite;
+  animation: kbf-batR calc(0.4s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bat'][data-state='needs'] .kbf-wingL {
   transform: rotate(14deg);
@@ -557,20 +561,21 @@
   transform: scaleY(0.6);
 }
 .kbf[data-fig='lamb'][data-state='idle'] .kbf-earR > .kbf__a {
-  animation: kbf-twitch 5s ease-in-out infinite;
+  animation: kbf-twitch calc(5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lamb'][data-state='working'] .kbf__loop {
-  animation: kbf-bob 0.5s ease-in-out infinite;
+  animation: kbf-bob calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lamb'][data-state='working'] .kbf-wool > .kbf__a {
-  animation: kbf-puff 0.5s ease-in-out infinite;
+  animation: kbf-puff calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lamb'][data-state='working'] .kbf-legL > .kbf__a,
 .kbf[data-fig='lamb'][data-state='working'] .kbf-legR > .kbf__a {
-  animation: kbf-step 0.5s ease-in-out infinite;
+  animation: kbf-step calc(0.5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='lamb'][data-state='working'] .kbf-legM > .kbf__a {
-  animation: kbf-step 0.5s ease-in-out infinite 0.25s;
+  animation: kbf-step calc(0.5s * var(--motion-scale)) ease-in-out infinite
+    calc(0.25s * var(--motion-scale));
 }
 .kbf[data-fig='lamb'][data-state='needs'] .kbf-earL {
   transform: rotate(14deg);
@@ -594,64 +599,64 @@
 }
 .kbf[data-fig='penguin'][data-state='idle'] .kbf-flipL > .kbf__a,
 .kbf[data-fig='penguin'][data-state='idle'] .kbf-flipR > .kbf__a {
-  animation: kbf-sway 3.6s ease-in-out infinite;
+  animation: kbf-sway calc(3.6s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='bear'][data-state='idle'] .kbf-earR > .kbf__a {
-  animation: kbf-twitch 5s ease-in-out infinite;
+  animation: kbf-twitch calc(5s * var(--motion-scale)) ease-in-out infinite;
 }
 .kbf[data-fig='fox'][data-state='done'] .kbf-tail > .kbf__a {
-  animation: kbf-wag 0.35s ease-in-out 2;
+  animation: kbf-wag calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='elephant'][data-state='done'] .kbf-trunk > .kbf__a {
-  animation: kbf-toot 0.7s ease-out 1;
+  animation: kbf-toot calc(0.7s * var(--motion-scale)) ease-out 1;
 }
 .kbf[data-fig='penguin'][data-state='done'] .kbf-flipL > .kbf__a {
-  animation: kbf-flipL 0.35s ease-in-out 2;
+  animation: kbf-flipL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='penguin'][data-state='done'] .kbf-flipR > .kbf__a {
-  animation: kbf-flipR 0.35s ease-in-out 2;
+  animation: kbf-flipR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='rabbit'][data-state='done'] .kbf-earL > .kbf__a {
-  animation: kbf-flickL 0.35s ease-in-out 2;
+  animation: kbf-flickL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='rabbit'][data-state='done'] .kbf-earR > .kbf__a {
-  animation: kbf-flickR 0.35s ease-in-out 2;
+  animation: kbf-flickR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='bear'][data-state='done'] .kbf-legL > .kbf__a {
-  animation: kbf-kickL 0.35s ease-in-out 2;
+  animation: kbf-kickL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='bear'][data-state='done'] .kbf-legR > .kbf__a {
-  animation: kbf-kickR 0.35s ease-in-out 2;
+  animation: kbf-kickR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='owl'][data-state='done'] .kbf-wingL > .kbf__a {
-  animation: kbf-wingL 0.35s ease-in-out 2;
+  animation: kbf-wingL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='owl'][data-state='done'] .kbf-wingR > .kbf__a {
-  animation: kbf-wingR 0.35s ease-in-out 2;
+  animation: kbf-wingR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='lion'][data-state='done'] .kbf-mane > .kbf__a {
-  animation: kbf-maneBig 0.7s ease-out 1;
+  animation: kbf-maneBig calc(0.7s * var(--motion-scale)) ease-out 1;
 }
 .kbf[data-fig='turtle'][data-state='done'] .kbf-head > .kbf__a {
-  animation: kbf-peek 0.7s ease-out 1;
+  animation: kbf-peek calc(0.7s * var(--motion-scale)) ease-out 1;
 }
 .kbf[data-fig='snail'][data-state='done'] .kbf-neck > .kbf__a {
-  animation: kbf-stretch 0.35s ease-in-out 2;
+  animation: kbf-stretch calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='bat'][data-state='done'] .kbf-wingL > .kbf__a {
-  animation: kbf-batL 0.35s ease-in-out 2;
+  animation: kbf-batL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='bat'][data-state='done'] .kbf-wingR > .kbf__a {
-  animation: kbf-batR 0.35s ease-in-out 2;
+  animation: kbf-batR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='lamb'][data-state='done'] .kbf-wool > .kbf__a {
-  animation: kbf-puff 0.35s ease-in-out 2;
+  animation: kbf-puff calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='lamb'][data-state='done'] .kbf-earL > .kbf__a {
-  animation: kbf-flickL 0.35s ease-in-out 2;
+  animation: kbf-flickL calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 .kbf[data-fig='lamb'][data-state='done'] .kbf-earR > .kbf__a {
-  animation: kbf-flickR 0.35s ease-in-out 2;
+  animation: kbf-flickR calc(0.35s * var(--motion-scale)) ease-in-out 2;
 }
 
 @keyframes kbf-batL {

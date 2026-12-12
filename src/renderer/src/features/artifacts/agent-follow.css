@@ -8,7 +8,7 @@
   z-index: 8;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   max-width: calc(100% - 24px);
   transform: translateX(-50%);
   border-radius: 999px;
@@ -18,7 +18,7 @@
 .k-agf-chip {
   height: 32px;
   padding: 0 4px 0 11px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   background: var(--bg-raised);
   font: 400 13px/1 var(--font-sans);
   color: var(--text-secondary);
@@ -40,11 +40,11 @@
   text-overflow: ellipsis;
 }
 .k-agf-chip b {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .k-agf-bar b {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 .k-agf-mark {
   display: inline-flex;
@@ -98,7 +98,7 @@
 }
 .k-agf-go:focus-visible,
 .k-agf-stop:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 .k-agf-edge {
@@ -116,10 +116,10 @@
   z-index: 4;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 19px;
   padding: 0 7px 0 5px;
-  border-radius: 6px 6px 6px 1px;
+  border-radius: var(--radius) var(--radius) var(--radius) calc(var(--radius) / 6);
   background: var(--artifact-writing);
   box-shadow: var(--elevation-float);
   font: 600 11.5px/1 var(--font-sans);
@@ -133,7 +133,7 @@
 .k-agf-box {
   position: absolute;
   z-index: 3;
-  border-radius: 3px;
+  border-radius: calc(var(--radius) * 0.5);
   box-shadow: 0 0 0 2px var(--artifact-writing);
   pointer-events: none;
 }
@@ -182,11 +182,11 @@
   width: 2px;
   height: 15px;
   margin-left: 1px;
-  border-radius: 1px;
+  border-radius: calc(var(--radius) / 6);
   background: var(--artifact-writing);
 }
 .k-agf-flag--end {
-  border-radius: 6px 6px 1px 6px;
+  border-radius: var(--radius) var(--radius) calc(var(--radius) / 6) var(--radius);
 }
 .k-agf-tabmark {
   display: inline-grid;
@@ -201,7 +201,7 @@
   vertical-align: -4px;
 }
 .k-agf-status b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 

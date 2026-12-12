@@ -2,6 +2,7 @@
 // Keeps React state as source of truth while animating sibling slots in real time as the user drags.
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   widgetMetaOf,
   type TrayWidgetItem,
@@ -64,10 +65,7 @@ function cancelFlipAnims(grid: HTMLElement | null, excludeKind?: TrayWidgetKind 
 }
 
 function reducedMotion(): boolean {
-  return (
-    document.documentElement.dataset.reduceMotion === 'always' ||
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
+  return prefersReducedMotion()
 }
 
 function playFlipAnims(

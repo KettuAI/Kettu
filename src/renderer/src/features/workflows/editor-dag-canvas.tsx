@@ -359,7 +359,7 @@ function CanvasInner({
           {/* 左上角悬浮操作胶囊：融合新增节点与撤销/重做，彻底减轻顶栏压力 */}
           <Panel
             position="top-left"
-            className="m-3! inline-flex flex-wrap items-center gap-1 rounded-xl border border-(--border-subtle) bg-surface/95 p-1 shadow-(--thread-card-shadow) backdrop-blur-xs"
+            className="m-3! inline-flex flex-wrap items-center gap-1 rounded-xl border border-(--border-subtle) bg-surface/95 p-1 shadow-(--thread-card-shadow) backdrop-blur-[calc(var(--blur-subtle)*2/3)]"
           >
             <Button
               size="xs"
@@ -419,7 +419,7 @@ function CanvasInner({
                 type="button"
                 onClick={onOpenWorkflowSettings}
                 title={t('editor.openWorkflowSettings')}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-(--border-subtle) bg-surface/92 px-2.5 text-[11px] text-secondary shadow-(--thread-card-shadow) backdrop-blur-xs transition-colors hover:bg-surface hover:text-primary"
+                className="inline-flex h-control items-center gap-1.5 rounded-full border border-(--border-subtle) bg-surface/92 px-2.5 text-caption text-secondary shadow-(--thread-card-shadow) backdrop-blur-[calc(var(--blur-subtle)*2/3)] transition-colors hover:bg-surface hover:text-primary"
               >
                 <Glyph icon={Store01Icon} size={12} className="shrink-0 text-tertiary" />
                 <span className="max-w-52 truncate">{originBadge}</span>
@@ -429,7 +429,7 @@ function CanvasInner({
 
           <Panel
             position="bottom-right"
-            className="m-3! inline-flex items-center gap-0.5 rounded-lg border border-(--border-subtle) bg-surface/95 p-0.5 shadow-(--thread-card-shadow) backdrop-blur-xs"
+            className="m-3! inline-flex items-center gap-0.5 rounded-lg border border-(--border-subtle) bg-surface/95 p-0.5 shadow-(--thread-card-shadow) backdrop-blur-[calc(var(--blur-subtle)*2/3)]"
           >
             <button
               type="button"

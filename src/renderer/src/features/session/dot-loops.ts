@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   CELLS,
   DOT_FRAME_INTERVAL_MS,
@@ -203,10 +205,7 @@ function held(): boolean {
   return (
     root.hasAttribute('data-page-hidden') ||
     root.hasAttribute('data-window-blurred') ||
-    root.dataset.reduceMotion === 'always' ||
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    prefersReducedMotion()
   )
 }
 
@@ -241,6 +240,7 @@ function follow(): void {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', refresh)
   }
+  onThemeStyleChange(refresh)
 }
 
 /**

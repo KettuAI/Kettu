@@ -325,7 +325,7 @@ export function ReleaseRangeTimeline({
                     size={13}
                     strokeWidth={2}
                     className={cn(
-                      'shrink-0 text-tertiary transition-transform duration-200',
+                      'shrink-0 text-tertiary transition-transform duration-(--duration-frame-rise)',
                       !expanded && '-rotate-90',
                     )}
                   />
@@ -373,7 +373,7 @@ export function ReleaseRangeTimeline({
             {/* 展开内容区：平滑 grid-rows 折叠动画 */}
             <div
               className={cn(
-                'grid transition-[grid-template-rows] duration-200 ease-out',
+                'grid transition-[grid-template-rows] duration-(--duration-frame-rise) ease-out',
                 expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
               )}
             >

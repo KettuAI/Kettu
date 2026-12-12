@@ -49,6 +49,7 @@ export function Pane({
   return (
     <div
       ref={element}
+      data-kettu-region="sheet"
       data-split-pane={paneId}
       role="region"
       aria-label={name}

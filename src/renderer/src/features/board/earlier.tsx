@@ -34,6 +34,7 @@ export function EndedAgent({
   return (
     <button
       type="button"
+      data-kettu-slot="subagent-result"
       className="kb-end"
       data-state={failed ? 'failed' : cancelled ? 'stopped' : 'done'}
       aria-label={t('actions.openTitle', { title })}

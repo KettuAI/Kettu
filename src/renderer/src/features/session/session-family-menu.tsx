@@ -161,7 +161,14 @@ export function SessionFamilyMenu({
       >
         <span aria-hidden className="ks-chip__icon">
           <Icon icon={SUBAGENT_ICON} size={14} />
-          {hasActiveChipTone && <span className="ks-chip__dot" data-tone={triggerSummary.tone} />}
+          {hasActiveChipTone && (
+            <span
+              data-kettu-slot="status-dot"
+              data-status={triggerSummary.tone}
+              className="ks-chip__dot"
+              data-tone={triggerSummary.tone}
+            />
+          )}
         </span>
         {/* Only what asks for the user is written out; otherwise the dot says it beside the count. */}
         {triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error' ? (

@@ -3,8 +3,8 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--muted);
   white-space: nowrap;
 }

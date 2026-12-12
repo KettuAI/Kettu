@@ -1033,6 +1033,7 @@ export function SurfaceTabs({
               sheetRef.current = element?.closest<HTMLElement>('.kp-pane') ?? null
             }}
             role="tablist"
+            data-kettu-slot="tabs"
             aria-label={t('shell:surfaces.tabs')}
             className="kp-stabs"
             data-tight={tight || undefined}
@@ -1241,6 +1242,7 @@ function SurfaceTab({
     >
       <ContextMenuTrigger
         ref={ref}
+        data-kettu-slot="tab"
         className="kp-stab"
         data-kind={item.kind}
         data-selected={item.selected || undefined}
@@ -1285,6 +1287,8 @@ function SurfaceTab({
             <span
               role="img"
               aria-label={item.dot.label}
+              data-kettu-slot="status-dot"
+              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
               className="kp-stab__dot"
               data-tone={item.dot.tone}
             />

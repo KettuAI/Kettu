@@ -298,11 +298,12 @@ export function DelegateAgentPickerPopover({
           className="isolate z-(--layer-menu) outline-none app-region-no-drag"
         >
           <Popover.Popup
+            data-kettu-slot="popover"
             data-overlay-layer=""
             data-delegate-picker=""
             initialFocus={searchInput}
             finalFocus={false}
-            className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none animation-duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+            className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
           >
             <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
               <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">

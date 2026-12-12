@@ -92,7 +92,7 @@ import { limitLevel, limitPercent, shownPercent, type LimitView } from '@rendere
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { loadContext, refreshLimits, useUsageStore } from '@renderer/stores/usage'
 import {
@@ -1733,21 +1733,9 @@ const PLAN_VIEWS: readonly LimitView[] = ['left', 'used']
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
-/** Whether reduced motion is active via app setting, document attribute, or OS preference. */
+/** Whether reduced motion is active via app setting, OS preference, or active theme. */
 function isReducedMotion(): boolean {
-  const setting = useSettingsStore.getState().settings?.appearance?.reduceMotion
-  if (setting === 'always') return true
-  if (
-    typeof document !== 'undefined' &&
-    document.documentElement?.getAttribute?.('data-reduce-motion') === 'always'
-  ) {
-    return true
-  }
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
+  return prefersReducedMotion()
 }
 
 function easeOutQuint(t: number): number {

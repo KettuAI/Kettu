@@ -45,9 +45,9 @@
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 0 5px 0 11px;
-  animation: ks-rise 280ms var(--ease-out-quint) both;
+  animation: ks-rise var(--duration-present-step) var(--ease-out-quint) both;
 }
 .ctl-pill[data-control='you'] .ctl-pill__in,
 .ctl-pill[data-control='asks'] .ctl-pill__in {
@@ -82,7 +82,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: color-mix(in srgb, var(--pane-you) 14%, transparent);
   color: var(--pane-you-ink);
 }
@@ -92,7 +92,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: var(--tone-amber-halo);
   box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
   color: var(--tone-amber);
@@ -100,9 +100,9 @@
 /* Unified compact action button shared by the floating pill and held-input bubble. */
 .ctl-action {
   height: 26px;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   font-size: var(--text-hint);
   font-weight: var(--weight-medium);
   line-height: 1;
@@ -114,7 +114,7 @@
     transform var(--duration-instant) var(--ease-standard);
 }
 .ctl-action:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 .ctl-action:active:not(:disabled) {
@@ -158,10 +158,10 @@
   max-width: 100%;
 }
 .ctl-pill-nudge[data-nudged] {
-  animation: ctl-nudge 460ms var(--ease-out-quint);
+  animation: ctl-nudge calc(460ms * var(--motion-scale)) var(--ease-out-quint);
 }
 .ctl-pill-nudge[data-nudged] [data-control-action] {
-  animation: ctl-flash 850ms var(--ease-out-quint);
+  animation: ctl-flash calc(850ms * var(--motion-scale)) var(--ease-out-quint);
 }
 @keyframes ctl-nudge {
   30% {
@@ -231,7 +231,7 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   width: max-content;
   max-width: min(320px, calc(100% - 16px));
   padding: 8px 8px 8px 12px;
@@ -239,7 +239,7 @@
   background: var(--card);
   box-shadow: var(--control-bubble-shadow);
   translate: -50% calc(-100% - 14px);
-  animation: ctl-bubble-in 240ms var(--ease-out-quint) both;
+  animation: ctl-bubble-in var(--duration-card-in) var(--ease-out-quint) both;
 }
 .ctl-bubble[data-readonly] {
   padding: 8px 12px;
@@ -259,7 +259,7 @@
   rotate: 45deg;
   border-right: var(--hairline) solid var(--border-strong);
   border-bottom: var(--hairline) solid var(--border-strong);
-  border-bottom-right-radius: 2px;
+  border-bottom-right-radius: var(--radius-xs);
   background: var(--card);
   pointer-events: none;
 }
@@ -270,15 +270,15 @@
   border-right: 0;
   border-bottom: 0;
   border-left: var(--hairline) solid var(--border-strong);
-  border-top-left-radius: 2px;
+  border-top-left-radius: var(--radius-xs);
   border-bottom-right-radius: 0;
 }
 .ctl-bubble__text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   min-width: 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 16px;
   letter-spacing: var(--text-ui--letter-spacing);
   color: var(--text-secondary);
@@ -290,7 +290,7 @@
   color: var(--text-primary);
 }
 .ctl-bubble[data-leaving] {
-  animation: ctl-bubble-out 200ms ease-in both;
+  animation: ctl-bubble-out var(--duration-frame-rise) ease-in both;
 }
 @keyframes ctl-bubble-in {
   from {
@@ -316,7 +316,7 @@
   background: color-mix(in srgb, var(--pane-agent) 10%, transparent);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--pane-agent) 75%, transparent);
   pointer-events: none;
-  animation: ctl-click 420ms var(--ease-out-quint) forwards;
+  animation: ctl-click calc(420ms * var(--motion-scale)) var(--ease-out-quint) forwards;
 }
 @keyframes ctl-click {
   from {
@@ -347,7 +347,7 @@
   top: 17px;
   padding: 1px 7px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius);
   box-shadow:
     inset 0 0 0 var(--hairline) color-mix(in srgb, var(--on-fill) 18%, transparent),
     0 3px 8px -2px color-mix(in srgb, var(--pane-fox) 48%, transparent);
@@ -367,7 +367,7 @@
   box-shadow: 0 0 0 2px var(--pane-fox);
   pointer-events: none;
   /* It rings as the pointer gets there. */
-  animation: ctl-ring 520ms ease-out 300ms both;
+  animation: ctl-ring calc(520ms * var(--motion-scale)) ease-out var(--duration-morph) both;
 }
 @keyframes ctl-ring {
   from {
@@ -441,7 +441,7 @@
     var(--control-light-4) 75%,
     var(--control-light-1)
   );
-  animation: ctl-light-turn 14s linear infinite;
+  animation: ctl-light-turn calc(14s * var(--motion-scale)) linear infinite;
 }
 .ctl-light__glow {
   opacity: var(--control-light-glow);
@@ -480,7 +480,7 @@
 .ctl-light__flare {
   filter: blur(10px);
   mix-blend-mode: var(--control-light-blend);
-  animation: ctl-light-flare 1100ms var(--ease-out-quint) both;
+  animation: ctl-light-flare calc(1100ms * var(--motion-scale)) var(--ease-out-quint) both;
   --ctl-light-ring: 22px;
 }
 .ctl-light__flare .ctl-light__ring {

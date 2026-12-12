@@ -93,7 +93,7 @@
   :root .kettu-settings .kettu-settings__title {
     padding: 0 4px;
     font-family: var(--font-display);
-    font-size: 24px;
+    font-size: calc(24px * var(--type-scale-display));
     line-height: 30px;
   }
   :root .kettu-settings .kettu-settings__search {
@@ -105,9 +105,9 @@
   }
   :root .kettu-settings .kettu-settings__group .ui-as-side__item {
     height: 44px;
-    gap: 12px;
+    gap: var(--space-3);
     padding: 0 10px;
-    font-size: 16px;
+    font-size: calc(16px * var(--type-scale-heading));
   }
   :root .kettu-settings .kettu-settings__group .ui-as-side__item[aria-current='page'] {
     background: none;
@@ -131,7 +131,7 @@
   }
   :root .kettu-settings .kettu-settings__bar > .k-back {
     margin: 0;
-    font-size: 15px;
+    font-size: calc(15px * var(--type-scale-heading));
   }
   :root .kettu-settings .kettu-settings__body {
     padding: 8px 16px 40px;
@@ -223,7 +223,7 @@
 @media (max-width: 719px) {
   :root :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select),
   :root .cm-editor .cm-content {
-    font-size: 16px;
+    font-size: calc(16px * var(--type-scale-heading));
   }
   :root .k-time {
     width: 120px;
@@ -235,7 +235,7 @@
 @media (max-width: 719px) {
   :root .k-ov__head {
     flex-wrap: wrap;
-    row-gap: 12px;
+    row-gap: var(--space-3);
   }
   :root :is(.k-ov__tools, .k-ov-counts) {
     flex: 1 0 100%;

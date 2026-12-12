@@ -377,7 +377,11 @@ export function Toaster() {
     }
   }, [area, floorElements, shown])
   return (
-    <div ref={frame} className="kettu-toasts pointer-events-none fixed z-(--layer-toast)">
+    <div
+      ref={frame}
+      data-kettu-slot="toast"
+      className="kettu-toasts pointer-events-none fixed z-(--layer-toast)"
+    >
       <AffectToaster
         inline
         position="bottom-center"

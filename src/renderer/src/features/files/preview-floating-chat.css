@@ -7,29 +7,29 @@
   z-index: 30;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 4px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--toast);
   color: var(--toast-foreground);
   box-shadow: var(--elevation-toast);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 1.2;
-  animation: kfc-pop-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: kfc-pop-in var(--duration-sm) var(--ease-out-quint);
 }
 
 .kfc-sel-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 26px;
   padding: 0 9px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   background: transparent;
   color: var(--toast-foreground);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -57,8 +57,8 @@
 
 .kfc-sel-kbd {
   font: inherit;
-  font-size: 11px;
-  font-weight: 400;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
   opacity: 0.72;
 }
 
@@ -71,30 +71,30 @@
   z-index: 40;
   transform: translateX(-50%);
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(var(--blur-strong));
+  -webkit-backdrop-filter: blur(var(--blur-strong));
   border: var(--hairline) solid var(--border-default);
   box-shadow: var(--elevation-dialog);
   color: var(--text-primary);
   font-family: var(--font-sans);
   overflow: hidden;
-  animation: kfc-float-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: kfc-float-in var(--duration-md) var(--ease-out-quint);
 }
 
 /* ===== State 1: Collapsed Bottom-Center Capsule ===== */
 .kfc-capsule {
   width: min(560px, calc(100% - 32px));
-  border-radius: 18px;
+  border-radius: calc(var(--radius) * 3);
 }
 
 .kfc-capsule__status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 7px 10px 7px 14px;
   border-bottom: var(--hairline) solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-subtle) 65%, transparent);
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 
@@ -109,11 +109,11 @@
 .kfc-capsule__expand-link {
   flex: none;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   background: transparent;
   color: var(--control-on);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--duration-fast) ease;
@@ -135,13 +135,13 @@
 .kfc-capsule__row {
   display: flex;
   align-items: flex-end;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
 }
 
 /* ===== State 2: Expanded Compact Floating Chat Panel ===== */
 .kfc-panel {
   width: min(620px, calc(100% - 32px));
-  border-radius: 14px;
+  border-radius: calc(var(--radius) * 7 / 3);
   display: flex;
   flex-direction: column;
   max-height: min(640px, 76%);
@@ -178,20 +178,20 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 4px 10px 8px 12px;
   border-bottom: var(--hairline) solid var(--border-subtle);
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 
 .kfc-head__title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   min-width: 0;
   flex: 1 1 0%;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 
@@ -211,8 +211,8 @@
   border-radius: 999px;
   background: var(--control-on-tint);
   color: var(--control-on);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -220,19 +220,19 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .kfc-head__minimize {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 24px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   cursor: pointer;
   transition:
     background-color var(--duration-fast) ease,
@@ -256,7 +256,7 @@
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
@@ -284,8 +284,8 @@
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  font-size: 12.5px;
+  gap: calc(9px * var(--spacing-scale));
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 1.55;
   color: var(--text-primary);
 }
@@ -294,7 +294,7 @@
   margin: auto 0;
   padding: 16px 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 
@@ -302,7 +302,7 @@
   align-self: flex-end;
   max-width: 84%;
   padding: 6px 10px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-subtle);
   border: var(--hairline) solid var(--border-subtle);
   color: var(--text-primary);
@@ -327,14 +327,14 @@
 .kfc-msg--tool {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   align-self: flex-start;
   max-width: 100%;
   padding: 3px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
 }
 
 .kfc-msg--tool-title {
@@ -345,8 +345,8 @@
 
 .kfc-msg--notice {
   padding: 6px 10px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: var(--text-small);
   background: var(--warning-tint);
   color: var(--warning);
 }
@@ -359,8 +359,8 @@
 .kfc-running-row {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: calc(7px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 
@@ -369,23 +369,23 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 12px;
   border-top: var(--hairline) solid var(--border-subtle);
   background: var(--warning-tint);
   color: var(--warning);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 .kfc-attn-bar__btn {
   flex: none;
   padding: 2px 8px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-default);
   color: var(--text-primary);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
   cursor: pointer;
 }
 
@@ -404,23 +404,23 @@
 .kfc-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   margin-bottom: 6px;
 }
 
 .kfc-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   max-width: 100%;
   height: 22px;
   padding: 0 5px 0 7px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   background: var(--control-on-tint);
   color: var(--control-on);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
 }
 
 .kfc-chip__label {
@@ -436,7 +436,7 @@
   justify-content: center;
   width: 16px;
   height: 16px;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
   background: transparent;
   color: inherit;
   opacity: 0.72;
@@ -459,7 +459,7 @@
 .kfc-input-row {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .kfc-textarea {
@@ -472,7 +472,7 @@
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 1.45;
   resize: none;
   outline: none;
@@ -522,13 +522,13 @@
   display: block;
   width: 9px;
   height: 9px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: currentColor;
 }
 
 .kfc-feedback {
   margin-top: 5px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 1.35;
   color: var(--text-tertiary);
 }
@@ -545,22 +545,22 @@
   z-index: 40;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   height: 36px;
   padding: 0 12px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(var(--blur-strong));
+  -webkit-backdrop-filter: blur(var(--blur-strong));
   border: var(--hairline) solid var(--border-default);
   box-shadow: var(--elevation-popover);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   cursor: pointer;
   transition: background-color var(--duration-fast) ease;
-  animation: kfc-float-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: kfc-float-in var(--duration-sm) var(--ease-out-quint);
 }
 
 .kfc-corner:hover {
@@ -582,8 +582,8 @@
   border-radius: 999px;
   background: var(--control-on-tint);
   color: var(--control-on);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 

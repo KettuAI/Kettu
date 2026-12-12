@@ -428,7 +428,7 @@ export function ReleaseNotesDialogView({
           <div
             aria-hidden="true"
             className={cn(
-              'pointer-events-none absolute top-0 right-2 left-0 z-10 h-5.5 border-t-[0.5px] border-subtle bg-gradient-to-b from-surface to-transparent transition-opacity duration-150',
+              'pointer-events-none absolute top-0 right-2 left-0 z-10 h-5.5 border-t-[0.5px] border-subtle bg-gradient-to-b from-surface to-transparent transition-opacity duration-(--duration-fast)',
               fades.top ? 'opacity-100' : 'opacity-0',
             )}
           />
@@ -528,7 +528,7 @@ export function ReleaseNotesDialogView({
           <div
             aria-hidden="true"
             className={cn(
-              'pointer-events-none absolute right-2 bottom-0 left-0 z-10 h-5.5 border-b-[0.5px] border-subtle bg-gradient-to-t from-surface to-transparent transition-opacity duration-150',
+              'pointer-events-none absolute right-2 bottom-0 left-0 z-10 h-5.5 border-b-[0.5px] border-subtle bg-gradient-to-t from-surface to-transparent transition-opacity duration-(--duration-fast)',
               fades.bottom ? 'opacity-100' : 'opacity-0',
             )}
           />

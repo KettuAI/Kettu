@@ -6,7 +6,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-raised);
   box-shadow:
     0 0 0 1px var(--border-subtle),
@@ -28,25 +28,25 @@
 .k-pchip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   min-width: 0;
   max-width: min(360px, 60vw);
   height: 30px;
   margin-left: -2px;
   padding: 0 9px 0 11px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   border-radius: 999px;
   background: var(--bg-raised);
   box-shadow: var(--elevation-control);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--text-primary);
   white-space: nowrap;
   transition:
     background-color var(--duration-fast) ease,
-    border-color 240ms ease,
-    box-shadow 240ms ease;
+    border-color var(--duration-card-in) ease,
+    box-shadow var(--duration-card-in) ease;
 }
 .k-pchip > svg:last-child {
   flex: none;
@@ -60,14 +60,14 @@
 }
 .k-pchip__count {
   flex: none;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
 .k-pchip__crumb {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   min-width: 0;
 }
 .k-pchip__crumb > svg {
@@ -86,7 +86,7 @@
 }
 .k-pchip:focus-visible,
 .k-pchip-btn:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 /* Landing on another page: the chip lights up once, then settles. */
@@ -113,15 +113,15 @@
   z-index: 22;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   max-width: calc(100% - var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px) - 24px);
   height: 36px;
   padding: 0 4px 0 12px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   border-radius: 999px;
   background: var(--bg-raised);
   box-shadow: var(--elevation-popover);
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--text-secondary);
   white-space: nowrap;
   transform: translateX(-50%);
@@ -136,7 +136,7 @@
   text-overflow: ellipsis;
 }
 .k-cv-note b {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .k-cv-note__rule {
@@ -152,8 +152,8 @@
   padding: 0 10px;
   border-radius: 999px;
   background: var(--bg-hover);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .k-cv-note__undo:disabled {

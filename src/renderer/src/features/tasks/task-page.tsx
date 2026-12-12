@@ -577,7 +577,7 @@ function NotesComposer({
           {error}
         </p>
       )}
-      <div className="kettu-composer">
+      <div data-kettu-region="composer" className="kettu-composer">
         <ChatComposer
           approvalModes={[]}
           addSections={[]}

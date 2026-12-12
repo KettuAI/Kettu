@@ -871,6 +871,7 @@ export function SidePanelArea({
                 <PreviewFloatingChatContext value={floatingChatHost}>
                   <div
                     ref={paneShellRef}
+                    data-kettu-region="side-panel"
                     data-side-panel={renderPanel}
                     data-pane={held}
                     data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}

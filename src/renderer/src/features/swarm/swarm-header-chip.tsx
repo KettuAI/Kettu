@@ -58,6 +58,8 @@ export const SwarmHeaderChip = memo(function SwarmHeaderChip({ sessionId }: { se
         }
       >
         <span
+          data-kettu-slot="status-dot"
+          data-status={activeCount > 0 ? 'live' : 'done'}
           className={
             activeCount > 0 ? 'ksw-dot ksw-dot--live ksw-dot--pulse' : 'ksw-dot ksw-dot--ok'
           }

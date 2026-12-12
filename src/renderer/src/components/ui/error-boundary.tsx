@@ -96,7 +96,7 @@ export function ErrorBoundaryFallback({
       )}
     >
       <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border border-(--border-subtle) bg-(--bg-surface) px-5 py-5 shadow-card">
-        <span className="grid size-9 place-items-center rounded-[10px] bg-(--danger-tint) text-danger">
+        <span className="grid size-9 place-items-center rounded-[calc(var(--radius)*5/3)] bg-(--danger-tint) text-danger">
           <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} size={18} aria-hidden />
         </span>
         <div className="flex flex-col gap-1">

@@ -234,6 +234,7 @@ export function TerminalBottomDock({
       </div>
       <div
         ref={dockRef}
+        data-kettu-region="bottom-dock"
         data-bottom-terminal={panel}
         className={cn('kp-pane kp-bottom-dock', SHEET)}
         style={{ height }}
@@ -439,6 +440,7 @@ function TerminalBottomHeader({
           <div
             ref={stripRef}
             role="tablist"
+            data-kettu-slot="tabs"
             aria-label={t('terminal:panel.tabs')}
             className="kp-stabs"
             data-tight={tight || undefined}
@@ -610,6 +612,7 @@ function BottomTerminalTab({
     >
       <ContextMenuTrigger
         ref={ref}
+        data-kettu-slot="tab"
         className="kp-stab"
         data-kind="terminal"
         data-selected={item.selected || undefined}
@@ -646,6 +649,8 @@ function BottomTerminalTab({
             <span
               role="img"
               aria-label={item.dot.label}
+              data-kettu-slot="status-dot"
+              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
               className="kp-stab__dot"
               data-tone={item.dot.tone}
             />

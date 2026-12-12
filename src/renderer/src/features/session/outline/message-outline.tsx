@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   memo,
   useEffect,
@@ -128,19 +129,6 @@ interface FollowState {
   targetScroll: number
   frame: number | null
   lastTime: number | null
-}
-
-function prefersReducedMotion(): boolean {
-  if (
-    typeof document !== 'undefined' &&
-    document.documentElement?.dataset?.reduceMotion === 'always'
-  ) {
-    return true
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  }
-  return false
 }
 
 function applyFollow(view: HTMLDivElement, baseTop: number, top: number, scroll: number): void {

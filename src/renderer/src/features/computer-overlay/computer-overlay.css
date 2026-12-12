@@ -25,13 +25,13 @@ html[data-overlay] body {
   display: inline-flex;
   overflow: hidden;
   height: 38px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--computer-label);
   box-shadow: var(--computer-float-shadow);
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: color-mix(in srgb, var(--on-fill) 88%, transparent);
   white-space: nowrap;
-  animation: kco-float-in 360ms var(--ease-out-quint) both;
+  animation: kco-float-in calc(360ms * var(--motion-scale)) var(--ease-out-quint) both;
 }
 .kco-float[data-control='you'] {
   background: var(--bg-surface);
@@ -41,9 +41,9 @@ html[data-overlay] body {
 .kco-float__in {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: calc(9px * var(--spacing-scale));
   padding: 0 5px 0 12px;
-  animation: kco-blur-rise 280ms var(--ease-out-quint) both;
+  animation: kco-blur-rise var(--duration-present-step) var(--ease-out-quint) both;
 }
 .kco-float__icon {
   display: block;
@@ -58,30 +58,30 @@ html[data-overlay] body {
   opacity: 0.6;
 }
 .kco-float__text b {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--on-fill);
 }
 .kco-float[data-control='you'] .kco-float__text b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .kco-float__btn {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 28px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: color-mix(in srgb, var(--on-fill) 20%, transparent);
   font: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
   color: var(--on-fill);
   outline: none;
   transition:
-    background-color 120ms ease,
-    transform 120ms ease;
+    background-color var(--duration-xs) ease,
+    transform var(--duration-xs) ease;
 }
 .kco-float__btn:hover {
   background: color-mix(in srgb, var(--on-fill) 30%, transparent);
@@ -98,7 +98,7 @@ html[data-overlay] body {
 .kco-float__btn kbd {
   margin-left: 3px;
   font: inherit;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   opacity: 0.75;
 }
 .kco-float__btn--solid,

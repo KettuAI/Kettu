@@ -2370,6 +2370,7 @@ export function BotEmptyComposer({
   const composer = (
     <div
       className="kettu-composer kbw-composer"
+      data-kettu-region="composer"
       data-composer=""
       data-composer-session={draft}
       data-variant="new"

@@ -278,11 +278,11 @@ export function SidebarList() {
         ) : !loaded ? (
           // A group's label and its rows at their real sizes, so nothing moves as they arrive.
           <div className="ui-as-side__group">
-            <span className="ui-as-side__label">
+            <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
               <Skeleton className="h-3 w-16" />
             </span>
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex h-[30px] items-center gap-2 px-1.5">
+              <div key={i} className="flex h-(--sidebar-row-height) items-center gap-2 px-1.5">
                 <Skeleton className="size-4 rounded-sm" />
                 <Skeleton className="h-3" style={{ width: `${55 + ((i * 17) % 30)}%` }} />
               </div>
@@ -782,6 +782,7 @@ function SingleHostProjects({
   const hasContextMenu = showSortControl || canManageGroups
   const headerBar = (
     <div
+      data-kettu-slot="sidebar-group"
       className="ui-as-side__label kettu-projects-label"
       data-menu={sortOpen || labelMenuOpen || undefined}
     >
@@ -1332,6 +1333,7 @@ function ProjectGroup({
         } else if (event.key === 'ArrowRight' && !open) toggle()
         else if (event.key === 'ArrowLeft' && open) toggle()
       }}
+      data-kettu-slot="sidebar-item"
       className={cn(
         'ui-as-side__item ui-as-chat-folder',
         (project?.missing || away) && 'text-(--faint)!',
@@ -1602,6 +1604,7 @@ function ProjectGroup({
             <li className="flex">
               <button
                 type="button"
+                data-kettu-slot="sidebar-item"
                 data-sidebar-row=""
                 tabIndex={-1}
                 onClick={() => showAllRows(key, !allShown)}
@@ -1853,6 +1856,7 @@ function PinnedGroup({
         if (event.key === 'ArrowRight' && !open) toggle()
         else if (event.key === 'ArrowLeft' && open) toggle()
       }}
+      data-kettu-slot="sidebar-group"
       className="ui-as-side__label kettu-side-label"
     >
       {t('pinned.label')}

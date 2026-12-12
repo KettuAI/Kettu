@@ -3,7 +3,7 @@
 
 .ks-botcard {
   overflow: hidden;
-  border-radius: 11px;
+  border-radius: calc(var(--radius) * 11 / 6);
   background: var(--bg-surface);
   box-shadow:
     inset 0 0 0 1px var(--border-subtle),
@@ -18,9 +18,9 @@
 .ks-botcard__head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   padding: 9px 12px 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .ks-botcard__head svg {
@@ -30,7 +30,7 @@
 .ks-botrow {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   width: 100%;
   min-height: 46px;
   padding: 7px 12px;
@@ -38,7 +38,7 @@
 }
 .ks-botrow + .ks-botrow,
 .ks-botnotice + .ks-botrow {
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 .ks-botrow:hover {
   background: var(--bg-hover);
@@ -53,13 +53,13 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
   min-width: 0;
 }
 .ks-botrow__title {
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   line-height: 18px;
   color: var(--text-primary);
   text-overflow: ellipsis;
@@ -68,9 +68,9 @@
 .ks-botrow__meta {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -88,8 +88,8 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -97,15 +97,15 @@
 .ks-botst {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: var(--text-small);
   white-space: nowrap;
 }
 .ks-botst[data-tone='run'] {
   color: var(--text-secondary);
 }
 .ks-botst[data-tone='needs'] {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--attention);
 }
 .ks-botst[data-tone='done'] {
@@ -127,15 +127,15 @@
 .ks-botchip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   max-width: 180px;
   height: 20px;
   padding: 0 6px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   font-family: var(--font-mono, ui-monospace);
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -148,7 +148,7 @@
 .ks-botnotice {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 11px 14px 10px;
 }
 .ks-botnotice__mark {
@@ -157,7 +157,7 @@
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-subtle);
   color: var(--icon-default);
 }
@@ -165,19 +165,19 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .ks-botnotice__title {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   line-height: 18px;
   color: var(--text-primary);
 }
 .ks-botnotice__asked {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -185,15 +185,15 @@
   -webkit-line-clamp: 3;
 }
 .ks-botnotice__asked b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .ks-botnotice__facts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
-  font-size: 12px;
+  gap: var(--space-1) calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .ks-botnotice__facts svg {
@@ -202,10 +202,10 @@
 .ks-botnotice__foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   padding: 8px 14px 10px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 11.5px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
 }
 .ks-botnotice__foot .grow {
@@ -216,7 +216,7 @@
 .ks-botdl__top {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 13px 14px 10px;
 }
 .ks-botdl__icon {
@@ -225,7 +225,7 @@
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
   background: var(--success-tint);
   color: var(--success);
 }
@@ -243,7 +243,7 @@
 }
 .ks-botdl__title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   line-height: 19px;
   color: var(--text-primary);
   overflow-wrap: anywhere;
@@ -251,16 +251,16 @@
 .ks-botdl__meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin-top: 3px;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
 .ks-botdl__diff {
   font-family: var(--font-mono, ui-monospace);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
 }
 .ks-botdl__diff .a {
   color: var(--thread-add);
@@ -271,15 +271,15 @@
 .ks-botdl__checks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
+  gap: calc(6px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
   padding: 0 14px 12px 52px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 .ks-botdl__checks span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
 }
 .ks-botdl__checks svg {
   color: var(--success);
@@ -291,23 +291,23 @@
 .ks-botdl__route {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0 14px;
   padding: 10px 0 11px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 .ks-botdl__rule {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .ks-botdl__rule svg {
   flex: none;
 }
 .ks-botdl__rule b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
 .ks-botdl__rule[data-tone='danger'] {
@@ -317,21 +317,21 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  row-gap: 6px;
-  font-size: 12px;
+  row-gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-secondary);
   white-space: nowrap;
 }
 .ks-botdl__step {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
 }
 .ks-botdl__step svg {
   color: var(--success);
 }
 .ks-botdl__step[data-s='running'] {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 .ks-botdl__step[data-s='todo'] {
@@ -352,30 +352,30 @@
   box-sizing: border-box;
   width: 11px;
   height: 11px;
-  border: 1.5px solid var(--border-strong);
+  border: var(--border-width-strong) solid var(--border-strong);
   border-radius: 99px;
 }
 .ks-botdl__acts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px 14px 12px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 .ks-botdl__acts .grow {
   flex: 1;
 }
 .ks-botdl__hint {
   padding: 0 14px 12px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .ks-botdl__note {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .ks-botdl__note svg {
@@ -386,9 +386,9 @@
 .ks-botevent {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   min-height: 24px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
   color: var(--text-tertiary);
 }
@@ -400,7 +400,7 @@
   color: var(--success);
 }
 .ks-botevent b {
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
 
@@ -408,12 +408,12 @@
 .ks-botho {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   width: 100%;
   padding: 10px 12px;
   text-align: left;
   outline: none;
-  transition: background-color 120ms ease;
+  transition: background-color var(--duration-xs) ease;
 }
 .ks-botho:hover {
   background: var(--bg-hover);
@@ -429,7 +429,7 @@
 }
 .ks-botho__title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 18px;
   color: var(--text-primary);
   white-space: nowrap;
@@ -437,12 +437,12 @@
 }
 .ks-botho__title b,
 .ks-botback__head .ks-botback__name {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .ks-botho__meta {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -454,14 +454,14 @@
 .ks-botback__head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
   color: var(--text-secondary);
 }
 .ks-botback__name {
-  border-radius: 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
   outline: none;
 }
 .ks-botback__name:hover,
@@ -474,7 +474,7 @@
 .ks-botback__took {
   flex: none;
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -493,23 +493,23 @@
 .ks-botback__files {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 10px 0 0 30px;
 }
 .ks-botfile {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   max-width: 260px;
   height: 34px;
   padding: 0 12px 0 8px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: calc(var(--radius) * 1.5);
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-primary);
   background: var(--bg-surface);
   box-shadow: 0 0 0 1px var(--border-subtle);
   outline: none;
-  transition: background-color 120ms ease;
+  transition: background-color var(--duration-xs) ease;
 }
 .ks-botfile:hover {
   background: var(--bg-hover);
@@ -519,7 +519,7 @@
 }
 .ks-botfile small {
   flex: none;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
 }
 .ks-botfile__ic {
@@ -528,15 +528,15 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-subtle);
   color: var(--icon-default);
 }
 .ks-botback__foot {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   margin: 10px 0 0 30px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
 }

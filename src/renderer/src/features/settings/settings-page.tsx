@@ -265,6 +265,7 @@ function SettingsLayout({
     <>
       <nav
         aria-label={t('page.sections')}
+        data-kettu-region="settings-nav"
         data-phone-view={phoneView}
         className="kettu-settings__nav"
       >
@@ -305,7 +306,12 @@ function SettingsLayout({
           ))}
         </div>
       </nav>
-      <div ref={scroller} data-phone-view={phoneView} className="kettu-settings__page">
+      <div
+        ref={scroller}
+        data-kettu-region="settings-body"
+        data-phone-view={phoneView}
+        className="kettu-settings__page"
+      >
         {phone && phoneView === 'page' ? (
           <div className="kettu-settings__bar">
             {/* Back to the list of sections, or from an item's page to its section, whose own way

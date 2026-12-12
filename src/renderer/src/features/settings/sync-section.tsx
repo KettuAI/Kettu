@@ -87,7 +87,7 @@ export function SyncMasterStatusRow() {
         </b>
         <small>
           <span className="ks-meta-line">
-            <span className="ks-dot" data-tone={dotTone} aria-hidden />
+            <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />
             <span>{statusHeadline}</span>
           </span>
         </small>

@@ -38,9 +38,11 @@ export function SessionIndicator({
     mark = (
       <span
         role="img"
+        data-kettu-slot="status-dot"
+        data-status="waiting"
         aria-label={text}
         title={label}
-        className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
+        className="size-[calc(var(--status-dot-size)+2px)] rounded-(--status-dot-radius) bg-(--status-dot-waiting) shadow-[0_0_0_var(--status-dot-halo)_var(--attention-halo)]"
       />
     )
   } else if (status.failed) {
@@ -89,9 +91,11 @@ export function SessionIndicator({
     mark = (
       <span
         role="img"
+        data-kettu-slot="status-dot"
+        data-status="unread"
         aria-label={text}
         title={label}
-        className="size-1.5 rounded-full bg-(--accent)"
+        className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
       />
     )
   }
