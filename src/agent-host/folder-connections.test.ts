@@ -46,12 +46,13 @@ function setup() {
     env: Readonly<Record<string, string>>
     cwd: string
     signal: AbortSignal
+    args?: readonly string[]
   }[] = []
   const folders = new FolderConnections({
     make: () => held.connection,
-    makeForProvider: (_held, env, cwd, signal) => {
+    makeForProvider: (_held, env, cwd, signal, args) => {
       const fake = fakeConnection()
-      own.push({ fake, env, cwd, signal })
+      own.push({ fake, env, cwd, signal, args })
       return fake.connection
     },
   })
@@ -59,7 +60,10 @@ function setup() {
 }
 
 const onProvider = {
-  providerLaunch: { env: { GEMINI_MODEL: 'example-model' } },
+  providerLaunch: {
+    env: { GEMINI_MODEL: 'example-model' },
+    args: ['--model', 'example-model'],
+  },
 } as unknown as SessionOptions
 const target = {} as SessionTarget
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -72,6 +76,7 @@ describe('FolderConnections on a model provider', () => {
 
     expect(own).toHaveLength(1)
     expect(own[0]!.env).toEqual({ GEMINI_MODEL: 'example-model' })
+    expect(own[0]!.args).toEqual(['--model', 'example-model'])
     expect(own[0]!.cwd).toBe('/work')
     expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
     expect(held.prompt).not.toHaveBeenCalled()

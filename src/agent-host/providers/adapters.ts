@@ -137,6 +137,8 @@ export interface SessionBridgeLease {
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
   env: Record<string, string>
+  /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
+  args?: string[]
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -658,16 +660,18 @@ export function buildSessionProviderLaunch(
       const headers = Object.entries(customHeaders)
         .map(([name, value]) => `${name}: ${value}`)
         .join(', ')
+      const trimmedModel = model.trim()
       return {
         env: {
           GOOGLE_GEMINI_BASE_URL: base,
           GOOGLE_GENAI_API_VERSION: version,
           // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
           GEMINI_API_KEY: token ?? '',
-          GEMINI_MODEL: model,
-          // Gateway auth comes from the settings of the home Kettu gives the process (gemini-home.ts).
+          GEMINI_MODEL: trimmedModel,
+          // Gateway auth and model.name come from the settings of the home Kettu gives the process (gemini-home.ts).
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
+        ...(trimmedModel ? { args: ['--model', trimmedModel] } : {}),
       }
     }
 

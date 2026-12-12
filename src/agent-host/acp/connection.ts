@@ -102,6 +102,7 @@ import {
   antigravityTierSignIn,
 } from '../vendor-usage/antigravity'
 import { AcpMetrics } from './acp-metrics'
+import { geminiOAuthAuthError, inspectGeminiSavedAuth } from './gemini-auth'
 import {
   GOOSE_SESSION_UPDATE,
   KNOWN_UPDATES,
@@ -1764,6 +1765,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
   }
 
+  private get gemini(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
       if ((this.cursor || this.agy) && update.sessionUpdate === 'config_option_update') {
@@ -2414,6 +2419,14 @@ export class AcpConnection implements AgentConnection {
   }
 
   async initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    if (this.gemini) {
+      const auth = await inspectGeminiSavedAuth({
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+      })
+      if (!auth.ok) throw geminiOAuthAuthError(auth.reason)
+    }
     const init: InitializeResponse = await this.call(() =>
       this.connection.agent.request(
         methods.agent.initialize,
@@ -2842,10 +2855,14 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     return {
       sessionId: response.sessionId,
-      config: await this.openedOmp(
+      config: await this.openedGemini(
         response.sessionId,
-        cwd,
-        await this.openedGrok(response.sessionId, openedConfig, options),
+        await this.openedOmp(
+          response.sessionId,
+          cwd,
+          await this.openedGrok(response.sessionId, openedConfig, options),
+          options,
+        ),
         options,
       ),
     }
@@ -2907,10 +2924,14 @@ export class AcpConnection implements AgentConnection {
     )
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     return {
-      config: await this.openedOmp(
+      config: await this.openedGemini(
         sessionId,
-        cwd,
-        await this.openedGrok(sessionId, openedConfig, options),
+        await this.openedOmp(
+          sessionId,
+          cwd,
+          await this.openedGrok(sessionId, openedConfig, options),
+          options,
+        ),
         options,
       ),
     }
@@ -3019,10 +3040,14 @@ export class AcpConnection implements AgentConnection {
     })
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     return {
-      config: await this.openedOmp(
+      config: await this.openedGemini(
         sessionId,
-        cwd,
-        await this.openedGrok(sessionId, openedConfig, options),
+        await this.openedOmp(
+          sessionId,
+          cwd,
+          await this.openedGrok(sessionId, openedConfig, options),
+          options,
+        ),
         options,
       ),
     }
@@ -3184,10 +3209,14 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     return {
       sessionId: response.sessionId,
-      config: await this.openedOmp(
+      config: await this.openedGemini(
         response.sessionId,
-        cwd,
-        await this.openedGrok(response.sessionId, forkedConfig, options),
+        await this.openedOmp(
+          response.sessionId,
+          cwd,
+          await this.openedGrok(response.sessionId, forkedConfig, options),
+          options,
+        ),
         options,
       ),
     }
@@ -4278,6 +4307,35 @@ export class AcpConnection implements AgentConnection {
       )
     }
     return mapped
+  }
+
+  /**
+   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
+   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   */
+  private async openedGemini(
+    sessionId: string,
+    config: ConfigOption[],
+    options: SessionOptions,
+  ): Promise<ConfigOption[]> {
+    if (!this.gemini || options.hidden) return config
+    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
+    if (!wanted) return config
+    const modelOption = config.find(
+      (option) =>
+        option.type === 'select' && (option.category === 'model' || option.id === 'model'),
+    )
+    if (!modelOption || modelOption.value === wanted) return config
+    try {
+      const updated = await this.requestConfig(sessionId, modelOption.id, wanted)
+      return mergeConfig(config, updated)
+    } catch (error) {
+      this.hooks.log(
+        'warn',
+        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
+      )
+      return config
+    }
   }
 
   /** 返回 Antigravity 会话当前已知的合并配置快照（覆盖顺序：缓存 < 目标状态 < 托管态）。 */

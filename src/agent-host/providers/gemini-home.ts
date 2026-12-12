@@ -48,10 +48,24 @@ async function userSettings(file: string): Promise<Json> {
   }
 }
 
-function withGatewayAuth(settings: Json): Json {
+function withProviderSettings(settings: Json, model?: string): Json {
   const security = isRecord(settings.security) ? settings.security : {}
   const auth = isRecord(security.auth) ? security.auth : {}
-  return { ...settings, security: { ...security, auth: { ...auth, selectedType: 'gateway' } } }
+  const next: Json = {
+    ...settings,
+    security: { ...security, auth: { ...auth, selectedType: 'gateway' } },
+  }
+  const trimmedModel = model?.trim()
+  if (trimmedModel) {
+    const currentModel = isRecord(settings.model) ? settings.model : {}
+    next.model = { ...currentModel, name: trimmedModel }
+  } else if (isRecord(settings.model) && 'name' in settings.model) {
+    const rest = { ...settings.model }
+    delete rest.name
+    if (Object.keys(rest).length > 0) next.model = rest
+    else delete next.model
+  }
+  return next
 }
 
 async function writeAtomic(file: string, text: string): Promise<void> {
@@ -104,14 +118,19 @@ async function entries(dir: string): Promise<string[]> {
 /**
  * Makes Kettu's home for Gemini CLI on a model provider in `root` from the user's Gemini home
  * `userHome`, and returns it for GEMINI_CLI_HOME. Run before each start: it follows the user's
- * folder as it is then.
+ * folder as it is then. When `model` is given, pins `model.name` to it so user settings never
+ * override the model selected in Kettu.
  */
-export async function geminiProviderHome(root: string, userHome: string): Promise<string> {
+export async function geminiProviderHome(
+  root: string,
+  userHome: string,
+  model?: string,
+): Promise<string> {
   const own = path.join(userHome, GEMINI_DIR)
   const copy = path.join(root, GEMINI_DIR)
   await mkdir(copy, { recursive: true, mode: 0o700 })
 
-  const settings = withGatewayAuth(await userSettings(path.join(own, 'settings.json')))
+  const settings = withProviderSettings(await userSettings(path.join(own, 'settings.json')), model)
   await writeAtomic(path.join(copy, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`)
 
   const names = (await entries(own)).filter(

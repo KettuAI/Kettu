@@ -47,11 +47,12 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
   restoreConfig,
   connect: (context) => {
     const off = context.folderConfigOff ?? {}
-    const start = (env: Env, cwd?: string, signal?: AbortSignal) => {
+    const start = (env: Env, cwd?: string, signal?: AbortSignal, extraArgs?: readonly string[]) => {
       const startedAt = Date.now()
+      const args = extraArgs?.length ? [...context.spec.args, ...extraArgs] : context.spec.args
       const child = context.spawn({
         command: context.spec.command,
-        args: context.spec.args,
+        args,
         ...(cwd ? { cwd } : {}),
         env: { ...env, ...context.spec.env },
         ...(signal ? { signal } : {}),
@@ -67,8 +68,8 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
     }
     return new FolderConnections({
       make: (held) => start(held ? { ...context.env, ...off } : context.env),
-      makeForProvider: (held, providerEnv, cwd, signal) =>
-        start({ ...context.env, ...(held ? off : {}), ...providerEnv }, cwd, signal),
+      makeForProvider: (held, providerEnv, cwd, signal, providerArgs) =>
+        start({ ...context.env, ...(held ? off : {}), ...providerEnv }, cwd, signal, providerArgs),
     })
   },
 }

@@ -4172,6 +4172,60 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(logs.some((line) => line.includes(omitted))).toBe(true)
   })
 
+  it('suppresses missing model metadata warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
+    const { server, connection, logs } = await connect()
+    const metadataWarning =
+      'Model metadata for `deepseek-chat` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
+
+    const providerSession = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_deepseek',
+          model: 'deepseek-chat',
+          config: {
+            model_provider: 'kettu_deepseek',
+            model: 'deepseek-chat',
+            model_context_window: 128000,
+          },
+        },
+      },
+    })
+    const providerTarget = threadTarget()
+    connection.register(providerSession.sessionId, providerTarget.target)
+
+    server.notify('warning', { threadId: providerSession.sessionId, message: metadataWarning })
+    server.notify('warning', {
+      threadId: providerSession.sessionId,
+      message: 'Keep provider warning.',
+    })
+    await until(() => providerTarget.entries().some((entry) => entry.kind === 'notice'))
+
+    expect(providerTarget.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'warning',
+        title: 'Keep provider warning.',
+      }),
+    ])
+    expect(logs.some((line) => line.includes(metadataWarning))).toBe(true)
+
+    const officialSession = await connection.newSession('/project')
+    const officialTarget = threadTarget()
+    connection.register(officialSession.sessionId, officialTarget.target)
+
+    server.notify('warning', { threadId: officialSession.sessionId, message: metadataWarning })
+    await until(() => officialTarget.entries().some((entry) => entry.kind === 'notice'))
+
+    expect(officialTarget.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'warning',
+        title: metadataWarning,
+      }),
+    ])
+  })
+
   it('resets serviceTier to default on thread/start and thread/resume when launching with a third-party provider', async () => {
     const { server, connection } = await connect()
     const providerLaunch = {
