@@ -95,6 +95,8 @@ export interface SidebarRevealInput {
    * sort below project-pinned rows in non-`custom` modes.
    */
   draftedIds?: ReadonlySet<string>
+  /** Bot IDs whose project work sessions are hidden from the project sidebar. */
+  hiddenBotIds?: ReadonlySet<string>
   rowsShown?: number
   fallbackTitle?: string
   locale?: string
@@ -125,13 +127,13 @@ function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
 }
 
 function isProjectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+  summary: Pick<SessionSummary, 'origin' | 'bot'>,
+  hiddenBotIds?: ReadonlySet<string>,
 ): boolean {
   if (isListedOrigin(summary)) return true
-  return (
-    summary.origin === 'bot_work' &&
-    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
-  )
+  if (summary.origin !== 'bot_work') return false
+  const botId = summary.bot?.botId
+  return !botId || !hiddenBotIds?.has(botId)
 }
 
 function isSessionArchived(
@@ -423,7 +425,10 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     }
   }
 
-  if (!isProjectListedSession(rootSession) || !isProjectListedSession(displaySession)) {
+  if (
+    !isProjectListedSession(rootSession, input.hiddenBotIds) ||
+    !isProjectListedSession(displaySession, input.hiddenBotIds)
+  ) {
     return { ok: false, reason: 'unlisted' }
   }
 
@@ -449,8 +454,9 @@ function sessionBelongsToProject(
   session: SessionSummary,
   project: Project,
   allProjects: readonly Project[],
+  hiddenBotIds?: ReadonlySet<string>,
 ): boolean {
-  if (session.scratch || !isProjectListedSession(session)) return false
+  if (session.scratch || !isProjectListedSession(session, hiddenBotIds)) return false
   if (projectOwnsFolder(project, session.projectPath)) return true
   if (session.projectOwner !== project.path) return false
   return (
@@ -505,6 +511,7 @@ function isTopRowTruncatedInProject(params: {
   sessionsById: Readonly<Record<string, SessionSummary>>
   tasks: Readonly<Record<string, TaskSummary>>
   draftedIds?: ReadonlySet<string>
+  hiddenBotIds?: ReadonlySet<string>
   rowsShown: number
   fallbackTitle: string
   locale?: string
@@ -516,6 +523,7 @@ function isTopRowTruncatedInProject(params: {
     sessionsById,
     tasks,
     draftedIds,
+    hiddenBotIds,
     rowsShown,
     fallbackTitle,
     locale,
@@ -523,7 +531,7 @@ function isTopRowTruncatedInProject(params: {
   const roots = new Map<string, SessionSummary>()
   for (const summary of Object.values(sessionsById)) {
     if (summary.archivedAt != null) continue
-    if (!sessionBelongsToProject(summary, project, allProjects)) continue
+    if (!sessionBelongsToProject(summary, project, allProjects, hiddenBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
     if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     roots.set(summary.id, summary)
@@ -769,6 +777,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           sessionsById: input.sessionsById,
           tasks,
           draftedIds: input.draftedIds,
+          hiddenBotIds: input.hiddenBotIds,
           rowsShown,
           fallbackTitle,
           locale: input.locale,

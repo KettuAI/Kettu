@@ -21,6 +21,11 @@ import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
+import {
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSideChatFocus } from '@renderer/stores/side-chat'
@@ -856,7 +861,12 @@ function stepSession(delta: -1 | 1): void {
   const tasks = useTasksStore.getState().summaries
   const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
-    { ...view, hosts: sidebarHosts(), away: awayHosts() },
+    {
+      ...view,
+      hosts: sidebarHosts(),
+      away: awayHosts(),
+      hiddenBotIds: parseHiddenProjectBotIds(hiddenProjectBotIdsKey(useBotsStore.getState().byId)),
+    },
     byId,
     projectsState.projects,
     tasks,

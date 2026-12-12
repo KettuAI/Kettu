@@ -112,7 +112,11 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
-import { useBotsStore } from '@renderer/stores/bots'
+import {
+  hiddenProjectBotIdsKey,
+  parseHiddenProjectBotIds,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import {
   isProjectsGroupOpen,
   openAgentSettings,
@@ -208,11 +212,13 @@ export function SidebarList() {
     () => others.filter((host) => isAway(host.connection)).map((host) => host.id),
     [others],
   )
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   // The list has one Tab stop, chosen from the store so a hidden shown row leaves it to a header.
   const stopKey = useSessionsStore((s) =>
     tabStopKey(
       sidebarTabStop(
-        { main, collapsedProjects, expandedParents, hosts, away, projectSort },
+        { main, collapsedProjects, expandedParents, hosts, away, projectSort, hiddenBotIds },
         s.byId,
         projects,
         tasks,
@@ -513,6 +519,8 @@ function ActivityHostProjectList({
 }) {
   const allProjects = useProjectsStore((s) => s.projects)
   const tasks = useTasksStore((s) => s.summaries)
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   const orderTokens = useSessionsStore(
     useShallow((s) =>
       encodeHostSidebarOrder(
@@ -526,6 +534,7 @@ function ActivityHostProjectList({
           away,
           byId: s.byId,
           tasks,
+          hiddenBotIds,
         }),
       ),
     ),
@@ -1118,13 +1127,15 @@ function ProjectGroup({
     !away && (project ? canSortProjectSessions(project) : canSortNoProjectSessions(noProject))
   const projectPath = project?.path ?? null
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
+  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
+  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
   const tree = useKeptNodes(
     useMemo(
-      () => groupSessionTree(summaries, project, hostId, allProjects),
-      [summaries, project, allProjects, hostId],
+      () => groupSessionTree(summaries, project, hostId, allProjects, hiddenBotIds),
+      [summaries, project, allProjects, hostId, hiddenBotIds],
     ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))

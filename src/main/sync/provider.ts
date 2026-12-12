@@ -479,6 +479,7 @@ export interface PortableBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
+  showWorkInProjects?: Bot['showWorkInProjects']
 }
 
 export interface PortableRoutineItem {
@@ -1437,6 +1438,7 @@ export function sanitizeBotPersona(input: LocalBotPersonaInput): PortableBotPers
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
+    ...(bot.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
   }
 }
 

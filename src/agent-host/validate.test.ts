@@ -4745,6 +4745,51 @@ describe('static model provider requests', () => {
     }
   })
 
+  it('validates bots.create and bots.update showWorkInProjects boolean', () => {
+    expect(
+      posix['bots.create']({
+        name: 'Builder',
+        handle: 'builder',
+        agentId: 'claude-code',
+        showWorkInProjects: false,
+      }),
+    ).toMatchObject({ showWorkInProjects: false })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { showWorkInProjects: false },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { showWorkInProjects: false },
+    })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { showWorkInProjects: true },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { showWorkInProjects: true },
+    })
+    for (const bad of ['false', 0, null]) {
+      rejects(() =>
+        posix['bots.create']({
+          name: 'Builder',
+          handle: 'builder',
+          agentId: 'claude-code',
+          showWorkInProjects: bad,
+        }),
+      )
+      rejects(() =>
+        posix['bots.update']({
+          botId: 'bot-aabbcc112233',
+          changes: { showWorkInProjects: bad },
+        }),
+      )
+    }
+  })
+
   it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
     expect(
       posix['bots.webhookCreate']({
