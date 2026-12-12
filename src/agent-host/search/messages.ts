@@ -623,6 +623,23 @@ export function messageText(entry: ThreadEntry): string {
 }
 
 /**
+ * Whether a searchable entry is still actively streaming or running and should wait until it
+ * settles before being written into the search index. Global interactive cards (plans, questions,
+ * elicitations, workflows) stay immediately searchable while waiting on user action.
+ */
+export function isDeferredEntry(entry: ThreadEntry): boolean {
+  if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) return true
+  if (
+    entry.kind === 'tool' &&
+    (entry.status === 'pending' || entry.status === 'in_progress') &&
+    !isGlobalToolCard(entry)
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
  * Converts one stored or live entry into its search index row, or null when it holds no
  * searchable text or is still streaming (unless `includeStreaming` is set for DB reads).
  */
@@ -632,22 +649,7 @@ export function indexedMessage(
   options: { includeStreaming?: boolean } = {},
 ): IndexedMessage | null {
   if (!isSearchableKind(entry.kind)) return null
-  if (
-    !options.includeStreaming &&
-    (entry.kind === 'agent' || entry.kind === 'thought') &&
-    entry.streaming
-  ) {
-    return null
-  }
-  // 流式执行中的普通工具（如持续刷日志的命令）暂不写 FTS5 索引，等执行完成或失败时一次性入库；全局计划/提问卡仍即时可搜。
-  if (
-    !options.includeStreaming &&
-    entry.kind === 'tool' &&
-    (entry.status === 'pending' || entry.status === 'in_progress') &&
-    !isGlobalToolCard(entry)
-  ) {
-    return null
-  }
+  if (!options.includeStreaming && isDeferredEntry(entry)) return null
   const text = messageText(entry)
   if (!text) return null
   const role: 'user' | 'agent' = entry.kind === 'user' ? 'user' : 'agent'
@@ -663,28 +665,27 @@ export function indexedMessage(
 }
 
 /**
- * What a write of entries changes in the index: the messages to put at their positions, and the
- * positions that no longer hold one. A reply or thought still streaming is left alone until final.
+ * What a write of entries changes in the index: the messages to put at their positions, the
+ * positions that no longer hold one, and the positions deferred because they are still streaming
+ * or running.
  */
 export function messageChanges(entries: readonly { pos: number; entry: ThreadEntry }[]): {
   upserts: IndexedMessage[]
   removed: number[]
+  deferred: number[]
 } {
   const upserts: IndexedMessage[] = []
   const removed: number[] = []
+  const deferred: number[] = []
   for (const { pos, entry } of entries) {
     if (!isSearchableKind(entry.kind)) continue
-    if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) continue
-    if (
-      entry.kind === 'tool' &&
-      (entry.status === 'pending' || entry.status === 'in_progress') &&
-      !isGlobalToolCard(entry)
-    ) {
+    if (isDeferredEntry(entry)) {
+      deferred.push(pos)
       continue
     }
     const indexed = indexedMessage(pos, entry)
     if (indexed) upserts.push(indexed)
     else removed.push(pos)
   }
-  return { upserts, removed }
+  return { upserts, removed, deferred }
 }

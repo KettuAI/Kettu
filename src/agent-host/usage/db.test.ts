@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,6 +8,7 @@ import { SCHEMA_VERSION, UsageDb } from './db'
 import { UsageManager } from './manager'
 import { priceFor, type LogReader, type UsageRow } from './model'
 import { keepsNewer } from './rows'
+import { startUsageService } from './service'
 import { UsageStore } from './store'
 
 const dirs: string[] = []
@@ -1161,5 +1162,196 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
     } finally {
       check.close()
     }
+  })
+})
+
+describe('usage.db incremental freelist reclamation', () => {
+  function makeRows(
+    count: number,
+    source: 'kettu' | 'log',
+    agentId: 'claude-code' | 'codex',
+    prefix: string,
+  ): UsageRow[] {
+    const baseAt = Date.UTC(2026, 11, 1, 0, 0, 0)
+    const rows: UsageRow[] = []
+    for (let i = 0; i < count; i++) {
+      rows.push({
+        key: `${prefix}:${'x'.repeat(80)}:${i}`,
+        source,
+        agentId,
+        sessionId: `session-${i % 25}-${'s'.repeat(40)}`,
+        project: `/workspace/project-${i % 10}/${'p'.repeat(40)}`,
+        model: 'claude-sonnet-4-6',
+        at: baseAt + i * 60_000,
+        input: 1_000 + i,
+        output: 200,
+        reasoning: null,
+        cacheRead: 300,
+        cacheWrite: 0,
+        cacheWrite1h: 0,
+        turn: 1,
+        cost: null,
+      })
+    }
+    return rows
+  }
+
+  it('reclaims freed pages after removeLogs and clearRecord and handles auto_vacuum=NONE safely', () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    try {
+      db.write(makeRows(1_500, 'log', 'claude-code', 'log-claude'))
+      db.write(makeRows(1_500, 'kettu', 'codex', 'kettu-codex'))
+      const populated = db.pragmas()
+      expect(populated.autoVacuum).toBe(2)
+      expect(populated.pageCount).toBeGreaterThan(100)
+
+      db.removeLogs('claude-code')
+      const afterRemoveLogs = db.pragmas()
+      expect(afterRemoveLogs.pageCount).toBeLessThan(populated.pageCount)
+      expect(afterRemoveLogs.freelistCount).toBe(0)
+
+      db.clearRecord()
+      const afterClearRecord = db.pragmas()
+      expect(afterClearRecord.pageCount).toBeLessThan(afterRemoveLogs.pageCount)
+      expect(afterClearRecord.freelistCount).toBe(0)
+    } finally {
+      db.close()
+    }
+
+    // Legacy database with auto_vacuum = 0 must no-op safely without throwing.
+    const legacyFile = tempFile()
+    mkdirSync(path.dirname(legacyFile), { recursive: true })
+    const raw = new DatabaseSync(legacyFile)
+    raw.exec(`
+      PRAGMA auto_vacuum = NONE;
+      CREATE TABLE usage (
+        key TEXT PRIMARY KEY, source TEXT NOT NULL, agent_id TEXT NOT NULL, session_id TEXT,
+        project TEXT, model TEXT NOT NULL, at INTEGER NOT NULL, input INTEGER NOT NULL,
+        output INTEGER NOT NULL, reasoning INTEGER, cache_read INTEGER NOT NULL,
+        cache_write INTEGER NOT NULL, cache_write_1h INTEGER NOT NULL, turn INTEGER NOT NULL,
+        cost REAL
+      ) STRICT, WITHOUT ROWID;
+      CREATE INDEX usage_by_agent ON usage (source, agent_id);
+      CREATE TABLE buckets (
+        quarter INTEGER NOT NULL, source TEXT NOT NULL, agent_id TEXT NOT NULL,
+        model TEXT NOT NULL, project TEXT NOT NULL, reported INTEGER NOT NULL DEFAULT 0,
+        rows INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
+        reasoning INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+        cache_write_1h INTEGER NOT NULL, turns INTEGER NOT NULL, cost REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (quarter, source, agent_id, model, project, reported)
+      ) STRICT, WITHOUT ROWID;
+      CREATE TABLE cursors (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, size INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, tail INTEGER,
+        state TEXT, seen_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX cursors_by_agent ON cursors (agent_id);
+      PRAGMA user_version = ${SCHEMA_VERSION};
+    `)
+    raw.close()
+
+    const legacyDb = UsageDb.open(legacyFile, () => {})
+    try {
+      const res = legacyDb.reclaim(200)
+      expect(res.autoVacuum).toBe(0)
+      expect(res.after).toBe(res.before)
+    } finally {
+      legacyDb.close()
+    }
+  })
+
+  it('reclaims accumulated freelist pages incrementally during steady-state writes and background service slices', async () => {
+    const file = tempFile()
+    const seed = UsageDb.open(file, () => {})
+    seed.write(makeRows(3_000, 'log', 'claude-code', 'bulk-a'))
+    seed.write(makeRows(600, 'kettu', 'codex', 'keep-b'))
+    seed.close()
+
+    // Delete bulk rows directly without running incremental_vacuum to simulate a bloated existing store.
+    const raw = new DatabaseSync(file)
+    raw.exec("DELETE FROM usage WHERE source = 'log'; DELETE FROM buckets WHERE source = 'log';")
+    raw.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const bloatedFreelist = Number(raw.prepare('PRAGMA freelist_count').get()!.freelist_count)
+    raw.close()
+    const bloatedBytes = statSync(file).size
+    expect(bloatedFreelist).toBeGreaterThan(100)
+
+    // 1) Bound one manual slice to verify incremental_vacuum(N) respects its cap.
+    const db = UsageDb.open(file, () => {})
+    try {
+      const beforeWrite = db.pragmas()
+      expect(beforeWrite.freelistCount).toBe(bloatedFreelist)
+      const bounded = db.reclaim(20)
+      expect(bounded.autoVacuum).toBe(2)
+      expect(bounded.before - bounded.after).toBeLessThanOrEqual(20)
+      expect(bounded.after).toBeLessThan(bounded.before)
+    } finally {
+      db.close(false)
+    }
+
+    // 2) Steady-state write cadence triggers bounded reclamation once >= 500 rows change.
+    const writeFile = tempFile()
+    const seedWrite = UsageDb.open(writeFile, () => {})
+    seedWrite.write(makeRows(3_000, 'log', 'claude-code', 'bulk-write'))
+    seedWrite.close()
+    const rawWrite = new DatabaseSync(writeFile)
+    rawWrite.exec(
+      "DELETE FROM usage WHERE source = 'log'; DELETE FROM buckets WHERE source = 'log';",
+    )
+    rawWrite.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const writeFreelistBefore = Number(
+      rawWrite.prepare('PRAGMA freelist_count').get()!.freelist_count,
+    )
+    rawWrite.close()
+    expect(writeFreelistBefore).toBeGreaterThan(100)
+
+    const writeDb = UsageDb.open(writeFile, () => {})
+    try {
+      writeDb.write(makeRows(500, 'kettu', 'codex', 'steady'))
+      const afterSteady = writeDb.pragmas()
+      expect(afterSteady.freelistCount).toBeLessThan(writeFreelistBefore)
+    } finally {
+      writeDb.close(false)
+    }
+
+    // 3) startUsageService drains remaining freelist across bounded slices without blocking queries.
+    let resolveIdle = (): void => {}
+    const idle = new Promise<void>((resolve) => {
+      resolveIdle = resolve
+    })
+    const replies: unknown[] = []
+    const handle = startUsageService(
+      file,
+      [],
+      (reply) => {
+        replies.push(reply)
+      },
+      undefined,
+      {
+        startDelayMs: 5,
+        sliceRestMs: 2,
+        pagesPerSlice: 30,
+        onIdle: resolveIdle,
+      },
+    )
+
+    // Queries remain immediately responsive while background slices run.
+    handle({ id: 1, op: 'stats' })
+    expect(replies.some((r) => (r as { type?: string; id?: number }).id === 1)).toBe(true)
+
+    await idle
+    handle({ id: 2, op: 'close' })
+
+    const after = new DatabaseSync(file)
+    const finalFreelist = Number(after.prepare('PRAGMA freelist_count').get()!.freelist_count)
+    const remainingKettu = Number(
+      after.prepare("SELECT COUNT(*) AS n FROM usage WHERE source = 'kettu'").get()!.n,
+    )
+    after.close()
+
+    expect(finalFreelist).toBe(0)
+    expect(remainingKettu).toBe(600)
+    expect(statSync(file).size).toBeLessThan(bloatedBytes * 0.6)
   })
 })

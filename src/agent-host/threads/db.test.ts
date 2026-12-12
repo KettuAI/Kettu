@@ -2983,7 +2983,7 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
-  it('transparently compresses large text-only tool entries as KTGZ blobs while reading back losslessly across all paths', () => {
+  it('transparently compresses large settled tool, thought, and agent entries as KTGZ while reading back losslessly across all paths', () => {
     const file = tempFile()
     const db = open(file)
     const bigLog = 'BUILD_LOG_TOKEN compiling module alpha-beta-gamma\n'.repeat(1_800)
@@ -2994,30 +2994,80 @@ describe("the thread database's token counts", () => {
       rawInput: 'pnpm build',
       content: [{ type: 'markdown', markdown: bigLog }],
     }
+    const bigThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'thought-big',
+      markdown: 'Deep reasoning token analysis step.\n'.repeat(800),
+      streaming: false,
+    }
     const bigReply: ThreadEntry = {
       kind: 'agent',
       id: 'reply-big',
-      markdown: 'Summary sentence.\n'.repeat(1_200),
+      markdown:
+        'Summary sentence with https://github.com/KettuAI/Kettu/pull/5432 and C:\\shots\\ktgz.png.\n'.repeat(
+          400,
+        ),
       attachments: [],
       streaming: false,
     }
+    const streamingReply: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply-streaming',
+      markdown: 'Streaming draft sentence.\n'.repeat(1_000),
+      attachments: [],
+      streaming: true,
+    }
+    const streamingThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'thought-streaming',
+      markdown: 'Streaming thought draft.\n'.repeat(1_000),
+      streaming: true,
+    }
+    const promptEntry: ThreadEntry = {
+      kind: 'user',
+      id: 'u-0',
+      content: [{ type: 'text', text: 'Run the build and summarize' }],
+    }
+    const allEntries = [
+      promptEntry,
+      bigTool,
+      bigThought,
+      bigReply,
+      streamingThought,
+      streamingReply,
+    ]
     db.write('s-gz', {
       head,
-      entries: [
-        { pos: 0, entry: bigTool },
-        { pos: 1, entry: bigReply },
-      ],
+      entries: allEntries.map((entry, pos) => ({ pos, entry })),
     })
 
-    // 所有读取接口与搜索提取均可透明无损还原
-    expect(db.page('s-gz', null)?.entries).toEqual([bigTool, bigReply])
+    // All read paths and search extraction restore KTGZ entries losslessly.
+    expect(db.page('s-gz', null)?.entries).toEqual(allEntries)
+    expect(db.tail('s-gz', 0)?.entries).toEqual(allEntries)
     expect(db.entry('s-gz', 'tool-big')?.entry).toEqual(bigTool)
-    expect(db.load('s-gz')?.entries.map((item) => item.entry)).toEqual([bigTool, bigReply])
+    expect(db.entry('s-gz', 'thought-big')?.entry).toEqual(bigThought)
+    expect(db.entry('s-gz', 'reply-big')?.entry).toEqual(bigReply)
+    expect(db.load('s-gz')?.entries.map((item) => item.entry)).toEqual(allEntries)
+    expect(db.outline('s-gz')?.entries.map((row) => row.entryId)).toEqual(['u-0'])
+    expect(db.titleEntries('s-gz')?.entries.map((entry) => entry.id)).toEqual([
+      'u-0',
+      'reply-big',
+      'reply-streaming',
+    ])
+    expect(db.latestTurnReply('s-gz')?.reply).toContain('Summary sentence with')
+    expect(db.outputs('s-gz')?.outputs.references).toEqual([
+      'https://github.com/KettuAI/Kettu/pull/5432',
+    ])
+    expect(db.outputs('s-gz')?.outputs.reply?.startsWith('Streaming draft sentence.')).toBe(true)
+    expect(db.mentions('s-gz', 'github.com/KettuAI/Kettu/pull/5432')).toBe(true)
+    expect(db.mentions('s-gz', 'C:\\shots\\ktgz.png')).toBe(true)
+
     const digested = db.page('s-gz', null, null, 'refs', true)
     expect(digested?.digested).toBe(true)
     expect(
-      (digested?.entries[0] as Extract<ThreadEntry, { kind: 'tool' }>).content[0],
+      (digested?.entries[1] as Extract<ThreadEntry, { kind: 'tool' }>).content[0],
     ).toMatchObject({ type: 'digest', of: 'markdown' })
+
     const encoded = db.loadEncoded('s-gz')
     expect(encoded?.kind).toBe('raw')
     if (encoded?.kind === 'raw') {
@@ -3025,26 +3075,156 @@ describe("the thread database's token counts", () => {
       const parsed = encoded.payload.entryChunks.flatMap(
         (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
       )
-      expect(parsed.map((item) => item.entry)).toEqual([bigTool, bigReply])
+      expect(parsed.map((item) => item.entry)).toEqual(allEntries)
     }
+
+    const windowed = db.windowEncoded('s-gz', true)
+    expect(windowed?.kind).toBe('raw')
+    if (windowed?.kind === 'raw') {
+      const decoder = new TextDecoder()
+      const parsed = windowed.payload.entryChunks.flatMap(
+        (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+      )
+      expect(parsed.map((item) => item.entry)).toEqual(allEntries)
+    }
+
     const indexed = db.messagesIn('s-gz', 0, 10)
     expect(
       indexed.some((m) => m.entryId === 'tool-big' && m.text.includes('BUILD_LOG_TOKEN')),
     ).toBe(true)
+    expect(
+      indexed.some((m) => m.entryId === 'thought-big' && m.text.includes('Deep reasoning token')),
+    ).toBe(true)
+    expect(indexed.some((m) => m.entryId === 'reply-big' && m.text.includes('pull/5432'))).toBe(
+      true,
+    )
     db.close()
 
-    // 底层 SQLite 验证：超大纯文本 tool 条目存为 KTGZ: 压缩文本且体积显著缩减，agent 条目保持明文 JSON 以兼容 SQL json_extract
+    // Inspect raw SQLite rows: settled tool/thought/agent use KTGZ, streaming entries stay plaintext.
     const raw = new DatabaseSync(file)
-    const rawTool = raw.prepare("SELECT json FROM entries WHERE entry_id = 'tool-big'").get()!.json
-    const rawReply = raw.prepare("SELECT json FROM entries WHERE entry_id = 'reply-big'").get()!
-      .json
+    const rawOf = (id: string): string =>
+      String(raw.prepare('SELECT json FROM entries WHERE entry_id = ?').get(id)!.json)
+    const rawTool = rawOf('tool-big')
+    const rawThought = rawOf('thought-big')
+    const rawReply = rawOf('reply-big')
+    const rawStreamingReply = rawOf('reply-streaming')
+    const rawStreamingThought = rawOf('thought-streaming')
     raw.close()
-    expect(typeof rawTool).toBe('string')
-    const compressedTool = rawTool as string
-    expect(compressedTool.startsWith('KTGZ:')).toBe(true)
-    expect(compressedTool.length).toBeLessThan(bigLog.length * 0.15)
-    expect(typeof rawReply).toBe('string')
-    expect((rawReply as string).startsWith('{')).toBe(true)
+
+    expect(rawTool.startsWith('KTGZ:')).toBe(true)
+    expect(rawTool.length).toBeLessThan(bigLog.length * 0.15)
+    expect(rawThought.startsWith('KTGZ:')).toBe(true)
+    expect(rawReply.startsWith('KTGZ:')).toBe(true)
+    expect(rawStreamingReply.startsWith('{')).toBe(true)
+    expect(rawStreamingThought.startsWith('{')).toBe(true)
+  })
+
+  it('compresses entries mentioning literal "blob" text while keeping actual stored blob refs uncompressed and serving KTGZ outputs/mentions', () => {
+    const file = tempFile()
+    const db = open(file)
+    const bigBlobHash = 'a'.repeat(64)
+    const bigImageBase64 = Buffer.alloc(INLINE_MEDIA_LIMIT + 1024, 0x55).toString('base64')
+    const codeMentioningBlob = 'const sample = { "blob": "literal-field-name" };\n'.repeat(600)
+
+    const toolMentioningBlob: ThreadEntry = {
+      ...(tool('tool-literal-blob') as Extract<ThreadEntry, { kind: 'tool' }>),
+      title: 'Read source file',
+      toolKind: 'read',
+      locations: [{ path: '/repo/src/blob-reader.ts' }],
+      content: [
+        { type: 'markdown', markdown: codeMentioningBlob },
+        {
+          type: 'diff',
+          path: 'C:\\repo\\blob-diff.ts',
+          oldText: 'old',
+          newText: codeMentioningBlob,
+        },
+      ],
+    }
+    const replyMentioningBlob: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply-literal-blob',
+      markdown: `${codeMentioningBlob}Referenced https://github.com/KettuAI/Kettu/issues/5432 and /tmp/shot.png`,
+      attachments: [],
+      streaming: false,
+    }
+    const blankCompressedReply: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply-blank-big',
+      markdown: '   \n'.repeat(5_000),
+      attachments: [],
+      streaming: false,
+    }
+    const toolWithRealBlob: ThreadEntry = {
+      ...(tool('tool-real-blob') as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [
+        { type: 'markdown', markdown: codeMentioningBlob },
+        { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: bigImageBase64 } },
+      ],
+    }
+    const replyWithRealBlob: ThreadEntry = {
+      kind: 'agent',
+      id: 'reply-real-blob',
+      markdown: codeMentioningBlob,
+      attachments: [{ kind: 'image', mimeType: 'image/png', blob: bigBlobHash }],
+      streaming: false,
+    }
+
+    db.write('s-blob-check', {
+      head,
+      blobs: [{ hash: bigBlobHash, mime: 'image/png', data: new Uint8Array([1, 2, 3]) }],
+      entries: [
+        { pos: 0, entry: toolMentioningBlob },
+        { pos: 1, entry: replyMentioningBlob },
+        { pos: 2, entry: blankCompressedReply },
+        { pos: 3, entry: toolWithRealBlob },
+        { pos: 4, entry: replyWithRealBlob },
+      ],
+    })
+
+    // Outputs must decode KTGZ replies, collect GitHub references, and skip whitespace-only KTGZ replies.
+    const outputs = db.outputs('s-blob-check')
+    expect(outputs?.outputs.references).toEqual(['https://github.com/KettuAI/Kettu/issues/5432'])
+    expect(outputs?.outputs.reply?.startsWith('const sample = { "blob":')).toBe(true)
+
+    // Mentions must match compressed agent markdown and compressed tool location/diff paths (fast & escaped).
+    expect(db.mentions('s-blob-check', '/tmp/shot.png')).toBe(true)
+    expect(db.mentions('s-blob-check', '/repo/src/blob-reader.ts')).toBe(true)
+    expect(db.mentions('s-blob-check', 'C:\\repo\\blob-diff.ts')).toBe(true)
+    expect(db.mentions('s-blob-check', 'literal-field-name')).toBe(true)
+    expect(db.mentions('s-blob-check', '/repo/does-not-exist.ts')).toBe(false)
+
+    // loadEncoded must handle KTGZ entries containing literal `"blob"` without failing or losing data.
+    const encoded = db.loadEncoded('s-blob-check')
+    expect(encoded?.kind).toBe('raw')
+    if (encoded?.kind === 'raw') {
+      const decoder = new TextDecoder()
+      const parsed = encoded.payload.entryChunks.flatMap(
+        (chunk) => JSON.parse(decoder.decode(chunk)) as PositionedEntry[],
+      )
+      expect(parsed.map((item) => item.entry.id)).toEqual([
+        'tool-literal-blob',
+        'reply-literal-blob',
+        'reply-blank-big',
+        'tool-real-blob',
+        'reply-real-blob',
+      ])
+    }
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    const rawOf = (id: string): string =>
+      String(raw.prepare('SELECT json FROM entries WHERE entry_id = ?').get(id)!.json)
+    // Entries that only mention "blob" in text are compressed as KTGZ.
+    expect(rawOf('tool-literal-blob').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('reply-literal-blob').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('reply-blank-big').startsWith('KTGZ:')).toBe(true)
+    // Entries with actual stored blob refs stay plaintext JSON so namesBlob SQL lookup retains them.
+    expect(rawOf('tool-real-blob').startsWith('{')).toBe(true)
+    expect(rawOf('tool-real-blob')).toContain('"blob"')
+    expect(rawOf('reply-real-blob').startsWith('{')).toBe(true)
+    expect(rawOf('reply-real-blob')).toContain(bigBlobHash)
+    raw.close()
   })
 
   it('流式分块 loadEncoded 支持多分片切分、单条超大独立成片及混合 KTGZ/明文无损还原', () => {
