@@ -1012,7 +1012,14 @@ export function AgentModelPicker({
                 plan: officialAccountLabel ?? officialGroup,
               })
             : (m.description ?? m.name)
-        allRows.push({ ...m, group: undefined, hideUnratedLabel: true, caption })
+        allRows.push({
+          ...m,
+          group: undefined,
+          tag: undefined,
+          separated: undefined,
+          hideUnratedLabel: true,
+          caption,
+        })
         sources.set(m.id, officialSource)
       }
     }
@@ -1191,15 +1198,15 @@ export function AgentModelPicker({
         ? allRows.find((r) => r.id === activeMenuSelectionId)
         : undefined
       if (activeRow && !direct.includes(activeRow)) {
-        if (direct.length >= MAIN_MODELS) {
-          direct[MAIN_MODELS - 1] = activeRow
-        } else {
-          direct.push(activeRow)
-        }
+        direct.push({
+          ...activeRow,
+          tag: t('controls.currentTag'),
+          separated: true,
+        })
       }
       const directSet = new Set(direct.map((r) => r.id))
       const more = allRows.filter((r) => !directSet.has(r.id))
-      return { direct, more, sources, order: allRows.map((r) => r.id), hasFavorites: true }
+      return { direct, more, sources, hasFavorites: true }
     }
 
     const ranked: PickerModel[] = []

@@ -41,6 +41,7 @@
     "levelsHint": "强度越高，思考越久，消耗的套餐额度也越多。<shortcut>{{shortcut}}</shortcut> 可循环切换。",
     "moreModels": "更多模型",
     "defaultTag": "默认",
+    "currentTag": "当前",
     "defaultUses": "使用 {{model}}",
     "searchModels": "搜索模型",
     "cyclesModes": "切换模式",

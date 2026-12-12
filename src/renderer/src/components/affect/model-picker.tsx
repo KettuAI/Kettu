@@ -56,6 +56,10 @@ export type PickerModel = {
   caption?: string;
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
+  /** Kettu: subtle secondary badge after the model name, e.g. "Current" for an unpinned active row */
+  tag?: string;
+  /** Kettu: render a hairline separator above this row */
+  separated?: boolean;
 };
 
 // Kettu: an agent's own levels, such as max, so any id
@@ -435,7 +439,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       role="option"
       aria-selected={selected}
       aria-disabled={m.disabled || undefined}
-      aria-label={`${m.name}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
+      aria-label={`${m.name}${m.tag ? `, ${m.tag}` : ""}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
       className="ui-mdpc__option"
       data-opt-index={i}
       data-disabled={m.disabled ? "true" : undefined}
@@ -455,6 +459,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
           <span className="ui-mdpc__title-name" dir="auto" title={m.name}>
             {m.short ?? m.name}
           </span>
+          {m.tag && <span className="ui-mdpc__tag">{m.tag}</span>}
           {selected && <CheckIcon />}
         </span>
         {m.description && (
@@ -1575,18 +1580,20 @@ export function ModelPicker({
               >
                 <span ref={listFillRef} className="ui-mdpc__fill" aria-hidden="true" />
                 {visibleModels.map((m, i) => (
-                  <Option
-                    key={m.id}
-                    model={m}
-                    index={i}
-                    optionId={`${uid}-opt-${i}`}
-                    selected={i === chosenIndex}
-                    active={i === active}
-                    lit={m.id === lit?.id}
-                    labels={labels}
-                    onPoint={onPoint}
-                    onPick={onPick}
-                  />
+                  <Fragment key={m.id}>
+                    {m.separated && i > 0 && <div className="ui-mdpc__sep" aria-hidden="true" />}
+                    <Option
+                      model={m}
+                      index={i}
+                      optionId={`${uid}-opt-${i}`}
+                      selected={i === chosenIndex}
+                      active={i === active}
+                      lit={m.id === lit?.id}
+                      labels={labels}
+                      onPoint={onPoint}
+                      onPick={onPick}
+                    />
+                  </Fragment>
                 ))}
               </div>
               {!busy && listFooter}
@@ -2126,6 +2133,9 @@ const css = /* css */ `
 .ui-mdpc__option, .ui-mdpc__fly-row { position: relative; z-index: 1; }
 .ui-mdpc__list[data-pointing] .ui-mdpc__option[data-active],
 .ui-mdpc__fly-list[data-pointing] .ui-mdpc__fly-row[data-active] { background: transparent; }
+/* Subtle inline tag and hairline separator for a temporary unpinned active row */
+.ui-mdpc__tag { flex: none; height: 16px; padding: 0 5px; border-radius: calc(var(--aui-radius-sm, 5px) - 1px); font-size: 10.5px; line-height: 16px; font-weight: 500; color: var(--ui-mdpc-muted); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); white-space: nowrap; }
+.ui-mdpc__sep { height: 0; margin: 4px 8px; border-top: 0.5px solid var(--ui-mdpc-line); }
 /* Side-by-side switches when an agent has two or more toggles */
 .ui-mdpc__toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .ui-mdpc__toggle-row .ui-mdpc__toggle { min-width: 0; gap: 8px; }
