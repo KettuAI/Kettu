@@ -29,8 +29,32 @@ import {
   validateThemeCss,
   type ThemeAssetKind,
 } from '@shared/theme-css'
-import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
-import { themeAssetMimeType } from '@shared/theme-protocol'
+import {
+  validateThemeAssetBytes,
+  validateThemePackage,
+  type ThemePackageFile,
+  type ThemePackageResult,
+} from '@shared/theme-package'
+import {
+  isThemeTweakAssetPath,
+  themeAssetMimeType,
+  THEME_TWEAK_ASSET_PREFIX,
+} from '@shared/theme-protocol'
+import {
+  allowedKindsForTweakAssetCategory,
+  buildMergedThemePackage,
+  emptyThemeTweak,
+  isEmptyThemeTweak,
+  mergeThemeWithTweak,
+  validateThemeTweak,
+  type ThemePackageExportMetadata,
+  type ThemeTweak,
+  type ThemeTweakAssetCategory,
+  type ThemeTweakAssetResult,
+  type ThemeTweakRecord,
+  type ThemeTweakSaveInput,
+  type ThemeTweakSaveResult,
+} from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
   gradientFallbackColor,
@@ -124,6 +148,40 @@ export type SyncThemeApplyItem =
       packageFiles?: SyncThemePackageFile[]
       marketplace?: ThemeMarketplaceSource
     }
+
+export interface SyncThemeTweakExport {
+  themeId: string
+  tweak: ThemeTweak
+  cssText?: string
+  assets?: SyncThemePackageFile[]
+}
+
+export interface SyncThemeTweakApplyItem {
+  kind: 'tweak'
+  themeId: string
+  tweak: ThemeTweak
+  cssText?: string
+  assets?: SyncThemePackageFile[]
+}
+
+export interface LoadedThemeTweak {
+  tweak: ThemeTweak
+  cssText: string | null
+  assets: Map<string, ThemeAssetKind>
+  totalBytes: number
+  fileCount: number
+}
+
+export type ThemeTweaksFolder = Map<string, LoadedThemeTweak>
+
+/** Bundles validated theme package files into a portable `.zip` archive buffer. */
+export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): Promise<Buffer> {
+  const zip = new JSZip()
+  for (const file of files) {
+    zip.file(file.path, file.data)
+  }
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+}
 
 /** The file's bytes, or null when it holds more than `max`. */
 async function readCapped(path: string, max: number): Promise<Buffer | null> {
@@ -722,10 +780,209 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   return folder
 }
 
-const snapshot = (...folders: ThemeFolder[]) =>
-  JSON.stringify(
+const snapshot = (tweaks: ThemeTweaksFolder, ...folders: ThemeFolder[]) =>
+  JSON.stringify([
     folders.map((folder) => [folder.installed, [...folder.failed], folder.failedPlugins ?? []]),
+    [...tweaks.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([id, entry]) => [
+        id,
+        entry.tweak,
+        entry.cssText !== null,
+        [...entry.assets.keys()].sort(),
+      ]),
+  ])
+
+function safeTweakAssetFileName(rawName: string): string {
+  const base = basename(rawName)
+  const dot = base.lastIndexOf('.')
+  const ext = dot > 0 ? base.slice(dot).toLowerCase() : ''
+  const rawStem = dot > 0 ? base.slice(0, dot) : base
+  const cleanStem = rawStem
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  const suffix = randomUUID().replace(/-/g, '').slice(0, 8)
+  return `${cleanStem || 'asset'}-${suffix}${ext}`
+}
+
+async function readThemeTweakEntry(
+  dir: string,
+  baseTheme?: InstalledTheme | null,
+): Promise<LoadedThemeTweak | null> {
+  try {
+    const info = await lstat(dir)
+    if (info.isSymbolicLink() || !info.isDirectory()) return null
+  } catch {
+    return null
+  }
+
+  let totalBytes = 0
+  let fileCount = 0
+  const textFiles: { tweakJson: string | null; css: string | null } = {
+    tweakJson: null,
+    css: null,
+  }
+  const assets = new Map<string, ThemeAssetKind>()
+
+  const walk = async (currentDir: string, prefix: string, depth: number): Promise<boolean> => {
+    if (depth > MAX_FOLDER_DEPTH) return false
+    const entries = await readdir(currentDir, { withFileTypes: true })
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (isOsJunk(relative)) continue
+      if (entry.isSymbolicLink() || !safeThemePackagePath(relative)) return false
+      const full = join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        if (!(await walk(full, relative, depth + 1))) return false
+        continue
+      }
+      if (!entry.isFile()) return false
+      if (fileCount >= THEME_PACKAGE_MAX_FILES) return false
+      const stat = await lstat(full)
+      if (stat.isSymbolicLink() || !stat.isFile()) return false
+      if (totalBytes + stat.size > THEME_PACKAGE_MAX_BYTES) return false
+
+      if (relative === 'tweak.json') {
+        const bytes = await readCapped(full, THEME_MAX_BYTES)
+        if (!bytes) return false
+        totalBytes += bytes.byteLength
+        fileCount += 1
+        try {
+          textFiles.tweakJson = UTF8.decode(bytes)
+        } catch {
+          return false
+        }
+        continue
+      }
+      if (relative === 'theme.css') {
+        const bytes = await readCapped(full, THEME_ASSET_MAX_BYTES.css)
+        if (!bytes) return false
+        totalBytes += bytes.byteLength
+        fileCount += 1
+        try {
+          textFiles.css = UTF8.decode(bytes)
+        } catch {
+          return false
+        }
+        continue
+      }
+      if (isThemeTweakAssetPath(relative)) {
+        const bytes = await readCapped(full, THEME_PACKAGE_MAX_BYTES - totalBytes)
+        if (!bytes) return false
+        const checked = validateThemeAssetBytes(relative, bytes)
+        if (!checked.ok) return false
+        totalBytes += bytes.byteLength
+        fileCount += 1
+        assets.set(relative, checked.kind)
+        continue
+      }
+      return false
+    }
+    return true
+  }
+
+  try {
+    if (!(await walk(dir, '', 0))) return null
+  } catch (error) {
+    log.warn(`Could not read theme tweaks at ${dir}: ${describeError(error)}`)
+    return null
+  }
+
+  if (fileCount === 0) return null
+
+  const availableAssets = new Map<string, ThemeAssetKind>(assets)
+  if (baseTheme) {
+    for (const asset of baseTheme.assets ?? []) {
+      const kind = classifyAssetKind(asset)
+      if (kind && !availableAssets.has(asset)) availableAssets.set(asset, kind)
+    }
+  }
+
+  const rawCss = textFiles.css
+  const manifestSource = textFiles.tweakJson ?? `${JSON.stringify(emptyThemeTweak())}\n`
+  const validateOpts =
+    baseTheme !== undefined
+      ? { baseTheme: baseTheme?.theme ?? null, availableAssets }
+      : { tweakAssets: assets }
+
+  const validatedWithCss = validateThemeTweak(manifestSource, { ...validateOpts, cssText: rawCss })
+  if (validatedWithCss.ok) {
+    const cleanCss = rawCss && rawCss.trim().length > 0 ? rawCss : null
+    if (isEmptyThemeTweak(validatedWithCss.tweak) && cleanCss === null && assets.size === 0) {
+      return null
+    }
+    return {
+      tweak: validatedWithCss.tweak,
+      cssText: cleanCss,
+      assets,
+      totalBytes,
+      fileCount,
+    }
+  }
+
+  // If a base theme update removed an asset referenced by tweak CSS, keep valid manifest tweaks.
+  if (rawCss && validatedWithCss.error.file === 'theme.css') {
+    const manifestOnly = validateThemeTweak(manifestSource, validateOpts)
+    if (manifestOnly.ok) {
+      log.warn(`Skipped invalid tweak CSS in ${dir}: ${validatedWithCss.error.code}`)
+      if (isEmptyThemeTweak(manifestOnly.tweak) && assets.size === 0) return null
+      return {
+        tweak: manifestOnly.tweak,
+        cssText: null,
+        assets,
+        totalBytes,
+        fileCount,
+      }
+    }
+  }
+
+  log.warn(`Skipped invalid theme tweaks in ${dir}: ${validatedWithCss.error.code}`)
+  return null
+}
+
+/** Reads every validated per-theme tweak directory under `tweaksDir` (including built-in `kettu`). */
+export async function readThemeTweaksFolder(
+  tweaksDir: string,
+  baseLookup?: (id: string) => InstalledTheme | null,
+): Promise<ThemeTweaksFolder> {
+  const map: ThemeTweaksFolder = new Map()
+  let entries
+  try {
+    entries = await readdir(tweaksDir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log.warn(`Could not read ${tweaksDir}: ${describeError(error)}`)
+    }
+    return map
+  }
+
+  const dirs: { id: string; fullPath: string }[] = []
+  for (const entry of entries) {
+    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+      continue
+    }
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+    if (!THEME_ID.test(entry.name)) continue
+    dirs.push({ id: entry.name, fullPath: join(tweaksDir, entry.name) })
+  }
+
+  const results = await Promise.all(
+    dirs.map(({ id, fullPath }) => {
+      if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null)
+      const base = baseLookup ? baseLookup(id) : undefined
+      return readThemeTweakEntry(fullPath, base ?? undefined)
+    }),
   )
+  dirs.forEach(({ id }, i) => {
+    const loaded = results[i]
+    if (loaded) map.set(id, loaded)
+  })
+  return map
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -924,6 +1181,10 @@ export interface ThemeMarketClient {
 export interface ThemeStoreDeps {
   /** `themes/` in the data folder. */
   dir: string
+  /** `theme-tweaks/` in the data folder, beside `themes/`; defaults to sibling of `dir`. */
+  tweaksDir?: string
+  /** Preloaded per-theme tweaks for first-frame startup. */
+  initialTweaks?: ThemeTweaksFolder
   /** `theme-sources.json` in the data folder, beside `themes/`. */
   sourcesFile: string
   /** `plugin-themes.json` in the data folder, the index of the themes plugins bring. */
@@ -954,6 +1215,8 @@ export class ThemeStore {
   // Changes to the folder, one at a time, so two installs never write the same file at once.
   private queue: Promise<unknown> = Promise.resolve()
   private safeModeState: ThemeSafeModeState | null = null
+  private tweaks: ThemeTweaksFolder
+  private readonly tweaksDir: string
 
   constructor(
     private folder: ThemeFolder,
@@ -963,7 +1226,25 @@ export class ThemeStore {
     private chosen: string,
     private readonly deps: ThemeStoreDeps,
   ) {
+    this.tweaksDir = deps.tweaksDir ?? join(dirname(deps.dir), 'theme-tweaks')
+    this.tweaks = deps.initialTweaks ?? new Map()
     this.logFailure()
+  }
+
+  private tweakRecords(): Record<string, ThemeTweakRecord> | undefined {
+    if (this.tweaks.size === 0) return undefined
+    const out: Record<string, ThemeTweakRecord> = {}
+    for (const [id, entry] of [...this.tweaks.entries()].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    )) {
+      const assets = [...entry.assets.keys()].sort()
+      out[id] = {
+        tweak: entry.tweak,
+        ...(entry.cssText !== null ? { hasCss: true } : {}),
+        ...(assets.length > 0 ? { assets } : {}),
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined
   }
 
   state(): ThemesState {
@@ -987,6 +1268,7 @@ export class ThemeStore {
     )
     const failedPlugins = plugin.failedPlugins ? [...plugin.failedPlugins] : []
     const failedMarketplace = failure ? sources.marketplace.get(chosen) : undefined
+    const tweaks = this.tweakRecords()
     return {
       installed,
       chosen,
@@ -997,6 +1279,7 @@ export class ThemeStore {
       },
       ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
       ...(safeModeState ? { safeMode: safeModeState } : {}),
+      ...(tweaks ? { tweaks } : {}),
     }
   }
 
@@ -1030,6 +1313,26 @@ export class ThemeStore {
     return this.shown(id) ?? null
   }
 
+  /** Theme ids that currently have user tweaks stored (may include built-in `kettu`). */
+  tweakedIds(): Set<string> {
+    return new Set(this.tweaks.keys())
+  }
+
+  /** Effective Theme for `id` (including built-in `kettu`), merging per-theme tweaks unless disabled. */
+  effectiveTheme(id: string, options: { includeTweaks?: boolean } = {}): Theme | null {
+    if (this.safeModeState?.active) return null
+    const includeTweaks = options.includeTweaks !== false
+    const base = id === BUILTIN_THEME_ID ? null : (this.shown(id)?.theme ?? null)
+    if (id !== BUILTIN_THEME_ID && !base) return null
+    const entry = includeTweaks ? this.tweaks.get(id) : undefined
+    if (!entry) return base
+    if (!isEmptyThemeTweak(entry.tweak)) return mergeThemeWithTweak(base, entry.tweak)
+    if (id === BUILTIN_THEME_ID && entry.cssText !== null) {
+      return { format: 2, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
+    }
+    return base
+  }
+
   /** Validated on-disk package root directory for a package theme id, or null. */
   packageRootOf(id: string): string | null {
     if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID) return null
@@ -1037,18 +1340,44 @@ export class ThemeStore {
     return this.folder.packageRoots?.get(id) ?? this.plugin.packageRoots?.get(id) ?? null
   }
 
-  /** Resolves a validated package asset inside `id` to its real on-disk file path, rejecting symlinks. */
+  /** Resolves a validated package or tweak asset inside `id` to its real on-disk file path. */
   async resolvePackageAssetPath(id: string, assetPath: string): Promise<string | null> {
+    if (!THEME_ID.test(id)) return null
+    const normalized = normalizePackageAssetPath(assetPath)
+    if (!normalized) return null
+    if (isThemeTweakAssetPath(normalized)) {
+      const tweakEntry = this.tweaks.get(id)
+      if (!tweakEntry?.assets.has(normalized)) return null
+      return resolveSafeFileInRoot(join(this.tweaksDir, id), normalized)
+    }
+    if (id === BUILTIN_THEME_ID) return null
     const installed = this.shown(id)
     const root = this.packageRootOf(id)
     if (!installed || !root) return null
-    const normalized = normalizePackageAssetPath(assetPath)
-    if (!normalized || !installed.assets?.includes(normalized)) return null
+    if (!installed.assets?.includes(normalized)) return null
     return resolveSafeFileInRoot(root, normalized)
   }
 
-  /** Reads and re-validates a package theme's `theme.css`, or returns null when absent/invalid. */
-  async readPackageCss(id: string): Promise<string | null> {
+  private availableAssetsMap(id: string): Map<string, ThemeAssetKind> {
+    const map = new Map<string, ThemeAssetKind>()
+    if (id !== BUILTIN_THEME_ID) {
+      const installed = this.shown(id)
+      for (const asset of installed?.assets ?? []) {
+        const kind = classifyAssetKind(asset)
+        if (kind) map.set(asset, kind)
+      }
+    }
+    const tweakEntry = this.tweaks.get(id)
+    if (tweakEntry) {
+      for (const [asset, kind] of tweakEntry.assets) {
+        map.set(asset, kind)
+      }
+    }
+    return map
+  }
+
+  private async readBasePackageCss(id: string): Promise<string | null> {
+    if (id === BUILTIN_THEME_ID) return null
     const installed = this.shown(id)
     const root = this.packageRootOf(id)
     if (!installed || !root || !installed.hasCss) return null
@@ -1068,6 +1397,37 @@ export class ThemeStore {
     } catch {
       return null
     }
+  }
+
+  /** Reads and re-validates only the user's tweak `theme.css` for `id`, or `''` when absent. */
+  async readTweakCss(id: string): Promise<string> {
+    if (!THEME_ID.test(id)) return ''
+    const tweakEntry = this.tweaks.get(id)
+    if (!tweakEntry || tweakEntry.cssText === null) return ''
+    const cssPath = await resolveSafeFileInRoot(join(this.tweaksDir, id), 'theme.css')
+    if (!cssPath) return ''
+    try {
+      const data = await readCapped(cssPath, THEME_ASSET_MAX_BYTES.css)
+      if (!data) return ''
+      const cssText = UTF8.decode(data)
+      const checked = validateThemeCss(cssText, this.availableAssetsMap(id), { file: 'theme.css' })
+      return checked.ok ? cssText : ''
+    } catch {
+      return ''
+    }
+  }
+
+  /** Reads merged, re-validated base + tweak `theme.css` for `id`, or returns null when absent. */
+  async readPackageCss(id: string): Promise<string | null> {
+    if (!THEME_ID.test(id)) return null
+    const [baseCss, tweakCss] = await Promise.all([
+      this.readBasePackageCss(id),
+      this.readTweakCss(id),
+    ])
+    const parts = [baseCss?.trim(), tweakCss.trim()].filter((part): part is string =>
+      Boolean(part && part.length > 0),
+    )
+    return parts.length > 0 ? parts.join('\n\n') : null
   }
 
   /** Reads a validated package asset's bytes and MIME type (used by IPC code themes and web host). */
@@ -1099,10 +1459,12 @@ export class ThemeStore {
       return { id, failure, ...(marketplace ? { marketplace } : {}) }
     })
     const failedPlugins = this.plugin.failedPlugins ? [...this.plugin.failedPlugins] : []
+    const tweaks = this.tweakRecords()
     return {
       installed: this.state().installed,
       failed,
       ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
+      ...(tweaks ? { tweaks } : {}),
     }
   }
 
@@ -1111,10 +1473,9 @@ export class ThemeStore {
     return [...this.folder.failed.keys()]
   }
 
-  /** The chosen theme, or null while the built-in one or safe mode shows. */
+  /** The chosen theme (merged with any active tweaks), or null for untweaked built-in / safe mode. */
   chosenTheme(): Theme | null {
-    if (this.safeModeState?.active) return null
-    return this.shown(this.chosen)?.theme ?? null
+    return this.effectiveTheme(this.chosen)
   }
 
   /** The chosen theme id as configured (ignoring safe mode). */
@@ -1138,16 +1499,22 @@ export class ThemeStore {
     this.publish()
   }
 
-  /** `themes:get`: reads the folder again, so a file changed by hand shows. */
+  /** `themes:get`: reads the folders again, so a file changed by hand shows. */
   async refresh(): Promise<ThemesState> {
-    const before = snapshot(this.folder, this.plugin)
+    const before = snapshot(this.tweaks, this.folder, this.plugin)
     const [folder, plugin] = await Promise.all([
       readThemeFolder(this.deps.dir),
       readPluginThemes(this.deps.pluginFile),
     ])
+    const baseLookup = (id: string): InstalledTheme | null =>
+      folder.installed.find((item) => item.id === id) ??
+      plugin.installed.find((item) => item.id === id) ??
+      null
+    const tweaks = await readThemeTweaksFolder(this.tweaksDir, baseLookup)
     this.folder = folder
     this.plugin = plugin
-    if (snapshot(this.folder, this.plugin) !== before) this.publish()
+    this.tweaks = tweaks
+    if (snapshot(this.tweaks, this.folder, this.plugin) !== before) this.publish()
     return this.state()
   }
 
@@ -1352,6 +1719,406 @@ export class ThemeStore {
       throw new Error('Not an installed theme')
     }
     await this.deleteTheme(id)
+  }
+
+  private async basePackageBudgetUsage(id: string): Promise<{ bytes: number; files: number }> {
+    if (id === BUILTIN_THEME_ID) return { bytes: 0, files: 0 }
+    const root = this.packageRootOf(id)
+    if (!root) {
+      const installed = this.shown(id)
+      if (!installed) return { bytes: 0, files: 0 }
+      const manifestBytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
+      return { bytes: manifestBytes, files: 1 }
+    }
+    const read = await readThemePackageFolder(root)
+    if (!read.ok || read.payload.kind !== 'package') return { bytes: 0, files: 0 }
+    const bytes = read.payload.files.reduce((sum, item) => sum + item.data.byteLength, 0)
+    return { bytes, files: read.payload.files.length }
+  }
+
+  /**
+   * Validates and persists per-theme user tweaks (and optional tweak `theme.css`) without mutating
+   * the installed theme's package files. Rejects invalid data with the first actionable error.
+   */
+  async setTweak(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult> {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) {
+      return {
+        ok: false,
+        error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+      }
+    }
+    if (id !== BUILTIN_THEME_ID && !this.shown(id)) {
+      return {
+        ok: false,
+        error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+      }
+    }
+
+    return this.serial(async () => {
+      const existing = this.tweaks.get(id)
+      const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
+      const availableAssets = this.availableAssetsMap(id)
+      const nextCss =
+        input.cssText === undefined ? (existing?.cssText ?? null) : (input.cssText ?? null)
+      const normalizedCss = nextCss && nextCss.trim().length > 0 ? nextCss : null
+
+      const checked = validateThemeTweak(input.tweak, {
+        file: 'tweak.json',
+        baseTheme: baseInstalled?.theme ?? null,
+        availableAssets,
+        cssText: normalizedCss,
+      })
+      if (!checked.ok) return checked
+
+      const manifestText = `${JSON.stringify(checked.tweak, null, 2)}\n`
+      const manifestBytes = UTF8_ENCODER.encode(manifestText).byteLength
+      const cssBytes = normalizedCss ? UTF8_ENCODER.encode(normalizedCss).byteLength : 0
+      const baseUsage = await this.basePackageBudgetUsage(id)
+      const existingAssetsBytes = existing
+        ? Math.max(
+            0,
+            existing.totalBytes -
+              UTF8_ENCODER.encode(`${JSON.stringify(existing.tweak, null, 2)}\n`).byteLength -
+              (existing.cssText ? UTF8_ENCODER.encode(existing.cssText).byteLength : 0),
+          )
+        : 0
+      const existingAssetsCount = existing?.assets.size ?? 0
+      const nextFiles = baseUsage.files + existingAssetsCount + 1 + (normalizedCss ? 1 : 0)
+      const nextBytes = baseUsage.bytes + existingAssetsBytes + manifestBytes + cssBytes
+      if (nextBytes > THEME_PACKAGE_MAX_BYTES || nextFiles > THEME_PACKAGE_MAX_FILES) {
+        return {
+          ok: false,
+          error: { code: 'too-large', file: normalizedCss ? 'theme.css' : 'tweak.json', line: 1 },
+        }
+      }
+
+      const dir = join(this.tweaksDir, id)
+      if (isEmptyThemeTweak(checked.tweak) && normalizedCss === null && existingAssetsCount === 0) {
+        await rm(dir, { recursive: true, force: true })
+        this.tweaks.delete(id)
+      } else {
+        await mkdir(dir, { recursive: true })
+        await writeFileAtomic(join(dir, 'tweak.json'), manifestText)
+        const cssFilePath = join(dir, 'theme.css')
+        if (normalizedCss !== null) {
+          await writeFileAtomic(cssFilePath, normalizedCss)
+        } else {
+          await rm(cssFilePath, { force: true }).catch(() => {})
+        }
+        const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+        if (reloaded) this.tweaks.set(id, reloaded)
+        else this.tweaks.delete(id)
+      }
+
+      this.publish()
+      return { ok: true, state: this.state() }
+    })
+  }
+
+  /** Validates and stores a user-picked tweak asset under `theme-tweaks/<id>/assets/tweaks/`. */
+  async addTweakAssetBytes(
+    id: unknown,
+    category: ThemeTweakAssetCategory,
+    fileName: string,
+    data: Uint8Array,
+  ): Promise<ThemeTweakAssetResult> {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) {
+      return {
+        status: 'failed',
+        file: fileName,
+        error: { code: 'invalid-field', path: 'id', file: fileName, line: 1 },
+      }
+    }
+    if (id !== BUILTIN_THEME_ID && !this.shown(id)) {
+      return {
+        status: 'failed',
+        file: fileName,
+        error: { code: 'invalid-field', path: 'id', file: fileName, line: 1 },
+      }
+    }
+
+    const assetPath = `${THEME_TWEAK_ASSET_PREFIX}${safeTweakAssetFileName(fileName)}`
+    const checked = validateThemeAssetBytes(
+      assetPath,
+      data,
+      allowedKindsForTweakAssetCategory(category),
+    )
+    if (!checked.ok) {
+      return { status: 'failed', file: fileName, error: checked.error }
+    }
+
+    return this.serial(async () => {
+      const existing = this.tweaks.get(id)
+      const baseUsage = await this.basePackageBudgetUsage(id)
+      const nextBytes = baseUsage.bytes + (existing?.totalBytes ?? 0) + data.byteLength
+      const nextFiles = baseUsage.files + (existing?.fileCount ?? 0) + 1
+      if (nextBytes > THEME_PACKAGE_MAX_BYTES || nextFiles > THEME_PACKAGE_MAX_FILES) {
+        return {
+          status: 'failed',
+          file: fileName,
+          error: { code: 'too-large', file: assetPath, line: 1 },
+        }
+      }
+
+      const dir = join(this.tweaksDir, id)
+      const target = join(dir, ...assetPath.split('/'))
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, data)
+      if (!existing) {
+        await writeFileAtomic(
+          join(dir, 'tweak.json'),
+          `${JSON.stringify(emptyThemeTweak(), null, 2)}\n`,
+        )
+      }
+      const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      if (reloaded) this.tweaks.set(id, reloaded)
+      this.publish()
+      return { status: 'added', asset: assetPath, state: this.state() }
+    })
+  }
+
+  /** Removes a stored tweak asset under `assets/tweaks/` if present. */
+  async removeTweakAsset(id: unknown, assetPath: unknown): Promise<ThemesState> {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) throw new Error('Not a theme id')
+    if (typeof assetPath !== 'string') throw new Error('Not a tweak asset path')
+    const normalized = normalizePackageAssetPath(assetPath)
+    if (!normalized || !isThemeTweakAssetPath(normalized)) {
+      throw new Error('Not a tweak asset path')
+    }
+    return this.serial(async () => {
+      const dir = join(this.tweaksDir, id)
+      const resolved = await resolveSafeFileInRoot(dir, normalized)
+      if (resolved) {
+        await rm(resolved, { force: true })
+      }
+      const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      if (
+        reloaded &&
+        (!isEmptyThemeTweak(reloaded.tweak) ||
+          reloaded.cssText !== null ||
+          reloaded.assets.size > 0)
+      ) {
+        this.tweaks.set(id, reloaded)
+      } else {
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+        this.tweaks.delete(id)
+      }
+      this.publish()
+      return this.state()
+    })
+  }
+
+  /** Clears all per-theme tweaks (manifest, custom CSS, and tweak assets) for `id` in one step. */
+  async clearTweak(id: unknown): Promise<ThemesState> {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) throw new Error('Not a theme id')
+    return this.serial(async () => {
+      await rm(join(this.tweaksDir, id), { recursive: true, force: true })
+      const existed = this.tweaks.delete(id)
+      if (existed) this.publish()
+      return this.state()
+    })
+  }
+
+  /**
+   * Builds and validates a complete format 2 theme package merging the chosen base theme (or
+   * built-in `kettu`) with its active user tweaks, CSS, and referenced assets.
+   */
+  async buildMergedPackage(
+    id: unknown,
+    metadata: ThemePackageExportMetadata,
+  ): Promise<ThemePackageResult> {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) {
+      return {
+        ok: false,
+        error: { code: 'invalid-field', path: 'id', file: 'theme.json', line: 1 },
+      }
+    }
+    const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
+    if (id !== BUILTIN_THEME_ID && !baseInstalled) {
+      return {
+        ok: false,
+        error: { code: 'invalid-field', path: 'id', file: 'theme.json', line: 1 },
+      }
+    }
+
+    const baseAssets = new Map<string, Uint8Array>()
+    let baseCss: string | null = null
+    if (baseInstalled) {
+      const root = this.packageRootOf(id)
+      if (root) {
+        const read = await readThemePackageFolder(root)
+        if (read.ok && read.payload.kind === 'package') {
+          for (const file of read.payload.files) {
+            if (file.path === 'theme.css') {
+              baseCss = UTF8.decode(file.data)
+            } else if (file.path.startsWith('assets/')) {
+              baseAssets.set(file.path, file.data)
+            }
+          }
+        }
+      }
+    }
+
+    const tweakEntry = this.tweaks.get(id)
+    const tweakAssets = new Map<string, Uint8Array>()
+    let tweakCss: string | null = null
+    if (tweakEntry) {
+      tweakCss = await this.readTweakCss(id)
+      if (tweakCss.length === 0) tweakCss = null
+      for (const [assetPath, kind] of tweakEntry.assets) {
+        const resolved = await resolveSafeFileInRoot(join(this.tweaksDir, id), assetPath)
+        if (!resolved) continue
+        const bytes = await readCapped(resolved, THEME_ASSET_MAX_BYTES[kind])
+        if (bytes) tweakAssets.set(assetPath, bytes)
+      }
+    }
+
+    return buildMergedThemePackage({
+      baseTheme: baseInstalled?.theme ?? null,
+      baseCss,
+      baseAssets,
+      tweak: tweakEntry?.tweak ?? null,
+      tweakCss,
+      tweakAssets,
+      metadata,
+    })
+  }
+
+  /** Reads every validated per-theme tweak bundle for config sync. */
+  async syncTweakInputs(): Promise<SyncThemeTweakExport[]> {
+    const out: SyncThemeTweakExport[] = []
+    const entries = [...this.tweaks.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const [themeId, entry] of entries) {
+      if (isEmptyThemeTweak(entry.tweak) && entry.cssText === null) continue
+      const assets: SyncThemePackageFile[] = []
+      for (const [assetPath, kind] of [...entry.assets.entries()].sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      )) {
+        const resolved = await resolveSafeFileInRoot(join(this.tweaksDir, themeId), assetPath)
+        if (!resolved) continue
+        const bytes = await readCapped(resolved, THEME_ASSET_MAX_BYTES[kind])
+        if (!bytes) continue
+        assets.push({ path: assetPath, dataBase64: bytes.toString('base64') })
+      }
+      out.push({
+        themeId,
+        tweak: entry.tweak,
+        ...(entry.cssText !== null ? { cssText: entry.cssText } : {}),
+        ...(assets.length > 0 ? { assets } : {}),
+      })
+    }
+    return out
+  }
+
+  /** Applies one synced per-theme tweak bundle atomically through the store's validator and queue. */
+  async applySyncedThemeTweak(
+    item: SyncThemeTweakApplyItem,
+  ): Promise<{ applied: boolean; reason?: string }> {
+    if (!THEME_ID.test(item.themeId)) return { applied: false, reason: 'invalid-id' }
+    const rawAssets = item.assets ?? []
+    if (rawAssets.length > THEME_PACKAGE_MAX_FILES - 2) {
+      return { applied: false, reason: 'too-large' }
+    }
+    let totalBytes = 0
+    const checkedAssets: { path: string; data: Buffer; kind: ThemeAssetKind }[] = []
+    const tweakAssetsMap = new Map<string, ThemeAssetKind>()
+    for (const file of rawAssets) {
+      if (typeof file.path !== 'string' || typeof file.dataBase64 !== 'string') {
+        return { applied: false, reason: 'invalid-asset' }
+      }
+      if (!isThemeTweakAssetPath(file.path)) {
+        return { applied: false, reason: 'unsafe-path' }
+      }
+      const estimated = Math.floor((file.dataBase64.length * 3) / 4)
+      if (totalBytes + estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+        return { applied: false, reason: 'too-large' }
+      }
+      const data = Buffer.from(file.dataBase64, 'base64')
+      totalBytes += data.byteLength
+      if (totalBytes > THEME_PACKAGE_MAX_BYTES) return { applied: false, reason: 'too-large' }
+      const checkedAsset = validateThemeAssetBytes(file.path, data)
+      if (!checkedAsset.ok) return { applied: false, reason: checkedAsset.error.code }
+      checkedAssets.push({ path: file.path, data, kind: checkedAsset.kind })
+      tweakAssetsMap.set(file.path, checkedAsset.kind)
+    }
+
+    const baseInstalled =
+      item.themeId === BUILTIN_THEME_ID ? null : (this.shown(item.themeId) ?? null)
+    const enforceExactAssets = item.themeId === BUILTIN_THEME_ID || baseInstalled !== null
+    const availableAssets = enforceExactAssets
+      ? new Map<string, ThemeAssetKind>(tweakAssetsMap)
+      : undefined
+    if (baseInstalled && availableAssets) {
+      for (const asset of baseInstalled.assets ?? []) {
+        const kind = classifyAssetKind(asset)
+        if (kind && !availableAssets.has(asset)) availableAssets.set(asset, kind)
+      }
+    }
+    const normalizedCss =
+      typeof item.cssText === 'string' && item.cssText.trim().length > 0 ? item.cssText : null
+    const checked = validateThemeTweak(item.tweak, {
+      file: 'tweak.json',
+      baseTheme: baseInstalled?.theme ?? null,
+      ...(availableAssets ? { availableAssets } : { tweakAssets: tweakAssetsMap }),
+      cssText: normalizedCss,
+    })
+    if (!checked.ok) return { applied: false, reason: checked.error.code }
+
+    const manifestText = `${JSON.stringify(checked.tweak, null, 2)}\n`
+    const manifestBytes = Buffer.from(manifestText, 'utf8')
+    const cssBytes = normalizedCss ? Buffer.from(normalizedCss, 'utf8') : null
+    totalBytes += manifestBytes.byteLength + (cssBytes?.byteLength ?? 0)
+    if (totalBytes > THEME_PACKAGE_MAX_BYTES) return { applied: false, reason: 'too-large' }
+
+    if (isEmptyThemeTweak(checked.tweak) && cssBytes === null && checkedAssets.length === 0) {
+      await this.clearTweak(item.themeId)
+      return { applied: true }
+    }
+
+    await this.serial(async () => {
+      await mkdir(this.tweaksDir, { recursive: true })
+      const targetDir = join(this.tweaksDir, item.themeId)
+      const staging = join(this.tweaksDir, `${STAGING_PREFIX}${randomUUID()}`)
+      const backup = join(this.tweaksDir, `${STAGING_PREFIX}old-${randomUUID()}`)
+      let movedOld = false
+      try {
+        await mkdir(staging, { recursive: true })
+        await writeFile(join(staging, 'tweak.json'), manifestBytes)
+        if (cssBytes) await writeFile(join(staging, 'theme.css'), cssBytes)
+        for (const asset of checkedAssets) {
+          const dest = join(staging, ...asset.path.split('/'))
+          await mkdir(dirname(dest), { recursive: true })
+          await writeFile(dest, asset.data)
+        }
+        try {
+          await rename(targetDir, backup)
+          movedOld = true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        await rename(staging, targetDir)
+        if (movedOld) await rm(backup, { recursive: true, force: true }).catch(() => {})
+      } catch (error) {
+        if (movedOld) await rename(backup, targetDir).catch(() => {})
+        await rm(staging, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
+      const reloaded = await readThemeTweakEntry(targetDir, baseInstalled)
+      if (reloaded) this.tweaks.set(item.themeId, reloaded)
+      else this.tweaks.delete(item.themeId)
+    })
+
+    this.publish()
+    return { applied: true }
+  }
+
+  /** Removes a synced per-theme tweak bundle through the store's serial queue. */
+  async removeSyncedThemeTweak(themeId: string): Promise<void> {
+    if (!THEME_ID.test(themeId)) return
+    if (!this.tweaks.has(themeId)) return
+    await this.clearTweak(themeId)
   }
 
   /**

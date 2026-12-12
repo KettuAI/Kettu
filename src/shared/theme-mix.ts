@@ -82,23 +82,59 @@ export function resolveMixThemeId(
   return chosenId !== BUILTIN_THEME_ID && installed.has(chosenId) ? chosenId : BUILTIN_THEME_ID
 }
 
-/** Collects every installed theme id allowed to serve assets under the current theme and mix. */
+export interface ResolvedMixOwner {
+  id: string
+  /** True when the owner's per-theme tweaks apply (false when explicitly forced to untweaked built-in). */
+  useTweaks: boolean
+}
+
+/** Resolves a mix choice to an owner theme id and whether that theme's tweaks should apply. */
+export function resolveMixOwner(
+  chosenId: string,
+  choice: ThemeMixChoice,
+  installedIds: ReadonlySet<string> | readonly string[],
+): ResolvedMixOwner {
+  const installed = toIdSet(installedIds)
+  if (choice === 'builtin' || choice === BUILTIN_THEME_ID) {
+    return { id: BUILTIN_THEME_ID, useTweaks: false }
+  }
+  if (choice === 'theme') {
+    if (chosenId === BUILTIN_THEME_ID) return { id: BUILTIN_THEME_ID, useTweaks: true }
+    if (installed.has(chosenId)) return { id: chosenId, useTweaks: true }
+    return { id: BUILTIN_THEME_ID, useTweaks: false }
+  }
+  if (installed.has(choice)) return { id: choice, useTweaks: true }
+  if (chosenId === BUILTIN_THEME_ID) return { id: BUILTIN_THEME_ID, useTweaks: true }
+  if (installed.has(chosenId)) return { id: chosenId, useTweaks: true }
+  return { id: BUILTIN_THEME_ID, useTweaks: false }
+}
+
+/** Collects every theme id allowed to serve assets under the current theme, mix, and active tweaks. */
 export function collectAllowedThemeIds(
   chosenId: string,
   mix: ThemeMixSettings,
   installedIds: ReadonlySet<string> | readonly string[],
   safeMode = false,
+  tweakedIds?: ReadonlySet<string> | readonly string[],
 ): Set<string> {
   const allowed = new Set<string>()
   if (safeMode) return allowed
   const installed = toIdSet(installedIds)
-  const addIfInstalled = (id: string): void => {
-    if (id !== BUILTIN_THEME_ID && installed.has(id)) allowed.add(id)
+  const tweaked = tweakedIds ? toIdSet(tweakedIds) : null
+  const addOwner = (owner: ResolvedMixOwner): void => {
+    if (owner.id === BUILTIN_THEME_ID) {
+      if (owner.useTweaks && tweaked?.has(BUILTIN_THEME_ID)) allowed.add(BUILTIN_THEME_ID)
+      return
+    }
+    if (installed.has(owner.id)) allowed.add(owner.id)
   }
-  addIfInstalled(chosenId)
-  addIfInstalled(resolveMixThemeId(chosenId, mix.backgrounds, installed))
-  addIfInstalled(resolveMixThemeId(chosenId, mix.fileIcons, installed))
-  addIfInstalled(resolveMixThemeId(chosenId, mix.sounds, installed))
-  addIfInstalled(resolveMixThemeId(chosenId, mix.code, installed))
+  addOwner({
+    id: chosenId === BUILTIN_THEME_ID || installed.has(chosenId) ? chosenId : BUILTIN_THEME_ID,
+    useTweaks: chosenId === BUILTIN_THEME_ID || installed.has(chosenId),
+  })
+  addOwner(resolveMixOwner(chosenId, mix.backgrounds, installed))
+  addOwner(resolveMixOwner(chosenId, mix.fileIcons, installed))
+  addOwner(resolveMixOwner(chosenId, mix.sounds, installed))
+  addOwner(resolveMixOwner(chosenId, mix.code, installed))
   return allowed
 }

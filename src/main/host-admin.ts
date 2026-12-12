@@ -68,9 +68,19 @@ import type {
   SharingResult,
   SharingStatus,
 } from '@shared/sharing'
+import type { ThemePackageResult } from '@shared/theme-package'
+import type {
+  ThemePackageExportMetadata,
+  ThemeTweak,
+  ThemeTweakAssetCategory,
+  ThemeTweakAssetResult,
+  ThemeTweakSaveInput,
+  ThemeTweakSaveResult,
+} from '@shared/theme-tweaks'
 import {
   THEME_ID,
   THEME_PACKAGE_MAX_BYTES,
+  themeSlug,
   type ThemeInstallResult,
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
@@ -112,6 +122,7 @@ import type { SshVault } from './ssh-vault'
 import {
   checkThemeText,
   checkThemeZipBytes,
+  zipThemePackageFiles,
   type ThemeReadResult,
   type ThemeSelect,
 } from './themes'
@@ -249,10 +260,24 @@ export interface AdminThemes {
     select: ThemeSelect,
   ): Promise<ThemeMarketplaceInstallResult>
   readPackageCss?(id: string): Promise<string | null>
+  readTweakCss?(id: string): Promise<string>
   readPackageAssetBytes?(
     id: string,
     assetPath: string,
   ): Promise<{ bytes: Buffer; mimeType: string } | null>
+  setTweak?(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult>
+  clearTweak?(id: unknown): Promise<unknown>
+  addTweakAssetBytes?(
+    id: unknown,
+    category: ThemeTweakAssetCategory,
+    fileName: string,
+    data: Uint8Array,
+  ): Promise<ThemeTweakAssetResult>
+  removeTweakAsset?(id: unknown, assetPath: unknown): Promise<unknown>
+  buildMergedPackage?(
+    id: unknown,
+    metadata: ThemePackageExportMetadata,
+  ): Promise<ThemePackageResult>
 }
 
 export interface AdminUpdates {
@@ -1145,6 +1170,11 @@ export class HostAdmin {
         if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
         return (await this.deps.themes.readPackageCss?.(id)) ?? null
       }
+      case 'themes.readTweakCss': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readTweakCss?.(id)) ?? ''
+      }
       case 'themes.asset': {
         const { id, asset } = fields(params)
         if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
@@ -1156,6 +1186,118 @@ export class HostAdmin {
         return {
           mimeType: loaded.mimeType,
           dataBase64: loaded.bytes.toString('base64'),
+        }
+      }
+      case 'themes.setTweak': {
+        const { id, tweak, cssText } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!tweak || typeof tweak !== 'object' || Array.isArray(tweak)) {
+          throw invalid('"tweak" must be an object')
+        }
+        if (cssText !== undefined && cssText !== null && typeof cssText !== 'string') {
+          throw invalid('"cssText" must be a string or null')
+        }
+        if (!this.deps.themes.setTweak) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+          }
+        }
+        const res = await this.deps.themes.setTweak(id, {
+          tweak: tweak as ThemeTweak,
+          ...(cssText !== undefined ? { cssText: cssText as string | null } : {}),
+        })
+        if (!res.ok) return res
+        return { ok: true, themes: this.deps.themes.hostThemes() }
+      }
+      case 'themes.clearTweak': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        await this.deps.themes.clearTweak?.(id)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.addTweakAsset': {
+        const { id, category, fileName, dataBase64 } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        const allowedCategories: readonly ThemeTweakAssetCategory[] = [
+          'background',
+          'font',
+          'icon',
+          'sound',
+          'code',
+          'cssImage',
+        ]
+        if (
+          typeof category !== 'string' ||
+          !allowedCategories.includes(category as ThemeTweakAssetCategory)
+        ) {
+          throw invalid('Invalid tweak asset category')
+        }
+        if (
+          typeof fileName !== 'string' ||
+          fileName.length === 0 ||
+          fileName.length > FILE_NAME_CHARS ||
+          fileName.includes('\0')
+        ) {
+          throw invalid(`"fileName" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
+        }
+        if (typeof dataBase64 !== 'string') throw invalid('"dataBase64" must be a string')
+        const estimated = Math.floor((dataBase64.length * 3) / 4)
+        if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+          return {
+            status: 'failed',
+            file: fileName,
+            error: { code: 'too-large', file: fileName, line: 1 },
+          }
+        }
+        if (!this.deps.themes.addTweakAssetBytes) {
+          return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+        }
+        const added = await this.deps.themes.addTweakAssetBytes(
+          id,
+          category as ThemeTweakAssetCategory,
+          fileName,
+          Buffer.from(dataBase64, 'base64'),
+        )
+        if (added.status === 'added') {
+          return { status: 'added', asset: added.asset, themes: this.deps.themes.hostThemes() }
+        }
+        if (added.status === 'failed') return added
+        return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+      }
+      case 'themes.removeTweakAsset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a tweak asset path')
+        }
+        await this.deps.themes.removeTweakAsset?.(id, asset)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.exportPackage': {
+        const { id, metadata } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+          throw invalid('"metadata" must be an object')
+        }
+        if (!this.deps.themes.buildMergedPackage) {
+          return {
+            status: 'failed',
+            error: { code: 'invalid-field', path: 'id', file: 'theme.json', line: 1 },
+          }
+        }
+        const built = await this.deps.themes.buildMergedPackage(
+          id,
+          metadata as ThemePackageExportMetadata,
+        )
+        if (!built.ok) return { status: 'failed', error: built.error }
+        const zipBytes = await zipThemePackageFiles(built.pkg.files)
+        const slug = themeSlug(built.pkg.theme.name) || 'theme'
+        return {
+          status: 'exported',
+          fileName: `${slug}.zip`,
+          zipBase64: zipBytes.toString('base64'),
+          fileCount: built.pkg.files.length,
         }
       }
       case 'artifacts.thumbnail': {

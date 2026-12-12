@@ -233,6 +233,13 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'status-dot-size': { kind: 'length', min: 4, max: 14, default: 6 },
   'status-dot-radius': { kind: 'length', min: 0, max: 9999, default: 9999 },
   'status-dot-halo': { kind: 'length', min: 0, max: 8, default: 3 },
+
+  // Terminal cursor style.
+  'terminal-cursor-style': {
+    kind: 'enum',
+    values: ['bar', 'block', 'underline'],
+    default: 'bar',
+  },
 }
 
 export function isThemeValueToken(name: string): boolean {

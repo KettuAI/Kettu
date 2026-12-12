@@ -2426,6 +2426,219 @@
         }
       }
     },
-    "update": "更新"
+    "update": "更新",
+    "tweaks": {
+      "title": "微调主题",
+      "heading": "微调 {{name}}",
+      "subtitle": "微调按主题单独保存，不会改动主题包原文件；切换主题不会串用，换回来后自动恢复。",
+      "tweakedBadge": "已微调",
+      "saving": "保存中…",
+      "editModeLabel": "正在编辑的外观模式",
+      "modeLockedHint": "此主题仅提供{{mode}}模式。",
+      "clearTweaks": "清除微调",
+      "clearedToast": "已清除“{{name}}”的微调",
+      "saveAsTheme": "另存为主题",
+      "safeModePaused": "当前处于主题安全模式，退出安全模式后微调会立即生效。",
+      "livePreview": "实时预览",
+      "contrastOk": "所有检查的配色对比度均达标",
+      "darkenOverlay": "加深遮罩",
+      "darkenApplied": "已提高遮罩不透明度以恢复文字对比度",
+      "resetControl": "恢复为主题默认值",
+      "remove": "移除",
+      "chooseFile": "选择文件…",
+      "layersLabel": "主题层级",
+      "layers": {
+        "colors": "颜色",
+        "shape": "形状",
+        "type": "文字",
+        "density": "密度与动效",
+        "components": "组件",
+        "background": "背景与窗口",
+        "icons": "图标",
+        "sounds": "声音",
+        "code": "代码",
+        "css": "自定义 CSS"
+      },
+      "colors": {
+        "searchPlaceholder": "筛选颜色 token…",
+        "groups": {
+          "surfaces": "表面背景",
+          "text": "文字与图标",
+          "borders": "边框线条",
+          "accent": "强调色与控件",
+          "status": "状态语义",
+          "syntax": "语法与差异",
+          "terminal": "终端"
+        }
+      },
+      "shape": {
+        "radius": "圆角",
+        "borders": "描边粗细",
+        "blur": "毛玻璃模糊",
+        "shadows": "阴影与层次",
+        "shadowPresets": {
+          "none": "无",
+          "subtle": "柔和",
+          "medium": "中等",
+          "deep": "深邃"
+        }
+      },
+      "type": {
+        "baseSizeNote": "基础文字大小和代码字号属于个人偏好，保留在“设置 > 外观”中调整。",
+        "families": "字体族",
+        "followTheme": "跟随主题",
+        "roles": {
+          "ui": "界面字体",
+          "prose": "正文与回复",
+          "heading": "标题与问候",
+          "code": "代码字体"
+        },
+        "fontNames": {
+          "system": "系统默认",
+          "inter": "Inter",
+          "source-serif-4": "Source Serif 4",
+          "jetbrains-mono": "JetBrains Mono"
+        },
+        "customFonts": "自定义字体文件（.woff2、.ttf、.otf）",
+        "familyPlaceholder": "字体名称（可选）",
+        "addFontFile": "添加字体文件…",
+        "scale": "字号比例",
+        "rhythm": "行高、字间距与字重"
+      },
+      "density": {
+        "spacing": "行高与控件尺寸",
+        "motion": "动效",
+        "motionNote": "系统的“减少动态效果”与“设置 > 减少动态效果”始终优先于主题动效设置。",
+        "reduceMotion": "关闭主题动效"
+      },
+      "components": {
+        "groups": {
+          "messages": "消息",
+          "links": "链接",
+          "codeBlock": "代码块",
+          "composer": "输入框",
+          "sidebar": "侧边栏",
+          "tabs": "标签页",
+          "buttons": "按钮",
+          "switches": "开关",
+          "scrollbars": "滚动条",
+          "subagents": "子智能体",
+          "statusDots": "状态点"
+        }
+      },
+      "background": {
+        "regionsTitle": "区域背景",
+        "regions": {
+          "window": "窗口",
+          "sidebar": "侧边栏",
+          "thread": "对话区",
+          "composer": "输入框"
+        },
+        "mediaLabel": "图片、动图或循环短视频",
+        "none": "无",
+        "chooseMedia": "选择媒体文件…",
+        "fit": "铺放方式",
+        "fits": {
+          "cover": "铺满裁剪",
+          "contain": "完整显示",
+          "fill": "拉伸填充",
+          "tile": "平铺"
+        },
+        "position": "对齐位置",
+        "mediaOpacity": "背景不透明度",
+        "blur": "模糊半径",
+        "overlayColor": "遮罩颜色",
+        "overlayOpacity": "遮罩不透明度",
+        "contrastShortfall": "当前区域背景使文字对比度低于建议标准。",
+        "windowTitle": "窗口半透明",
+        "windowNote": "在 macOS 和 Windows 上启用系统材质，系统的“降低透明度”设置始终优先。",
+        "windowMaterial": "窗口材质",
+        "windowOpacity": "窗口不透明度",
+        "materials": {
+          "none": "不透明（无）",
+          "vibrancy": "毛玻璃（Vibrancy）",
+          "under-window": "窗口底材",
+          "sidebar": "侧边栏材质",
+          "hud": "HUD 材质",
+          "mica": "云母（Mica）",
+          "acrylic": "亚克力（Acrylic）"
+        }
+      },
+      "icons": {
+        "files": "文件图标",
+        "folders": "文件夹图标",
+        "ui": "界面图标覆盖",
+        "desktopTitle": "应用与菜单栏图标（需手动开启）",
+        "app": "应用图标",
+        "tray": "菜单栏 / 托盘图标",
+        "defaultIcon": "默认",
+        "fileKeyPlaceholder": "扩展名或文件名（如 rs、Dockerfile）",
+        "folderKeyPlaceholder": "文件夹名（如 tests、components）",
+        "uiKeyPlaceholder": "图标名（如 send、terminal、search）"
+      },
+      "sounds": {
+        "note": "自定义提示音支持 .wav、.mp3、.ogg、.m4a 和 .flac 文件。",
+        "defaultSound": "默认通知提示音",
+        "chooseAudio": "选择音频…",
+        "preview": "试听提示音",
+        "playFailed": "无法播放该音频文件。",
+        "scenarios": {
+          "approval": "权限与审批",
+          "turnEnded": "回复完成",
+          "bot": "Bot 消息",
+          "subtask": "子智能体完成",
+          "error": "出错提示"
+        }
+      },
+      "code": {
+        "syntaxTitle": "代码高亮配色",
+        "contrastLiftNote": "与代码块底色对比度低于 4.5:1 的语法颜色会自动提亮以保证可读性。",
+        "shikiPreset": "Shiki 代码主题",
+        "defaultTheme": "默认（Kettu）",
+        "textmateLabel": "TextMate JSON 配色",
+        "noTextmate": "未导入",
+        "importJson": "导入 .json…",
+        "terminalTitle": "终端光标",
+        "cursorStyle": "光标样式",
+        "cursors": {
+          "bar": "竖线",
+          "block": "方块",
+          "underline": "下划线"
+        }
+      },
+      "css": {
+        "note": "遵循与主题包一致的安全检查：禁止 @import、外部网址和文字注入，受保护弹窗始终隔离。",
+        "additiveNote": "会在该主题自带的 theme.css 之后生效，并遵循相同安全检查；受保护弹窗始终隔离。",
+        "placeholder": "/* 示例：\n[data-kettu-region=\"sidebar\"] {\n  backdrop-filter: blur(12px);\n}\n*/",
+        "valid": "CSS 校验通过",
+        "empty": "未添加自定义 CSS",
+        "apply": "应用 CSS",
+        "assetsTitle": "可用的主题包与微调资源",
+        "addImage": "添加图片…",
+        "addFont": "添加字体…",
+        "noAssets": "暂无图片或字体资源。可在上方添加后通过 url(\"assets/tweaks/...\") 引用。",
+        "copyUrl": "复制 url() 片段",
+        "copiedUrl": "已复制 url(\"{{asset}}\")"
+      },
+      "saveDialog": {
+        "title": "另存为主题",
+        "description": "将当前主题与微调合并导出为通过整包校验的第 2 版主题包，可直接分享或发布到 Marketplace。",
+        "nameLabel": "主题名称",
+        "nameInvalid": "请输入不超过 64 个字符的名称。",
+        "authorLabel": "作者",
+        "authorPlaceholder": "你的名字或账号",
+        "versionLabel": "版本号",
+        "versionInvalid": "请使用语义化版本号（如 1.0.0）。",
+        "licenseLabel": "许可证",
+        "descriptionLabel": "简介",
+        "descriptionPlaceholder": "用一句话介绍这个主题",
+        "formatLabel": "导出格式",
+        "formatHint": "主题文件夹可直接用于 Marketplace 发布；.zip 压缩包便于分享或从文件安装。",
+        "formatFolder": "主题文件夹",
+        "formatZip": "压缩包（.zip）",
+        "submit": "导出主题包",
+        "exportedToast": "已导出 {{name}}（共 {{count}} 个文件）"
+      }
+    }
   }
 }

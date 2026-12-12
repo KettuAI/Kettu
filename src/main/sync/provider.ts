@@ -62,7 +62,22 @@ import {
   type Theme,
   type ThemeMarketplaceSource,
 } from '@shared/themes'
-import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
+import type { ThemeAssetKind } from '@shared/theme-css'
+import {
+  validateThemeAssetBytes,
+  validateThemePackage,
+  type ThemePackageFile,
+} from '@shared/theme-package'
+import { isThemeTweakAssetPath } from '@shared/theme-protocol'
+import {
+  collectTweakAssetRefs,
+  isEmptyThemeTweak,
+  pruneEmptyThemeTweak,
+  validateThemeTweak,
+  type ThemeBackgroundsTweak,
+  type ThemeIconsTweak,
+  type ThemeTweak,
+} from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
@@ -73,6 +88,10 @@ export const MAX_SKILL_TOTAL_BYTES = 512 * 1024
 export const MAX_COMMAND_ROLE_BYTES = 128 * 1024
 /** 单条 Workflow 定义体积上限（256 KB）。 */
 export const MAX_WORKFLOW_SYNC_BYTES = 256 * 1024
+/** Per-theme tweak sync payload cap (matches format 2 theme package budget). */
+export const MAX_THEME_TWEAK_SYNC_BYTES = THEME_PACKAGE_MAX_BYTES
+/** Item id prefix used for per-theme tweaks inside the `themes` sync domain. */
+export const THEME_TWEAK_SYNC_PREFIX = 'tweak:'
 
 /** 允许跨机同步的 settings 白名单字段（采用点分键以便字段级 LWW 合并）。 */
 export const PORTABLE_SETTINGS_KEYS = [
@@ -299,6 +318,13 @@ export interface LocalThemeInput {
   marketplace?: ThemeMarketplaceSource
 }
 
+export interface LocalThemeTweakInput {
+  themeId: string
+  tweak: ThemeTweak
+  cssText?: string | null
+  assets?: PortableThemePackageFile[]
+}
+
 export type PortableThemeItem =
   | { kind: 'catalog'; id: string; catalogVersion: string }
   | {
@@ -307,6 +333,13 @@ export type PortableThemeItem =
       theme: Theme
       packageFiles?: PortableThemePackageFile[]
       marketplace?: ThemeMarketplaceSource
+    }
+  | {
+      kind: 'tweak'
+      themeId: string
+      tweak: ThemeTweak
+      cssText?: string
+      assets?: PortableThemePackageFile[]
     }
 
 export interface LocalSkillFileInput {
@@ -610,6 +643,8 @@ export interface LocalHostsNetworkInput {
 export interface LocalSyncInput {
   settings?: Partial<SettingsFile> | Record<string, unknown>
   themes?: LocalThemeInput[]
+  /** Per-theme user tweaks (including built-in `kettu`) synced under the `themes` domain. */
+  themeTweaks?: LocalThemeTweakInput[]
   skills?: {
     disabledBuiltinSkills?: string[]
     refs?: MarketSkill[]
@@ -661,6 +696,7 @@ export interface SyncProviderOptions {
   maxSkillTotalBytes?: number
   maxCommandRoleBytes?: number
   maxWorkflowBytes?: number
+  maxThemeTweakBytes?: number
 }
 
 export interface ExportedSyncItems {
@@ -1030,7 +1066,9 @@ function sanitizeMarketplaceSource(
 }
 
 /** Validates and exports a portable theme entry (catalog reference, format 1 file, or format 2 package). */
-export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | null {
+export function sanitizeThemeItem(
+  input: LocalThemeInput,
+): Exclude<PortableThemeItem, { kind: 'tweak' }> | null {
   if (input.pluginId) return null
   if (!THEME_ID.test(input.id) || input.id === BUILTIN_THEME_ID) return null
   if (input.catalogVersion && !input.rawJson && !input.theme && !input.packageFiles?.length) {
@@ -1074,6 +1112,178 @@ export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | n
     id: input.id,
     theme: parsed.theme,
     ...(marketplace ? { marketplace } : {}),
+  }
+}
+
+function stripDroppedAssetsFromBackgrounds(
+  backgrounds: ThemeBackgroundsTweak | undefined,
+  dropped: ReadonlySet<string>,
+): ThemeBackgroundsTweak | undefined {
+  if (!backgrounds) return undefined
+  const out: ThemeBackgroundsTweak = {}
+  for (const [region, patch] of Object.entries(backgrounds)) {
+    if (patch === null) {
+      out[region as keyof ThemeBackgroundsTweak] = null
+      continue
+    }
+    if (!patch) continue
+    if (patch.src && dropped.has(patch.src)) continue
+    out[region as keyof ThemeBackgroundsTweak] = { ...patch }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function stripDroppedAssetsFromIcons(
+  icons: ThemeIconsTweak | undefined,
+  dropped: ReadonlySet<string>,
+): ThemeIconsTweak | undefined {
+  if (!icons) return undefined
+  const out: ThemeIconsTweak = {}
+  if (icons.app !== undefined && (icons.app === null || !dropped.has(icons.app))) {
+    out.app = icons.app
+  }
+  if (icons.tray !== undefined && (icons.tray === null || !dropped.has(icons.tray))) {
+    out.tray = icons.tray
+  }
+  for (const group of ['ui', 'files', 'folders'] as const) {
+    const map = icons[group]
+    if (!map) continue
+    const next: Record<string, string | null> = {}
+    for (const [k, v] of Object.entries(map)) {
+      if (v === null || !dropped.has(v)) next[k] = v
+    }
+    if (Object.keys(next).length > 0) out[group] = next
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function stripDroppedTweakAssets(tweak: ThemeTweak, dropped: ReadonlySet<string>): ThemeTweak {
+  if (dropped.size === 0) return tweak
+  const copy = cloneJson(tweak)
+  if (copy.fonts?.faces) {
+    const removedFamilies = new Set<string>()
+    copy.fonts.faces = copy.fonts.faces.filter((face) => {
+      if (!dropped.has(face.src)) return true
+      removedFamilies.add(face.family)
+      return false
+    })
+    if (copy.fonts.faces.length === 0) delete copy.fonts.faces
+    for (const role of ['ui', 'prose', 'code', 'heading'] as const) {
+      const val = copy.fonts[role]
+      if (val && removedFamilies.has(val)) delete copy.fonts[role]
+    }
+  }
+  copy.backgrounds = stripDroppedAssetsFromBackgrounds(copy.backgrounds, dropped)
+  copy.icons = stripDroppedAssetsFromIcons(copy.icons, dropped)
+  if (copy.sounds) {
+    for (const [scenario, val] of Object.entries(copy.sounds)) {
+      if (typeof val === 'string' && dropped.has(val)) {
+        delete copy.sounds[scenario as keyof typeof copy.sounds]
+      }
+    }
+  }
+  for (const mode of ['light', 'dark'] as const) {
+    const variant = copy[mode]
+    if (!variant) continue
+    if (typeof variant.code === 'string' && dropped.has(variant.code)) {
+      delete variant.code
+    }
+    variant.backgrounds = stripDroppedAssetsFromBackgrounds(variant.backgrounds, dropped)
+    variant.icons = stripDroppedAssetsFromIcons(variant.icons, dropped)
+  }
+  return pruneEmptyThemeTweak(copy)
+}
+
+/** Validates and exports a portable per-theme tweak entry, gracefully bounding oversized assets. */
+export function sanitizeThemeTweakItem(
+  input: LocalThemeTweakInput,
+  options: { maxBytes?: number; warnings?: string[] } = {},
+): Extract<PortableThemeItem, { kind: 'tweak' }> | null {
+  if (!THEME_ID.test(input.themeId)) return null
+  if (!isRecord(input.tweak)) return null
+
+  const maxBytes = Math.min(THEME_PACKAGE_MAX_BYTES, options.maxBytes ?? MAX_THEME_TWEAK_SYNC_BYTES)
+  const rawCss =
+    typeof input.cssText === 'string' && input.cssText.trim().length > 0 ? input.cssText : undefined
+  const baseTextBytes =
+    Buffer.byteLength(JSON.stringify(input.tweak), 'utf8') +
+    (rawCss ? Buffer.byteLength(rawCss, 'utf8') : 0)
+  if (baseTextBytes > maxBytes) {
+    options.warnings?.push(`Skipped oversized theme tweak for ${input.themeId}`)
+    return null
+  }
+
+  let totalBytes = baseTextBytes
+  const keptAssets: PortableThemePackageFile[] = []
+  const tweakAssetsMap = new Map<string, ThemeAssetKind>()
+  const droppedAssets = new Set<string>()
+  const rawAssets = Array.isArray(input.assets) ? input.assets : []
+
+  for (const file of rawAssets) {
+    if (!file || typeof file.path !== 'string' || typeof file.dataBase64 !== 'string') return null
+    if (!isThemeTweakAssetPath(file.path)) return null
+    if (keptAssets.length >= THEME_PACKAGE_MAX_FILES - 2) {
+      droppedAssets.add(file.path)
+      options.warnings?.push(`Skipped theme tweak asset over file limit: ${file.path}`)
+      continue
+    }
+    const estimated = Math.floor((file.dataBase64.length * 3) / 4)
+    if (totalBytes + estimated > maxBytes + 4) {
+      droppedAssets.add(file.path)
+      options.warnings?.push(
+        `Skipped oversized theme tweak asset for ${input.themeId}: ${file.path}`,
+      )
+      continue
+    }
+    const data = Buffer.from(file.dataBase64, 'base64')
+    if (totalBytes + data.byteLength > maxBytes) {
+      droppedAssets.add(file.path)
+      options.warnings?.push(
+        `Skipped oversized theme tweak asset for ${input.themeId}: ${file.path}`,
+      )
+      continue
+    }
+    const checkedAsset = validateThemeAssetBytes(file.path, data)
+    if (!checkedAsset.ok) return null
+    totalBytes += data.byteLength
+    tweakAssetsMap.set(file.path, checkedAsset.kind)
+    keptAssets.push({ path: file.path, dataBase64: data.toString('base64') })
+  }
+
+  const candidateTweak = stripDroppedTweakAssets(input.tweak, droppedAssets)
+  let candidateCss = rawCss
+  if (candidateCss && droppedAssets.size > 0) {
+    const cssRefs = collectTweakAssetRefs({ version: 1 }, candidateCss)
+    if ([...cssRefs].some((asset) => droppedAssets.has(asset))) {
+      options.warnings?.push(
+        `Skipped tweak CSS for ${input.themeId} because it references an oversized asset`,
+      )
+      candidateCss = undefined
+    }
+  }
+
+  const checked = validateThemeTweak(candidateTweak, {
+    file: 'tweak.json',
+    ...(input.themeId === BUILTIN_THEME_ID
+      ? { availableAssets: tweakAssetsMap }
+      : { tweakAssets: tweakAssetsMap }),
+    cssText: candidateCss ?? null,
+  })
+  if (!checked.ok) return null
+
+  const cleanCss = candidateCss && candidateCss.trim().length > 0 ? candidateCss : undefined
+  if (isEmptyThemeTweak(checked.tweak) && !cleanCss) return null
+
+  // Keep only tweak assets actually referenced by the sanitized tweak or CSS.
+  const referenced = collectTweakAssetRefs(checked.tweak, cleanCss)
+  const finalAssets = keptAssets.filter((file) => referenced.has(file.path))
+
+  return {
+    kind: 'tweak',
+    themeId: input.themeId,
+    tweak: checked.tweak,
+    ...(cleanCss ? { cssText: cleanCss } : {}),
+    ...(finalAssets.length > 0 ? { assets: finalAssets } : {}),
   }
 }
 
@@ -1453,6 +1663,17 @@ export function exportPortableWorkspace(
       continue
     }
     themes[clean.id] = clean
+  }
+  for (const tweak of input.themeTweaks ?? []) {
+    const clean = sanitizeThemeTweakItem(tweak, {
+      maxBytes: options.maxThemeTweakBytes,
+      warnings,
+    })
+    if (!clean) {
+      warnings.push(`Skipped invalid or empty theme tweak: ${tweak.themeId}`)
+      continue
+    }
+    themes[`${THEME_TWEAK_SYNC_PREFIX}${clean.themeId}`] = clean
   }
 
   // 3. skills 域

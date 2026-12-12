@@ -65,8 +65,8 @@ import { browserNotifications, notifyAttention, notifyTest } from './notificatio
 import { playWebAudioBytes, playWebNotificationSound } from '@renderer/lib/notification-sound'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { SettingsFile } from '@shared/settings'
-import { readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
-import { BUILTIN_THEME_ID } from '@shared/themes'
+import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
+import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -340,16 +340,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       const state = await themesApi.get()
       if (state.safeMode?.active) return false
       const mix = readThemeMix(currentSettings.appearance)
-      const soundThemeId = resolveMixThemeId(
+      const owner = resolveMixOwner(
         state.chosen,
         mix.sounds,
         state.installed.map((entry) => entry.id),
       )
-      if (soundThemeId === BUILTIN_THEME_ID) return false
-      const soundTheme = state.installed.find((entry) => entry.id === soundThemeId)?.theme
+      const soundTheme = resolveEffectiveTheme(state, owner.id, { includeTweaks: owner.useTweaks })
       const asset = soundTheme?.sounds?.[scenario]
       if (!asset) return false
-      const payload = await themesApi.readAsset?.(soundThemeId, asset)
+      const payload = await themesApi.readAsset?.(owner.id, asset)
       if (!payload) return false
       const binary = atob(payload.dataBase64)
       const bytes = new Uint8Array(binary.length)

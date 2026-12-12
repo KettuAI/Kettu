@@ -124,6 +124,14 @@ import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
+import type {
+  ThemePackageExportOptions,
+  ThemePackageExportResult,
+  ThemeTweakAssetCategory,
+  ThemeTweakAssetResult,
+  ThemeTweakSaveInput,
+  ThemeTweakSaveResult,
+} from './theme-tweaks'
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
@@ -398,7 +406,22 @@ export interface IpcInvokeContract {
     result: ThemeMarketplaceInstallResult
   }
   'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-tweak-css': { args: [id: string]; result: string }
   'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
+  'themes:set-tweak': {
+    args: [id: string, input: ThemeTweakSaveInput]
+    result: ThemeTweakSaveResult
+  }
+  'themes:clear-tweak': { args: [id: string]; result: ThemesState }
+  'themes:pick-tweak-asset': {
+    args: [id: string, category: ThemeTweakAssetCategory]
+    result: ThemeTweakAssetResult
+  }
+  'themes:remove-tweak-asset': { args: [id: string, asset: string]; result: ThemesState }
+  'themes:export-package': {
+    args: [options: ThemePackageExportOptions]
+    result: ThemePackageExportResult
+  }
   'themes:enter-safe-mode': { args: []; result: ThemesState }
   'themes:exit-safe-mode': { args: [keepBuiltin: boolean]; result: ThemesState }
   'power:get': { args: []; result: PowerState }
@@ -1511,10 +1534,22 @@ export interface KettuApi {
       listingId: string,
       options?: { update?: boolean; use?: boolean },
     ): Promise<ThemeMarketplaceInstallResult>
-    /** Validated `theme.css` text for an active theme package, or null when absent. */
+    /** Validated `theme.css` text (merged base + tweak) for an active theme, or null when absent. */
     readCss(id: string): Promise<string | null>
-    /** Validated package TextMate code theme JSON text for an active theme, or null. */
+    /** User's custom CSS tweak layer for `id`, or empty string when absent. */
+    readTweakCss(id: string): Promise<string>
+    /** Validated package or tweak TextMate code theme JSON text for an active theme, or null. */
     readCodeTheme(id: string, asset: string): Promise<string | null>
+    /** Validates and saves per-theme tweaks (and optional tweak CSS) without mutating base files. */
+    setTweak(id: string, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult>
+    /** Clears all tweaks, custom CSS, and tweak assets for `id` in one step. */
+    clearTweak(id: string): Promise<ThemesState>
+    /** Picks, validates, and stores a local asset file for a theme tweak. */
+    pickTweakAsset(id: string, category: ThemeTweakAssetCategory): Promise<ThemeTweakAssetResult>
+    /** Removes a stored tweak asset under `assets/tweaks/`. */
+    removeTweakAsset(id: string, asset: string): Promise<ThemesState>
+    /** Exports the theme merged with its active tweaks as a validated format 2 folder or `.zip`. */
+    exportPackage(options: ThemePackageExportOptions): Promise<ThemePackageExportResult>
     /** Web-only host asset fetch (desktop loads img/font/media through `kettu-theme:`). */
     readAsset?(id: string, asset: string): Promise<ThemeAssetPayload | null>
     /** Switches the app into theme safe mode (built-in Kettu theme). */

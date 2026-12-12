@@ -229,8 +229,14 @@ import {
   themeHealthFile,
   ThemeSafeModeGuard,
 } from './theme-safe-mode'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from './themes'
-import { collectAllowedThemeIds, readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from './themes'
+import { collectAllowedThemeIds, readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
 import { KettuTray } from './tray'
@@ -313,6 +319,7 @@ if (devUserData) {
 async function start(): Promise<void> {
   const userDataPath = app.getPath('userData')
   const themesDir = join(userDataPath, 'themes')
+  const themeTweaksDir = join(userDataPath, 'theme-tweaks')
   const themeSourcesFile = join(userDataPath, 'theme-sources.json')
   const pluginThemesFile = join(userDataPath, PLUGIN_THEMES_FILE)
   // Read while Electron starts, so the first window already has the right theme and bounds.
@@ -378,6 +385,13 @@ async function start(): Promise<void> {
     () => !!computerHold?.window,
   )
   const [settings, windowState, appState, themeFolder, themeSources, pluginThemes] = await loading
+  const themeTweaks = await readThemeTweaksFolder(
+    themeTweaksDir,
+    (id) =>
+      themeFolder.installed.find((item) => item.id === id) ??
+      pluginThemes.installed.find((item) => item.id === id) ??
+      null,
+  )
   syncLoginItem(settings.get().general.openAtLogin)
   const start = startMode(
     process.platform,
@@ -502,7 +516,7 @@ async function start(): Promise<void> {
     const mode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
     const mix = readThemeMix(settings.get().appearance)
     const chosenId = themes.isSafeMode() ? BUILTIN_THEME_ID : themes.chosenId()
-    const chosen = chosenId === BUILTIN_THEME_ID ? null : themes.chosenTheme()
+    const chosen = themes.chosenTheme()
     const icons = chosen ? resolveThemeIcons(chosen, mode) : null
     void (async () => {
       const [appIconPath, trayIconPath] = await Promise.all([
@@ -526,6 +540,8 @@ async function start(): Promise<void> {
     settings.get().appearance.colorTheme,
     {
       dir: themesDir,
+      tweaksDir: themeTweaksDir,
+      initialTweaks: themeTweaks,
       sourcesFile: themeSourcesFile,
       pluginFile: pluginThemesFile,
       market: { call: callMarket, cloudEnabled: cloudOn },
@@ -569,6 +585,7 @@ async function start(): Promise<void> {
       readThemeMix(settings.get().appearance),
       themes.installedIds(),
       themes.isSafeMode(),
+      themes.tweakedIds(),
     )
   const enterThemeSafeMode = () => {
     clearThemeStabilityTimer()
@@ -603,12 +620,11 @@ async function start(): Promise<void> {
   configureThemeSoundResolver(async (scenario) => {
     if (themes.isSafeMode()) return null
     const mix = readThemeMix(settings.get().appearance)
-    const soundThemeId = resolveMixThemeId(themes.chosenId(), mix.sounds, themes.installedIds())
-    if (soundThemeId === BUILTIN_THEME_ID) return null
-    const soundTheme = themes.themeById(soundThemeId)
-    const asset = soundTheme?.theme.sounds?.[scenario]
+    const owner = resolveMixOwner(themes.chosenId(), mix.sounds, themes.installedIds())
+    const soundTheme = themes.effectiveTheme(owner.id, { includeTweaks: owner.useTweaks })
+    const asset = soundTheme?.sounds?.[scenario]
     if (!asset) return null
-    return themes.resolvePackageAssetPath(soundThemeId, asset)
+    return themes.resolvePackageAssetPath(owner.id, asset)
   })
   applyWindowTheme(themes.chosenTheme())
   watchTheme()

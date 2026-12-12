@@ -22,7 +22,13 @@ import {
 import { t } from '../main/i18n'
 import type { SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
 import { ownRelayBypassUrl, proxiedFetch } from './proxy'
@@ -131,6 +137,7 @@ export async function startDaemonAdmin({
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
   const themesDir = path.join(dataPath, 'themes')
+  const themeTweaksDir = path.join(dataPath, 'theme-tweaks')
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
   const pluginFile = path.join(dataPath, PLUGIN_THEMES_FILE)
   let admin: HostAdmin | null = null
@@ -142,20 +149,30 @@ export async function startDaemonAdmin({
   const avatars = new Avatars(avatarFetch)
   const themes =
     sharedThemes ??
-    new ThemeStore(
-      await readThemeFolder(themesDir),
-      await readThemeSources(sourcesFile),
-      await readPluginThemes(pluginFile),
-      BUILTIN_THEME_ID,
-      {
+    (await (async () => {
+      const [themeFolder, themeSources, pluginThemes] = await Promise.all([
+        readThemeFolder(themesDir),
+        readThemeSources(sourcesFile),
+        readPluginThemes(pluginFile),
+      ])
+      const initialTweaks = await readThemeTweaksFolder(
+        themeTweaksDir,
+        (id) =>
+          themeFolder.installed.find((item) => item.id === id) ??
+          pluginThemes.installed.find((item) => item.id === id) ??
+          null,
+      )
+      return new ThemeStore(themeFolder, themeSources, pluginThemes, BUILTIN_THEME_ID, {
         dir: themesDir,
+        tweaksDir: themeTweaksDir,
+        initialTweaks,
         sourcesFile,
         pluginFile,
         // The daemon has no window to show a theme in; each device shows the one it chose.
         select: () => {},
         changed: () => admin?.themesChanged(themes.hostThemes()),
-      },
-    )
+      })
+    })())
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,

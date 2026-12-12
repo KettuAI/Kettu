@@ -9,9 +9,9 @@ import {
   liftCodeThemeColors,
   sanitizePackageCodeTheme,
 } from '@shared/code-contrast'
-import { readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
+import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
+import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
-  BUILTIN_THEME_ID,
   gradientFallbackColor,
   parseColor,
   THEME_MODES,
@@ -102,7 +102,7 @@ async function resolveModeCodeTheme(
     }
   }
 
-  if (isPackageCodeThemeAsset(code) && codeOwnerId !== BUILTIN_THEME_ID) {
+  if (isPackageCodeThemeAsset(code)) {
     const customId = `kettu-pkg-${mode}-${hashKey(`${codeOwnerId}:${revision}:${code}:${bgSig}`)}`
     if (resolvedCustomThemes.has(customId)) return customId
     try {
@@ -132,14 +132,13 @@ export async function prepareActiveCodeThemes(
   if (state.safeMode?.active) return DEFAULT_CODE_THEMES
   const installedIds = state.installed.map((entry) => entry.id)
   const mix = readThemeMix(appearance)
-  const codeOwnerId = resolveMixThemeId(state.chosen, mix.code, installedIds)
-  if (codeOwnerId === BUILTIN_THEME_ID) return DEFAULT_CODE_THEMES
-  const codeOwnerTheme = state.installed.find((entry) => entry.id === codeOwnerId)?.theme ?? null
+  const owner = resolveMixOwner(state.chosen, mix.code, installedIds)
+  const codeOwnerTheme = resolveEffectiveTheme(state, owner.id, { includeTweaks: owner.useTweaks })
   if (!codeOwnerTheme) return DEFAULT_CODE_THEMES
 
   const [light, dark] = (await Promise.all(
     THEME_MODES.map((mode) =>
-      resolveModeCodeTheme(mode, surfaceTheme, codeOwnerId, codeOwnerTheme, revision),
+      resolveModeCodeTheme(mode, surfaceTheme, owner.id, codeOwnerTheme, revision),
     ),
   )) as [CodeTheme, CodeTheme]
   return { light, dark }

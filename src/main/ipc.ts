@@ -156,10 +156,17 @@ import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
 import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
+import type {
+  ThemePackageExportOptions,
+  ThemeTweakAssetCategory,
+  ThemeTweakSaveInput,
+} from '@shared/theme-tweaks'
 import {
   exportThemeFile,
+  exportThemePackage,
   installThemeFile,
   installThemeFolder,
+  pickThemeTweakAsset,
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
@@ -872,12 +879,54 @@ export function registerIpcHandlers({
     if (!allowedThemeIds().has(id)) return null
     return themes.readPackageCss(id)
   })
+  handle('themes:read-tweak-css', 1, async (_, id) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
+    return themes.readTweakCss(id)
+  })
   handle('themes:read-code-theme', 2, async (_, id, asset) => {
     if (typeof id !== 'string' || !THEME_ID.test(id)) return null
     if (typeof asset !== 'string' || !asset.toLowerCase().endsWith('.json')) return null
     if (!allowedThemeIds().has(id)) return null
     const loaded = await themes.readPackageAssetBytes(id, asset)
     return loaded ? loaded.bytes.toString('utf8') : null
+  })
+  handle('themes:set-tweak', 2, (_, id, input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('Invalid theme tweak payload')
+    }
+    return themes.setTweak(id, input as ThemeTweakSaveInput)
+  })
+  handle('themes:clear-tweak', 1, (_, id) => themes.clearTweak(id))
+  handle('themes:pick-tweak-asset', 2, ({ window }, id, category) => {
+    const allowed: readonly ThemeTweakAssetCategory[] = [
+      'background',
+      'font',
+      'icon',
+      'sound',
+      'code',
+      'cssImage',
+    ]
+    if (typeof category !== 'string' || !allowed.includes(category as ThemeTweakAssetCategory)) {
+      throw new Error('Invalid theme tweak asset category')
+    }
+    return pickThemeTweakAsset(themes, window, id, category as ThemeTweakAssetCategory)
+  })
+  handle('themes:remove-tweak-asset', 2, (_, id, asset) => themes.removeTweakAsset(id, asset))
+  handle('themes:export-package', 1, ({ window }, options) => {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new Error('Invalid theme export options')
+    }
+    const raw = options as Record<string, unknown>
+    const format = raw['format'] === 'folder' ? 'folder' : raw['format'] === 'zip' ? 'zip' : null
+    if (
+      typeof raw['id'] !== 'string' ||
+      !format ||
+      !raw['metadata'] ||
+      typeof raw['metadata'] !== 'object'
+    ) {
+      throw new Error('Invalid theme export options')
+    }
+    return exportThemePackage(themes, window, options as ThemePackageExportOptions)
   })
   handle('themes:enter-safe-mode', 0, () => enterThemeSafeMode())
   handle('themes:exit-safe-mode', 1, (_, keepBuiltin) => exitThemeSafeMode(keepBuiltin === true))

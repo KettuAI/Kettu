@@ -43,8 +43,15 @@ import type {
 } from '../ssh-vault'
 import type { AgentId, HarnessId } from '../thread'
 import type {
+  ThemePackageExportMetadata,
+  ThemeTweak,
+  ThemeTweakAssetCategory,
+  ThemeTweakRecord,
+} from '../theme-tweaks'
+import type {
   FailedPluginTheme,
   InstalledTheme,
+  ThemeFileError,
   ThemeInstallResult,
   ThemeLoadFailure,
   ThemeMarketplaceInstallResult,
@@ -730,13 +737,26 @@ export const ARTIFACT_RECORDS = [
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 
-/** The host's themes folder: the themes it holds, and why the others fail. */
+/** The host's themes folder: the themes it holds, why others fail, and per-theme tweaks. */
 export interface HostThemes {
   installed: InstalledTheme[]
   failed: { id: string; failure: ThemeLoadFailure; marketplace?: ThemeMarketplaceSource }[]
   /** Plugin themes that failed validation, shown to the user rather than silently dropped. */
   failedPlugins?: FailedPluginTheme[]
+  /** Per-theme user tweaks keyed by theme id (including `kettu` for the built-in theme). */
+  tweaks?: Record<string, ThemeTweakRecord>
 }
+
+export type HostThemeTweakSaveResult =
+  { ok: true; themes: HostThemes } | { ok: false; error: ThemeFileError }
+
+export type HostThemeTweakAssetResult =
+  | { status: 'added'; asset: string; themes: HostThemes }
+  | { status: 'failed'; file: string; error: ThemeFileError | { code: 'unreadable' } }
+
+export type HostThemePackageExportResult =
+  | { status: 'exported'; fileName: string; zipBase64: string; fileCount: number }
+  | { status: 'failed'; error: ThemeFileError }
 
 /**
  * An install's answer to a device: whether the device now shows the theme, as a window does after
@@ -912,12 +932,38 @@ export interface HostAdminContract {
     params: { listingId: string; update?: boolean; use?: boolean }
     result: DeviceThemeInstall<ThemeMarketplaceInstallResult>
   }
-  /** Validated `theme.css` text for an installed package theme on the host, or null. */
+  /** Validated `theme.css` text (base + tweak) for an installed or tweaked theme on the host. */
   'themes.css': { params: { id: string }; result: string | null }
-  /** Validated package asset bytes (base64) and MIME type for an installed theme on the host. */
+  /** User's tweak `theme.css` text for `id` on the host, or empty string when absent. */
+  'themes.readTweakCss': { params: { id: string }; result: string }
+  /** Validated package or tweak asset bytes (base64) and MIME type for a theme on the host. */
   'themes.asset': {
     params: { id: string; asset: string }
     result: { mimeType: string; dataBase64: string } | null
+  }
+  /** Validates and persists per-theme tweaks on the host without mutating base theme files. */
+  'themes.setTweak': {
+    params: { id: string; tweak: ThemeTweak; cssText?: string | null }
+    result: HostThemeTweakSaveResult
+  }
+  /** Clears all per-theme tweaks, CSS, and tweak assets for `id` on the host. */
+  'themes.clearTweak': { params: { id: string }; result: HostThemes }
+  /** Validates and stores a user-picked tweak asset uploaded from a client. */
+  'themes.addTweakAsset': {
+    params: {
+      id: string
+      category: ThemeTweakAssetCategory
+      fileName: string
+      dataBase64: string
+    }
+    result: HostThemeTweakAssetResult
+  }
+  /** Removes a stored tweak asset under `assets/tweaks/` on the host. */
+  'themes.removeTweakAsset': { params: { id: string; asset: string }; result: HostThemes }
+  /** Exports a theme merged with its active tweaks as a validated format 2 `.zip` package. */
+  'themes.exportPackage': {
+    params: { id: string; metadata: ThemePackageExportMetadata }
+    result: HostThemePackageExportResult
   }
   /** An artifact version's preview as a data URL; null when it cannot be captured. */
   'artifacts.thumbnail': {
@@ -1070,7 +1116,13 @@ const METHODS: Record<HostAdminMethod, true> = {
   'themes.path': true,
   'themes.installMarketplace': true,
   'themes.css': true,
+  'themes.readTweakCss': true,
   'themes.asset': true,
+  'themes.setTweak': true,
+  'themes.clearTweak': true,
+  'themes.addTweakAsset': true,
+  'themes.removeTweakAsset': true,
+  'themes.exportPackage': true,
   'artifacts.thumbnail': true,
   'artifacts.partThumbnail': true,
   'artifacts.png': true,

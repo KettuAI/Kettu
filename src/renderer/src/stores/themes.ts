@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
 import { collectThemeCssAssetRefs, rewriteThemeCssUrls } from '@shared/theme-css'
 import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
+import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
 import { hostAt } from '@renderer/lib/host'
 import { pruneThemeAssetCache, resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
@@ -41,6 +42,7 @@ export const useThemesStore = create<ThemesStore>()(() => ({
 let syncGeneration = 0
 let runtimeWatchersInstalled = false
 let lastMixKey = ''
+let lastActiveTweakKey = ''
 
 async function syncActivePackageRuntime(
   state: ThemesState,
@@ -53,7 +55,8 @@ async function syncActivePackageRuntime(
   const safeMode = state.safeMode?.active === true
   const mix = readThemeMix(appearance)
   const installedIds = state.installed.map((entry) => entry.id)
-  const allowed = collectAllowedThemeIds(state.chosen, mix, installedIds, safeMode)
+  const tweakedIds = Object.keys(state.tweaks ?? {})
+  const allowed = collectAllowedThemeIds(state.chosen, mix, installedIds, safeMode, tweakedIds)
   pruneThemeAssetCache(allowed, revision)
 
   const cssPromise = (async () => {
@@ -100,18 +103,31 @@ async function syncActivePackageRuntime(
 }
 
 /** Takes main's answer; the shown theme's tokens are written before anyone is told. */
-export function receiveThemes(state: ThemesState): void {
+export function receiveThemes(
+  state: ThemesState,
+  options: { forceCssResync?: boolean } = {},
+): void {
   const safeMode = state.safeMode?.active === true
-  const chosen =
+  const next = resolveEffectiveTheme(state, state.chosen)
+  const activeInstalled =
     safeMode || state.failed ? undefined : state.installed.find(({ id }) => id === state.chosen)
-  const next = chosen?.theme ?? null
-  const nextId = chosen?.id ?? null
+  const nextId =
+    safeMode || state.failed
+      ? null
+      : state.chosen === BUILTIN_THEME_ID
+        ? hasThemeTweaks(state, BUILTIN_THEME_ID)
+          ? BUILTIN_THEME_ID
+          : null
+        : (activeInstalled?.id ?? null)
   const previous = useThemesStore.getState()
+  const activeTweakKey = JSON.stringify(nextId ? (state.tweaks?.[nextId] ?? null) : null)
   // Main's answers are new objects each time; a theme that stays the same keeps its own.
   const sameTheme =
     nextId === previous.shownId && JSON.stringify(next) === JSON.stringify(previous.shown)
+  const tweakMetaChanged = activeTweakKey !== lastActiveTweakKey || options.forceCssResync === true
   const safeChanged = Boolean(state.safeMode?.active) !== Boolean(previous.state.safeMode?.active)
-  const nextRevision = sameTheme && !safeChanged ? previous.revision : previous.revision + 1
+  const nextRevision =
+    sameTheme && !safeChanged && !tweakMetaChanged ? previous.revision : previous.revision + 1
   if (!sameTheme || safeChanged) {
     applyThemeStyle(next)
   }
@@ -125,8 +141,9 @@ export function receiveThemes(state: ThemesState): void {
   const appearance = useSettingsStore.getState().settings.appearance
   const mixKey = JSON.stringify(readThemeMix(appearance))
   const shouldResyncRuntime =
-    !sameTheme || safeChanged || mixKey !== lastMixKey || nextRevision === 1
+    !sameTheme || safeChanged || tweakMetaChanged || mixKey !== lastMixKey || nextRevision === 1
   lastMixKey = mixKey
+  lastActiveTweakKey = activeTweakKey
   if (shouldResyncRuntime) {
     void syncActivePackageRuntime(state, nextId, next, nextRevision, appearance)
   }

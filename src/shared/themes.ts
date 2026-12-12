@@ -13,6 +13,7 @@ import contrastPairs from './contrast-pairs.json'
 import { NOTIFICATION_SOUND_SCENARIOS, type NotificationSoundScenario } from './notification-sounds'
 import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-css'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
+import type { ThemeTweakRecord } from './theme-tweaks'
 
 /** The format this version reads; a file with a higher number needs a newer Kettu. */
 export const THEME_FORMAT = 2
@@ -641,6 +642,8 @@ export interface ThemesState {
   failedPlugins?: FailedPluginTheme[]
   /** Active when started in safe mode or after recovering from a crashing/hanging theme. */
   safeMode?: ThemeSafeModeState | null
+  /** Per-theme user tweaks keyed by theme id (including `kettu` for the built-in theme). */
+  tweaks?: Record<string, ThemeTweakRecord>
 }
 
 export type ThemeInstallResult =

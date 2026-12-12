@@ -56,6 +56,7 @@ import {
   exportPortableWorkspace,
   prepareRoutineForApply,
   sanitizeThemeItem,
+  sanitizeThemeTweakItem,
   type ExportedSyncItems,
   type LocalSyncInput,
   type PortableRoutineItem,
@@ -1585,6 +1586,14 @@ export class ConfigSyncManager {
 
     if (domain === 'themes') {
       const item = value as Partial<PortableThemeItem>
+      if (item.kind === 'tweak' && typeof item.themeId === 'string' && item.tweak) {
+        return sanitizeThemeTweakItem({
+          themeId: item.themeId,
+          tweak: item.tweak,
+          ...(typeof item.cssText === 'string' ? { cssText: item.cssText } : {}),
+          ...(Array.isArray(item.assets) ? { assets: item.assets } : {}),
+        })
+      }
       if (item.kind === 'custom' && item.id) {
         if (Array.isArray(item.packageFiles) && item.packageFiles.length > 0) {
           return sanitizeThemeItem({

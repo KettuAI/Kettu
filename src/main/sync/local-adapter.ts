@@ -44,12 +44,14 @@ import {
   applyPortableSettings,
   exportPortableWorkspace,
   PORTABLE_SETTINGS_KEYS,
+  THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
   type LocalCommandRoleInput,
   type LocalHostsNetworkInput,
   type LocalSecretsVaultInput,
   type LocalSyncInput,
   type LocalThemeInput,
+  type LocalThemeTweakInput,
   type LocalWorkflowInput,
   type PortableClientPrefsItem,
   type PortableCommandRoleItem,
@@ -361,6 +363,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   async readLocalInput(): Promise<LocalSyncInput> {
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
+    const themeTweaks: LocalThemeTweakInput[] = this.deps.themes
+      ? await this.deps.themes.syncTweakInputs()
+      : []
     const failedThemeIds = this.deps.themes?.failedThemeIds?.() ?? []
     if (failedThemeIds.length > 0) {
       this.deps.log?.warn(
@@ -480,6 +485,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return {
       settings: file,
       themes,
+      ...(themeTweaks.length > 0 ? { themeTweaks } : {}),
       ...(failedThemeIds.length > 0 ? { failedThemeIds } : {}),
       skills: {
         disabledBuiltinSkills: file.marketplace.disabledBuiltinSkills ?? [],
@@ -527,8 +533,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let nextDisabledBuiltinSkills: string[] | null = null
     let nextKettuMcp: SettingsPatch['mcp'] | null = null
     let workflowsTouched = false
-    const themeUpserts: PortableThemeItem[] = []
+    const themeUpserts: Exclude<PortableThemeItem, { kind: 'tweak' }>[] = []
+    const themeTweakUpserts: Extract<PortableThemeItem, { kind: 'tweak' }>[] = []
     const themeDeletes: string[] = []
+    const themeTweakDeletes: string[] = []
     const workflowDeletes: string[] = []
     const hostAliasUpserts: Array<{
       hostId: string
@@ -602,7 +610,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     for (const upsert of batch.upserts) {
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
-        if (themeItem && THEME_ID.test(themeItem.id)) {
+        if (themeItem && themeItem.kind === 'tweak' && THEME_ID.test(themeItem.themeId)) {
+          themeTweakUpserts.push(themeItem)
+        } else if (themeItem && themeItem.kind !== 'tweak' && THEME_ID.test(themeItem.id)) {
           themeUpserts.push(themeItem)
         }
         continue
@@ -885,8 +895,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     for (const del of batch.deletes) {
       const itemId = decodeSyncItemId(del.itemId) ?? del.itemId
-      if (del.domain === 'themes' && THEME_ID.test(itemId)) {
-        themeDeletes.push(itemId)
+      if (del.domain === 'themes') {
+        if (itemId.startsWith(THEME_TWEAK_SYNC_PREFIX)) {
+          const themeId = itemId.slice(THEME_TWEAK_SYNC_PREFIX.length)
+          if (THEME_ID.test(themeId)) themeTweakDeletes.push(themeId)
+        } else if (THEME_ID.test(itemId)) {
+          themeDeletes.push(itemId)
+        }
       } else if (del.domain === 'commands-roles') {
         const [kind, ...rest] = itemId.split(':')
         const stem = sanitizeFileStem(rest.join(':') || itemId)
@@ -1072,7 +1087,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
-    // Apply synced theme upserts before settings so selecting a newly synced theme never flashes missing.
+    // Apply synced theme upserts before tweaks and settings so newly synced themes are ready.
     if (themeUpserts.length > 0) {
       if (!this.deps.themes) {
         this.deps.log?.warn(
@@ -1092,6 +1107,27 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    if (themeTweakUpserts.length > 0) {
+      if (!this.deps.themes) {
+        this.deps.log?.warn(
+          `Skipped ${themeTweakUpserts.length} synced theme tweak(s) because ThemeStore is unavailable`,
+        )
+      } else {
+        for (const item of themeTweakUpserts) {
+          try {
+            const result = await this.deps.themes.applySyncedThemeTweak(item)
+            if (!result.applied && result.reason) {
+              this.deps.log?.warn(`Skipped synced theme tweak "${item.themeId}" (${result.reason})`)
+            }
+          } catch (error: unknown) {
+            this.deps.log?.warn(
+              `Failed to apply synced theme tweak "${item.themeId}": ${errorMessage(error)}`,
+            )
+          }
+        }
+      }
+    }
+
     if (Object.keys(settingsPatch).length > 0) {
       this.deps.settings.update(settingsPatch)
     }
@@ -1106,6 +1142,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         for (const id of themeDeletes) {
           await this.deps.themes.removeSyncedTheme(id).catch((error: unknown) => {
             this.deps.log?.warn(`Failed to remove synced theme "${id}": ${errorMessage(error)}`)
+          })
+        }
+      }
+    }
+    if (themeTweakDeletes.length > 0) {
+      if (!this.deps.themes) {
+        this.deps.log?.warn(
+          `Skipped ${themeTweakDeletes.length} synced theme tweak deletion(s) because ThemeStore is unavailable`,
+        )
+      } else {
+        for (const id of themeTweakDeletes) {
+          await this.deps.themes.removeSyncedThemeTweak(id).catch((error: unknown) => {
+            this.deps.log?.warn(
+              `Failed to remove synced theme tweak "${id}": ${errorMessage(error)}`,
+            )
           })
         }
       }
