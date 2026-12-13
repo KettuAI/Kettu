@@ -876,8 +876,6 @@ span[data-slot='spinner'] {
   & .kettu-update-sheen,
   & [data-caret],
   & [data-jump-dots] circle,
-  & .ks-status__glint,
-  & .ks-status__glint::after,
   &
     .ks-answer
     .ui-ansc[data-phase='writing']

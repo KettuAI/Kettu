@@ -884,8 +884,9 @@
   contain: paint style;
   isolation: isolate;
 }
-/* 运行态底部状态扫光：隔离绘制边界并同步限帧至 20fps（32 步 / 1.6s），降低高刷屏 WindowServer 重合成频次。 */
+/* Status glint stepped by DotLoopScheduler on the 60 ms dot beat (1620 ms = 27 beats). */
 .ks-status__glint {
+  --ks-glint-progress: 0;
   position: absolute;
   inset: 0;
   contain: paint;
@@ -893,7 +894,7 @@
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
     no-repeat;
-  animation: ks-status-glint calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
+  transform: translateX(calc(var(--ks-glint-progress) * 200% - 100%));
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -903,23 +904,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  animation: ks-status-glint-back calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
-}
-@keyframes ks-status-glint {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
-  }
-}
-@keyframes ks-status-glint-back {
-  from {
-    transform: translateX(100%);
-  }
-  to {
-    transform: translateX(-100%);
-  }
+  transform: translateX(calc(100% - var(--ks-glint-progress) * 200%));
 }
 @media (prefers-reduced-motion: reduce) {
   .ks-status__glint {
@@ -928,6 +913,11 @@
 }
 :root[data-reduce-motion='always'] .ks-status__glint {
   display: none;
+}
+@container style(--motion-none: on) {
+  .ks-status__glint {
+    display: none;
+  }
 }
 @keyframes ks-fade-in {
   from {

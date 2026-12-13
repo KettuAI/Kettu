@@ -252,7 +252,7 @@ import {
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
-import { TurnDots } from './turn-dots'
+import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
@@ -1604,11 +1604,7 @@ function DraftComposer({
             <TurnDots phase="working" />
             <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
               {t('agentStart.sending')}
-              <span
-                className="ks-status__glint"
-                aria-hidden="true"
-                data-text={t('agentStart.sending')}
-              />
+              <StatusGlint text={t('agentStart.sending')} />
             </span>
           </div>
         )}
