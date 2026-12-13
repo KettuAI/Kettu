@@ -137,6 +137,25 @@ export function resolveSelectedWorktreeRepos(
 }
 
 /**
+ * Looks up a live `GitStatus` for `repoPath` from the Git store map, tolerating path
+ * normalization differences (such as trailing slashes or Windows drive casing).
+ */
+export function findGitStatus(
+  statusMap: Readonly<Record<string, GitStatus>> | undefined,
+  repoPath: string | null | undefined,
+): GitStatus | null {
+  if (!statusMap || !repoPath) return null
+  const direct = statusMap[repoPath]
+  if (direct) return direct.repo ? direct : null
+  for (const [key, status] of Object.entries(statusMap)) {
+    if (sameRepoPath(key, repoPath)) {
+      return status.repo ? status : null
+    }
+  }
+  return null
+}
+
+/**
  * Looks up a live, non-unborn `GitStatus` for `repoPath` from the Git store map, tolerating path
  * normalization differences (such as trailing slashes or Windows drive casing).
  */
@@ -144,15 +163,8 @@ export function findWorktreeStatus(
   statusMap: Readonly<Record<string, GitStatus>> | undefined,
   repoPath: string | null | undefined,
 ): GitStatus | null {
-  if (!statusMap || !repoPath) return null
-  const direct = statusMap[repoPath]
-  if (direct) return direct.repo && direct.head.oid ? direct : null
-  for (const [key, status] of Object.entries(statusMap)) {
-    if (sameRepoPath(key, repoPath)) {
-      return status.repo && status.head.oid ? status : null
-    }
-  }
-  return null
+  const status = findGitStatus(statusMap, repoPath)
+  return status?.head.oid ? status : null
 }
 
 /**
