@@ -754,6 +754,20 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? !this.isPresetStandardEndpoints(preset, nextEndpoints)
         : (current.endpointsModified ?? false)
 
+    const nextStatus: ProviderStatus = structuredClone(current.status)
+    if (patch.endpoints && nextStatus.protocols) {
+      for (const proto of PROVIDER_PROTOCOLS) {
+        const prevUrl = current.endpoints[proto]?.trim() ?? ''
+        const nextUrl = nextEndpoints[proto]?.trim() ?? ''
+        if (prevUrl !== nextUrl) {
+          delete nextStatus.protocols[proto]
+        }
+      }
+      if (Object.keys(nextStatus.protocols).length === 0) {
+        delete nextStatus.protocols
+      }
+    }
+
     const updated: StoredProvider = {
       ...cloneProvider(current),
       ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -764,6 +778,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? { followPresetUpdates: patch.followPresetUpdates }
         : {}),
       endpoints: nextEndpoints,
+      status: nextStatus,
       ...(patch.authKind !== undefined ? { authKind: patch.authKind } : {}),
       ...(patch.headers !== undefined ? { headers: { ...patch.headers } } : {}),
       ...(patch.currency !== undefined ? { currency: patch.currency } : {}),

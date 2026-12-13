@@ -4692,8 +4692,8 @@
       "summaryIdleLocal": "Click Test to check the local endpoint",
       "summaryTesting": "Testing {{count}} protocol endpoints…",
       "summaryAllConnected": "All {{count}} protocols connected",
-      "summaryConnected": "{{count}} protocol connected",
-      "summaryDetected": "Detected {{count}} protocols",
+      "summaryConnected": "{{count}} direct",
+      "summaryDetected": "{{count}} direct detected",
       "summaryModels": "{{count}} models found",
       "summaryBalance": "Balance {{amount}}",
       "summaryFailed": "Connection failed",
@@ -4703,7 +4703,11 @@
       "notRunningShort": "Not running",
       "failedShort": "Failed",
       "untested": "Not tested",
-      "notOfferedConverted": "Not offered · converted when used"
+      "notOfferedConverted": "Not offered · converted when used",
+      "viaProtocol": "via {{protocol}}",
+      "convertedTooltipError": "Native {{endpoint}} failed ({{reason}}); converted via {{upstream}}",
+      "convertedTooltipUnsupportedStatus": "Native {{endpoint}} not offered (HTTP {{status}}); converted via {{upstream}}",
+      "convertedTooltipNoEndpoint": "No native endpoint; converted via {{upstream}} when used"
     },
     "models": {
       "inMenuCount": "{{selected}} of {{total}} in menu",

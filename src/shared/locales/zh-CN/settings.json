@@ -4617,8 +4617,8 @@
       "summaryIdleLocal": "点「测试」检查本机接口",
       "summaryTesting": "正在探测 {{count}} 种接口…",
       "summaryAllConnected": "{{count}} 种接口都通",
-      "summaryConnected": "{{count}} 种接口通",
-      "summaryDetected": "探测到 {{count}} 种接口",
+      "summaryConnected": "{{count}} 种直连",
+      "summaryDetected": "探测到 {{count}} 种直连",
       "summaryModels": "读到 {{count}} 个模型",
       "summaryBalance": "余额 {{amount}}",
       "summaryFailed": "连接失败",
@@ -4628,7 +4628,11 @@
       "notRunningShort": "未运行",
       "failedShort": "失败",
       "untested": "未测试",
-      "notOfferedConverted": "没有 · 用到时转换"
+      "notOfferedConverted": "没有 · 用到时转换",
+      "viaProtocol": "经 {{protocol}}",
+      "convertedTooltipError": "原生 {{endpoint}} 未通（{{reason}}），将经 {{upstream}} 协议转换",
+      "convertedTooltipUnsupportedStatus": "原生 {{endpoint}} 未提供（HTTP {{status}}），将经 {{upstream}} 协议转换",
+      "convertedTooltipNoEndpoint": "未提供原生接口，使用时将经 {{upstream}} 协议转换"
     },
     "models": {
       "inMenuCount": "放进菜单 {{selected}} / {{total}}",

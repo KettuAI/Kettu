@@ -13,6 +13,8 @@ import {
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderProtocol,
+  type ProviderProtocolTestResult,
+  type ProviderStatus,
 } from './providers'
 import type { AgentId, ConfigOption, HarnessId, SessionProviderView } from './thread'
 
@@ -171,6 +173,16 @@ export function checkHarnessProviderCompatibility(
   }
 }
 
+/** Upstream conversion order for each target protocol when its native endpoint is unavailable. */
+export const PROTOCOL_CONVERSION_PREFERENCE: Record<ProviderProtocol, readonly ProviderProtocol[]> =
+  {
+    anthropic: ['gemini', 'chat', 'responses'],
+    // Gemini first: its native endpoint keeps thought signatures on tool calls.
+    responses: ['gemini', 'chat', 'anthropic'],
+    gemini: ['chat', 'anthropic', 'responses'],
+    chat: ['anthropic', 'responses', 'gemini'],
+  }
+
 /** Upstream conversion preference for harnesses that only speak one native protocol. */
 export const CONVERSION_UPSTREAM_PREFERENCE: Partial<
   Record<
@@ -183,17 +195,61 @@ export const CONVERSION_UPSTREAM_PREFERENCE: Partial<
 > = {
   'claude-code': {
     agentProtocol: 'anthropic',
-    upstreams: ['gemini', 'chat', 'responses'],
+    upstreams: PROTOCOL_CONVERSION_PREFERENCE.anthropic,
   },
   // Gemini first: its native endpoint keeps thought signatures on tool calls.
   codex: {
     agentProtocol: 'responses',
-    upstreams: ['gemini', 'chat', 'anthropic'],
+    upstreams: PROTOCOL_CONVERSION_PREFERENCE.responses,
   },
   gemini: {
     agentProtocol: 'gemini',
-    upstreams: ['chat', 'anthropic', 'responses'],
+    upstreams: PROTOCOL_CONVERSION_PREFERENCE.gemini,
   },
+}
+
+/**
+ * When `protocol` did not probe `ok` directly, picks the preferred `ok` upstream protocol that
+ * Kettu's local protocol bridge will convert through, carrying that upstream's measured latency.
+ * Returns null when `protocol` is already directly `ok` or no other protocol probed `ok`.
+ */
+export function resolveConvertedProtocolProbe(
+  protocol: ProviderProtocol,
+  results: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> | null | undefined,
+): { upstream: ProviderProtocol; latencyMs: number | null } | null {
+  if (!results) return null
+  if (results[protocol]?.status === 'ok') return null
+  for (const upstream of PROTOCOL_CONVERSION_PREFERENCE[protocol]) {
+    const candidate = results[upstream]
+    if (candidate?.status === 'ok') {
+      return { upstream, latencyMs: candidate.latencyMs }
+    }
+  }
+  return null
+}
+
+/**
+ * Filters configured protocols against the latest probe results: when at least one configured
+ * protocol probed `ok`, protocols whose latest probe returned `unsupported` or `error` are
+ * skipped so routing uses verified endpoints (or converts through them) instead of failing paths.
+ */
+function usableProviderProtocols(
+  provider: Pick<ModelProvider, 'endpoints'> & {
+    status?: Pick<ProviderStatus, 'protocols'> | null
+  },
+  model?: Pick<ProviderModel, 'protocols'> | null,
+): ProviderProtocol[] {
+  const configured = model ? modelProtocols(provider, model) : providerProtocols(provider)
+  const probed = provider.status?.protocols
+  if (!probed) return configured
+
+  const hasAnyProbedOk = providerProtocols(provider).some((proto) => probed[proto]?.status === 'ok')
+  if (!hasAnyProbedOk) return configured
+
+  return configured.filter((proto) => {
+    const status = probed[proto]?.status
+    return status !== 'error' && status !== 'unsupported'
+  })
 }
 
 /** Whether protocol conversion is enabled for a binding (defaults to true when absent). */
@@ -240,13 +296,15 @@ export type ProviderRoute =
  */
 export function resolveProviderRoute(
   agent: AgentId | HarnessId,
-  provider: Pick<ModelProvider, 'endpoints'>,
+  provider: Pick<ModelProvider, 'endpoints'> & {
+    status?: Pick<ProviderStatus, 'protocols'> | null
+  },
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
   model?: Pick<ProviderModel, 'protocols'> | null,
 ): ProviderRoute {
   const harnessId = harnessOf(agent)
   const supported = supportedProtocolsForHarness(harnessId)
-  const available = model ? modelProtocols(provider, model) : providerProtocols(provider)
+  const available = usableProviderProtocols(provider, model)
 
   if (supported.length === 0) {
     return {

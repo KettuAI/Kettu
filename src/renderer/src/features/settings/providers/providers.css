@@ -334,6 +334,9 @@
 .kmp-meta.k-mono {
   font-size: calc(11.5px * var(--type-scale-caption));
 }
+.kmp-meta--via {
+  color: var(--shell-faint);
+}
 
 .kmp-danger {
   display: block;
@@ -831,6 +834,20 @@
   color: var(--shell-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.kmp-ep__u--via {
+  color: var(--shell-faint);
+}
+.kmp-conv-ok {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(6px * var(--spacing-scale));
+  white-space: nowrap;
+}
+.kmp-ep .kmp-res--ms {
+  min-width: 64px;
 }
 .kmp-res {
   display: inline-flex;
