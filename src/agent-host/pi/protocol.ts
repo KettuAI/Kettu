@@ -113,6 +113,7 @@ export interface PiMessage {
   output?: string
   exitCode?: number
   // custom
+  customType?: string
   display?: boolean
   // summaries
   summary?: string
@@ -141,8 +142,10 @@ export interface PiEntry {
   summary?: string
   firstKeptEntryId?: string
   // custom_message
+  customType?: string
   content?: string | PiContent[]
   display?: boolean
+  details?: unknown
   // session_info
   name?: string
   // label
@@ -266,6 +269,9 @@ export interface PiResponse {
   data?: unknown
   error?: string
 }
+
+/** Custom message type emitted by `pi-subagents` upon background/workflow run completion. */
+export const SUBAGENT_NOTIFY_CUSTOM_TYPE = 'subagent-notify'
 
 /** How pi took a prompt, from 0.99.0: started a run, queued it, or an extension handled it. */
 export type PiDisposition = 'started' | 'queued' | 'handled'

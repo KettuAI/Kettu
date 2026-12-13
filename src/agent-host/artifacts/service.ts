@@ -1283,6 +1283,25 @@ export class ArtifactService {
   }
 
   /**
+   * Resolves the session's upfront direct MCP tool names from `answeredTools()` (tools marked
+   * `alwaysLoad`), reusing the grant's cached initial memory-empty check so the exposed set stays
+   * stable across the session's lifetime and preserves prompt cache prefixes.
+   */
+  async directToolsForSession(sessionId: string): Promise<string[] | undefined> {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant) return undefined
+    const tools = await this.answeredTools(grant)
+    return tools
+      .filter(
+        (tool) =>
+          tool._meta?.['anthropic/alwaysLoad'] === true ||
+          tool._meta?.['antigravity/alwaysLoad'] === true,
+      )
+      .map((tool) => tool.name)
+  }
+
+  /**
    * 会话可见的记忆（项目层与全局层）是否为空，判断与记忆索引的精简尾注一致：Bot 会话还看得到
    * Bot 的记忆，按非空处理；读不到时也按非空处理，保持预先加载。
    */

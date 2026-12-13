@@ -503,6 +503,45 @@ describe('the memory tools of a session whose memory starts empty', () => {
     expect(again.loaded).toEqual(first.loaded)
     for (const name of ENTRY_TOOLS) expect(again.loaded).not.toContain(name)
   })
+
+  it('exposes matching directToolsForSession for deferred hosts and keeps it stable across the grant (#5390)', async () => {
+    let empty = true
+    const service = await withMemory(async () => empty)
+    service.servers('pi-s1', '/repo', 'all', false, true, true)
+    const firstDirect = await service.directToolsForSession('pi-s1')
+    expect(firstDirect).toEqual(expect.arrayContaining(['set_plan', 'create_artifact', 'remember']))
+    for (const name of [
+      ...ENTRY_TOOLS,
+      'list_memories',
+      'read_kettu_guide',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+    ]) {
+      expect(firstDirect).not.toContain(name)
+    }
+
+    // Memory becoming non-empty mid-session does not flip the grant's directTools list.
+    empty = false
+    expect(await service.directToolsForSession('pi-s1')).toEqual(firstDirect)
+
+    // A fresh session with non-empty memory includes ENTRY_MEMORY_TOOLS in directTools.
+    service.servers('pi-s2', '/repo', 'all', false, true, true)
+    const nonEmptyDirect = await service.directToolsForSession('pi-s2')
+    expect(nonEmptyDirect).toEqual(
+      expect.arrayContaining(['set_plan', 'create_artifact', 'remember', ...ENTRY_TOOLS]),
+    )
+
+    // Bot sessions keep ENTRY_MEMORY_TOOLS preloaded even when listsNothing returns true.
+    const botService = await withMemory(async () => true, { origin: 'bot_work' })
+    botService.servers('pi-bot', '/repo', 'all', false, true, true)
+    expect(await botService.directToolsForSession('pi-bot')).toEqual(
+      expect.arrayContaining(['remember', ...ENTRY_TOOLS]),
+    )
+
+    // Unknown session returns undefined so deferred hosts can safely fall back.
+    expect(await service.directToolsForSession('missing-session')).toBeUndefined()
+  })
 })
 
 // Only an agent that cannot fork its session suggests by the tool, so no other is asked to call it.
