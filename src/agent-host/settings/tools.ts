@@ -1,8 +1,9 @@
 // The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Full access changes them at once and leaves
-// a line in the thread; any other mode, and the rows that widen what agents, devices or the
-// network may do, wait for the user's answer in a card. Secrets, paths and actions never change
-// through them, and a secret's value never leaves the host.
+// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
+// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
+// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
+// always wait for the user's answer in a card. Secrets, paths and actions never change through
+// them, and a secret's value never leaves the host.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -104,12 +105,14 @@ export const SETTINGS_TOOLS: Tool[] = [
     title: "Change Kettu's settings",
     description:
       "Changes one or several rows of Kettu's settings, all of them or none, only when the user " +
-      'asked for it. In Full access it changes them at once and the thread shows a line the user ' +
-      'can undo; in any other mode, and for the rows that widen what agents, devices or the ' +
-      'network may do, the user answers a card in this session, which waits up to 10 minutes. ' +
-      'This call returns within a minute: if it says the user has not answered yet, call it ' +
-      'again with the same changes, which shows no second card and returns what became of this ' +
-      'one. A value the row does not take is an error that lists the values it does. Secrets, ' +
+      'asked for it. Ordinary settings apply at once in interactive user sessions (outside ' +
+      'read-only or plan mode) and the thread shows a line the user can undo; read-only/plan ' +
+      'sessions, delegated/background/external sessions, and high-risk security boundary rows ' +
+      '(remote access, computer use, passwords, external browser access, default start mode, ' +
+      'update download source) wait for the user to answer a card in this session (up to 10 ' +
+      'minutes). This call returns within a minute: if it says the user has not answered yet, ' +
+      'call it again with the same changes, which shows no second card and returns what became of ' +
+      'this one. A value the row does not take is an error that lists the values it does. Secrets, ' +
       'paths and actions never change here: use open_settings so the user does them.',
     inputSchema: {
       type: 'object',
@@ -181,8 +184,11 @@ export interface SettingsToolsDeps {
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
-  /** The session's mode is Full access now, and it is a user-owned session or owner-direct Bot main chat. */
-  fullAccess(sessionId: string): boolean
+  /**
+   * Whether the session may apply non-sensitive settings directly without a card: an owner-direct
+   * user session or personal Bot main chat not in read-only or plan mode.
+   */
+  directAccess(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -549,17 +555,17 @@ export class SettingsTools {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
-          how: 'you may change it when the user asks; raising it always asks the user in a card, in Full access too, and lowering it asks in a card unless this session is in Full access',
+          how: 'you may change it when the user asks; raising it always asks the user in a card, and lowering it applies directly with inline Undo in interactive sessions outside read-only/plan mode',
         }
       }
       return entry.access === 'ask'
         ? {
             may: 'asks',
-            how: 'you may change it when the user asks; it always asks the user in a card, in Full access too',
+            how: 'you may change it when the user asks; it always asks the user in a card in every mode',
           }
         : {
             may: 'yes',
-            how: 'you may change it when the user asks; it asks in a card unless this session is in Full access',
+            how: 'you may change it when the user asks; it applies directly with inline Undo in interactive sessions outside read-only/plan mode (otherwise it asks in a card)',
           }
     }
     switch (entry.kind) {
@@ -794,7 +800,7 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (this.deps.fullAccess(caller.sessionId) && !askAlways) {
+    if (this.deps.directAccess(caller.sessionId) && !askAlways) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {

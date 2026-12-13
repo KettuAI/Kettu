@@ -2129,8 +2129,8 @@ export type McpChangeOutcome =
 
 /**
  * An agent's addition of a server to Kettu's MCP library, or its switches of library servers: a
- * card while it waits for the user (`outcome` null), then the line it leaves. Every one asks, in
- * Full access too.
+ * card while it waits for the user (`outcome` null), or directly the line it leaves when an
+ * interactive session applies a library switch without asking. Adding a server always asks.
  */
 export interface McpChangeEntry {
   kind: 'mcp_change'
@@ -2552,10 +2552,10 @@ export type MarketPublishAsk = Omit<
 >
 
 /**
- * An agent's write to Kettu's memory, at its tool call. A direct project or Bot write is done when
- * it appears and `undo` names the record that takes it back, null once undone; a global write or a
- * confirmation-gated Bot write is only proposed, `draft` holding what would be written until the
- * user answers.
+ * An agent's write to Kettu's memory, at its tool call. A direct write is done when it appears and
+ * `undo` names the record that takes it back, null once undone; a confirmation-gated write
+ * (read-only/plan/delegated/external global write or external Bot write) is proposed, with `draft`
+ * holding what would be written until the user answers.
  */
 export interface MemoryWriteEntry {
   kind: 'memory'
@@ -2575,21 +2575,16 @@ export interface MemoryWriteEntry {
 }
 
 /**
- * Whether a memory thread entry is a user-confirmation proposal (any global memory entry, or a Bot
- * memory entry with a proposal status) rather than an immediate write step.
+ * Whether a memory thread entry is a user-confirmation proposal (`proposed`, `accepted`, or
+ * `declined`) rather than an immediate write step (`written` or `undone`).
  */
 export function isMemoryProposal(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
-  return (
-    entry.layer === 'global' ||
-    entry.status === 'proposed' ||
-    entry.status === 'accepted' ||
-    entry.status === 'declined'
-  )
+  return entry.status === 'proposed' || entry.status === 'accepted' || entry.status === 'declined'
 }
 
 /**
- * Whether a memory thread entry is an immediate write step (`written` or `undone` in project or
- * Bot memory) that renders as a step card and folds into a work run.
+ * Whether a memory thread entry is an immediate write step (`written` or `undone`) that renders as
+ * a step card and folds into a work run.
  */
 export function isMemoryStep(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
   return !isMemoryProposal(entry)
