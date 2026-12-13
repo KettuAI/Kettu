@@ -1048,6 +1048,7 @@ async function start(): Promise<void> {
         : settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
     colorMode,
+    style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
@@ -1155,9 +1156,15 @@ async function start(): Promise<void> {
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
+  // 启动后延迟静默检查独立频道原生插件更新，避免拖慢冷启动。
+  const nativePluginsUpdateTimer = setTimeout(() => {
+    void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
+  }, 30_000)
+  nativePluginsUpdateTimer.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
   app.on('will-quit', () => {
+    clearTimeout(nativePluginsUpdateTimer)
     island.quit()
     void nativePlugins.dispose()
   })

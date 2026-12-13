@@ -131,6 +131,7 @@
     "rename_session": "Rename session",
     "archive_session": "Archive session",
     "unarchive_session": "Unarchive session",
+    "set_session_visibility": "Change session visibility",
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",
@@ -432,7 +433,8 @@
       "deny": "Denied",
       "timeout": "Not answered in time"
     },
-    "where": "Reads its windows and clicks and types in them, in the background"
+    "where": "Reads its windows and clicks and types in them, in the background",
+    "fromWorkSession": "From task “{{title}}”"
   },
   "projectMcp": {
     "where": "Declared in the project’s .mcp.json. Once used, they run on this computer as you.",
@@ -631,6 +633,7 @@
     "elsewhere": "Finish setting up on {{host}}",
     "elsewhereBody": "The switch and the permissions can only be set in Kettu on that computer. {{agent}} goes on by itself once they are.",
     "thatComputer": "the computer it runs on",
+    "fromWorkSession": "Requested by task “{{title}}”",
     "outcome": {
       "ready": "Computer use set up",
       "declined": "Computer use not set up",

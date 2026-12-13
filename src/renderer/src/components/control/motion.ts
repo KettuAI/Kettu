@@ -1,4 +1,5 @@
 import type { Transition } from 'motion/react'
+import { themeNoMotion } from '@renderer/lib/theme-no-motion'
 
 /** How the label and the pill come in and morph between states. */
 export const CONTROL_EASE: Transition = { duration: 0.32, ease: [0.22, 1, 0.36, 1] }
@@ -14,12 +15,7 @@ export function prefersReducedMotionDom(): boolean {
   if (typeof document !== 'undefined') {
     const root = document.documentElement
     if (root?.dataset?.reduceMotion === 'always') return true
-    if (
-      typeof getComputedStyle === 'function' &&
-      getComputedStyle(root).getPropertyValue('--motion-none').trim() === 'on'
-    ) {
-      return true
-    }
+    if (themeNoMotion()) return true
   }
   return (
     typeof window !== 'undefined' &&

@@ -38,6 +38,7 @@ import {
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
+  isBotWorkVisibility,
   isDefaultBotCollab,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
@@ -1189,8 +1190,8 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
-    // Kept only when turned off so existing and default Bots stay on without extra fields.
-    ...(o.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
+    // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
+    ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
@@ -1288,6 +1289,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.serviceTier === 'string' && o.serviceTier.length > 0
       ? { serviceTier: o.serviceTier }
       : {}),
+    ...(isBotWorkVisibility(o.visibility) ? { visibility: o.visibility } : {}),
     worktree: o.worktree === true,
     ...(Array.isArray(o.repositories) &&
     o.repositories.length > 0 &&

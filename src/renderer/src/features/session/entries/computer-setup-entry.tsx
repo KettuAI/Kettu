@@ -20,6 +20,7 @@ import { cn } from '@renderer/lib/utils'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { openSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { linuxLine } from '../../settings/computer-section'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -186,6 +187,18 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             <span className="ks-answered__title">
               {t(`computerSetup.outcome.${entry.outcome ?? 'timeout'}`)}
             </span>
+            {entry.workSessionId && entry.workSessionTitle && (
+              <button
+                type="button"
+                className="ks-answered__device underline decoration-current/40 underline-offset-2 hover:text-primary"
+                onClick={() => {
+                  const work = useSessionsStore.getState().byId[entry.workSessionId!]
+                  openSession(entry.workSessionId!, work?.projectPath ?? '')
+                }}
+              >
+                · {t('computerSetup.fromWorkSession', { title: entry.workSessionTitle })}
+              </button>
+            )}
             {entry.outcome === 'declined' && (
               <span className="ks-answered__device">
                 ·{' '}
@@ -263,9 +276,26 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                 : t('computerSetup.elsewhere', { host: where ?? t('computerSetup.thatComputer') })
             }
             description={
-              canAct
-                ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
-                : t('computerSetup.elsewhereBody', { agent: agentName })
+              <>
+                {canAct
+                  ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
+                  : t('computerSetup.elsewhereBody', { agent: agentName })}
+                {entry.workSessionId && entry.workSessionTitle && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="underline decoration-current/40 underline-offset-2 hover:text-primary"
+                      onClick={() => {
+                        const work = useSessionsStore.getState().byId[entry.workSessionId!]
+                        openSession(entry.workSessionId!, work?.projectPath ?? '')
+                      }}
+                    >
+                      {t('computerSetup.fromWorkSession', { title: entry.workSessionTitle })}
+                    </button>
+                  </>
+                )}
+              </>
             }
             icon={<Icon icon={ComputerIcon} size={15} />}
             label={granting ? t('computerSetup.granting') : t('computerSetup.waiting')}

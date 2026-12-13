@@ -693,7 +693,13 @@ function DiscoverBody({
           </div>
           <div className="mx-grid">
             {expandedSection.entries.map((entry) => (
-              <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+              <DiscoverCard
+                key={entry.key}
+                entry={entry}
+                tab={kind}
+                hideKind={kind !== 'all'}
+                themeCard={kind === 'themes' ? 'rich' : 'compact'}
+              />
             ))}
           </div>
           {expandedSection.hasMorePages && expandedSection.communityScope && (
@@ -819,10 +825,18 @@ function DiscoverSection({
 
       <div className="mx-grid">
         {shown.map((entry) => (
-          <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+          <DiscoverCard
+            key={entry.key}
+            entry={entry}
+            tab={kind}
+            hideKind={kind !== 'all'}
+            themeCard={kind === 'themes' ? 'rich' : 'compact'}
+          />
         ))}
         {shown.length === 0 &&
-          Array.from({ length: section.pending }, (_, i) => <MarketCardSkeleton key={i} />)}
+          Array.from({ length: section.pending }, (_, i) => (
+            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
+          ))}
       </div>
 
       {!limit && section.hasMorePages && section.communityScope && (
@@ -866,13 +880,19 @@ function SearchResultsView({
       {entries.length > 0 ? (
         <div className="mx-grid">
           {entries.map((entry) => (
-            <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+            <DiscoverCard
+              key={entry.key}
+              entry={entry}
+              tab={kind}
+              hideKind={kind !== 'all'}
+              themeCard={kind === 'themes' ? 'rich' : 'compact'}
+            />
           ))}
         </div>
       ) : buckets.pending ? (
         <div className="mx-grid">
           {Array.from({ length: 6 }, (_, i) => (
-            <MarketCardSkeleton key={i} />
+            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
           ))}
         </div>
       ) : (

@@ -337,9 +337,8 @@ export function serviceInstructions(
         'one. '
       : ' Never ask for a password or code in the thread, and never type one. ')
   const artifacts =
-    'Artifacts: show the user what they should look at or use, such as a report, a comparison of ' +
-    'options, a design draft, a prototype, a document or a slide deck, with create_artifact ' +
-    "rather than a long reply, without being asked; never for the project's own files."
+    'Artifacts: show reports, option comparisons, design drafts, prototypes, documents or slide ' +
+    'decks with create_artifact rather than a long reply, without being asked; never for project files.'
   const problems =
     `Problems: ${REPORT_TOOL} drafts a report for the Kettu team, only for problems with Kettu ` +
     "itself, never for bugs in the user's project, your model provider's limits or your own " +
@@ -375,9 +374,8 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('genui', flags)
       ? [
-          'In-session GenUI: render_ui renders or updates an interactive configurator, live calculator, ' +
-            'filterable table, chart, or multi-field form directly inside the thread, either passive or ' +
-            'blocking until the user submits. Topic genui.',
+          'In-session GenUI: render_ui renders interactive configurators, calculators, tables, charts or ' +
+            'forms inline in the thread (passive or blocking until submit). Topic genui.',
         ]
       : []),
     ...(isGuideGroupEnabled('sessions', flags)
@@ -407,9 +405,8 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('browser', flags)
       ? [
-          "Browser: the browser_* tools open and check, in Kettu's browser the user watches, the web " +
-            'app you work on, a local dev server or a page the user asked for; after you change a page, ' +
-            'check it without being asked. Topic browser.',
+          "Browser: browser_* opens and checks web apps, local dev servers or requested pages in Kettu's " +
+            'visible browser; after changing a page, check it unasked. Topic browser.',
         ]
       : []),
     ...(isGuideGroupEnabled('devices', flags)
@@ -426,8 +423,9 @@ export function serviceInstructions(
       : []),
     ...(computerOn
       ? [
-          "Computer use: the computer_* tools operate the user's desktop apps, only when the " +
-            'user asks. Topic computer.',
+          'Computer use: computer_* (built-in MCP, incl. Codex) operates desktop apps only when asked; ' +
+            'Kettu, System Settings, password managers, terminals and browsers are denylisted (use ' +
+            'settings/browser tools). Topic computer.',
         ]
       : []),
     ...(isGuideGroupEnabled('memory', flags)
@@ -438,38 +436,34 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('marketplace', flags)
       ? [
-          "Marketplace: the marketplace_* tools publish the user's own skills, workflows " +
-            'and MCP servers to the Kettu Marketplace, only when the user asks; each ' +
-            "publish waits for the user's answer in a card. Topic marketplace.",
+          "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
+            'Marketplace only when asked, always waiting for a card. Topic marketplace.',
         ]
       : []),
     ...(isGuideGroupEnabled('settings', flags)
       ? [
-          'Settings: find_settings, open_settings and change_settings find, show and change ' +
-            "Kettu's own settings, only when the user asks; a change waits for the user's card unless " +
-            'this session is in Full access. Topic settings.',
+          "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
+            'only when asked (changes wait for a card outside Full access). Topic settings.',
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
-          "Routines: list_routines lists Kettu's Routines, prompts that run on a schedule; " +
-            'create_routine, update_routine, delete_routine and run_routine act on them only when the ' +
-            "user asks, each waiting for the user's card in every mode. Topic routines.",
+          'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
+            'delete_routine and run_routine act only when asked, always waiting for a card. Topic routines.',
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
-          "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP " +
-            'library; add_mcp_server and switch_mcp_servers change it only when the user asks, each ' +
-            "waiting for the user's card in every mode. Topic mcp.",
+          "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
+            'add_mcp_server and switch_mcp_servers act only when asked, always waiting for a card. Topic mcp.',
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
-            'long-lived cross-computer Bots, whose main conversation hands work out with the session ' +
-            'tools; create_bot, update_bot and delete_bot act only when the ' +
-            "user asks and ALWAYS wait for the user's confirmation card in every mode. Topic bots.",
+            'cross-computer Bots (their main chat dispatches work via session tools); create_bot, ' +
+            'update_bot and delete_bot act only when asked and wait for a card (except non-privilege ' +
+            'self-updates in owner-direct Full-access Bot chats). Topic bots.',
         ]
       : []),
     ...reach,

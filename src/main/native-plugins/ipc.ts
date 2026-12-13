@@ -9,7 +9,14 @@ import type { ClientNativePluginHost } from './host'
 /** IPC 层依赖的原生插件宿主能力子集。 */
 export type NativePluginIpcHost = Pick<
   ClientNativePluginHost,
-  'list' | 'install' | 'uninstall' | 'setEnabled' | 'restart'
+  | 'list'
+  | 'install'
+  | 'uninstall'
+  | 'setEnabled'
+  | 'restart'
+  | 'checkForUpdates'
+  | 'update'
+  | 'rollback'
 >
 
 /** 主进程安全 IPC 注册函数签名（与 `src/main/ipc.ts` 内的 `handle` 保持一致）。 */
@@ -38,7 +45,7 @@ export function nativePluginEnabledArg(value: unknown): boolean {
   return value
 }
 
-/** 注册客户端原生插件的 5 个标准调用通道。 */
+/** 注册客户端原生插件的 8 个标准调用通道。 */
 export function registerNativePluginIpc(handle: SafeIpcHandle, host: NativePluginIpcHost): void {
   handle('native-plugins:list', 0, () => host.list())
   handle('native-plugins:install', 1, (_, id) => host.install(nativePluginIdArg(id)))
@@ -47,4 +54,9 @@ export function registerNativePluginIpc(handle: SafeIpcHandle, host: NativePlugi
     host.setEnabled(nativePluginIdArg(id), nativePluginEnabledArg(enabled)),
   )
   handle('native-plugins:restart', 1, (_, id) => host.restart(nativePluginIdArg(id)))
+  handle('native-plugins:check-updates', 1, (_, id) =>
+    host.checkForUpdates(id === undefined || id === null ? undefined : nativePluginIdArg(id)),
+  )
+  handle('native-plugins:update', 1, (_, id) => host.update(nativePluginIdArg(id)))
+  handle('native-plugins:rollback', 1, (_, id) => host.rollback(nativePluginIdArg(id)))
 }

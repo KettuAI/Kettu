@@ -526,6 +526,12 @@ export interface IpcInvokeContract {
     result: NativePluginRecord
   }
   'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:check-updates': {
+    args: [id?: NativePluginId | null]
+    result: NativePluginRecord[]
+  }
+  'native-plugins:update': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:rollback': { args: [id: NativePluginId]; result: NativePluginRecord }
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
@@ -1687,13 +1693,16 @@ export interface KettuApi {
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
   }
-  /** 客户端原生插件（Tier 3）：按需装卸、启停与运行状态订阅。 */
+  /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
     list(): Promise<NativePluginRecord[]>
     install(id: NativePluginId): Promise<NativePluginRecord>
     uninstall(id: NativePluginId): Promise<NativePluginRecord>
     setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
     restart(id: NativePluginId): Promise<NativePluginRecord>
+    checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
+    update(id: NativePluginId): Promise<NativePluginRecord>
+    rollback(id: NativePluginId): Promise<NativePluginRecord>
     onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void
   }
   updates: {

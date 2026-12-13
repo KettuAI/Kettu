@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   botChatLevel,
+  botDefaultWorkVisibility,
+  botShowsWorkInProjects,
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
+  botWorkVisibility,
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
+  isBotWorkProjectVisible,
+  isBotWorkReadOnly,
   normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
@@ -552,5 +557,49 @@ describe('Bot space folder navigation helpers', () => {
       { segment: 'custom', path: 'custom', part: null },
       { segment: 'dir', path: 'custom/dir', part: null },
     ])
+  })
+})
+
+describe('Bot work session visibility helpers', () => {
+  it('defaults Bots to bot_private and lets explicit session visibility override the Bot default', () => {
+    expect(botShowsWorkInProjects(undefined)).toBe(false)
+    expect(botShowsWorkInProjects({})).toBe(false)
+    expect(botShowsWorkInProjects({ showWorkInProjects: false })).toBe(false)
+    expect(botShowsWorkInProjects({ showWorkInProjects: true })).toBe(true)
+
+    expect(botDefaultWorkVisibility(undefined)).toBe('bot_private')
+    expect(botDefaultWorkVisibility({ showWorkInProjects: false })).toBe('bot_private')
+    expect(botDefaultWorkVisibility({ showWorkInProjects: true })).toBe('project')
+
+    // Inherited from Bot default
+    const plainWork = { origin: 'bot_work' as const, bot: { botId: 'b1', role: 'work' as const } }
+    expect(botWorkVisibility(plainWork, undefined)).toBe('bot_private')
+    expect(isBotWorkProjectVisible(plainWork, undefined)).toBe(false)
+    expect(isBotWorkReadOnly(plainWork, undefined)).toBe(true)
+
+    expect(botWorkVisibility(plainWork, { showWorkInProjects: true })).toBe('project')
+    expect(isBotWorkProjectVisible(plainWork, { showWorkInProjects: true })).toBe(true)
+    expect(isBotWorkReadOnly(plainWork, { showWorkInProjects: true })).toBe(false)
+
+    // Explicit per-session visibility overrides Bot default in both directions
+    const explicitProject = {
+      origin: 'bot_work' as const,
+      bot: { botId: 'b1', role: 'work' as const, visibility: 'project' as const },
+    }
+    expect(botWorkVisibility(explicitProject, { showWorkInProjects: false })).toBe('project')
+    expect(isBotWorkProjectVisible(explicitProject, { showWorkInProjects: false })).toBe(true)
+    expect(isBotWorkReadOnly(explicitProject, { showWorkInProjects: false })).toBe(false)
+
+    const explicitPrivate = {
+      origin: 'bot_work' as const,
+      bot: { botId: 'b1', role: 'work' as const, visibility: 'bot_private' as const },
+    }
+    expect(botWorkVisibility(explicitPrivate, { showWorkInProjects: true })).toBe('bot_private')
+    expect(isBotWorkProjectVisible(explicitPrivate, { showWorkInProjects: true })).toBe(false)
+    expect(isBotWorkReadOnly(explicitPrivate, { showWorkInProjects: true })).toBe(true)
+
+    // Non-bot_work sessions are never read-only via isBotWorkReadOnly
+    expect(isBotWorkReadOnly({ origin: 'user' }, undefined)).toBe(false)
+    expect(isBotWorkReadOnly({ origin: 'bot_main' }, undefined)).toBe(false)
   })
 })

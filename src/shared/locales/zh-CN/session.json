@@ -115,6 +115,7 @@
     "rename_session": "重命名会话",
     "archive_session": "归档会话",
     "unarchive_session": "取消归档会话",
+    "set_session_visibility": "切换会话可见性",
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
@@ -414,7 +415,8 @@
       "deny": "已拒绝",
       "timeout": "未在限定时间内得到答复"
     },
-    "where": "读取它的窗口，在后台点击和输入"
+    "where": "读取它的窗口，在后台点击和输入",
+    "fromWorkSession": "来自任务「{{title}}」"
   },
   "projectMcp": {
     "where": "来自项目的 .mcp.json；使用后它们在这台电脑上以你的权限运行。",
@@ -613,6 +615,7 @@
     "elsewhere": "要在{{host}}上完成设置",
     "elsewhereBody": "开关和系统权限只能在那台电脑的 Kettu 里打开。设置好后，{{agent}} 会自动继续。",
     "thatComputer": "运行它的那台电脑",
+    "fromWorkSession": "由任务「{{title}}」发起",
     "outcome": {
       "ready": "已设置好 Computer use",
       "declined": "没有设置 Computer use",

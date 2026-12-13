@@ -15,7 +15,7 @@ import {
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isBotWorkSession } from '@shared/bots'
+import { isSummaryBotWorkReadOnly, useBotWorkReadOnly } from '@renderer/stores/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
@@ -168,8 +168,8 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
-  // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
-  const botWork = isBotWorkSession(summary)
+  // Bot-private work sessions are read-only; project-visible ones allow normal collaboration.
+  const botWork = useBotWorkReadOnly(summary)
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   // Bot main chats and New session views always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
@@ -326,7 +326,7 @@ export function startArtifact(panel: string, id: string): void {
 export function startSurface(panel: string, projectPath: string | null, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
   const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
-  const botWork = isBotWorkSession(summary)
+  const botWork = isSummaryBotWorkReadOnly(summary)
   const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   if (id === 'terminal') {
     if (botWork || !projectPath) return

@@ -490,6 +490,9 @@ const api: KettuApi = {
     uninstall: (id) => invoke('native-plugins:uninstall', id),
     setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
     restart: (id) => invoke('native-plugins:restart', id),
+    checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
+    update: (id) => invoke('native-plugins:update', id),
+    rollback: (id) => invoke('native-plugins:rollback', id),
     onChanged: onNativePluginsChanged,
   },
   computer: {

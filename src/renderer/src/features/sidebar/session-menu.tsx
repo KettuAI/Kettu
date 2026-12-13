@@ -24,6 +24,7 @@ import {
   SparklesIcon,
   StopCircleIcon,
   ViewIcon,
+  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -94,9 +95,10 @@ import {
   usableAgents,
   useAgentsStore,
 } from '@renderer/stores/agents'
-import { useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
   hostOfSession,
@@ -284,7 +286,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'shell'])
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -309,6 +311,14 @@ export function SessionMenuItems({
     summary.origin === 'bot_work'
       ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary))
       : false,
+  )
+  const botWorkVisibility = useBotWorkVisibility(summary)
+  const canToggleBotWorkVisibility = useProjectsStore((s) =>
+    Boolean(
+      summary.origin === 'bot_work' &&
+      !summary.scratch &&
+      findProjectForSession(s.projects, summary),
+    ),
   )
   const archiveDisabled =
     summary.origin === 'bot_work' &&
@@ -788,6 +798,42 @@ export function SessionMenuItems({
             {shortcut}
           </DropdownMenuItem>
         )
+      case 'showInProject':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void host('sessions.setBotWorkVisibility', {
+                sessionId: id,
+                visibility: 'project',
+              })
+                .then(() => toast(t('bots:work.movedToProject')))
+                .catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
+            <MenuGlyph icon={FolderOpenIcon} />
+            {t('row.showInProject')}
+          </DropdownMenuItem>
+        )
+      case 'moveToBotPrivate':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void host('sessions.setBotWorkVisibility', {
+                sessionId: id,
+                visibility: 'bot_private',
+              })
+                .then(() => toast(t('bots:work.movedToBotPrivate')))
+                .catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
+            <MenuGlyph icon={ViewOffSlashIcon} />
+            {t('row.moveToBotPrivate')}
+          </DropdownMenuItem>
+        )
     }
   }
 
@@ -805,6 +851,8 @@ export function SessionMenuItems({
     subagents: listed.length > 0,
     leave: canLeave,
     botWorkActive,
+    botWorkVisibility,
+    canToggleBotWorkVisibility,
     scripts: place === 'more' && scripts !== undefined,
   }
   return sessionMenuGroups(summary, context).map((group, index) => (

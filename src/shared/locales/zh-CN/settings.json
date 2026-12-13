@@ -577,7 +577,7 @@
       "keywords": "侧边栏 侧边面板 右侧 面板 关闭 收起 折叠 最后一个 标签页 面板列表 side panel sidebar close collapse last tab"
     },
     "sidebarPages": {
-      "overview": "首页",
+      "overview": "总览",
       "artifacts": "产物",
       "routines": "定时任务",
       "marketplace": "市场",
@@ -609,7 +609,7 @@
         "search": "搜索",
         "activity": "活动",
         "new-session": "新建会话",
-        "overview": "首页",
+        "overview": "总览",
         "all-history": "历史记录",
         "terminal": "终端",
         "settings": "设置"
@@ -4944,7 +4944,7 @@
         "description": "这 {{count}} 项涉及在本机运行外部命令、原生程序或自动化流程，Kettu 不会自动激活它们。勾选信任的条目后才会在这台电脑启用。",
         "empty": "当前没有待本机确认的可执行配置。",
         "kindMcp": "本地 MCP 命令",
-        "kindPlugin": "Tier 3 原生插件",
+        "kindPlugin": "插件",
         "kindWorkflow": "新 / 变更 Workflow",
         "source": "来自 {{device}}",
         "sourceWithAge": "来自 {{device}} · {{age}}",

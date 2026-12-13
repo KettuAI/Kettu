@@ -61,6 +61,7 @@ import {
   isBotTargetMode,
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
+  isBotWorkVisibility,
   normalizeBotChannelConfig,
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
@@ -4364,7 +4365,15 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const from = parseFromSession(o.from)
       if (!from?.bot) throw invalidParams('from must be a valid session origin naming its Bot')
-      return { sessionId: sessionId(o), text: string(o, 'text', PROMPT_BYTES), from }
+      if (o.now !== undefined && typeof o.now !== 'boolean') {
+        throw invalidParams('now must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        text: string(o, 'text', PROMPT_BYTES),
+        from,
+        ...(o.now !== undefined ? { now: o.now } : {}),
+      }
     },
     'sessions.toolStop': (params) => {
       const o = fields(params)
@@ -4530,6 +4539,13 @@ export function createValidators(platform: Platform): Validators {
     'sessions.rename': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
+    },
+    'sessions.setBotWorkVisibility': (params) => {
+      const o = fields(params)
+      if (!isBotWorkVisibility(o.visibility)) {
+        throw invalidParams('visibility must be bot_private or project')
+      }
+      return { sessionId: sessionId(o), visibility: o.visibility }
     },
     'sessions.regenerateTitle': (params) => {
       const o = fields(params)

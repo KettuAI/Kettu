@@ -27,6 +27,7 @@ import {
   type NativePluginId,
   type NativePluginWhereDescriptor,
 } from '@shared/native-plugins'
+import type { IslandStyle } from '@shared/settings'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -34,6 +35,7 @@ import {
   DangerButton,
   LoadingDots,
   Meter,
+  Segmented,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
@@ -66,12 +68,26 @@ function localizedField(
   return map[locale] ?? map[short] ?? map.en ?? fallback
 }
 
-/** 灵动岛专属配置卡片：与系统设置真实联动更新与额度提醒开关。 */
+/** 灵动岛专属配置卡片：与系统设置真实联动形态偏好、更新与额度提醒开关。 */
 function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
   const { t } = useTranslation('marketplace')
+  const islandStyle = useSettingsStore((s) => s.settings.notifications.islandStyle)
   const updatesOn = useSettingsStore((s) => s.settings.notifications.updates)
   const planLimitsOn = useSettingsStore((s) => s.settings.notifications.planLimits)
-  const [saving, setSaving] = useState<'updates' | 'planLimits' | null>(null)
+  const [saving, setSaving] = useState<'islandStyle' | 'updates' | 'planLimits' | null>(null)
+
+  const changeStyle = async (next: IslandStyle): Promise<void> => {
+    setSaving('islandStyle')
+    try {
+      await window.kettu.settings.update({ notifications: { islandStyle: next } })
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setSaving(null)
+    }
+  }
 
   const toggleNotice = async (field: 'updates' | 'planLimits', next: boolean): Promise<void> => {
     setSaving(field)
@@ -90,6 +106,30 @@ function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
     <section className="k-plug-sec">
       <h3>{t('nativePlugins.sections.settings')}</h3>
       <div className="ui-sg-card">
+        <div className="k-native-row">
+          <div className="k-native-row__text">
+            <b>{t('nativePlugins.islandSettings.cutoutStyle')}</b>
+            <small>{t('nativePlugins.islandSettings.cutoutStyleDesc')}</small>
+          </div>
+          <span className="k-native-row__end">
+            <Segmented<IslandStyle>
+              size="sm"
+              label={t('nativePlugins.islandSettings.cutoutStyle')}
+              value={islandStyle}
+              disabled={!installed || saving === 'islandStyle'}
+              options={[
+                { value: 'auto', label: t('nativePlugins.islandSettings.cutoutStyleOptions.auto') },
+                {
+                  value: 'notch',
+                  label: t('nativePlugins.islandSettings.cutoutStyleOptions.notch'),
+                },
+                { value: 'pill', label: t('nativePlugins.islandSettings.cutoutStyleOptions.pill') },
+              ]}
+              onChange={(next) => void changeStyle(next)}
+            />
+          </span>
+        </div>
+
         <div className="k-native-row">
           <div className="k-native-row__text">
             <b>{t('nativePlugins.islandSettings.replaceNotifications')}</b>
@@ -179,7 +219,9 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
   const { plugin, loading, error } = useNativePlugin(id)
-  const [busy, setBusy] = useState<'install' | 'toggle' | 'restart' | 'uninstall' | null>(null)
+  const [busy, setBusy] = useState<
+    'install' | 'toggle' | 'restart' | 'uninstall' | 'check' | 'update' | 'rollback' | null
+  >(null)
   const [confirmUninstall, setConfirmUninstall] = useState(false)
 
   if (!plugin) {
@@ -258,6 +300,74 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
     }
   }
 
+  const handleCheckUpdates = async (): Promise<void> => {
+    setBusy('check')
+    try {
+      const list = await window.kettu.nativePlugins.checkUpdates(plugin.id)
+      const updated = list.find((item) => item.id === plugin.id)
+      if (updated?.updateAvailable && updated.latestVersion) {
+        toast(
+          t('nativePlugins.toast.updateFound', {
+            name: title,
+            version: updated.latestVersion,
+          }),
+          undefined,
+          { tone: 'success' },
+        )
+      } else {
+        toast(t('nativePlugins.toast.upToDate', { name: title }))
+      }
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleUpdate = async (): Promise<void> => {
+    setBusy('update')
+    try {
+      const next = await window.kettu.nativePlugins.update(plugin.id)
+      toast(
+        t('nativePlugins.toast.updated', {
+          name: title,
+          version: next.installedVersion ?? next.manifest.version,
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleRollback = async (): Promise<void> => {
+    setBusy('rollback')
+    try {
+      const next = await window.kettu.nativePlugins.rollback(plugin.id)
+      toast(
+        t('nativePlugins.toast.rolledBack', {
+          name: title,
+          version: next.installedVersion ?? next.manifest.version,
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const handleUninstall = async (): Promise<void> => {
     setBusy('uninstall')
     try {
@@ -281,10 +391,6 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
 
   const sideRows: { label: string; value: ReactNode }[] = [
     {
-      label: t('nativePlugins.side.runtimeTier'),
-      value: t('nativePlugins.side.runtimeTierValue'),
-    },
-    {
       label: t('nativePlugins.side.scope'),
       value: t('nativePlugins.side.scopeValue', { platform: plugin.platformLabel }),
     },
@@ -303,9 +409,7 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
     },
     {
       label: t('nativePlugins.side.version'),
-      value: t('nativePlugins.side.versionSynced', {
-        version: plugin.installedVersion ?? manifest.version,
-      }),
+      value: `v${plugin.installedVersion ?? manifest.version}`,
     },
     {
       label: t('nativePlugins.side.diskSize'),
@@ -368,10 +472,6 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
           <span className="k-mkt-head__name">
             <h1>{title}</h1>
             <KindTag kind="plugin" />
-            <span className="k-native-tag">
-              <Icon icon={LaptopIcon} size={11} />
-              {t('nativePlugins.tag', { platform: plugin.platformLabel })}
-            </span>
           </span>
           <span className="k-native-meta">
             <span>{manifest.publisher}</span>
@@ -406,6 +506,12 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
               <Dropdown
                 align="end"
                 items={[
+                  {
+                    label: t('nativePlugins.checkUpdates'),
+                    icon: Download04Icon,
+                    disabled: busy !== null || Boolean(plugin.checkingUpdate),
+                    onSelect: () => void handleCheckUpdates(),
+                  },
                   ...(onDemand
                     ? []
                     : [
@@ -416,11 +522,21 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
                           onSelect: () => void handleRestart(),
                         },
                       ]),
+                  ...(plugin.previousVersion
+                    ? [
+                        {
+                          label: t('nativePlugins.rollback', { version: plugin.previousVersion }),
+                          icon: ArrowReloadHorizontalIcon,
+                          disabled: busy !== null,
+                          onSelect: () => void handleRollback(),
+                        },
+                      ]
+                    : []),
                   {
                     label: t('listing.uninstall'),
                     icon: Delete02Icon,
                     danger: true,
-                    divider: !onDemand,
+                    divider: true,
                     disabled: busy !== null,
                     onSelect: () => setConfirmUninstall(true),
                   },
@@ -462,6 +578,30 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
           )}
         </span>
       </header>
+
+      {installed && !installing && plugin.updateAvailable && plugin.latestVersion && (
+        <div className="k-native-progress" role="status" aria-live="polite">
+          <div className="k-native-progress__text">
+            <b>{t('nativePlugins.updateBanner.title', { version: plugin.latestVersion })}</b>
+            <small>
+              {localizedField(
+                t('nativePlugins.updateBanner.fallbackBody'),
+                plugin.updateNotes ?? undefined,
+                locale,
+              )}
+            </small>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy !== null}
+            icon={<Icon icon={Download04Icon} size={13} />}
+            onClick={() => void handleUpdate()}
+          >
+            {t('nativePlugins.updateBanner.action')}
+          </Button>
+        </div>
+      )}
 
       {installing && installProgress && (
         <div className="k-native-progress" role="status" aria-live="polite">
@@ -538,7 +678,7 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
                 <div className="k-native-row__lead">
                   <Icon icon={Shield01Icon} size={15} />
                   <div className="k-native-row__text">
-                    <b>{permLocale?.title ?? 'Sandboxed stdio JSON IPC'}</b>
+                    <b>{permLocale?.title ?? t('nativePlugins.permissionsFallbackTitle')}</b>
                     <small>{permLocale?.description ?? permissions.summary}</small>
                   </div>
                 </div>

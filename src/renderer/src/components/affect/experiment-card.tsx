@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip";
+import { eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Experiment Card (Clean) – an A/B test in two lines that quietly unfolds into the full comparison, in one self-contained file.
@@ -418,7 +419,7 @@ export function ExperimentCard({
   useEffect(() => {
     if (!isOpen || !closeOnOutside) return;
     const down = (e: globalThis.PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) change(false);
+      if (!eventTargetsContainer(e, rootRef.current)) change(false);
     };
     document.addEventListener("pointerdown", down);
     return () => document.removeEventListener("pointerdown", down);

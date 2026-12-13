@@ -1,8 +1,8 @@
 import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
 import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
+import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   ToolCallCard,
@@ -109,6 +109,7 @@ export function MemoryStep({
   const exists = entry.action === 'forget' ? undone : !undone
   const memoryId = entry.memoryId
   const botId = session?.bot?.botId ?? null
+  const botWorkReadOnly = useBotWorkReadOnly(session)
   const open =
     exists && entry.layer === 'bot'
       ? botId !== null
@@ -142,7 +143,7 @@ export function MemoryStep({
       summary={entry.title}
       onActivate={open}
       trail={
-        entry.status === 'written' && entry.undo !== null && !isBotWorkSession(session) ? (
+        entry.status === 'written' && entry.undo !== null && !botWorkReadOnly ? (
           <Button
             variant="quiet"
             size="xs"

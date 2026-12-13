@@ -3296,7 +3296,6 @@
   flex: 0 1 auto;
   gap: calc(2px * var(--spacing-scale));
   align-items: center;
-  min-width: 0;
 }
 .ks-header-sep {
   flex: none;
@@ -3345,9 +3344,14 @@
   outline: 1.5px solid var(--focus);
   outline-offset: -1.5px;
 }
-/* When the bar is short, the plan's step shortens before anything is cut. */
+/* When the bar is short, the plan's step shortens before anything is cut,
+   keeping its ring and count intact so they never spill into the separator or tools. */
 .ks-header-chips .ks-plan-chip {
   flex: 0 1 auto;
+  min-width: auto;
+}
+.ks-plan-chip__count {
+  flex: none;
 }
 .ks-chip--icon {
   justify-content: center;
@@ -3410,6 +3414,7 @@
   font-weight: var(--weight-medium);
 }
 .ks-header-chips .ksw-header-chip {
+  flex: none;
   height: 26px;
   padding: 0 7px;
   border-radius: calc(var(--radius) * 7 / 6);
@@ -3423,6 +3428,9 @@
 /* Narrower bars keep the plan's step only while there is room, then only its ring and count. */
 .ks-header-group[data-header-tier='mid'] .ks-plan-chip__text {
   max-width: 150px;
+}
+.ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-plan-chip {
+  flex: none;
 }
 .ks-header-group:is([data-header-tier='narrow'], [data-header-tier='xs']) .ks-plan-chip__text {
   display: none;

@@ -347,9 +347,18 @@ export async function handleHostBridgeCall(params: {
               sessionId: call.sessionId,
               text: call.text,
               from: call.from,
+              ...(call.now ? { now: true } : {}),
             })) as RemoteToolDelivery
             return { ok: true, data: delivery }
           } catch (error) {
+            if (isPortError(error) && error.code === 'invalid_params' && call.now) {
+              const delivery = (await callHost(call.hostId, 'sessions.botSend', {
+                sessionId: call.sessionId,
+                text: call.text,
+                from: call.from,
+              })) as RemoteToolDelivery
+              return { ok: true, data: delivery }
+            }
             if (!isUnsupportedMethodError(error)) throw error
             return {
               ok: false,
@@ -509,6 +518,13 @@ export async function handleHostBridgeCall(params: {
             title: call.title,
           })
         }
+        return { ok: true, data: null }
+      }
+      case 'set_session_visibility': {
+        await callHost(call.hostId, 'sessions.setBotWorkVisibility', {
+          sessionId: call.sessionId,
+          visibility: call.visibility,
+        })
         return { ok: true, data: null }
       }
       case 'mark_session_read': {

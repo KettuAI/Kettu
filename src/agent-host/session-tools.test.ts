@@ -5877,3 +5877,572 @@ describe('acpSessionId fallback resolution (#5232)', () => {
     expect(routineNote).toContain('Allow sub-sessions')
   })
 })
+
+describe('Modules 1 & 2: Bot work visibility, unified authorized Project session management, and security redlines', () => {
+  function makeBotProjectHarness(
+    options: {
+      ownerDirect?: boolean
+      grants?: Record<string, 'read' | 'write' | 'commands' | 'full'>
+      sendFromBotImpl?: SessionToolsDeps['sendFromBot']
+      requestBotGrantImpl?: SessionToolsDeps['requestBotGrant']
+    } = {},
+  ) {
+    const grants: Record<string, 'read' | 'write' | 'commands' | 'full'> = {
+      '/granted-rw': 'commands',
+      '/granted-ro': 'read',
+      ...options.grants,
+    }
+    const sessions = new Map<string, ToolSession>([
+      [
+        'bot-main',
+        {
+          id: 'bot-main',
+          title: 'Dev main',
+          agentId: 'claude-code',
+          projectPath: '/bot-space',
+          status: 'running',
+          origin: 'bot_main',
+          botId: 'b1',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 1,
+          updatedAt: 100,
+        },
+      ],
+      [
+        'own-work-private',
+        {
+          id: 'own-work-private',
+          title: 'Private Task',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'b1',
+          botVisibility: 'bot_private',
+          archived: false,
+          parentId: null,
+          startedBy: 'bot-main',
+          createdAt: 2,
+          updatedAt: 200,
+        },
+      ],
+      [
+        'own-work-project',
+        {
+          id: 'own-work-project',
+          title: 'Shared Task',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'b1',
+          botVisibility: 'project',
+          archived: false,
+          parentId: null,
+          startedBy: 'bot-main',
+          createdAt: 3,
+          updatedAt: 210,
+        },
+      ],
+      [
+        'user-rw',
+        {
+          id: 'user-rw',
+          title: 'User RW Session',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'running',
+          origin: 'user',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 4,
+          updatedAt: 300,
+        },
+      ],
+      [
+        'user-rw-archived',
+        {
+          id: 'user-rw-archived',
+          title: 'Archived User RW',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'closed',
+          origin: 'user',
+          archived: true,
+          parentId: null,
+          startedBy: null,
+          createdAt: 5,
+          updatedAt: 250,
+        },
+      ],
+      [
+        'user-ro',
+        {
+          id: 'user-ro',
+          title: 'User RO Session',
+          agentId: 'claude-code',
+          projectPath: '/granted-ro',
+          status: 'running',
+          origin: 'user',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 6,
+          updatedAt: 260,
+        },
+      ],
+      [
+        'user-ro-archived',
+        {
+          id: 'user-ro-archived',
+          title: 'Archived User RO',
+          agentId: 'claude-code',
+          projectPath: '/granted-ro',
+          status: 'closed',
+          origin: 'user',
+          archived: true,
+          parentId: null,
+          startedBy: null,
+          createdAt: 7,
+          updatedAt: 240,
+        },
+      ],
+      [
+        'user-scratch',
+        {
+          id: 'user-scratch',
+          title: 'Scratch Chat',
+          agentId: 'claude-code',
+          projectPath: '/tmp/scratch-1',
+          scratch: true,
+          status: 'ready',
+          origin: 'user',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 8,
+          updatedAt: 220,
+        },
+      ],
+      [
+        'other-bot-work',
+        {
+          id: 'other-bot-work',
+          title: 'Other Bot Private Work',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'ready',
+          origin: 'bot_work',
+          botId: 'b2',
+          botVisibility: 'bot_private',
+          archived: false,
+          parentId: null,
+          startedBy: 'other-bot-main',
+          createdAt: 9,
+          updatedAt: 230,
+        },
+      ],
+      [
+        'other-bot-main',
+        {
+          id: 'other-bot-main',
+          title: 'Other Bot Main',
+          agentId: 'claude-code',
+          projectPath: '/other-bot-space',
+          status: 'ready',
+          origin: 'bot_main',
+          botId: 'b2',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 10,
+          updatedAt: 150,
+        },
+      ],
+      [
+        'workflow-step',
+        {
+          id: 'workflow-step',
+          title: 'Workflow Step',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'ready',
+          origin: 'task',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 11,
+          updatedAt: 140,
+        },
+      ],
+      [
+        'routine-run',
+        {
+          id: 'routine-run',
+          title: 'Routine Run',
+          agentId: 'claude-code',
+          projectPath: '/granted-rw',
+          status: 'ready',
+          origin: 'routine',
+          archived: false,
+          parentId: null,
+          startedBy: null,
+          createdAt: 12,
+          updatedAt: 130,
+        },
+      ],
+    ])
+
+    const stop = vi.fn(async () => ({
+      stopped: true,
+      stoppedSessions: [],
+      stoppedSubagents: [],
+      stoppedTasks: [],
+      clearedQueue: 0,
+      remaining: [],
+    }))
+    const rename = vi.fn((sessionId: string, title: string) => {
+      const s = sessions.get(sessionId)
+      if (s) s.title = title
+    })
+    const archive = vi.fn(async (sessionId: string) => {
+      const s = sessions.get(sessionId)
+      if (s) s.archived = true
+    })
+    const unarchive = vi.fn(async (sessionId: string) => {
+      const s = sessions.get(sessionId)
+      if (s) s.archived = false
+    })
+    const setBotWorkVisibility = vi.fn(
+      (sessionId: string, visibility: 'bot_private' | 'project') => {
+        const s = sessions.get(sessionId)
+        if (s) s.botVisibility = visibility
+      },
+    )
+    const botDispatch = vi.fn(
+      async (params: { title: string; visibility?: 'bot_private' | 'project' }) => ({
+        sessionId: 'dispatched-1',
+        title: params.title,
+        agentId: 'claude-code' as const,
+        status: 'running' as const,
+        queued: false,
+        requestId: 'req-1',
+        visibility: params.visibility ?? 'bot_private',
+      }),
+    )
+    const sendFromBot = vi.fn(
+      options.sendFromBotImpl ?? (async () => ({ delivered: 'sent' as const })),
+    )
+    const requestBotGrant = vi.fn(options.requestBotGrantImpl ?? (async () => 'Denied by user'))
+    const deps = {
+      list: () => [...sessions.values()],
+      info: (id: string) => sessions.get(id) ?? null,
+      name: (id: string) => sessions.get(id)?.title ?? id,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      limits: () => ({ working: null, unarchived: null }),
+      projects: () => ['/granted-rw', '/granted-ro'],
+      agents: () => [{ id: 'claude-code', name: 'Claude Code', state: 'ready', capabilities: {} }],
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'This Mac',
+            platform: 'darwin',
+            online: true,
+            projects: [
+              { path: '/granted-rw', name: 'granted-rw' },
+              { path: '/granted-ro', name: 'granted-ro' },
+            ],
+          },
+        ],
+        resolveProject: (_host: unknown, param: string) => ({ path: param }),
+      },
+      agentOptions: () => null,
+      readOptions: async () => {},
+      startMode: () => undefined,
+      starterRank: () => 4,
+      readReply: async () => null,
+      readHistory: async () => ({ total: 0, entries: [], truncated: false }),
+      start: vi.fn(),
+      send: vi.fn(async () => ({ delivered: 'sent' as const })),
+      stop,
+      rename,
+      archiveNow: archive,
+      unarchive,
+      markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
+      sendFromBot,
+      requestBotGrant,
+      botDispatch,
+      setBotWorkVisibility,
+      isOwnerDirectBot: () => options.ownerDirect ?? true,
+      botIdOfSession: (id: string) => sessions.get(id)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        grants[target.projectPath] ?? null,
+      botSender: () => ({ name: 'Dev' }),
+    } as unknown as SessionToolsDeps
+    return {
+      tools: new SessionTools(deps),
+      grants,
+      sessions,
+      stop,
+      rename,
+      archive,
+      unarchive,
+      setBotWorkVisibility,
+      botDispatch,
+      sendFromBot,
+      requestBotGrant,
+    }
+  }
+
+  const botCaller: Caller = { sessionId: 'bot-main', project: '/bot-space' }
+  const userCaller: Caller = { sessionId: 'user-rw', project: '/granted-rw' }
+
+  it('defaults bot_main list_sessions (without project) to all granted projects + own work sessions (including bot_private), while hiding bot_private from user sessions', async () => {
+    const h = makeBotProjectHarness({ ownerDirect: true })
+
+    // Bot calls list_sessions with NO project arg: sees own private/project work + granted project user sessions (NOT scratch, other Bots, workflow, routine).
+    const botList = await h.tools.call(botCaller, 'list_sessions', {})
+    expect(botList.isError).toBeUndefined()
+    const botIds = (botList.structuredContent as { sessions: Array<{ id: string }> }).sessions.map(
+      (s) => s.id,
+    )
+    expect(botIds).toEqual(
+      expect.arrayContaining(['own-work-private', 'own-work-project', 'user-rw', 'user-ro']),
+    )
+    expect(botIds).not.toContain('user-scratch')
+    expect(botIds).not.toContain('other-bot-work')
+    expect(botIds).not.toContain('other-bot-main')
+    expect(botIds).not.toContain('workflow-step')
+    expect(botIds).not.toContain('routine-run')
+
+    // With include_archived: true, owner-direct Bot sees archived user sessions in non-read granted projects, NOT in read-only projects.
+    const botArchived = await h.tools.call(botCaller, 'list_sessions', { include_archived: true })
+    const archivedIds = (
+      botArchived.structuredContent as { sessions: Array<{ id: string }> }
+    ).sessions.map((s) => s.id)
+    expect(archivedIds).toContain('user-rw-archived')
+    expect(archivedIds).not.toContain('user-ro-archived')
+
+    // Ordinary user session in /granted-rw sees project-visible bot_work, NEVER bot_private bot_work.
+    const userList = await h.tools.call(userCaller, 'list_sessions', {})
+    const userIds = (
+      userList.structuredContent as { sessions: Array<{ id: string }> }
+    ).sessions.map((s) => s.id)
+    expect(userIds).toContain('own-work-project')
+    expect(userIds).not.toContain('own-work-private')
+    expect(userIds).not.toContain('other-bot-work')
+  })
+
+  it('allows owner-direct non-read Bot to manage granted user sessions (stop/rename/archive/unarchive/send now: true)', async () => {
+    const h = makeBotProjectHarness({ ownerDirect: true })
+
+    expect(
+      (await h.tools.call(botCaller, 'stop_session', { id: 'user-rw' })).isError,
+    ).toBeUndefined()
+    expect(h.stop).toHaveBeenCalledWith('user-rw', true)
+
+    expect(
+      (await h.tools.call(botCaller, 'rename_session', { id: 'user-rw', title: 'Renamed By Bot' }))
+        .isError,
+    ).toBeUndefined()
+    expect(h.rename).toHaveBeenCalledWith('user-rw', 'Renamed By Bot')
+
+    // Archive requires non-running session
+    h.sessions.get('user-rw')!.status = 'ready'
+    expect(
+      (await h.tools.call(botCaller, 'archive_session', { id: 'user-rw' })).isError,
+    ).toBeUndefined()
+    expect(h.archive).toHaveBeenCalledWith('user-rw', 'Claude Code')
+
+    expect(
+      (await h.tools.call(botCaller, 'unarchive_session', { id: 'user-rw-archived' })).isError,
+    ).toBeUndefined()
+    expect(h.unarchive).toHaveBeenCalledWith('user-rw-archived')
+
+    // Owner-direct non-read Bot can send with now: true (interruption/steering)
+    h.sessions.get('user-rw')!.archived = false
+    h.sessions.get('user-rw')!.status = 'running'
+    const sentNow = await h.tools.call(botCaller, 'send_message', {
+      id: 'user-rw',
+      text: 'Switch branch now',
+      now: true,
+    })
+    expect(sentNow.isError).toBeUndefined()
+    expect(h.sendFromBot).toHaveBeenCalledWith(
+      'user-rw',
+      'Switch branch now',
+      expect.objectContaining({ sessionId: 'bot-main' }),
+      { now: true },
+    )
+  })
+
+  it('triggers requestBotGrant upgrade card automatically when sendFromBot fails with botGrantTooNarrow', async () => {
+    let calls = 0
+    const h = makeBotProjectHarness({
+      ownerDirect: true,
+      grants: { '/granted-rw': 'write' },
+      sendFromBotImpl: async (_id, _text, from) => {
+        calls++
+        if (calls === 1) {
+          throw new HostError('invalid_params', 'narrow grant', { botGrantTooNarrow: true })
+        }
+        expect(from.bot?.level).toBe('full')
+        return { delivered: 'sent' }
+      },
+      requestBotGrantImpl: async () => {
+        h.grants['/granted-rw'] = 'full'
+        return null
+      },
+    })
+
+    const res = await h.tools.call(botCaller, 'send_message', {
+      id: 'user-rw',
+      text: 'Proceed after upgrade',
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.requestBotGrant).toHaveBeenCalledWith(
+      'bot-main',
+      { hostId: null, projectPath: '/granted-rw' },
+      'full',
+      expect.stringContaining('Upgrade access'),
+    )
+    expect(calls).toBe(2)
+  })
+
+  it('enforces ALL Module 2 security redlines: read-only project, external entry, scratch, other Bots, workflow, routine', async () => {
+    // Redline 1: read-only project forbids manage actions, archived user access, and now: true interruption
+    const hReadOnly = makeBotProjectHarness({ ownerDirect: true })
+    for (const [tool, args] of [
+      ['stop_session', { id: 'user-ro' }],
+      ['rename_session', { id: 'user-ro', title: 'Nope' }],
+      ['archive_session', { id: 'user-ro' }],
+      ['unarchive_session', { id: 'user-ro-archived' }],
+      ['get_session', { id: 'user-ro-archived' }],
+    ] as const) {
+      const out = await hReadOnly.tools.call(botCaller, tool, args)
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    const roNow = await hReadOnly.tools.call(botCaller, 'send_message', {
+      id: 'user-ro',
+      text: 'try interrupt',
+      now: true,
+    })
+    expect(roNow.isError).toBeUndefined()
+    // Must NOT pass { now: true } on a read-only grant
+    expect(hReadOnly.sendFromBot).toHaveBeenCalledWith(
+      'user-ro',
+      'try interrupt',
+      expect.objectContaining({ sessionId: 'bot-main' }),
+    )
+
+    // Redline 2: external / untrusted entry (ownerDirect: false) cannot manage user sessions or interrupt with now: true
+    const hExternal = makeBotProjectHarness({ ownerDirect: false })
+    for (const [tool, args] of [
+      ['stop_session', { id: 'user-rw' }],
+      ['rename_session', { id: 'user-rw', title: 'Nope' }],
+      ['archive_session', { id: 'user-rw' }],
+      ['unarchive_session', { id: 'user-rw-archived' }],
+      ['get_session', { id: 'user-rw-archived' }],
+    ] as const) {
+      const out = await hExternal.tools.call(botCaller, tool, args)
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    const extNow = await hExternal.tools.call(botCaller, 'send_message', {
+      id: 'user-rw',
+      text: 'try interrupt',
+      now: true,
+    })
+    expect(extNow.isError).toBeUndefined()
+    expect(hExternal.sendFromBot).toHaveBeenCalledWith(
+      'user-rw',
+      'try interrupt',
+      expect.objectContaining({ sessionId: 'bot-main' }),
+    )
+
+    // Redline 3 & 4: scratch, other Bots, workflow steps, and routine runs remain isolated
+    for (const targetId of [
+      'user-scratch',
+      'other-bot-work',
+      'other-bot-main',
+      'workflow-step',
+      'routine-run',
+    ]) {
+      const out = await hReadOnly.tools.call(botCaller, 'stop_session', { id: targetId })
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+  })
+
+  it('supports start_session(visibility) and set_session_visibility with strict ownership and owner-direct guards (Module 1)', async () => {
+    const h = makeBotProjectHarness({ ownerDirect: true })
+
+    // Only bot_main sees set_session_visibility in tool catalog
+    expect(
+      sessionToolsForRole({ origin: 'bot_main', isDerived: false }).map((t) => t.name),
+    ).toContain('set_session_visibility')
+    expect(
+      sessionToolsForRole({ origin: 'user', isDerived: false }).map((t) => t.name),
+    ).not.toContain('set_session_visibility')
+    expect(
+      sessionToolsForRole({ origin: 'bot_work', isDerived: false }).map((t) => t.name),
+    ).not.toContain('set_session_visibility')
+
+    // start_session forwards visibility override to botDispatch
+    const started = await h.tools.call(botCaller, 'start_session', {
+      project: '/granted-rw',
+      title: 'Visible Task',
+      prompt: 'Run tests',
+      visibility: 'project',
+    })
+    expect(started.isError).toBeUndefined()
+    expect(h.botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ visibility: 'project', projectPath: '/granted-rw' }),
+    )
+
+    // Owner-direct bot_main can toggle its own bot_work session both ways
+    const toProject = await h.tools.call(botCaller, 'set_session_visibility', {
+      id: 'own-work-private',
+      visibility: 'project',
+    })
+    expect(toProject.isError).toBeUndefined()
+    expect(h.setBotWorkVisibility).toHaveBeenCalledWith('own-work-private', 'project')
+
+    const backPrivate = await h.tools.call(botCaller, 'set_session_visibility', {
+      id: 'own-work-private',
+      visibility: 'bot_private',
+    })
+    expect(backPrivate.isError).toBeUndefined()
+    expect(h.setBotWorkVisibility).toHaveBeenCalledWith('own-work-private', 'bot_private')
+
+    // Refuses non-bot_work (user session) and other Bot's work session
+    const onUser = await h.tools.call(botCaller, 'set_session_visibility', {
+      id: 'user-rw',
+      visibility: 'project',
+    })
+    expect(onUser.isError).toBe(true)
+    expect(onUser.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const onOtherBot = await h.tools.call(botCaller, 'set_session_visibility', {
+      id: 'other-bot-work',
+      visibility: 'project',
+    })
+    expect(onOtherBot.isError).toBe(true)
+    expect(onOtherBot.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // External/untrusted caller cannot toggle visibility even for its own bot_work
+    const hExt = makeBotProjectHarness({ ownerDirect: false })
+    const extToggle = await hExt.tools.call(botCaller, 'set_session_visibility', {
+      id: 'own-work-private',
+      visibility: 'project',
+    })
+    expect(extToggle.isError).toBe(true)
+    expect(extToggle.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+})

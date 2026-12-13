@@ -17,6 +17,7 @@ import {
   type ThemeValueTokens,
 } from '@shared/themes'
 import { THEME_VALUE_TOKENS } from '@shared/theme-tokens'
+import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
 
 function formatValueToken(token: string, raw: number | string): string | null {
   const spec = THEME_VALUE_TOKENS[token]
@@ -217,6 +218,7 @@ export function onThemeStyleChange(listener: () => void): () => void {
 }
 
 function notifyStyleChange(): void {
+  invalidateThemeNoMotion()
   for (const listener of styleListeners) listener()
 }
 

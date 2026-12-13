@@ -7,6 +7,7 @@ import { agentInboxToneOf, type AgentInboxItem, type AgentInboxTone } from './ag
 import {
   botChatOfSession,
   isBotRequestAwaitingApproval,
+  isBotWorkProjectVisible,
   type BotRequest,
   type BotView,
 } from './bots'
@@ -454,6 +455,10 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
     }
 
     const waiting = userWaitingCount(summary) > 0 || summary.status === 'awaiting_permission'
+    if (summary.origin === 'bot_work' && !waiting) {
+      const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
+      if (!isBotWorkProjectVisible(summary, bot)) continue
+    }
     const running = isActivelyRunning(summary) || summary.status === 'starting'
     const bg =
       !running && !waiting && (isWaitingBackground(summary) || summary.stillRunning != null)

@@ -1,4 +1,5 @@
 import { isWeb } from '@renderer/lib/platform'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 
 const STAGGER_MS = 40
@@ -136,7 +137,11 @@ async function settled(area: DOMRect): Promise<boolean> {
 
 /** Whether a menu or a dialog's backdrop lies over the area; some menus stay mounted hidden. */
 function covered(area: DOMRect): boolean {
-  return [...document.querySelectorAll<HTMLElement>(COVERS)].some((cover) => {
+  const candidates = [
+    ...document.querySelectorAll<HTMLElement>(COVERS),
+    ...(queryProtectedOverlayLayers(COVERS) as HTMLElement[]),
+  ]
+  return candidates.some((cover) => {
     if (!cover.checkVisibility()) return false
     const rect = cover.getBoundingClientRect()
     return (

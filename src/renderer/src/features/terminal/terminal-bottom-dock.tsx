@@ -28,7 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { SurfaceControl } from '@shared/control'
 import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
@@ -328,9 +328,7 @@ function TerminalBottomHeader({
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
   const toggleTerminalShortcut = useFormattedShortcut('toggleTerminal')
   const sessionId = panelSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const items = useTerminalTabItems(panel, projectPath)
   const split = useTerminalsStore((s) => !!s.split[panel])
   const [closing, setClosing] = useState<TerminalTabItem[]>([])

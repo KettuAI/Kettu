@@ -104,6 +104,10 @@ export function PublisherPage({
   const backLabel = backLabelForTab(tab, t)
   const loadingInitial = !page || (page.loading && items.length === 0)
 
+  const richThemes =
+    kindFilter === 'themes' ||
+    (visibleItems.length > 0 && visibleItems.every((entry) => entry.kind === 'theme'))
+
   return (
     <ListingFrame back={back} label={backLabel} rise>
       <header className="mx-profile">
@@ -188,9 +192,9 @@ export function PublisherPage({
       <section className="mx-sec">
         {loadingInitial ? (
           <div className="mx-grid">
-            <MarketCardSkeleton />
-            <MarketCardSkeleton />
-            <MarketCardSkeleton />
+            <MarketCardSkeleton variant={kindFilter === 'themes' ? 'rich' : 'compact'} />
+            <MarketCardSkeleton variant={kindFilter === 'themes' ? 'rich' : 'compact'} />
+            <MarketCardSkeleton variant={kindFilter === 'themes' ? 'rich' : 'compact'} />
           </div>
         ) : visibleItems.length === 0 ? (
           <p className="k-mkt-section-note">{t('redesign.publisher.empty')}</p>
@@ -202,6 +206,7 @@ export function PublisherPage({
                 item={item}
                 tab={tab}
                 hideKind={kindFilter !== 'all'}
+                themeCard={richThemes ? 'rich' : 'compact'}
               />
             ))}
           </div>

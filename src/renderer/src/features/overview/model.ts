@@ -11,6 +11,7 @@ import {
   botChatOfSession,
   botRequestChatSession,
   isBotRequestAwaitingApproval,
+  isBotWorkProjectVisible,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -348,6 +349,11 @@ export function overviewRows(
   for (const node of botWorkNodes) {
     const state = sessionState(node, workCtx)
     if (!state) continue
+    // `bot_private` 工作会话对外面总览隐藏（仅保留未被主对话覆盖的直审审批项，避免遗漏阻塞审批）。
+    if (state !== 'you') {
+      const bot = node.summary.bot?.botId ? bots?.[node.summary.bot.botId] : undefined
+      if (!isBotWorkProjectVisible(node.summary, bot)) continue
+    }
     rows.push({
       kind: 'session',
       key: `session:${node.summary.id}`,

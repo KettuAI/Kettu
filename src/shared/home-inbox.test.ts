@@ -579,3 +579,62 @@ describe('keyboard shortcut resolution', () => {
     ).toBeNull()
   })
 })
+
+describe('buildRunningNowTasks bot_private visibility filtering', () => {
+  it('hides bot_private work sessions while keeping project-visible bot_work sessions', () => {
+    const sessionsById: Record<string, SessionSummary> = {
+      'bw-default-private': makeSession({
+        id: 'bw-default-private',
+        origin: 'bot_work',
+        status: 'running',
+        bot: { botId: 'bot-priv', botName: 'Priv', role: 'work' },
+      }),
+      'bw-explicit-project': makeSession({
+        id: 'bw-explicit-project',
+        origin: 'bot_work',
+        status: 'running',
+        bot: { botId: 'bot-priv', botName: 'Priv', role: 'work', visibility: 'project' },
+      }),
+      'bw-bot-shown': makeSession({
+        id: 'bw-bot-shown',
+        origin: 'bot_work',
+        status: 'running',
+        bot: { botId: 'bot-shown', botName: 'Shown', role: 'work' },
+      }),
+      'bw-explicit-private': makeSession({
+        id: 'bw-explicit-private',
+        origin: 'bot_work',
+        status: 'running',
+        bot: { botId: 'bot-shown', botName: 'Shown', role: 'work', visibility: 'bot_private' },
+      }),
+    }
+    const botsById: Record<string, BotView> = {
+      'bot-priv': { id: 'bot-priv', name: 'Priv', mainSessionId: null } as unknown as BotView,
+      'bot-shown': {
+        id: 'bot-shown',
+        name: 'Shown',
+        mainSessionId: null,
+        showWorkInProjects: true,
+      } as unknown as BotView,
+    }
+    const running = buildRunningNowTasks({
+      tasks: {},
+      sessionsById,
+      bots: botsById,
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title ?? '',
+      labels: {
+        waitingNeedsYou: 'Needs you',
+        runningStep: 'Running',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+      },
+    })
+    expect(running.map((item) => item.sessionId).sort()).toEqual([
+      'bw-bot-shown',
+      'bw-explicit-project',
+    ])
+  })
+})
