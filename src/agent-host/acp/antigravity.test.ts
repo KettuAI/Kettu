@@ -6721,6 +6721,23 @@ describe("agy's binary media reads", () => {
     const emptySession = await connection.newSession('/repo')
     expect(connection.isAgySessionPoisoned(emptySession.sessionId)).toBe(true)
 
+    // 1b. Mode-only session/new (missing model option) also marks a visible session poisoned (#5510),
+    //     while hidden probe sessions remain unpoisoned.
+    sessionModelOptions = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'default',
+        options: [{ value: 'default', name: 'Default' }],
+      },
+    ]
+    const modeOnlySession = await connection.newSession('/repo')
+    expect(connection.isAgySessionPoisoned(modeOnlySession.sessionId)).toBe(true)
+    const hiddenModeOnly = await connection.newSession('/repo', { hidden: 'options' })
+    expect(connection.isAgySessionPoisoned(hiddenModeOnly.sessionId)).toBe(false)
+
     // 2. Healthy session starts clean, turns poisoned when setConfigOption throws Unknown model ID,
     //    and clears once a valid model update succeeds.
     sessionModelOptions = [

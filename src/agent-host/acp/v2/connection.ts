@@ -1170,12 +1170,12 @@ export class AcpV2Connection implements AgentConnection {
   private async ensureAgyModelForSession(
     sessionId: string,
     config: ConfigOption[],
-    options: { applyRemote: boolean; preferredModel?: unknown },
+    options: { applyRemote: boolean; preferredModel?: unknown; requireModelOption?: boolean },
   ): Promise<ConfigOption[]> {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
     const modelOption = agyModelOptionOf(current)
-    if (hasEmptyAgyModelTable(current)) {
+    if (hasEmptyAgyModelTable(current, { requireModelOption: options.requireModelOption })) {
       this.agyPoisonedSessions.add(sessionId)
       this.hooks.log(
         'warn',
@@ -1321,7 +1321,10 @@ export class AcpV2Connection implements AgentConnection {
     const config = await this.ensureAgyModelForSession(
       response.sessionId,
       this.mapConfig(response.configOptions),
-      { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
+      {
+        applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
+        requireModelOption: !options.hidden,
+      },
     )
     if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
     return {

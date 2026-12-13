@@ -183,19 +183,20 @@ describe('agy-model', () => {
         },
       ]),
     ).toBe(true)
-    // Healthy session/resume omitting model (mode-only config, #3387) is not flagged as empty table.
-    expect(
-      hasEmptyAgyModelTable([
-        {
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          type: 'select',
-          value: 'default',
-          choices: [{ value: 'default', name: 'Default' }],
-        },
-      ]),
-    ).toBe(false)
+    // Healthy session/resume omitting model (mode-only config, #3387) is not flagged as empty table,
+    // while session/new requiring a model option (#5510) flags mode-only responses as poisoned.
+    const modeOnly: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+    ]
+    expect(hasEmptyAgyModelTable(modeOnly)).toBe(false)
+    expect(hasEmptyAgyModelTable(modeOnly, { requireModelOption: true })).toBe(true)
     expect(
       hasEmptyAgyModelTable([
         {

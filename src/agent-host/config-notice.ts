@@ -117,6 +117,18 @@ function line(lost: LostValue, subject: NoticeSubject): string | null {
 }
 
 /**
+ * Concise failure reason describing the values a non-interactive session could not keep, without
+ * composer or queue-resume guidance. Returns null when no values were lost.
+ */
+export function lostValuesMessage(
+  lost: readonly LostValue[],
+  subject: NoticeSubject = 'start',
+): string | null {
+  const lines = lost.map((value) => line(value, subject)).filter((text) => text !== null)
+  return lines.length === 0 ? null : lines.join(' ')
+}
+
+/**
  * The notice entry's text for the values a session could not keep; null when it kept them all.
  * With `held`, it also says that the message the session was to send waits in its queue.
  */
