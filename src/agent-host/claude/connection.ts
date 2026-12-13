@@ -1348,6 +1348,15 @@ export class ClaudeConnection implements AgentConnection {
           ? (flags.env as Record<string, unknown>)
           : {}
       flags.env = { ...existingFlagEnv, ...providerFlagEnv }
+      // When launching a session with a Kettu-managed model provider, shadow any native
+      // apiKeyHelper or top-level model pinned in ~/.claude/settings.json so external proxy
+      // settings cannot leak credentials or override the selected provider model.
+      if (options.providerLaunch?.claudeFlagEnv) {
+        flags.apiKeyHelper = ''
+        if (providerFlagEnv.ANTHROPIC_MODEL) {
+          flags.model = providerFlagEnv.ANTHROPIC_MODEL
+        }
+      }
       const values = settings.values.env
       const own = typeof values === 'object' && values !== null ? values : {}
       session.compact = compactWindows(

@@ -64,7 +64,7 @@ export interface AgentProviderManagerDeps {
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
   /** 当 OpenCode 智能体所需的 `OPENCODE_CONFIG_CONTENT` 镜像发生变化时通知宿主刷新进程环境。 */
-  onOpenCodeEnvChanged?: (agentId: AgentId) => void
+  onOpenCodeEnvChanged?: (agentId: AgentId) => void | Promise<void>
 }
 
 /** Resolved session launch parameters (direct upstream or via a per-process protocol bridge lease). */
@@ -232,7 +232,97 @@ export class AgentProviderManager {
     this.openCodeCache.set(agentId, entries)
     this.openCodeDigest.set(agentId, digest)
     if (notify && prev !== undefined && prev !== digest) {
-      this.deps.onOpenCodeEnvChanged?.(agentId)
+      await this.deps.onOpenCodeEnvChanged?.(agentId)
+    }
+  }
+
+  /**
+   * Upserts a single managed OpenCode provider entry into `openCodeCache` and notifies
+   * `onOpenCodeEnvChanged` whenever the serialized config digest changes so the host restarts
+   * any stale OpenCode server with the updated `OPENCODE_CONFIG_CONTENT`.
+   */
+  private async upsertOpenCodeEntry(agentId: AgentId, entry: OpenCodeCachedEntry): Promise<void> {
+    const currentEntries = this.openCodeCache.get(agentId) ?? []
+    const existingIdx = currentEntries.findIndex((e) => e.providerKey === entry.providerKey)
+    let nextEntry = entry
+    if (existingIdx >= 0) {
+      const existing = currentEntries[existingIdx]!
+      const existingModels =
+        typeof existing.config.models === 'object' && existing.config.models !== null
+          ? (existing.config.models as Record<string, unknown>)
+          : {}
+      const incomingModels =
+        typeof entry.config.models === 'object' && entry.config.models !== null
+          ? (entry.config.models as Record<string, unknown>)
+          : {}
+      nextEntry = {
+        providerKey: entry.providerKey,
+        config: {
+          ...existing.config,
+          ...entry.config,
+          models: { ...existingModels, ...incomingModels },
+        },
+      }
+    }
+    const nextEntries =
+      existingIdx >= 0
+        ? currentEntries.map((e, i) => (i === existingIdx ? nextEntry : e))
+        : [...currentEntries, nextEntry]
+    const digest = JSON.stringify(nextEntries)
+    const prev = this.openCodeDigest.get(agentId)
+    this.openCodeCache.set(agentId, nextEntries)
+    this.openCodeDigest.set(agentId, digest)
+    if (prev !== digest) {
+      await this.deps.onOpenCodeEnvChanged?.(agentId)
+    }
+  }
+
+  /**
+   * Ensures `openCodeCache` contains an up-to-date `OPENCODE_CONFIG_CONTENT` entry for the given
+   * session provider before `agents.ensureReady(agentId)` spawns or reuses the OpenCode server.
+   */
+  async ensureOpenCodeProviderCached(
+    agentId: AgentId,
+    selected: { providerId: string; model?: string } | null | undefined,
+  ): Promise<void> {
+    if (!selected || this.deps.agents.harnessOf(agentId) !== 'opencode') return
+    try {
+      const provider = await this.port.getProvider(selected.providerId)
+      if (!provider) return
+      const config = this.getConfig(agentId)
+      const binding: AgentProviderBinding = config.bindings.find(
+        (b) => b.providerId === selected.providerId,
+      ) ?? {
+        providerId: selected.providerId,
+        mainModel: selected.model ?? '',
+      }
+      const resolvedModel =
+        selected.model ||
+        binding.mainModel ||
+        provider.models.find((m) => m.enabled)?.id ||
+        provider.models[0]?.id ||
+        ''
+      const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
+      const route = resolveRequiredProviderRoute('opencode', provider, binding, modelMeta)
+      if (route.kind !== 'direct') return
+      const endpoint = provider.endpoints[route.protocol]
+      if (!endpoint) return
+      const apiKey = await this.port.readProviderKey(provider.id)
+      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return
+      const built = buildOpenCodeProviderEntry({
+        provider,
+        binding,
+        protocol: route.protocol,
+        baseUrl: endpoint,
+        apiKey,
+        model: resolvedModel,
+      })
+      await this.upsertOpenCodeEntry(agentId, {
+        providerKey: built.providerKey,
+        config: built.config,
+      })
+    } catch {
+      // Any invalid or missing provider error will be surfaced by prepareSessionLaunch.
     }
   }
 
@@ -656,22 +746,12 @@ export class AgentProviderManager {
         params.projectTrusted,
       )
 
-      // Refresh cached OpenCode provider mirror when a session picks a newly bound provider.
+      // Refresh cached OpenCode provider mirror and notify host if OPENCODE_CONFIG_CONTENT changed.
       if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
-        const currentEntries = this.openCodeCache.get(params.agentId) ?? []
-        if (
-          !currentEntries.some((e) => e.providerKey === launch.opencodeProviderEntry!.providerKey)
-        ) {
-          const nextEntries = [
-            ...currentEntries,
-            {
-              providerKey: launch.opencodeProviderEntry.providerKey,
-              config: launch.opencodeProviderEntry.config,
-            },
-          ]
-          this.openCodeCache.set(params.agentId, nextEntries)
-          this.openCodeDigest.set(params.agentId, JSON.stringify(nextEntries))
-        }
+        await this.upsertOpenCodeEntry(params.agentId, {
+          providerKey: launch.opencodeProviderEntry.providerKey,
+          config: launch.opencodeProviderEntry.config,
+        })
       }
 
       return {
@@ -739,6 +819,13 @@ export class AgentProviderManager {
     } catch (error) {
       lease.release()
       throw error
+    }
+
+    if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
+      await this.upsertOpenCodeEntry(params.agentId, {
+        providerKey: launch.opencodeProviderEntry.providerKey,
+        config: launch.opencodeProviderEntry.config,
+      })
     }
 
     return {

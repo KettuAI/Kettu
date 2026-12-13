@@ -2773,4 +2773,90 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     )
     await connection.closeSession(opened.sessionId)
   })
+
+  it('selects the requested model on multi-model Kettu providers and hides kettu_* from native provider/model lists', async () => {
+    const piModels = [
+      ...MODELS,
+      {
+        provider: 'kettu_deepseek',
+        id: 'deepseek-chat',
+        name: 'DeepSeek Chat',
+        contextWindow: 128_000,
+      },
+      {
+        provider: 'kettu_deepseek',
+        id: 'deepseek-reasoner',
+        name: 'DeepSeek Reasoner',
+        contextWindow: 128_000,
+      },
+    ]
+    const { connection, cwd, spawned, providers } = await connect({
+      script: (pi) => {
+        pi.models = piModels
+        pi.handlers.set_model = (command) => {
+          const found = piModels.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+    const opened = await connection.newSession(cwd, {
+      providerLaunch: {
+        env: {},
+        piProvider: {
+          providerKey: 'kettu_deepseek',
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.com/anthropic',
+          apiKey: 'sk-ds-test',
+          api: 'anthropic-messages',
+          model: 'deepseek-reasoner',
+          models: [
+            {
+              id: 'deepseek-chat',
+              name: 'DeepSeek Chat',
+              reasoning: false,
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 32_000,
+            },
+            {
+              id: 'deepseek-reasoner',
+              name: 'DeepSeek Reasoner',
+              reasoning: true,
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 32_000,
+            },
+          ],
+        },
+      },
+    })
+
+    // 1) Pi must switch to the explicitly selected 2nd model (`deepseek-reasoner`), not `models[0]`.
+    expect(spawned[0]!.sent('set_model')).toEqual([
+      expect.objectContaining({
+        type: 'set_model',
+        provider: 'kettu_deepseek',
+        modelId: 'deepseek-reasoner',
+      }),
+    ])
+
+    // 2) Kettu-managed `kettu_*` providers must not pollute Pi's native `modelProviders` report.
+    expect(providers.at(-1)).toEqual([{ id: 'example', models: 2 }])
+
+    // 3) Native configOptions must keep the active `kettu_*` value without duplicating `kettu_*` choices.
+    const modelOpt = opened.config.find((opt) => opt.id === 'model')
+    expect(modelOpt?.value).toBe('kettu_deepseek/deepseek-reasoner')
+    expect(modelOpt?.choices?.map((c) => c.value)).toEqual([
+      'example/small-model',
+      'example/big/model',
+    ])
+
+    await connection.closeSession(opened.sessionId)
+  })
 })
