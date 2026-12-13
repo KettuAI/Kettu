@@ -76,18 +76,68 @@ function httpGetText(url: string): Promise<string> {
   })
 }
 
-/** 检查指定 127.0.0.1 端口是否已拒绝连接（确认本地监听套接字已彻底关闭）。 */
-async function expectLocalPortClosed(port: number): Promise<void> {
-  await expect(
-    new Promise<void>((resolve, reject) => {
-      const sock = net.connect({ host: '127.0.0.1', port })
-      sock.once('connect', () => {
-        sock.destroy()
-        resolve()
-      })
-      sock.once('error', (err) => reject(err))
-    }),
-  ).rejects.toThrow()
+interface TrackedForwardServer {
+  server: net.Server
+  closed: boolean
+  closePromise: Promise<void>
+}
+
+/**
+ * Tracks net.Server instances created by SshPortForwardManager by bound local port so tests verify
+ * the real listener socket closed and drained without racing against parallel workers reusing freed
+ * ephemeral ports or Linux TCP self-connect.
+ */
+function trackBoundServers(): {
+  expectClosed: (port: number) => Promise<void>
+  restore: () => void
+} {
+  const byPort = new Map<number, TrackedForwardServer>()
+  const originalCreateServer = net.createServer.bind(net)
+  const spy = vi.spyOn(net, 'createServer').mockImplementation(((...args: unknown[]) => {
+    const server = (originalCreateServer as (...a: unknown[]) => net.Server)(...args)
+    const entry: TrackedForwardServer = {
+      server,
+      closed: false,
+      closePromise: new Promise<void>((resolve) => {
+        server.once('close', () => {
+          entry.closed = true
+          resolve()
+        })
+      }),
+    }
+    server.once('listening', () => {
+      const addr = server.address()
+      if (addr && typeof addr !== 'string' && addr.address === '127.0.0.1') {
+        byPort.set(addr.port, entry)
+      }
+    })
+    return server
+  }) as typeof net.createServer)
+
+  return {
+    expectClosed: async (port: number) => {
+      const tracked = byPort.get(port)
+      expect(tracked).toBeDefined()
+      if (!tracked!.closed) {
+        await Promise.race([
+          tracked!.closePromise,
+          new Promise<never>((_, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`Timed out waiting for 127.0.0.1:${port} listener to close`)),
+              2_000,
+            )
+            timer.unref?.()
+          }),
+        ])
+      }
+      expect(tracked!.closed).toBe(true)
+      expect(tracked!.server.listening).toBe(false)
+      expect(tracked!.server.address()).toBeNull()
+    },
+    restore: () => {
+      spy.mockRestore()
+    },
+  }
 }
 
 /** 启动支持 exec 与 tcpip direct-tcpip 端口转发的测试用 Mock SSH 服务端。 */
@@ -335,6 +385,9 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
     const alerts: SshAlertDraft[] = []
     const forwardSnapshots: SshPortForward[][] = []
 
+    const servers = trackBoundServers()
+    cleanups.push(() => servers.restore())
+
     const tools = new SshTools({
       hostName: () => 'test-mac',
       vault: () => vault,
@@ -364,7 +417,17 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
         approvedByDevice: 'test-mac',
       })
 
-    return { tools, server, backend, sshd, audits, alerts, forwardSnapshots, grantRead }
+    return {
+      tools,
+      server,
+      backend,
+      sshd,
+      audits,
+      alerts,
+      forwardSnapshots,
+      grantRead,
+      expectLocalPortClosed: servers.expectClosed,
+    }
   }
 
   it('probes remote listening ports via ssh_list_ports and enforces lease & fingerprint checks', async () => {
@@ -391,7 +454,8 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('forwards remote loopback port to local 127.0.0.1, serves HTTP preview, reuses idempotently and isolates sessions', async () => {
-    const { tools, backend, audits, forwardSnapshots, grantRead } = await setupHarness()
+    const { tools, backend, audits, forwardSnapshots, grantRead, expectLocalPortClosed } =
+      await setupHarness()
     grantRead('s1')
     grantRead('s2')
 
@@ -519,7 +583,7 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
   })
 
   it('auto-reclaims tunnels on lease revocation, session cleanup, remote disconnect and disconnectAll', async () => {
-    const { tools, backend, sshd, grantRead } = await setupHarness()
+    const { tools, backend, sshd, grantRead, expectLocalPortClosed } = await setupHarness()
 
     // 1. 租约手动撤销联动回收。
     const lease1 = grantRead('s1')
@@ -578,7 +642,7 @@ describe('Managed SSH port probing and local 127.0.0.1 tunnel lifecycle', () => 
 
   it('auto-reclaims tunnels when the SSH lease expires automatically', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { tools, backend, grantRead } = await setupHarness()
+    const { tools, backend, grantRead, expectLocalPortClosed } = await setupHarness()
 
     grantRead('s-expire', 15)
     const res = await tools.call(

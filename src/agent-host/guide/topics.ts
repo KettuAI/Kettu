@@ -822,8 +822,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
-      '- Self-management (`create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ONLY call ' +
-      'when the user explicitly asks. In an owner-direct Bot main chat outside read-only/plan ' +
+      '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
+      'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
+      'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
+      'owner-direct Bot main chat outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
       '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, ' +
       'non-privilege self-updates via `update_bot` (`name`, `handle`, `description`, `avatar`, ' +

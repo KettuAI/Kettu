@@ -140,6 +140,7 @@ describe('the servers a session attaches with', () => {
       'switch_mcp_servers',
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
+      'get_bot',
       'request_bot_target_access',
       'register_project',
       'report_delivery',
@@ -1439,6 +1440,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('mark_session_read')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
+    expect(userTop.listed).toContain('get_bot')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
     expect(userTop.listed).not.toContain('report_delivery')
@@ -1459,6 +1461,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('answer_work_request')
     expect(botMain.listed).toContain('escalate_work_request')
     expect(botMain.listed).toContain('list_bots')
+    expect(botMain.listed).toContain('get_bot')
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
@@ -1478,6 +1481,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('get_bot')
     expect(child.listed).not.toContain('answer_work_request')
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
