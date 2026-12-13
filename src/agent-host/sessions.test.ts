@@ -10861,6 +10861,432 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     ])
   })
 
+  it('enables next-message suggestions for personal bot_main chats while keeping channel, bot_work, and delegated sessions excluded (#5497)', async () => {
+    delete process.env.KETTU_AGY_SUGGEST
+    const ws = path.join(dir, 'bot-suggest-ws')
+    await mkdir(ws, { recursive: true })
+
+    const run = agyHarness({
+      version: '1.5.18',
+      mode: 'default',
+      promptResults: [{ markerSuggestion: { text: 'Check failing CI job next', status: 'hit' } }],
+    })
+    await run.sessions.load()
+
+    // 1. Personal bot_main chat gets marker suggestions enabled, pinned, and delivered.
+    const { sessionId: personalId } = await run.sessions.createBotMainSession({
+      bot: {
+        id: 'bot-personal',
+        name: 'Helper',
+        handle: 'helper',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'antigravity',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: 'Personal chat',
+      mode: 'default',
+    })
+    await vi.waitFor(() => expect(run.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(run.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: false })
+    expect(run.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: false })
+    await run.sessions.queue(personalId, [{ type: 'text', text: 'Summarize status' }])
+    await vi.waitFor(async () =>
+      expect((await run.sessions.snapshot(personalId)).session.suggestion).toBe(
+        'Check failing CI job next',
+      ),
+    )
+    await run.file.flush()
+    const savedPersonal = (await run.file.load()).sessions.find((s) => s.id === personalId)
+    expect(savedPersonal?.suggestRoute).toBe('marker')
+
+    // 2. External channel bot_main chat (outside: true -> sourceKind: 'channel') stays excluded.
+    run.mcpCalls.length = 0
+    const { sessionId: channelId } = await run.sessions.createBotMainSession({
+      bot: {
+        id: 'bot-channel',
+        name: 'Channel Bot',
+        handle: 'chan',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'antigravity',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: 'Telegram group',
+      mode: 'default',
+      outside: true,
+    })
+    await vi.waitFor(() => expect(run.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(run.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: false })
+    expect(run.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'none', plan: false })
+    await run.file.flush()
+    expect((await run.file.load()).sessions.find((s) => s.id === channelId)?.suggestRoute).toBe(
+      'off',
+    )
+
+    // 3. Background bot_work session stays excluded.
+    run.mcpCalls.length = 0
+    const work = await run.sessions.createBotWorkSession({
+      agentId: 'antigravity',
+      model: null,
+      bot: {
+        botId: 'bot-personal',
+        role: 'work',
+        requestId: 'req-1',
+        sourceKind: 'main',
+      },
+      projectPath: ws,
+      title: 'Background work',
+      prompt: 'Inspect logs',
+      level: 'read',
+    })
+    await vi.waitFor(() => expect(run.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(run.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: false })
+    expect(work.sessionId).toBeTruthy()
+  })
+
+  it('keeps persisted off suggestRoute when resuming an old Antigravity bot_main session and upgrades to marker when renewing a fresh ACP session (#5497)', async () => {
+    delete process.env.KETTU_AGY_SUGGEST
+    const ws = path.join(dir, 'bot-legacy-agy')
+    await mkdir(ws, { recursive: true })
+
+    let newCount = 0
+    let failResume = false
+    const mcpCalls: { kind: string; suggests: unknown }[] = []
+    const connection = {
+      systemPromptAppend: true,
+      allowsKettuTools: true,
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      async newSession() {
+        newCount++
+        return { sessionId: `agy-new-${newCount}`, config: [] }
+      },
+      async resumeSession(acpSessionId: string) {
+        if (failResume) throw new AgentRequestError('agent_error', 'Session not found', -32002)
+        return { sessionId: acpSessionId, config: [] }
+      },
+      async loadSession() {
+        return { config: [] }
+      },
+      async closeSession() {},
+      async prompt() {
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      async cancel() {},
+      async setConfigOption() {
+        return []
+      },
+    }
+    const runtime = {
+      agentId: 'antigravity' as const,
+      kettu: true,
+      init: {
+        version: '1.5.18',
+        capabilities: {
+          loadSession: false,
+          resumeSession: true,
+          forkSession: false,
+          listSessions: false,
+          mcpHttp: true,
+          steering: false,
+          images: false,
+          promptSuggestions: false,
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Antigravity',
+      runningConfig: () => null,
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_id: string, config: unknown[]) => config,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_id: string, p: Promise<unknown>) => p,
+      signedIn: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const mcp = {
+      servers: (_sid: string, _rec: SessionRecord, _conn: unknown, suggests: unknown) => {
+        mcpCalls.push({ kind: 'servers', suggests })
+        return [
+          { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9999/mcp', headers: [] },
+        ]
+      },
+      library: async () => [],
+      detached: () => {},
+      turnEnded: () => {},
+      guide: (_id: string, suggests: unknown) => {
+        mcpCalls.push({ kind: 'guide', suggests })
+        return `guide:${String(suggests)}`
+      },
+    }
+
+    const legacyRecord: SessionRecord = {
+      id: 'legacy-bot-main',
+      agentId: 'antigravity',
+      acpSessionId: 'agy-old-1',
+      projectPath: ws,
+      title: 'Legacy Bot Chat',
+      createdAt: 1,
+      updatedAt: 1,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'bot_main',
+      bot: { botId: 'bot-legacy', role: 'main' },
+      description: null,
+      branch: null,
+      systemPromptSentTo: 'agy-old-1',
+      suggestRoute: 'off',
+    }
+    const storedPage = {
+      head: { agentId: 'antigravity' as const, acpSessionId: 'agy-old-1' },
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          kind: 'user' as const,
+          id: 'e:1',
+          content: [{ type: 'text' as const, text: 'Old turn' }],
+          at: 1,
+        },
+        {
+          kind: 'agent' as const,
+          id: 'e:2',
+          markdown: 'Old reply',
+          attachments: [],
+          streaming: false,
+        },
+      ],
+      from: 0,
+      older: null,
+      plan: null,
+    }
+    const storedThreads = {
+      page: async () => storedPage,
+      tail: async () => storedPage,
+      entry: async () => ({ head: storedPage.head, entry: storedPage.entries[0]! }),
+      load: async () => ({
+        head: storedPage.head,
+        session: EMPTY_SESSION,
+        entries: storedPage.entries.map((entry, pos) => ({ pos, entry })),
+        setAside: [],
+      }),
+      write: async () => {},
+      flush: async () => {},
+      close: async () => {},
+    }
+
+    const stored = sessionsFile(dir, log)
+    stored.save({ version: 1, sessions: [legacyRecord] })
+    await stored.flush()
+
+    const { sessions } = manager(
+      {},
+      { agents, mcp, threads: storedThreads, settings: { promptSuggestions: true } },
+    )
+    await sessions.load()
+
+    // Resuming the existing ACP session preserves persisted 'off' to avoid breaking cached prefix.
+    await sessions.prompt('legacy-bot-main', [{ type: 'text', text: 'Resume turn' }])
+    await vi.waitFor(() => expect(mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none' })
+    expect(mcpCalls).toContainEqual({ kind: 'guide', suggests: 'none' })
+    await vi.waitFor(async () =>
+      expect((await sessions.snapshot('legacy-bot-main')).session.status).toBe('ready'),
+    )
+
+    // Closing and forcing a fresh ACP session (resume fails -> renew with freshPrefix) upgrades to marker.
+    await sessions.flush()
+    sessions.shutdown()
+    const restarted = manager(
+      {},
+      { agents, mcp, threads: storedThreads, settings: { promptSuggestions: true } },
+    )
+    await restarted.sessions.load()
+    mcpCalls.length = 0
+    failResume = true
+    await restarted.sessions.prompt('legacy-bot-main', [{ type: 'text', text: 'Renew turn' }])
+    await vi.waitFor(() => expect(newCount).toBe(1))
+    await vi.waitFor(async () =>
+      expect((await restarted.sessions.snapshot('legacy-bot-main')).session.status).toBe('ready'),
+    )
+    expect(mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker' })
+    expect(mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker' })
+    await restarted.file.flush()
+    expect(
+      (await restarted.file.load()).sessions.find((s) => s.id === 'legacy-bot-main')?.suggestRoute,
+    ).toBe('marker')
+  })
+
+  it('defers Codex next-message sampling on background bot_work wakeups in bot_main until shown in front (#5497)', async () => {
+    const ws = path.join(dir, 'bot-codex-bg')
+    await mkdir(ws, { recursive: true })
+    const samples: (string | null | undefined)[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      async newSession() {
+        return { sessionId: 'codex-bot-1', config: [] }
+      },
+      async resumeSession(id: string) {
+        return { sessionId: id, config: [] }
+      },
+      async prompt() {
+        return { stopReason: 'end_turn' as const, turnId: 'turn-bg-1' }
+      },
+      async sampleNextMessage(
+        _sid: string,
+        _q: string,
+        _sig: AbortSignal,
+        expected?: string | null,
+      ) {
+        samples.push(expected)
+        return { text: 'Review the report details' }
+      },
+      async cancel() {},
+      async setConfigOption() {
+        return []
+      },
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          resumeSession: true,
+          forkSession: false,
+          listSessions: false,
+          mcpHttp: true,
+          steering: true,
+          images: false,
+          promptSuggestions: false,
+          nativeSuggestions: true,
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Codex',
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_id: string, config: unknown[]) => config,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_id: string, p: Promise<unknown>) => p,
+      signedIn: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: { promptSuggestions: true } })
+    await sessions.load()
+
+    const { sessionId: botMainId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-codex',
+        name: 'Codex Bot',
+        handle: 'cbot',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: ws,
+      workspaceScoped: false,
+      title: 'Codex Bot Chat',
+      mode: 'default',
+    })
+
+    // Background bot_work wakeup turn (byAgent: true) while session is not in front -> deferred (0 requests).
+    await sessions.queue(
+      botMainId,
+      [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
+      undefined,
+      undefined,
+      undefined,
+      {
+        kettu: true,
+        from: {
+          sessionId: 'work-99',
+          title: 'Build check',
+          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 100 },
+        },
+      },
+    )
+    await vi.waitFor(async () =>
+      expect((await sessions.snapshot(botMainId)).session.status).toBe('ready'),
+    )
+    await new Promise((r) => setTimeout(r, 40))
+    expect(samples).toHaveLength(0)
+
+    // Once the user brings the Bot chat to the front, the deferred suggestion samples on demand.
+    sessions.show([botMainId], 'win-1')
+    await vi.waitFor(() => expect(samples).toEqual(['turn-bg-1']))
+    await vi.waitFor(async () =>
+      expect((await sessions.snapshot(botMainId)).session.suggestion).toBe(
+        'Review the report details',
+      ),
+    )
+  })
+
   it('drops echoed side-chat instruction text from fork and native suggestion routes', async () => {
     const repo = path.join(dir, 'repo-side-echo')
     await mkdir(repo, { recursive: true })

@@ -471,7 +471,7 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
-          'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
+          'Bots: list_bots, get_bot, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
             'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
             '(delete or Strict permissions asks in a card). Topic bots.',
         ]

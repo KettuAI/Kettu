@@ -13883,9 +13883,19 @@ export class SessionManager {
     runtime: AgentRuntime | null | undefined,
     options?: { freshPrefix?: boolean },
   ): Promise<SessionOptions> {
+    const freshPrefix = options?.freshPrefix === true
+    if (
+      (freshPrefix || record.acpSessionId === '') &&
+      harnessOf(record.agentId) === 'antigravity' &&
+      this.isPersonalBotMain(record) &&
+      record.suggestRoute === 'off' &&
+      this.wantsPromptSuggestions(record)
+    ) {
+      delete record.suggestRoute
+    }
     const project = await this.projectState(sessionId, record)
     const projectHooks = this.projectHooksGate(sessionId)
-    const own = this.kettuServers(sessionId, record, runtime)
+    const own = this.kettuServers(sessionId, record, runtime, freshPrefix)
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
@@ -13920,9 +13930,9 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const suggestMode = this.suggestModeFor(record, runtime)
+    const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
-    const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime)
+    const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
     const append = runtime?.connection.systemPromptAppend
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
@@ -14849,6 +14859,7 @@ export class SessionManager {
     sessionId: string,
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
+    freshPrefix = false,
   ): McpServer[] {
     if (!this.deps.mcp || !runtime) return []
     return runtime.init.capabilities.mcpHttp && runtime.kettu
@@ -14856,7 +14867,7 @@ export class SessionManager {
           sessionId,
           record,
           runtime.connection,
-          this.suggestModeFor(record, runtime),
+          this.suggestModeFor(record, runtime, freshPrefix),
           this.usesPlanTool(record, runtime),
         )
       : []
@@ -14867,14 +14878,20 @@ export class SessionManager {
     return !usesBuiltInPlan(record.agentId, runtime?.init.version)
   }
 
+  /** Whether `record` is a personal interactive Bot chat (excluding external channels/webhooks/routines). */
+  private isPersonalBotMain(record: SessionRecord): boolean {
+    return record.origin === 'bot_main' && !isExternalBotSource(record.bot?.sourceKind)
+  }
+
   /**
    * The Antigravity suggestion mode for `record`: uses the route pinned at creation, falls back to
    * `'tool'` for legacy sessions that already received instructions before route persistence, and
    * reads `KETTU_AGY_SUGGEST` for fresh sessions.
    */
-  private resolvedAgySuggestMode(record: SessionRecord): AgySuggestMode {
+  private resolvedAgySuggestMode(record: SessionRecord, freshPrefix = false): AgySuggestMode {
     if (record.suggestRoute !== undefined) return record.suggestRoute
     if (
+      !freshPrefix &&
       record.acpSessionId !== '' &&
       (record.systemPromptSentTo === record.acpSessionId ||
         record.memorySentTo === record.acpSessionId)
@@ -14886,14 +14903,18 @@ export class SessionManager {
 
   /**
    * Whether `record` should run post-turn next-message suggestions:
-   * - only foreground interactive user sessions (`origin === 'user'` and not delegated via
-   *   `startedBy`), never background subsessions, workflow steps, routines, or Bot sessions;
+   * - foreground interactive user sessions (`origin === 'user'`) and personal Bot chats
+   *   (`origin === 'bot_main'` excluding external channels, webhooks, and routines), never
+   *   delegated subsessions, workflow steps, routines, or `bot_work` sessions;
    * - skipped on third-party custom providers for Claude Code where full-context suggestion forks
    *   can re-bill uncached main-model tokens on every turn.
    */
   private wantsPromptSuggestions(record: SessionRecord): boolean {
     if (!this.deps.settings().promptSuggestions) return false
-    if (record.origin !== 'user' || record.startedBy != null || record.remoteStartedBy != null) {
+    if (record.startedBy != null || record.remoteStartedBy != null) {
+      return false
+    }
+    if (record.origin !== 'user' && !this.isPersonalBotMain(record)) {
       return false
     }
     if (record.provider && harnessOf(record.agentId) === 'claude-code') return false
@@ -14913,12 +14934,13 @@ export class SessionManager {
   private pinnedAgySuggestRoute(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
+    freshPrefix = false,
   ): AgySuggestMode | undefined {
     if (harnessOf(record.agentId) !== 'antigravity' || record.origin === 'subagent') {
       return undefined
     }
     if (record.suggestRoute !== undefined) return record.suggestRoute
-    if (this.wantsPromptSuggestions(record)) return this.resolvedAgySuggestMode(record)
+    if (this.wantsPromptSuggestions(record)) return this.resolvedAgySuggestMode(record, freshPrefix)
     return runtime?.connection.systemPromptAppend ? 'off' : undefined
   }
 
@@ -14926,6 +14948,7 @@ export class SessionManager {
   private suggestionRouteOf(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
+    freshPrefix = false,
   ): SuggestionRoute | null {
     if (!runtime || record.origin === 'subagent') return null
     if (harnessOf(record.agentId) === 'antigravity') {
@@ -14933,7 +14956,7 @@ export class SessionManager {
         record.agentId,
         runtime.init.capabilities,
         runtime.connection.allowsKettuTools === true,
-        this.resolvedAgySuggestMode(record),
+        this.resolvedAgySuggestMode(record, freshPrefix),
       )
     }
     return suggestionRoute(
@@ -14947,9 +14970,10 @@ export class SessionManager {
   private suggestModeFor(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
+    freshPrefix = false,
   ): 'none' | 'tool' | 'marker' {
     if (!this.wantsPromptSuggestions(record)) return 'none'
-    const route = this.suggestionRouteOf(record, runtime)
+    const route = this.suggestionRouteOf(record, runtime, freshPrefix)
     return route === 'tool' || route === 'marker' ? route : 'none'
   }
 
@@ -24402,8 +24426,15 @@ export class SessionManager {
         heldLive = live
         heldLive.promptSubmitHolds += 1
       }
+      const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
-      if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
+      if (
+        canSend(status) &&
+        !this.waitsForWorktree(live) &&
+        (isAutoReport
+          ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
+          : queue.length === 0 || queuePaused)
+      ) {
         // At once: another prompt waiting on the same revive must see this turn running.
         this.sendPrompt(
           live,
@@ -24432,6 +24463,13 @@ export class SessionManager {
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
       }
+      // Route automatic completion reports (e.g. Bot subtask reports) into the independent
+      // inter-session channel so they coalesce cleanly and never trap user prompts in FIFO order.
+      if (isAutoReport) {
+        this.enqueueInterSession(live, item)
+        this.scheduleInterSessionDelivery(live)
+        return { itemId: null }
+      }
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
       if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
@@ -24451,8 +24489,15 @@ export class SessionManager {
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.stopSuggesting(live.id)
       const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
+      // Keep user-initiated messages ahead of any legacy completion reports already in queue.
+      const insertAt =
+        !kettu && !from ? queue.findIndex((queued) => this.isAutoReportItem(queued)) : -1
+      const nextQueue =
+        insertAt === -1
+          ? [...queue, item]
+          : [...queue.slice(0, insertAt), item, ...queue.slice(insertAt)]
       this.update(live, {
-        queue: [...queue, item],
+        queue: nextQueue,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
         ...(clearedInterrupted ? { interrupted: null } : {}),
       })
@@ -24957,8 +25002,12 @@ export class SessionManager {
       await live.applyingPendingSwitch.catch(() => {})
     }
     this.update(live, { queuePaused: false })
-    if (!this.drainInterSessionSync(live)) this.drainQueue(live)
-    if (live.pendingInterSession.length > 0 && this.canSteerInterSession(live)) {
+    this.drainNextAfterTurn(live)
+    if (
+      live.pendingInterSession.length > 0 &&
+      this.canSteerInterSession(live) &&
+      !this.shouldPrioritizeUserQueueOverInterSession(live)
+    ) {
       this.scheduleInterSessionDelivery(live, true)
     } else if (this.canAutoSteer(live)) {
       void this.drainWaitingQueue(live)
@@ -27462,8 +27511,13 @@ export class SessionManager {
         if (suppressTurnEndUnread) this.deps.events.seen(live.id)
         else this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))
       }
-      if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live, true)
-      else void this.drainWaitingQueue(live)
+      if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
+        void this.drainWaitingQueue(live)
+      } else if (live.pendingInterSession.length > 0) {
+        this.scheduleInterSessionDelivery(live, true)
+      } else {
+        void this.drainWaitingQueue(live)
+      }
       return
     }
     // While auto-steering a follow-up out of waitingBackground, let `tryAutoSteer` / `steerItem`
@@ -28705,9 +28759,7 @@ export class SessionManager {
         const next = () => this.drainQueue(live, true)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       } else {
-        const next = () => {
-          if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
-        }
+        const next = () => this.drainNextAfterTurn(live)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
       }
     } else if (contextFull && (stopReason === 'end_turn' || stopReason === 'max_tokens')) {
@@ -28715,8 +28767,11 @@ export class SessionManager {
       const hasInterSession = live.pendingInterSession.length > 0
       const hasQueue =
         live.thread.session.queue.length > 0 && (!live.thread.session.queuePaused || chosen)
+      const userFirst = this.shouldPrioritizeUserQueueOverInterSession(live)
       const nextIsCompact =
-        !hasInterSession && hasQueue && isCompactCommand(live.thread.session.queue[0]!.content)
+        (userFirst || !hasInterSession) &&
+        hasQueue &&
+        isCompactCommand(live.thread.session.queue[0]!.content)
       if (nextIsCompact) {
         const next = () => this.drainQueue(live, chosen)
         if (!this.applyPendingSwitchAfterTurn(live, next)) next()
@@ -28742,9 +28797,7 @@ export class SessionManager {
       const next = () => this.drainQueue(live, true)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else if (stopReason === 'end_turn') {
-      const next = () => {
-        if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
-      }
+      const next = () => this.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
       this.pauseQueue(live)
@@ -30737,9 +30790,14 @@ export class SessionManager {
       }
       return
     }
+    const backgroundBotWakeup =
+      live.record.origin === 'bot_main' &&
+      (turn.byAgent || this.isBotWakeupTurn(live, turn)) &&
+      !this.inFront(live.id)
+    const hidden = (this.shown.size > 0 && !this.inFront(live.id)) || backgroundBotWakeup
     if (route === 'codex') {
       if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return
-      if (this.shown.size > 0 && !this.inFront(live.id)) {
+      if (hidden) {
         // Defer native Codex `thread/sample` until a reader shows this session while idle.
         live.unreadSuggestTurnId = turn.providerTurnId ?? ''
         return
@@ -30751,12 +30809,7 @@ export class SessionManager {
     // A fork is a request of its own, which a plan near its limit, a background session, or a
     // long-context session (>= 80k tokens) should skip to avoid disproportionate token spend.
     const contextUsed = live.thread.session.usage?.used ?? 0
-    if (
-      route === 'fork' &&
-      !(this.shown.size > 0 && !this.inFront(live.id)) &&
-      contextUsed < 80_000 &&
-      !this.nearPlanLimit(live)
-    ) {
+    if (route === 'fork' && !hidden && contextUsed < 80_000 && !this.nearPlanLimit(live)) {
       void this.suggestByFork(live)
     }
   }
@@ -35960,6 +36013,36 @@ export class SessionManager {
     )
   }
 
+  /** Whether a queued prompt is an automatic child/subtask completion report. */
+  private isAutoReportItem(item: QueuedPrompt | undefined): boolean {
+    return item?.from?.ended !== undefined
+  }
+
+  /** Whether the user's composer queue has an unpaused, runnable prompt waiting. */
+  private hasRunnableUserQueue(live: Live): boolean {
+    const { queue, queuePaused } = live.thread.session
+    if (queuePaused || queue.length === 0) return false
+    return queue.some((item) => live.kettuQueued.get(item.id)?.due?.() !== false)
+  }
+
+  /**
+   * User-initiated queued prompts take priority over automatic completion reports buffered in
+   * `pendingInterSession`, while explicit caller `send_message` tasks keep FIFO priority.
+   */
+  private shouldPrioritizeUserQueueOverInterSession(live: Live): boolean {
+    return this.hasRunnableUserQueue(live) && this.isAutoReportItem(live.pendingInterSession[0])
+  }
+
+  /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
+  private drainNextAfterTurn(live: Live): void {
+    if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
+      this.drainQueue(live, false)
+      if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
+      return
+    }
+    if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+  }
+
   /**
    * Takes the next batch from `pendingInterSession`: consecutive child-session completion reports
    * (`from.ended`) are coalesced into one batch so N parallel children wake the caller in a single
@@ -36081,7 +36164,15 @@ export class SessionManager {
     const now = this.now()
     let lastEntryId: string | null = null
     for (const item of batch) {
-      lastEntryId = this.addPrompt(live, item.content, now, item.from)
+      lastEntryId = this.addPrompt(
+        live,
+        item.content,
+        now,
+        item.from,
+        undefined,
+        undefined,
+        item.kettu,
+      )
     }
     const wireContent = this.interSessionWireContent(batch)
     this.persist(live)
@@ -36132,6 +36223,7 @@ export class SessionManager {
         at: now,
         ...(fromWaiting ? {} : { steered: true as const }),
         ...(item.from ? { from: item.from } : {}),
+        ...(item.kettu ? { kettu: item.kettu } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
       this.keepOrigin(live, entry)
@@ -36199,6 +36291,15 @@ export class SessionManager {
       live.pendingInterSession.length === 0
     ) {
       return
+    }
+    if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
+      if (canSend(live.thread.session.status)) {
+        this.drainQueue(live, false)
+        if (!canSend(live.thread.session.status)) return
+      } else {
+        // Keep automatic completion reports buffered while a user prompt is queued to go next.
+        return
+      }
     }
     if (this.drainInterSessionSync(live)) return
     if (!this.canSteerInterSession(live)) return
@@ -36539,7 +36640,15 @@ export class SessionManager {
     live.userTurn = false
     live.channelTurn = false
     const now = this.now()
-    const entryId = this.addPrompt(live, item.content, now, item.from)
+    const entryId = this.addPrompt(
+      live,
+      item.content,
+      now,
+      item.from,
+      undefined,
+      undefined,
+      item.kettu,
+    )
     this.persist(live)
     this.startTurn(live, item.content, now, entryId, null, true)
   }
