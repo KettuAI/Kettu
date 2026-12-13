@@ -17,6 +17,7 @@ import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
 const BALANCE_TIMEOUT_MS = 10_000
+const AUTO_DETECT_TIMEOUT_MS = 5_000
 const MAX_BALANCE_BYTES = 128 * 1024
 const NEW_API_DEFAULT_QUOTA_PER_UNIT = 500_000
 // One-API / New-API report 100,000,000 USD as hard_limit_usd when a token has unlimited quota.
@@ -83,11 +84,12 @@ async function fetchBalanceJson(
   url: string,
   headers: Record<string, string>,
   fetchFn: Fetch,
+  timeoutMs = BALANCE_TIMEOUT_MS,
 ): Promise<JsonFetchResult> {
   const response = await fetchFn(url, {
     method: 'GET',
     headers,
-    signal: AbortSignal.timeout(BALANCE_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) {
     void response.body?.cancel()
@@ -361,8 +363,9 @@ async function fetchOpenAiBillingBalance(
   headers: Record<string, string>,
   fetchFn: Fetch,
   now: number,
+  timeoutMs = BALANCE_TIMEOUT_MS,
 ): Promise<{ ok: true; balance: ProviderBalance } | { ok: false; error: string }> {
-  const subRes = await fetchBalanceJson(subscriptionUrl, headers, fetchFn)
+  const subRes = await fetchBalanceJson(subscriptionUrl, headers, fetchFn, timeoutMs)
   if (!subRes.ok) return { ok: false, error: subRes.error }
   const sub = parseOpenAiBillingSubscription(subRes.body)
   if (!sub) return { ok: false, error: 'Balance response format was not recognized.' }
@@ -374,7 +377,7 @@ async function fetchOpenAiBillingBalance(
   }
   const usageUrl = billingUsageUrlFromSubscription(subscriptionUrl, now)
   if (!usageUrl) return { ok: false, error: 'Balance response format was not recognized.' }
-  const usageRes = await fetchBalanceJson(usageUrl, headers, fetchFn)
+  const usageRes = await fetchBalanceJson(usageUrl, headers, fetchFn, timeoutMs)
   if (!usageRes.ok) return { ok: false, error: usageRes.error }
   const totalUsageCents = isRecord(usageRes.body) ? toNumber(usageRes.body.total_usage) : null
   if (totalUsageCents === null) {
@@ -398,11 +401,19 @@ async function readNewApiBalance(
   endpoints: ProviderEndpoints,
   currency: string,
   headers: Record<string, string>,
+  apiKey: string | null,
   fetchFn: Fetch,
   now: number,
+  timeoutMs = BALANCE_TIMEOUT_MS,
 ): Promise<ProviderBalance> {
+  // New-API / One-API billing and token usage middleware require Bearer auth even when Anthropic uses x-api-key.
+  const effectiveHeaders =
+    apiKey && !hasHeader(headers, 'authorization')
+      ? { ...headers, Authorization: `Bearer ${apiKey}` }
+      : headers
+
   if (spec.url) {
-    const res = await fetchBalanceJson(spec.url, headers, fetchFn)
+    const res = await fetchBalanceJson(spec.url, effectiveHeaders, fetchFn, timeoutMs)
     if (!res.ok) {
       return { total: null, currency, fetchedAt: now, error: res.error }
     }
@@ -416,7 +427,7 @@ async function readNewApiBalance(
       }
       const usageUrl = billingUsageUrlFromSubscription(spec.url, now)
       if (usageUrl) {
-        const usageRes = await fetchBalanceJson(usageUrl, headers, fetchFn)
+        const usageRes = await fetchBalanceJson(usageUrl, effectiveHeaders, fetchFn, timeoutMs)
         if (!usageRes.ok) {
           return { total: null, currency, fetchedAt: now, error: usageRes.error }
         }
@@ -454,13 +465,19 @@ async function readNewApiBalance(
   const billing = await fetchOpenAiBillingBalance(
     `${base}/v1/dashboard/billing/subscription`,
     currency,
-    headers,
+    effectiveHeaders,
     fetchFn,
     now,
+    timeoutMs,
   )
   if (billing.ok) return billing.balance
 
-  const tokenRes = await fetchBalanceJson(`${base}/api/usage/token`, headers, fetchFn)
+  const tokenRes = await fetchBalanceJson(
+    `${base}/api/usage/token`,
+    effectiveHeaders,
+    fetchFn,
+    timeoutMs,
+  )
   if (tokenRes.ok) {
     const parsed = parseNewApiTokenUsage(tokenRes.body, spec, currency, now)
     if (parsed) return parsed
@@ -557,19 +574,69 @@ const SINGLE_REQUEST_READERS: Readonly<Record<string, ReaderDef>> = {
 
 export function hasBalanceReader(spec: ProviderBalanceSpec | null | undefined): boolean {
   if (!spec) return false
-  if (spec.reader === 'new-api') return true
+  if (spec.reader === 'auto' || spec.reader === 'new-api') return true
   if (spec.reader === 'custom') {
     return Boolean(spec.url && spec.jsonPath && parseBalanceJsonPath(spec.jsonPath))
   }
   return Object.hasOwn(SINGLE_REQUEST_READERS, spec.reader)
 }
 
-export async function readProviderBalance(
-  provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'currency' | 'headers'> &
-    Partial<Pick<ModelProvider, 'endpoints' | 'authKind'>>,
+function isUsableBalance(balance: ProviderBalance | null): balance is ProviderBalance {
+  return Boolean(balance && !balance.error && (balance.total !== null || balance.unlimited))
+}
+
+const AUTO_DETECT_CANDIDATES = ['sub2api', 'new-api'] as const
+
+/**
+ * Probes common open-source gateway balance endpoints (Sub2API and New-API / One-API) in parallel
+ * and returns the first matching reader and parsed balance, or null if none respond with a balance.
+ */
+export async function detectProviderBalance(
+  provider: Pick<ModelProvider, 'isLocal' | 'currency' | 'headers'> &
+    Partial<Pick<ModelProvider, 'endpoints' | 'authKind' | 'balanceSpec'>>,
   apiKey: string | null,
   fetchFn: Fetch = fetch,
   now = Date.now(),
+): Promise<{ spec: ProviderBalanceSpec; balance: ProviderBalance } | null> {
+  if (provider.isLocal) return null
+  const authKind: ProviderAuthKind = provider.authKind ?? 'bearer'
+  if (authKind !== 'none' && !apiKey) return null
+  const endpoints = provider.endpoints ?? {}
+  if (!deriveProviderOriginBase(endpoints)) return null
+
+  const overrideCurrency = provider.balanceSpec?.currency
+  const attempts = await Promise.all(
+    AUTO_DETECT_CANDIDATES.map(async (reader) => {
+      const candidateSpec: ProviderBalanceSpec = {
+        reader,
+        ...(overrideCurrency ? { currency: overrideCurrency } : {}),
+      }
+      const balance = await readProviderBalanceWithTimeout(
+        { ...provider, balanceSpec: candidateSpec },
+        apiKey,
+        fetchFn,
+        now,
+        AUTO_DETECT_TIMEOUT_MS,
+      )
+      return { spec: candidateSpec, balance }
+    }),
+  )
+
+  for (const attempt of attempts) {
+    if (isUsableBalance(attempt.balance)) {
+      return { spec: attempt.spec, balance: attempt.balance }
+    }
+  }
+  return null
+}
+
+async function readProviderBalanceWithTimeout(
+  provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'currency' | 'headers'> &
+    Partial<Pick<ModelProvider, 'endpoints' | 'authKind'>>,
+  apiKey: string | null,
+  fetchFn: Fetch,
+  now: number,
+  timeoutMs: number,
 ): Promise<ProviderBalance | null> {
   const spec = provider.balanceSpec
   if (provider.isLocal || !spec) return null
@@ -578,6 +645,18 @@ export async function readProviderBalance(
   const authKind: ProviderAuthKind = provider.authKind ?? 'bearer'
   if (authKind !== 'none' && !apiKey) return null
 
+  if (spec.reader === 'auto') {
+    const detected = await detectProviderBalance(provider, apiKey, fetchFn, now)
+    if (detected) return detected.balance
+    const currency = normalizeCurrency(spec.currency ?? provider.currency, 'USD')
+    return {
+      total: null,
+      currency,
+      fetchedAt: now,
+      error: 'No supported balance endpoint was detected.',
+    }
+  }
+
   const headers = buildBalanceHeaders(provider.headers, authKind, apiKey)
   const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
   const endpoints = provider.endpoints ?? {}
@@ -585,7 +664,16 @@ export async function readProviderBalance(
   if (spec.reader === 'new-api') {
     const currency = normalizeCurrency(spec.currency ?? provider.currency, 'USD')
     try {
-      return await readNewApiBalance(spec, endpoints, currency, headers, fetchFn, now)
+      return await readNewApiBalance(
+        spec,
+        endpoints,
+        currency,
+        headers,
+        apiKey,
+        fetchFn,
+        now,
+        timeoutMs,
+      )
     } catch (error) {
       return {
         total: null,
@@ -611,7 +699,7 @@ export async function readProviderBalance(
   }
 
   try {
-    const res = await fetchBalanceJson(url, headers, fetchFn)
+    const res = await fetchBalanceJson(url, headers, fetchFn, timeoutMs)
     if (!res.ok) {
       return { total: null, currency, fetchedAt: now, error: res.error }
     }
@@ -633,4 +721,14 @@ export async function readProviderBalance(
       error: redact((error as Error).message).slice(0, 300),
     }
   }
+}
+
+export async function readProviderBalance(
+  provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'currency' | 'headers'> &
+    Partial<Pick<ModelProvider, 'endpoints' | 'authKind'>>,
+  apiKey: string | null,
+  fetchFn: Fetch = fetch,
+  now = Date.now(),
+): Promise<ProviderBalance | null> {
+  return readProviderBalanceWithTimeout(provider, apiKey, fetchFn, now, BALANCE_TIMEOUT_MS)
 }

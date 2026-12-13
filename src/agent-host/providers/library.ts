@@ -44,7 +44,7 @@ import {
 } from '@shared/providers'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
-import { readProviderBalance } from './balance'
+import { detectProviderBalance, readProviderBalance } from './balance'
 import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
@@ -751,13 +751,24 @@ export class ProviderLibrary implements ProviderLibraryService {
     let healed = false
     if (yuyuPreset) {
       for (const [id, stored] of this.entries) {
-        if (!hasLegacyYuyuEndpoints(stored.endpoints)) continue
+        const legacyEndpoints = hasLegacyYuyuEndpoints(stored.endpoints)
+        const needsBalance =
+          stored.presetId === 'yuyu' &&
+          stored.balanceSpec === null &&
+          Boolean(yuyuPreset.balance) &&
+          !isLocalEndpoints(stored.endpoints)
+        if (!legacyEndpoints && !needsBalance) continue
         const route = yuyuPreset.routes?.[0] ?? null
         this.entries.set(id, {
           ...stored,
-          endpoints: { ...yuyuPreset.endpoints },
-          ...(route ? { routeId: route.id } : {}),
-          endpointsModified: false,
+          ...(legacyEndpoints
+            ? {
+                endpoints: { ...yuyuPreset.endpoints },
+                ...(route ? { routeId: route.id } : {}),
+                endpointsModified: false,
+              }
+            : {}),
+          ...(needsBalance ? { balanceSpec: cloneBalanceSpec(yuyuPreset.balance) } : {}),
           updatedAt: this.now(),
         })
         healed = true
@@ -783,12 +794,17 @@ export class ProviderLibrary implements ProviderLibraryService {
       const merged = mergePresetIntoProvider(view, preset, {
         endpointsModified: stored.endpointsModified === true,
       })
-      if (!merged.changed) continue
+      const adoptBalance =
+        stored.balanceSpec === null &&
+        Boolean(preset.balance) &&
+        !isLocalEndpoints(merged.endpoints)
+      if (!merged.changed && !adoptBalance) continue
       this.entries.set(id, {
         ...stored,
         endpoints: merged.endpoints,
         routeId: merged.routeId,
         ...(hasLegacyYuyuEndpoints(stored.endpoints) ? { endpointsModified: false } : {}),
+        ...(adoptBalance ? { balanceSpec: cloneBalanceSpec(preset.balance) } : {}),
         models: merged.models,
         updatedAt: this.now(),
       })
@@ -1235,11 +1251,22 @@ export class ProviderLibrary implements ProviderLibraryService {
         : existing
           ? existing.balanceSpec
           : (preset?.balance ?? null)
+    const hasNonGeminiEndpoint = Boolean(
+      endpoints.anthropic || endpoints.chat || endpoints.responses || input.baseUrl,
+    )
+    const shouldAutoDetectBalance =
+      balanceSpec?.reader === 'auto' ||
+      (Boolean(existing) &&
+        balanceSpec === null &&
+        input.balanceSpec === undefined &&
+        !preset?.noBalanceApi &&
+        hasNonGeminiEndpoint)
     let balance: ProviderBalance | null | undefined
+    let detectedBalanceSpec: ProviderBalanceSpec | null = null
     if (
       (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
       !result.isLocal &&
-      balanceSpec &&
+      (balanceSpec || shouldAutoDetectBalance) &&
       (apiKey || authKind === 'none')
     ) {
       const balanceEndpoints: ProviderEndpoints =
@@ -1247,21 +1274,43 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? endpoints
           : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
       try {
-        balance = await readProviderBalance(
-          {
-            isLocal: false,
-            endpoints: balanceEndpoints,
-            authKind,
-            balanceSpec,
-            currency: existing?.currency ?? preset?.currency ?? null,
-            headers,
-          },
-          apiKey,
-          this.fetchFn,
-          this.now(),
-        )
-        if (balance && (balance.total !== null || balance.unlimited)) {
-          result.balance = balance
+        if (shouldAutoDetectBalance) {
+          const detected = await detectProviderBalance(
+            {
+              isLocal: false,
+              endpoints: balanceEndpoints,
+              authKind,
+              balanceSpec,
+              currency: existing?.currency ?? preset?.currency ?? null,
+              headers,
+            },
+            apiKey,
+            this.fetchFn,
+            this.now(),
+          )
+          if (detected) {
+            balance = detected.balance
+            detectedBalanceSpec = detected.spec
+            result.balance = detected.balance
+            result.detectedBalanceSpec = detected.spec
+          }
+        } else if (balanceSpec) {
+          balance = await readProviderBalance(
+            {
+              isLocal: false,
+              endpoints: balanceEndpoints,
+              authKind,
+              balanceSpec,
+              currency: existing?.currency ?? preset?.currency ?? null,
+              headers,
+            },
+            apiKey,
+            this.fetchFn,
+            this.now(),
+          )
+          if (balance && (balance.total !== null || balance.unlimited)) {
+            result.balance = balance
+          }
         }
       } catch {
         // Balance lookup is best-effort and must not fail a passing connection test.
@@ -1286,6 +1335,19 @@ export class ProviderLibrary implements ProviderLibraryService {
         errorKind: state === 'connected' ? null : (result.errorKind ?? null),
         httpStatus: result.httpStatus ?? null,
         ...(result.protocols ? { protocols: result.protocols } : {}),
+      }
+      if (
+        detectedBalanceSpec &&
+        (!existing.balanceSpec || existing.balanceSpec.reader === 'auto')
+      ) {
+        existing.balanceSpec = cloneBalanceSpec(detectedBalanceSpec)
+      } else if (
+        shouldAutoDetectBalance &&
+        !detectedBalanceSpec &&
+        (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
+        existing.balanceSpec?.reader === 'auto'
+      ) {
+        existing.balanceSpec = null
       }
       if (balance && (balance.total !== null || balance.unlimited || existing.balance === null)) {
         existing.balance = balance
@@ -1320,7 +1382,24 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (view.isLocal || !view.balanceSpec) return null
 
     const apiKey = this.secretKeys.get(providerId) ?? null
-    const balance = await readProviderBalance(view, apiKey, this.fetchFn, this.now())
+    const now = this.now()
+    let balance: ProviderBalance | null
+    if (view.balanceSpec.reader === 'auto') {
+      const detected = await detectProviderBalance(view, apiKey, this.fetchFn, now)
+      if (detected) {
+        current.balanceSpec = cloneBalanceSpec(detected.spec)
+        balance = detected.balance
+      } else {
+        balance = {
+          total: null,
+          currency: view.balanceSpec.currency ?? view.currency ?? 'USD',
+          fetchedAt: now,
+          error: 'No supported balance endpoint was detected.',
+        }
+      }
+    } else {
+      balance = await readProviderBalance(view, apiKey, this.fetchFn, now)
+    }
     current.balance = balance
     await this.persist()
     this.notify()

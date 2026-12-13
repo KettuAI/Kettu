@@ -13,7 +13,7 @@ import { SettingSelect } from '../controls'
 import { DIALOG_MONO_FIELD, SettingsField } from '../settings-dialog'
 import { emptyBalanceSpecDraft, isValidBalanceHttpUrl, type BalanceSpecDraft } from './helpers'
 
-const KNOWN_CUSTOM_READERS = new Set(['sub2api', 'new-api', 'custom'])
+const KNOWN_CUSTOM_READERS = new Set(['auto', 'sub2api', 'new-api', 'custom'])
 const COMMON_CURRENCIES = [
   { value: 'USD', label: 'USD ($)' },
   { value: 'CNY', label: 'CNY (¥)' },
@@ -49,6 +49,7 @@ export function BalanceSpecFields({
 
   const readerOptions = [
     { value: '', label: t('providers.add.balanceReaderNone') },
+    { value: 'auto', label: t('providers.add.balanceReaderAuto') },
     ...(builtInReader
       ? [{ value: builtInReader, label: t('providers.add.balanceReaderPreset') }]
       : []),
@@ -79,7 +80,7 @@ export function BalanceSpecFields({
     scaleTrimmed !== '' &&
     (!Number.isFinite(scaleNum) || scaleNum <= 0 || scaleNum > PROVIDER_MAX_BALANCE_SCALE)
 
-  if (!draft.reader) {
+  if (!draft.reader || draft.reader === 'auto') {
     return (
       <SettingsField label={t('providers.add.balanceLabel')}>
         <SettingSelect

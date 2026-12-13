@@ -112,6 +112,19 @@ interface ImportNoticeState {
 
 type KeyState = 'empty' | 'testing' | 'error' | 'ok'
 
+function defaultBalanceDraftForScreen(screen: ScreenState): BalanceSpecDraft {
+  if (screen.kind === 'custom') {
+    return { ...emptyBalanceSpecDraft(), reader: 'auto' }
+  }
+  if (screen.kind === 'preset') {
+    if (screen.preset.balance) return balanceSpecToDraft(screen.preset.balance)
+    if (!screen.preset.noBalanceApi && screen.preset.category !== 'local') {
+      return { ...emptyBalanceSpecDraft(), reader: 'auto' }
+    }
+  }
+  return emptyBalanceSpecDraft()
+}
+
 function buildInitialModelsFromPreset(preset: ProviderPreset): ProviderModel[] {
   return preset.models.map((m) => ({
     ...m,
@@ -268,7 +281,7 @@ export function AddProviderDialog({
   )
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([])
   const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
-    start.kind === 'preset' ? balanceSpecToDraft(start.preset.balance) : emptyBalanceSpecDraft(),
+    defaultBalanceDraftForScreen(start.kind === 'import' ? { kind: 'pick' } : start),
   )
   const [advOpen, setAdvOpen] = useState(false)
 
@@ -313,9 +326,7 @@ export function AddProviderDialog({
     )
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
-    setBalanceDraft(
-      next.kind === 'preset' ? balanceSpecToDraft(next.preset.balance) : emptyBalanceSpecDraft(),
-    )
+    setBalanceDraft(defaultBalanceDraftForScreen(next))
     setAdvOpen(false)
     setTesting(false)
     setTestResult(null)
@@ -356,7 +367,7 @@ export function AddProviderDialog({
       setOverrideEndpoints({ ...initialEndpoints })
       setAuthKind(resolved.preset.authKind)
       setHeaders(headerRows)
-      setBalanceDraft(balanceSpecToDraft(resolved.preset.balance))
+      setBalanceDraft(defaultBalanceDraftForScreen({ kind: 'preset', preset: resolved.preset }))
       setAdvOpen(headerRows.length > 0)
       setModels(buildInitialModelsFromPreset(resolved.preset))
       setImportNotice({
@@ -385,7 +396,11 @@ export function AddProviderDialog({
     setOverrideEndpoints({ ...resolved.endpoints })
     setAuthKind(resolved.authKind)
     setHeaders(headerRows)
-    setBalanceDraft(balanceSpecToDraft(resolved.balanceSpec))
+    setBalanceDraft(
+      resolved.balanceSpec
+        ? balanceSpecToDraft(resolved.balanceSpec)
+        : defaultBalanceDraftForScreen({ kind: 'custom' }),
+    )
     setApiKey(resolved.apiKey ?? '')
     setAdvOpen(
       hasExplicitEndpoints ||
@@ -568,6 +583,9 @@ export function AddProviderDialog({
       }
       const res = await onTest(input)
       setTestResult(res)
+      if (res.detectedBalanceSpec) {
+        setBalanceDraft(balanceSpecToDraft(res.detectedBalanceSpec))
+      }
       if (res.outcome === 'ok' || res.outcome === 'no_models_endpoint') {
         setModels((prev) => {
           if (screen.kind === 'preset') {
@@ -685,7 +703,15 @@ export function AddProviderDialog({
           ? 'none'
           : authKind
       const customHdrs = headersToRecord(headers)
-      const finalBalanceSpec = isLocalTarget ? null : draftToBalanceSpec(balanceDraft)
+      const finalBalanceSpec = isLocalTarget
+        ? null
+        : balanceDraft.reader === 'auto'
+          ? testResult?.detectedBalanceSpec
+            ? testResult.detectedBalanceSpec
+            : testResult?.outcome === 'ok' || testResult?.outcome === 'no_models_endpoint'
+              ? null
+              : draftToBalanceSpec(balanceDraft)
+          : draftToBalanceSpec(balanceDraft)
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {

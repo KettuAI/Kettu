@@ -27,7 +27,7 @@ export {
   type ProviderManifestResult,
   type SignedProviderManifest,
 } from './manifest'
-export { readProviderBalance, hasBalanceReader } from './balance'
+export { detectProviderBalance, readProviderBalance, hasBalanceReader } from './balance'
 export {
   testProviderConnection,
   fetchProviderModels,
