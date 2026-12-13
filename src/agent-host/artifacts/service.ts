@@ -251,6 +251,8 @@ export const SERVICE_PATH = '/mcp'
 /** A call may carry several files of up to 5 MiB of text each, escaped as JSON. */
 export const BODY_BYTES = 16 * 1024 * 1024
 const TOKEN_BYTES = 32
+const REVOKED_DELETE_GRACE_MS = 60_000
+const REVOKED_GRANTS_MAX = 256
 /** Most stateful MCP sessions kept per grant before evicting the oldest one. */
 const SESSIONS_PER_GRANT = 8
 /** A tool's description in Settings: its first sentence, at most this many characters. */
@@ -743,6 +745,12 @@ export class ArtifactService {
   private port: number | null = null
   /** The live tokens by their SHA-256, so a lookup compares no secret byte by byte. */
   private readonly grants = new Map<string, Grant>()
+  /**
+   * Recently revoked grant digests kept briefly so asynchronous HTTP `DELETE` cleanup requests
+   * (for example, Codex `rmcp` tearing down a session right after Kettu releases it) receive an
+   * idempotent `204 No Content` instead of `401 Unauthorized`.
+   */
+  private readonly revokedGrants = new Map<string, number>()
   /** The token each session attached with, by its digest. */
   private readonly sessions = new Map<string, string>()
   /** Each agent process's folder tokens by folder, kept until the process exits. */
@@ -902,6 +910,7 @@ export class ArtifactService {
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
     this.grants.clear()
+    this.revokedGrants.clear()
     this.sessions.clear()
     this.folders.clear()
     if (!server) return
@@ -1685,6 +1694,7 @@ export class ArtifactService {
     if (!grant) return
     if ('sessionId' in grant) {
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       return
@@ -1700,6 +1710,7 @@ export class ArtifactService {
       return
     }
     this.grants.delete(key)
+    this.rememberRevoked(key)
     this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
@@ -1714,6 +1725,7 @@ export class ArtifactService {
     for (const key of byFolder.values()) {
       const grant = this.grants.get(key)
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       if (!grant || 'sessionId' in grant) continue
@@ -1770,6 +1782,31 @@ export class ArtifactService {
     if (!key || !match) return false
     const given = createHash('sha256').update(match[1]!).digest()
     return timingSafeEqual(given, createHash('sha256').update(key).digest())
+  }
+
+  private rememberRevoked(key: string): void {
+    const now = Date.now()
+    for (const [oldKey, at] of this.revokedGrants) {
+      if (now - at > REVOKED_DELETE_GRACE_MS) this.revokedGrants.delete(oldKey)
+    }
+    this.revokedGrants.delete(key)
+    this.revokedGrants.set(key, now)
+    while (this.revokedGrants.size > REVOKED_GRANTS_MAX) {
+      this.revokedGrants.delete(this.revokedGrants.keys().next().value!)
+    }
+  }
+
+  private isRecentlyRevoked(header: string | undefined): boolean {
+    const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
+    if (!match) return false
+    const key = digest(match[1]!)
+    const at = this.revokedGrants.get(key)
+    if (at === undefined) return false
+    if (Date.now() - at > REVOKED_DELETE_GRACE_MS) {
+      this.revokedGrants.delete(key)
+      return false
+    }
+    return true
   }
 
   private grantEntryOf(header: string | undefined): { key: string; grant: Grant } | null {
@@ -2246,6 +2283,11 @@ export class ArtifactService {
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {
+        if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+          res.writeHead(204)
+          res.end()
+          return
+        }
         return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
       }
       return this.deps.router.handle(req, res, caller, path)
@@ -2253,6 +2295,11 @@ export class ArtifactService {
     if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     const entry = this.grantEntryOf(req.headers.authorization)
     if (!entry) {
+      if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
     const { key: grantKey, grant } = entry
