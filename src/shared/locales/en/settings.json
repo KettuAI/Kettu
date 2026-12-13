@@ -2788,6 +2788,14 @@
         "standby": "Standing by"
       }
     },
+    "naming": {
+      "group": "Name",
+      "name": "Call this computer",
+      "description": "How the sidebar, New session and menus name this computer. A name you give it in the list above wins.",
+      "keywords": "this computer name hostname system name label local",
+      "thisComputer": "This computer",
+      "systemName": "Computer name"
+    },
     "sshUpdates": {
       "group": "SSH daemons",
       "autoUpdate": {

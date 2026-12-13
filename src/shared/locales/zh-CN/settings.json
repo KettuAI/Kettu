@@ -2765,6 +2765,14 @@
         "standby": "备用"
       }
     },
+    "naming": {
+      "group": "名称",
+      "name": "本机显示为",
+      "description": "侧边栏、新建会话和各处菜单里这台电脑的名字。在上面的列表里给它改过名字时，显示改的名字。",
+      "keywords": "本机 电脑名 机器名 主机名 名称 显示 这台电脑",
+      "thisComputer": "本机",
+      "systemName": "电脑名"
+    },
     "sshUpdates": {
       "group": "SSH 守护进程",
       "autoUpdate": {

@@ -610,7 +610,7 @@
   },
   "place": {
     "thisComputer": "本机",
-    "thisComputer_mac": "这台 Mac",
+    "thisComputer_mac": "本机",
     "unknownHost": "另一台电脑",
     "noProject": "无项目"
   },

@@ -14415,37 +14415,111 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   height: 14px;
 }
 
-/* New session's host menu: a host's CPU and memory at the end of its row while the menu is open. */
+/* New session's host menu: one header row names the columns, and each row keeps CPU and memory in
+   two fixed columns from the first frame, a placeholder until the first reading, so the menu never
+   widens. The highlight rests on the chosen row (no check), and the others dim while the pointer
+   is on a row. */
+.k-host-menu {
+  width: calc(248px * var(--spacing-scale));
+}
+.k-host-menu__head {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  height: calc(24px * var(--spacing-scale));
+  padding: 2px calc(8px * var(--spacing-scale)) 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.k-host-menu__title {
+  flex: 1;
+  min-width: 0;
+}
+.k-host-menu__head > .k-load-menu {
+  color: inherit;
+}
+.k-host-menu__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-host-menu [data-checked] .k-host-menu__name {
+  font-weight: var(--weight-medium);
+}
+.k-host-menu [data-slot='dropdown-menu-radio-item'] > * {
+  transition: opacity var(--duration-md) var(--ease-standard);
+}
+.k-host-menu:hover:has([data-highlighted])
+  [data-slot='dropdown-menu-radio-item']:not([data-highlighted])
+  > * {
+  opacity: 0.55;
+}
+.k-host-menu__offline {
+  flex: none;
+  width: calc(74px * var(--spacing-scale));
+  text-align: right;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
 .k-load-menu {
   display: inline-flex;
   flex: none;
   align-items: center;
-  padding-right: 4px;
+  gap: calc(6px * var(--spacing-scale));
   font-size: var(--text-small);
-  color: var(--foreground);
+  color: var(--text-secondary);
 }
-.k-load-menu__label {
-  margin: 0 4px 0 10px;
-  color: var(--muted-foreground);
-}
-.k-load-menu__label:first-child {
-  margin-left: 0;
+.k-load-menu > .k-load-battery {
+  margin-right: calc(4px * var(--spacing-scale));
 }
 .k-load-menu__value {
-  min-width: 4ch;
+  position: relative;
+  width: calc(34px * var(--spacing-scale));
   text-align: right;
+  white-space: nowrap;
 }
-.k-load-menu__value[data-level='warn'] {
+.k-load-menu__value[data-wait]::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  width: 13px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  animation: k-load-wait calc(1100ms * var(--motion-scale)) ease-in-out infinite;
+}
+.k-load-menu__figure {
+  animation: k-load-figure-in calc(200ms * var(--motion-scale)) var(--ease-standard) both;
+}
+.k-load-menu__unit {
+  margin-left: 1px;
+  font-size: 0.875em;
+  color: var(--text-tertiary);
+}
+.k-load-menu__value[data-level='warn'],
+.k-load-menu__value[data-level='warn'] > .k-load-menu__unit {
   color: var(--settings-warn-ink);
 }
-.k-load-menu__value[data-level='bad'] {
+.k-load-menu__value[data-level='bad'],
+.k-load-menu__value[data-level='bad'] > .k-load-menu__unit {
   color: var(--danger);
 }
-.k-load-menu > .k-load-battery-slot {
-  display: inline-flex;
-  justify-content: flex-end;
-  width: 44px;
-  margin-left: 6px;
+@keyframes k-load-wait {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes k-load-figure-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
 }
 
 /* Settings > Archived sessions: wider column aligned with other pages' left edge, toolbar,
