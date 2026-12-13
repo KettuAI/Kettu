@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assignSwarmMemberColors,
+  computeSwarmTimelineSpan,
+  countSwarmActivity,
   DEFAULT_SWARM_CHANNEL,
   deriveSwarmBadgeSummary,
+  deriveSwarmBoardMessages,
+  deriveSwarmLanes,
   deriveSwarmOverview,
   deriveSwarmStatus,
   inferSwarmMemberRole,
@@ -12,7 +17,12 @@ import {
   normalizeSwarmWorkspaceMode,
   parseSwarmMentions,
   parseSwarmRefs,
+  stripSwarmPostTitle,
+  SWARM_MAX_MAX_SPAN_MS,
+  SWARM_MAX_MIN_SPAN_MS,
+  SWARM_PANEL_SPAN_MS,
   type SwarmMember,
+  type SwarmPendingApproval,
   type SwarmPost,
   type SwarmSnapshot,
 } from './swarm'
@@ -254,6 +264,331 @@ describe('Swarm 共享模型纯函数', () => {
         }),
       ).toBe(true)
       expect(isSwarmMemberInfo({ name: 'echo' })).toBe(false)
+    })
+  })
+
+  describe('成员泳道与消息板推导', () => {
+    const at = (h: number, m: number, s = 0) => Date.UTC(2026, 11, 13, h, m, s)
+    const iso = (h: number, m: number, s = 0) => new Date(at(h, m, s)).toISOString()
+
+    function makeSnapshot(
+      members: SwarmMember[],
+      posts: SwarmPost[],
+      createdAt: string | null = iso(11, 41),
+    ): SwarmSnapshot {
+      const overview = deriveSwarmOverview(members, posts)
+      return {
+        swarmId: 'swarm-1',
+        title: 'Refactor ACP stream parser',
+        status: deriveSwarmStatus(members, overview, posts.length),
+        createdAt,
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview,
+      }
+    }
+
+    it('按固定规则分配成员颜色：协调者固定蓝，其余成员按加入顺序循环紫/绿/青/粉', () => {
+      const colors = assignSwarmMemberColors([
+        makeMember({ name: 'coordinator', role: 'coordinator' }),
+        makeMember({ name: 'parser' }),
+        makeMember({ name: 'api' }),
+        makeMember({ name: 'verifier' }),
+        makeMember({ name: 'monitor' }),
+        makeMember({ name: 'extra' }),
+      ])
+      expect(colors).toEqual({
+        coordinator: 'blue',
+        parser: 'purple',
+        api: 'green',
+        verifier: 'cyan',
+        monitor: 'pink',
+        extra: 'purple',
+      })
+    })
+
+    it('剥离帖子首行 Markdown 语法与 [done]/[stall] 标记作为块标题', () => {
+      expect(stripSwarmPostTitle('[done] **Chunk parsing** now lives in `parseChunk()`')).toBe(
+        'Chunk parsing now lives in parseChunk()',
+      )
+      expect(stripSwarmPostTitle('## [done]: [Fix mapper](https://example.com)\nsecond line')).toBe(
+        'Fix mapper',
+      )
+      expect(stripSwarmPostTitle('[done]\n- Actual title on second line')).toBe(
+        'Actual title on second line',
+      )
+      expect(stripSwarmPostTitle('[stall] Blocked: merge conflict in `connection.ts`')).toBe(
+        'Blocked: merge conflict in connection.ts',
+      )
+    })
+
+    it('从 brief / done / @mention / #seq 引用推导完成块与交接线，并让空闲协调者不画运行块', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting', model: 'Gemini 4 Neon' }),
+        makeMember({
+          name: 'parser',
+          state: 'working',
+          model: 'Gemini 4 Neon',
+          summary: 'Tidying chunk types',
+        }),
+        makeMember({ name: 'api', state: 'waiting', model: 'Gemini 4 Carbon' }),
+        makeMember({ name: 'verifier', state: 'waiting', model: 'Claude Opus 5.5' }),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          time: iso(11, 42),
+          text: '@parser Split stream chunk parsing out of mapToolCall.',
+        }),
+        makePost({
+          seq: 2,
+          agent: 'coordinator',
+          kind: 'brief',
+          time: iso(11, 43),
+          text: '@api Own session/fork in connection.ts.',
+        }),
+        makePost({
+          seq: 3,
+          agent: 'parser',
+          time: iso(11, 48),
+          text: '[done] **Chunk parsing** now lives in `parseChunk()`\ncommit 8f31c9a\n18 new tests pass @verifier',
+        }),
+        makePost({
+          seq: 4,
+          agent: 'verifier',
+          time: iso(11, 52),
+          // References #3 (authored by parser) without an explicit @parser mention
+          text: 'Edge case in #3: empty chunk returns early.',
+        }),
+        makePost({
+          seq: 5,
+          agent: 'parser',
+          time: iso(11, 54),
+          text: '@verifier Fixed. Empty chunks now fall through.',
+        }),
+      ]
+      const now = at(12, 4)
+      const lanes = deriveSwarmLanes(makeSnapshot(members, posts), [], now)
+
+      // Coordinator is waiting for teammates -> idle, no running block.
+      expect(
+        lanes.tasks.filter((t) => t.agentId === 'coordinator' && t.status === 'running'),
+      ).toEqual([])
+      expect(lanes.workingCount).toBe(1)
+      expect(lanes.needsYouCount).toBe(0)
+
+      // Brief -> Done for parser (#1 -> #3), stripped Markdown & [done], plus tooltip summary lines.
+      const parserDone1 = lanes.tasks.find((t) => t.id === 'p-3')
+      expect(parserDone1).toMatchObject({
+        agentId: 'parser',
+        status: 'done',
+        title: 'Chunk parsing now lives in parseChunk()',
+        start: at(11, 42),
+        end: at(11, 48),
+        summary: ['commit 8f31c9a', '18 new tests pass @verifier'],
+        handoffTo: 'p-4',
+      })
+
+      // Coordinator brief #1 connects to parser's first block #3.
+      const brief1 = lanes.tasks.find((t) => t.id === 'p-1')
+      expect(brief1?.handoffTo).toBe('p-3')
+
+      // Verifier's post #4 starts from parser's @verifier post #3 and hands off via #3 ref to parser #5.
+      const verifierReview = lanes.tasks.find((t) => t.id === 'p-4')
+      expect(verifierReview).toMatchObject({
+        agentId: 'verifier',
+        status: 'done',
+        start: at(11, 48),
+        end: at(11, 52),
+        handoffTo: 'p-5',
+      })
+
+      // Parser's post #5 was triggered by verifier's #3 reference at 11:52.
+      const parserFix = lanes.tasks.find((t) => t.id === 'p-5')
+      expect(parserFix).toMatchObject({
+        agentId: 'parser',
+        status: 'done',
+        start: at(11, 52),
+        end: at(11, 54),
+      })
+
+      // Parser's ongoing work extends to now (end omitted) with member summary title.
+      const parserRun = lanes.tasks.find((t) => t.id === 'run-parser')
+      expect(parserRun).toMatchObject({
+        agentId: 'parser',
+        status: 'running',
+        title: 'Tidying chunk types',
+        start: at(11, 54),
+      })
+      expect(parserRun?.end).toBeUndefined()
+    })
+
+    it('支持 @all 触发块与交接线，以及没人找他时取上一条帖子或发帖前 1 分钟的较晚者', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'monitor', state: 'waiting' }),
+        makeMember({ name: 'worker', state: 'waiting' }),
+      ]
+      const posts: SwarmPost[] = [
+        // Unprompted first post by monitor -> starts 1m before posting (11:49..11:50).
+        makePost({ seq: 1, agent: 'monitor', time: iso(11, 50), text: 'Watch started.' }),
+        // Second unprompted post 30s later -> starts at previous post (11:50..11:50:30).
+        makePost({ seq: 2, agent: 'monitor', time: iso(11, 50, 30), text: 'Heartbeat ok.' }),
+        // Third unprompted post 5m later -> starts 1m before posting (11:54:30..11:55:30).
+        makePost({ seq: 3, agent: 'monitor', time: iso(11, 55, 30), text: 'Still quiet.' }),
+        // Coordinator broadcasts @all -> wakes worker.
+        makePost({ seq: 4, agent: 'coordinator', time: iso(11, 56), text: '@all Wrap up now.' }),
+        makePost({ seq: 5, agent: 'worker', time: iso(11, 58), text: '[done] Wrapped up.' }),
+      ]
+      const lanes = deriveSwarmLanes(makeSnapshot(members, posts), [], at(12, 0))
+
+      expect(lanes.tasks.find((t) => t.id === 'p-1')).toMatchObject({
+        start: at(11, 49),
+        end: at(11, 50),
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-2')).toMatchObject({
+        start: at(11, 50),
+        end: at(11, 50, 30),
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-3')).toMatchObject({
+        start: at(11, 54, 30),
+        end: at(11, 55, 30),
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-4')?.handoffTo).toBe('p-5')
+      expect(lanes.tasks.find((t) => t.id === 'p-5')).toMatchObject({
+        start: at(11, 56),
+        end: at(11, 58),
+      })
+    })
+
+    it('推导 [stall] 红色停滞块：持续到再次发帖（或 now），并在被触发解除后衔接下一完成块', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'api', state: 'waiting' }),
+        makeMember({ name: 'parser', state: 'waiting' }),
+      ]
+      const posts: SwarmPost[] = [
+        // api stalls at 11:45 and posts again at 11:52 without external trigger -> red 11:45..11:52.
+        makePost({
+          seq: 1,
+          agent: 'api',
+          time: iso(11, 45),
+          text: '[stall] Blocked: merge conflict in connection.ts',
+        }),
+        makePost({
+          seq: 2,
+          agent: 'api',
+          time: iso(11, 52),
+          text: 'Resolved conflict and continued.',
+        }),
+        // parser stalls at 11:50 and never posts again -> open red block from 11:50 to now.
+        makePost({
+          seq: 3,
+          agent: 'parser',
+          time: iso(11, 50),
+          text: '[stall] Waiting on fixture schema',
+        }),
+      ]
+      const lanes = deriveSwarmLanes(makeSnapshot(members, posts), [], at(12, 0))
+
+      const closedStall = lanes.tasks.find((t) => t.id === 'stall-1')
+      expect(closedStall).toMatchObject({
+        agentId: 'api',
+        status: 'failed',
+        title: 'Blocked: merge conflict in connection.ts',
+        start: at(11, 45),
+        end: at(11, 52),
+      })
+
+      const openStall = lanes.tasks.find((t) => t.id === 'stall-3')
+      expect(openStall).toMatchObject({
+        agentId: 'parser',
+        status: 'failed',
+        title: 'Waiting on fixture schema',
+        start: at(11, 50),
+      })
+      expect(openStall?.end).toBeUndefined()
+      // Stalled blocks never count as running or needs you.
+      expect(lanes.workingCount).toBe(0)
+      expect(lanes.needsYouCount).toBe(0)
+    })
+
+    it('仅由待审批请求推导橙色 Needs you 块，waiting 状态不算，且与顶栏计数口径一致', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'parser', state: 'working', summary: 'Tidying chunk types' }),
+        // verifier's turn is open while awaiting permission, so snapshot reports state === 'working'
+        makeMember({ name: 'verifier', state: 'working', summary: 'Running tests' }),
+        makeMember({ name: 'api', state: 'waiting' }),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'verifier',
+          time: iso(11, 57),
+          text: '@you Can I run the integration suite? It opens a local port on 4319.',
+        }),
+      ]
+      const approvals: SwarmPendingApproval[] = [
+        {
+          memberName: 'verifier',
+          sessionId: 'sess-verifier',
+          entryId: 'entry-42',
+          requestId: 'req-42',
+          title: 'Run the integration suite',
+          ask: 'pnpm vitest --project acp-integration opens a local port on 4319.',
+          requestedAt: at(11, 57, 30),
+          approveOptionId: 'allow_once',
+          rejectOptionId: 'reject_once',
+        },
+      ]
+      const snapshot = makeSnapshot(members, posts)
+      const lanes = deriveSwarmLanes(snapshot, approvals, at(12, 4))
+
+      expect(lanes.workingCount).toBe(1)
+      expect(lanes.needsYouCount).toBe(1)
+      expect(countSwarmActivity(snapshot, approvals)).toEqual({
+        workingCount: 1,
+        needsYouCount: 1,
+      })
+
+      const waitingTask = lanes.tasks.find((t) => t.status === 'waiting')
+      expect(waitingTask).toMatchObject({
+        agentId: 'verifier',
+        title: 'Run the integration suite',
+        ask: 'pnpm vitest --project acp-integration opens a local port on 4319.',
+        start: at(11, 57, 30),
+      })
+      expect(waitingTask?.end).toBeUndefined()
+      // Verifier must not also emit a running block while awaiting approval.
+      expect(lanes.tasks.some((t) => t.agentId === 'verifier' && t.status === 'running')).toBe(
+        false,
+      )
+
+      // Board question to `you` carries `question` (Needs you) while pending, and flips to `ask` once settled.
+      const boardPending = deriveSwarmBoardMessages(snapshot, approvals)
+      expect(boardPending[0]).toMatchObject({ from: 'verifier', to: 'you', kind: 'question' })
+      const boardSettled = deriveSwarmBoardMessages(snapshot, [])
+      expect(boardSettled[0]).toMatchObject({ from: 'verifier', to: 'you', kind: 'ask' })
+    })
+
+    it('按侧栏固定 12 分钟、最大化 10 分钟到 2 小时计算泳道时间窗口', () => {
+      expect(computeSwarmTimelineSpan({ startedAt: at(11, 41), now: at(12, 4) }, false)).toBe(
+        SWARM_PANEL_SPAN_MS,
+      )
+      expect(computeSwarmTimelineSpan({ startedAt: at(11, 41), now: at(12, 4) }, true)).toBe(
+        23 * 60_000,
+      )
+      expect(computeSwarmTimelineSpan({ startedAt: at(12, 0), now: at(12, 3) }, true)).toBe(
+        SWARM_MAX_MIN_SPAN_MS,
+      )
+      expect(computeSwarmTimelineSpan({ startedAt: at(9, 0), now: at(12, 30) }, true)).toBe(
+        SWARM_MAX_MAX_SPAN_MS,
+      )
     })
   })
 })

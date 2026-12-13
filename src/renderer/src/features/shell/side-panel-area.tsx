@@ -138,6 +138,8 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   document: null,
   sheet: 648,
 }
+// The Swarm lanes + board view opens at 640px by default when room allows.
+const SWARM_PANEL_WIDTH = 640
 const CONTENT_ROOM = 560
 
 /**
@@ -305,8 +307,11 @@ export function SidePanelArea({
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const fits = artifactWidth !== null && lastAreaWidth - artifactWidth >= CONTENT_ROOM
-  const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
+  const desiredWidth = held === 'swarm' ? SWARM_PANEL_WIDTH : artifactWidth
+  const minContentRoom = held === 'swarm' ? MIN_WIDTH : CONTENT_ROOM
+  const fits =
+    desiredWidth !== null && (lastAreaWidth === 0 || lastAreaWidth - desiredWidth >= minContentRoom)
+  const openSize = fits ? `${desiredWidth}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
   if (opensAt.open !== !!held) {

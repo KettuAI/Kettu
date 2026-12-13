@@ -3251,11 +3251,11 @@
 .ks-glide-zone {
   position: relative;
 }
-.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool) {
+.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool) {
   position: relative;
 }
 .ks-glide-zone
-  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool):is(
+  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool):is(
     :hover,
     [aria-expanded='true'],
     [data-popup-open]
@@ -3263,10 +3263,7 @@
   background: transparent;
 }
 /* An item whose popup is open keeps a fill while the highlight is on another one. */
-.ks-glide-zone
-  :is(.ks-crumb, .ks-title-more, .ks-chip, .ksw-header-chip)[data-popup-open]:not(
-    [data-highlighted]
-  ) {
+.ks-glide-zone :is(.ks-crumb, .ks-title-more, .ks-chip)[data-popup-open]:not([data-highlighted]) {
   background: var(--bg-hover);
 }
 /* Rows of these popover lists share one gliding highlight, so they draw no hover fill. */
@@ -3402,17 +3399,6 @@
 .ks-chip--overflow {
   padding: 0 7px;
   font-weight: var(--weight-medium);
-}
-.ks-header-chips .ksw-header-chip {
-  flex: none;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: calc(var(--radius) * 7 / 6);
-  background: transparent;
-  box-shadow: none;
-  font-size: calc(12.5px * var(--type-scale-small));
-  font-weight: var(--weight-normal);
-  color: var(--shell-muted);
 }
 
 /* Narrower bars keep the plan's step only while there is room, then only its ring and count. */

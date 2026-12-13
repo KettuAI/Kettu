@@ -976,6 +976,13 @@
   --tab-active-bg: var(--bg-app);
   --scrollbar-thumb-hover: rgb(20 26 34 / 34%);
   --subagent-bg: #ffffff;
+  --swarm-member-blue: rgb(0 96 226 / 78%);
+  --swarm-member-purple: rgb(166 81 240 / 85%);
+  --swarm-member-green: rgb(46 170 108 / 85%);
+  --swarm-member-cyan: rgb(20 179 240 / 85%);
+  --swarm-member-pink: rgb(238 62 158 / 78%);
+  --swarm-av-bright: #ffffff;
+  --swarm-you-ink: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1608,6 +1615,13 @@
     --tab-active-bg: #2e2e30;
     --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
     --subagent-bg: #1b1b1e;
+    --swarm-member-blue: rgb(0 96 226 / 78%);
+    --swarm-member-purple: rgb(166 81 240 / 85%);
+    --swarm-member-green: rgb(46 170 108 / 85%);
+    --swarm-member-cyan: rgb(20 179 240 / 85%);
+    --swarm-member-pink: rgb(238 62 158 / 78%);
+    --swarm-av-bright: #ffffff;
+    --swarm-you-ink: #ffffff;
   }
 }
 
@@ -2237,6 +2251,13 @@
   --tab-active-bg: #2e2e30;
   --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
   --subagent-bg: #1b1b1e;
+  --swarm-member-blue: rgb(0 96 226 / 78%);
+  --swarm-member-purple: rgb(166 81 240 / 85%);
+  --swarm-member-green: rgb(46 170 108 / 85%);
+  --swarm-member-cyan: rgb(20 179 240 / 85%);
+  --swarm-member-pink: rgb(238 62 158 / 78%);
+  --swarm-av-bright: #ffffff;
+  --swarm-you-ink: #ffffff;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in

@@ -46,9 +46,10 @@ export interface SessionHeaderLayout {
 
 /** Priority order: active alerts and running work stay visible; passive metadata folds first. */
 export const HEADER_CHIP_PRIORITY = {
+  swarmNeeds: 8,
   familyAlert: 10,
+  swarmActive: 12,
   workspaceWarn: 15,
-  swarmActive: 18,
   familyActive: 20,
   planActive: 25,
   workspace: 30,

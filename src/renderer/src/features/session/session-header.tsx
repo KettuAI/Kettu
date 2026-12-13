@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { backTo } from '@renderer/app/history'
@@ -20,6 +21,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
+import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { useStepSessionTitle } from '@renderer/features/tasks/use-task'
 import { BranchNavigator } from './branch-navigator'
@@ -218,29 +220,32 @@ export const SessionHeader = memo(function SessionHeader({
   const planState = useSessionPlanState(summary.id, session?.status, planEligible)
   const viewersState = useSessionViewers(summary.id, summary.projectPath)
   const swarm = useSwarmContext(summary.id)
+  const { approvals: swarmApprovals } = useSwarmApprovals(
+    swarm.coordinatorSessionId,
+    swarm.snapshot,
+  )
   const { openSwarmPane } = swarm
-  const swarmActiveCount = swarm.snapshot
-    ? swarm.snapshot.members.filter((member) => member.state === 'working').length
-    : (swarm.badge?.activeCount ?? 0)
-  const swarmTotalCount = swarm.snapshot
-    ? swarm.snapshot.members.filter((member) => member.state !== 'killed').length
-    : (swarm.badge?.totalCount ?? 0)
+  const { workingCount: swarmWorkingCount, needsYouCount: swarmNeedsYouCount } = countSwarmActivity(
+    swarm.snapshot,
+    swarmApprovals,
+    swarm.badge,
+  )
   const swarmOverflowState = useMemo(
     () =>
       swarm.hasSwarm
         ? {
             title: swarm.snapshot?.title || swarm.badge?.title || ts('swarm.untitled'),
-            activeCount: swarmActiveCount,
-            totalCount: swarmTotalCount,
-            onOpen: () => openSwarmPane('members'),
+            workingCount: swarmWorkingCount,
+            needsYouCount: swarmNeedsYouCount,
+            onOpen: openSwarmPane,
           }
         : null,
     [
       swarm.hasSwarm,
       swarm.snapshot?.title,
       swarm.badge?.title,
-      swarmActiveCount,
-      swarmTotalCount,
+      swarmWorkingCount,
+      swarmNeedsYouCount,
       openSwarmPane,
       ts,
     ],
@@ -257,12 +262,18 @@ export const SessionHeader = memo(function SessionHeader({
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
     if (swarm.hasSwarm) {
+      const both = swarmWorkingCount > 0 && swarmNeedsYouCount > 0
+      const active = swarmWorkingCount > 0 || swarmNeedsYouCount > 0
       list.push({
         id: 'swarm',
         priority:
-          swarmActiveCount > 0 ? HEADER_CHIP_PRIORITY.swarmActive : HEADER_CHIP_PRIORITY.swarmQuiet,
-        fullWidth: 112,
-        compactWidth: 56,
+          swarmNeedsYouCount > 0
+            ? HEADER_CHIP_PRIORITY.swarmNeeds
+            : swarmWorkingCount > 0
+              ? HEADER_CHIP_PRIORITY.swarmActive
+              : HEADER_CHIP_PRIORITY.swarmQuiet,
+        fullWidth: both ? 176 : active ? 104 : 68,
+        compactWidth: both ? 132 : 72,
       })
     }
     if (planState) {
@@ -336,7 +347,8 @@ export const SessionHeader = memo(function SessionHeader({
     return list
   }, [
     swarm.hasSwarm,
-    swarmActiveCount,
+    swarmWorkingCount,
+    swarmNeedsYouCount,
     family,
     botWork,
     branchState,
