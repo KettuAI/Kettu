@@ -127,6 +127,8 @@ type PageView =
   | { kind: 'task'; taskId: string; flow?: true }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
+  // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
+  | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -2451,6 +2453,17 @@ export function openWorkflowEditor(workflowId: string | null, hostId?: string | 
   }))
 }
 
+/** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
+export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
+  useViewStore.setState((s) => ({
+    main:
+      hostName !== undefined
+        ? { kind: 'remote-desktop', hostId, hostName }
+        : { kind: 'remote-desktop', hostId },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -4128,6 +4141,8 @@ export function viewKey(view: HistoryView): string {
       return `task:${view.taskId}`
     case 'workflow-editor':
       return `workflow-editor:${view.hostId ?? ''}:${view.workflowId ?? 'new'}`
+    case 'remote-desktop':
+      return `remote-desktop:${view.hostId ?? 'self'}`
     default:
       return view.kind
   }

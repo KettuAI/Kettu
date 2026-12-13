@@ -208,6 +208,7 @@ export interface IpcDeps {
   agentHost: AgentHost
   terminalHost: TerminalHost
   deviceHost: DeviceHost
+  connectRemoteDesktop(sender: WebContents): void
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
@@ -836,6 +837,7 @@ export function registerIpcHandlers({
   agentHost,
   terminalHost,
   deviceHost,
+  connectRemoteDesktop,
   artifacts,
   genUiFrames,
   browserViews,
@@ -1964,6 +1966,7 @@ export function registerIpcHandlers({
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
+  on('remote-desktop:connect', (event) => connectRemoteDesktop(event.sender))
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

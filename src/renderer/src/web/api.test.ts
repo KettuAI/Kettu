@@ -55,6 +55,7 @@ function createFakeLink(requestImpl: (method: string, params?: unknown) => Promi
     onHostEvent: () => () => {},
     onTerminalEvent: () => () => {},
     onDeviceEvent: () => () => {},
+    onRemoteDesktopEvent: () => () => {},
   } as unknown as HostLink
 
   return {
@@ -179,6 +180,7 @@ describe('webApi avatars and resync recovery', () => {
       onHostEvent: () => () => {},
       onTerminalEvent: () => () => {},
       onDeviceEvent: () => () => {},
+      onRemoteDesktopEvent: () => () => {},
     } as unknown as HostLink
 
     const api = webApi(link, fakeSettings, {
@@ -395,6 +397,7 @@ describe('webApi avatars and resync recovery', () => {
       onHostEvent: () => () => {},
       onTerminalEvent: () => () => {},
       onDeviceEvent: () => () => {},
+      onRemoteDesktopEvent: () => () => {},
     } as unknown as HostLink
 
     const api = webApi(link, fakeSettings, {

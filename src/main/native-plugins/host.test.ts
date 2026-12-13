@@ -8,7 +8,11 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginManifestEntry } from '@shared/native-plugins'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  REMOTE_DESKTOP_PLUGIN_ID,
+  type NativePluginManifestEntry,
+} from '@shared/native-plugins'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
 import { updateFileMessage } from '../update-sources'
@@ -156,14 +160,22 @@ describe('按操作系统过滤与最小净化环境变量', () => {
       })
 
     const macHost = makeHost('darwin')
-    expect(macHost.list().map((p) => p.id)).toEqual([DYNAMIC_ISLAND_PLUGIN_ID])
+    expect(macHost.list().map((p) => p.id)).toEqual([
+      DYNAMIC_ISLAND_PLUGIN_ID,
+      REMOTE_DESKTOP_PLUGIN_ID,
+    ])
 
-    for (const os of ['win32', 'linux'] as const) {
-      const host = makeHost(os)
-      expect(host.list()).toEqual([])
-      expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
-      await expect(host.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
-    }
+    const winHost = makeHost('win32')
+    expect(winHost.list().map((p) => p.id)).toEqual([REMOTE_DESKTOP_PLUGIN_ID])
+    expect(winHost.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
+    await expect(winHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
+
+    const linuxHost = makeHost('linux')
+    expect(linuxHost.list()).toEqual([])
+    expect(linuxHost.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
+    expect(linuxHost.get(REMOTE_DESKTOP_PLUGIN_ID)).toBeNull()
+    await expect(linuxHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
+    await expect(linuxHost.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow()
   })
 
   it('sanitizedNativeEnv 严格剥离用户与 Agent 密钥变量', () => {

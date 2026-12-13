@@ -1,0 +1,794 @@
+import { EventEmitter } from 'node:events'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ComputerHold } from '@shared/computer-use'
+import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
+import {
+  decodeOpenPayload,
+  encodeAckPayload,
+  encodeBusFrame,
+  PluginStreamFrameDecoder,
+  PluginStreamFrameType,
+} from '@shared/plugin-stream-bus'
+import type { PortChannel } from '@shared/port-channel'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
+import type { LaneTarget } from '@shared/remote/data-lane'
+import type { PairedDevice } from '@shared/remote/device'
+import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+  type RemoteDesktopDisplay,
+  type RemoteDesktopEvent,
+  type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopIndicatorState,
+  type RemoteDesktopPluginToHostControl,
+  type RemoteDesktopSettings,
+} from '@shared/remote-desktop'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { DataLaneRouter } from '../../remote-host/data-lane'
+import type { ManagedNativeProcess } from '../native-plugins/host'
+import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
+import {
+  LocalRemoteDesktopPluginBridge,
+  type RemoteDesktopPluginBridge,
+  type RemoteDesktopPluginState,
+  type RemoteDesktopPluginViewerStreams,
+} from './plugin-bridge'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'kettu-rd-host-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+const TEST_DISPLAYS: RemoteDesktopDisplay[] = [
+  {
+    id: 1,
+    index: 0,
+    name: 'Built-in Retina Display',
+    width: 2560,
+    height: 1440,
+    scaleFactor: 2,
+    primary: true,
+  },
+  {
+    id: 2,
+    index: 1,
+    name: 'Studio Display',
+    width: 5120,
+    height: 2880,
+    scaleFactor: 2,
+    primary: false,
+  },
+]
+
+interface MockViewerHandle extends RemoteDesktopPluginViewerStreams {
+  sentControls: RemoteDesktopHostToPluginControl[]
+  emitControl(msg: RemoteDesktopPluginToHostControl): void
+  emitVideo(bytes: Uint8Array): void
+  emitClose(): void
+}
+
+class MockPluginBridge implements RemoteDesktopPluginBridge {
+  readonly events = new EventEmitter()
+  runState: NativePluginRunState = { state: 'off' }
+  state: RemoteDesktopPluginState = {
+    version: '1.0.0',
+    hardwareEncoder: true,
+    permissions: { screenRecording: true, accessibility: true },
+    displays: structuredClone(TEST_DISPLAYS),
+  }
+  readonly viewerHandles = new Map<string, MockViewerHandle>()
+  disconnectAllCalls = 0
+  stopCalls = 0
+
+  onStateChange(listener: (state: RemoteDesktopPluginState) => void): () => void {
+    this.events.on('state', listener)
+    return () => this.events.off('state', listener)
+  }
+
+  onRunStateChange(listener: (state: NativePluginRunState) => void): () => void {
+    this.events.on('runState', listener)
+    return () => this.events.off('runState', listener)
+  }
+
+  async ensureStarted(): Promise<RemoteDesktopPluginState> {
+    this.runState = { state: 'running' }
+    this.events.emit('runState', this.runState)
+    return structuredClone(this.state)
+  }
+
+  async probe(): Promise<RemoteDesktopPluginState> {
+    return structuredClone(this.state)
+  }
+
+  async requestPermission(
+    permission: 'screenRecording' | 'accessibility',
+  ): Promise<RemoteDesktopPluginState> {
+    this.state = {
+      ...this.state,
+      permissions: { ...this.state.permissions, [permission]: true },
+    }
+    this.events.emit('state', structuredClone(this.state))
+    return structuredClone(this.state)
+  }
+
+  async openViewerStreams(params: { viewerId: string }): Promise<RemoteDesktopPluginViewerStreams> {
+    const controlListeners = new Set<(msg: RemoteDesktopPluginToHostControl) => void>()
+    const videoListeners = new Set<(bytes: Uint8Array) => void>()
+    const closeListeners = new Set<(err?: PortError) => void>()
+    const sentControls: RemoteDesktopHostToPluginControl[] = []
+
+    const handle: MockViewerHandle = {
+      sentControls,
+      sendControl: async (msg) => {
+        sentControls.push(msg)
+      },
+      onControl: (listener) => {
+        controlListeners.add(listener)
+        return () => controlListeners.delete(listener)
+      },
+      onVideoBytes: (listener) => {
+        videoListeners.add(listener)
+        return () => videoListeners.delete(listener)
+      },
+      onClose: (listener) => {
+        closeListeners.add(listener)
+        return () => closeListeners.delete(listener)
+      },
+      close: async () => {},
+      emitControl: (msg) => {
+        for (const l of controlListeners) l(msg)
+      },
+      emitVideo: (bytes) => {
+        for (const l of videoListeners) l(bytes)
+      },
+      emitClose: () => {
+        for (const l of closeListeners) l()
+      },
+    }
+
+    this.viewerHandles.set(params.viewerId, handle)
+    return handle
+  }
+
+  async disconnectAll(): Promise<void> {
+    this.disconnectAllCalls++
+  }
+
+  async stop(): Promise<void> {
+    this.stopCalls++
+    this.runState = { state: 'off' }
+    this.events.emit('runState', this.runState)
+  }
+}
+
+function createMemoryPortPair(): {
+  client: PortChannel
+  host: PortChannel
+  clientEvents: RemoteDesktopEvent[]
+  rpc: (method: string, params?: unknown) => Promise<unknown>
+} {
+  let hostOnMsg: ((data: unknown) => void) | null = null
+  let hostOnClose: (() => void) | null = null
+  let clientOnMsg: ((data: unknown) => void) | null = null
+  let clientOnClose: (() => void) | null = null
+  let closed = false
+
+  const host: PortChannel = {
+    send: (msg) => {
+      if (!closed) clientOnMsg?.(msg)
+    },
+    onMessage: (listener) => {
+      hostOnMsg = listener
+    },
+    onClose: (listener) => {
+      hostOnClose = listener
+    },
+    close: () => {
+      if (closed) return
+      closed = true
+      hostOnClose?.()
+      clientOnClose?.()
+    },
+  }
+
+  const client: PortChannel = {
+    send: (msg) => {
+      if (!closed) hostOnMsg?.(msg)
+    },
+    onMessage: (listener) => {
+      clientOnMsg = listener
+    },
+    onClose: (listener) => {
+      clientOnClose = listener
+    },
+    close: () => {
+      if (closed) return
+      closed = true
+      clientOnClose?.()
+      hostOnClose?.()
+    },
+  }
+
+  const clientEvents: RemoteDesktopEvent[] = []
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
+  let nextId = 1
+
+  client.onMessage((raw) => {
+    const msg = raw as Record<string, unknown>
+    if (msg.type === 'event') {
+      clientEvents.push(msg.event as RemoteDesktopEvent)
+    } else if (msg.type === 'response' && typeof msg.id === 'number') {
+      pending.get(msg.id)?.resolve(msg.result)
+      pending.delete(msg.id)
+    } else if (msg.type === 'error' && typeof msg.id === 'number') {
+      const err = msg.error as PortError
+      pending.get(msg.id)?.reject(new PortRequestError(err))
+      pending.delete(msg.id)
+    }
+  })
+
+  const rpc = (method: string, params?: unknown): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      client.send({ type: 'request', id, method, params })
+    })
+
+  return { client, host, clientEvents, rpc }
+}
+
+describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integration', () => {
+  it('forbids remote devices from flipping remoteDesktop.enabled from false to true, while allowing disable & quality updates', () => {
+    const disabledSettings = structuredClone(DEFAULT_SETTINGS)
+    expect(disabledSettings.remoteDesktop.enabled).toBe(false)
+
+    let caught: unknown
+    try {
+      assertRemoteSettingsPatchAllowed(disabledSettings, { remoteDesktop: { enabled: true } })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(PortRequestError)
+    expect((caught as PortRequestError).code).toBe('forbidden')
+
+    // Quality updates and disabling remain allowed remotely.
+    expect(() =>
+      assertRemoteSettingsPatchAllowed(disabledSettings, {
+        remoteDesktop: { defaultQuality: 'crisp' },
+      }),
+    ).not.toThrow()
+
+    const enabledSettings = structuredClone(DEFAULT_SETTINGS)
+    enabledSettings.remoteDesktop.enabled = true
+    expect(() =>
+      assertRemoteSettingsPatchAllowed(enabledSettings, { remoteDesktop: { enabled: false } }),
+    ).not.toThrow()
+    expect(() =>
+      assertRemoteSettingsPatchAllowed(enabledSettings, { remoteDesktop: { enabled: true } }),
+    ).not.toThrow()
+  })
+
+  it('rejects isolated Bot callers and remote calls to local-only setup methods with forbidden', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      bridge,
+    })
+
+    const botCaller: RemoteDesktopCaller = {
+      kind: 'remote',
+      deviceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      deviceName: 'External Bot',
+      via: 'relay',
+      role: 'bot',
+    }
+    await expect(
+      service.handleRequest(botCaller, 'remoteDesktop.status', {}),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await expect(service.handleRequest(botCaller, 'remoteDesktop.open', {})).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+
+    const ownerCaller: RemoteDesktopCaller = {
+      kind: 'remote',
+      deviceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      deviceName: 'iPhone 17 Pro',
+      via: 'relay',
+      role: 'owner',
+    }
+    for (const localMethod of [
+      'remoteDesktop.probePermissions',
+      'remoteDesktop.requestPermission',
+      'remoteDesktop.disconnectAll',
+    ]) {
+      await expect(service.handleRequest(ownerCaller, localMethod, {})).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+
+    await service.dispose()
+  })
+
+  it('enforces single-controller mutex, atomic takeOver, strict view-mode input dropping, and Computer Use handoff', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const indicators: (RemoteDesktopIndicatorState | null)[] = []
+    let currentHold: ComputerHold | null = {
+      sessionId: 'sess-cu-1',
+      agentId: 'codex',
+      agentName: 'Codex',
+      app: 'Safari',
+      appPath: null,
+      control: 'agent',
+      act: null,
+      window: null,
+    }
+    const pausedSessions: string[] = []
+
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      getComputerHold: () => currentHold,
+      pauseComputerUse: (sessionId) => {
+        pausedSessions.push(sessionId)
+        if (currentHold && currentHold.sessionId === sessionId) {
+          currentHold = { ...currentHold, control: 'you' }
+        }
+      },
+      onIndicatorChange: (ind) => indicators.push(ind),
+      bridge,
+    })
+
+    const p1 = createMemoryPortPair()
+    const p2 = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: '11111111111111111111111111111111', deviceName: 'MacBook Air', via: 'direct' },
+      p1.host,
+    )
+    service.connectRemotePort(
+      { deviceId: '22222222222222222222222222222222', deviceName: 'iPad Pro', via: 'relay' },
+      p2.host,
+    )
+
+    // Computer Use agent operator exposed in status before opening.
+    const statusBefore = (await p1.rpc('remoteDesktop.status', {})) as {
+      agentOperator: { sessionId: string; agentName: string } | null
+    }
+    expect(statusBefore.agentOperator).toEqual({ sessionId: 'sess-cu-1', agentName: 'Codex' })
+
+    // Viewer 1 opens -> gets control, pauses Computer Use, and updates top indicator pill.
+    const open1 = (await p1.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      mode: string
+      activeController: { deviceName: string } | null
+    }
+    expect(open1.mode).toBe('control')
+    expect(open1.activeController?.deviceName).toBe('MacBook Air')
+    expect(pausedSessions).toEqual(['sess-cu-1'])
+    expect(indicators.at(-1)).toEqual({
+      mode: 'control',
+      deviceName: 'MacBook Air',
+      viewerCount: 1,
+    })
+
+    // Viewer 2 opens with mode 'control' without takeOver -> automatically opens in 'view'.
+    const open2 = (await p2.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      mode: string
+      activeController: { viewerId: string; deviceName: string } | null
+    }
+    expect(open2.mode).toBe('view')
+    expect(open2.activeController?.viewerId).toBe(open1.viewerId)
+
+    const h1 = bridge.viewerHandles.get(open1.viewerId)!
+    const h2 = bridge.viewerHandles.get(open2.viewerId)!
+
+    // Input from read-only Viewer 2 is STRICTLY DROPPED.
+    await p2.rpc('remoteDesktop.input', {
+      viewerId: open2.viewerId,
+      event: { kind: 'mouseMove', x: 0.4, y: 0.6 },
+    })
+    expect(h2.sentControls.filter((m) => m.type === 'input')).toHaveLength(0)
+
+    // Input from controlling Viewer 1 is forwarded.
+    await p1.rpc('remoteDesktop.input', {
+      viewerId: open1.viewerId,
+      event: { kind: 'mouseMove', x: 0.25, y: 0.75 },
+    })
+    expect(h1.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+
+    // Viewer 2 calls takeOver -> atomic promotion + demotion of Viewer 1 + modeChanged events.
+    const takeOver = (await p2.rpc('remoteDesktop.takeOver', { viewerId: open2.viewerId })) as {
+      mode: string
+      activeController: { viewerId: string; deviceName: string }
+    }
+    expect(takeOver.mode).toBe('control')
+    expect(takeOver.activeController.viewerId).toBe(open2.viewerId)
+    expect(indicators.at(-1)).toEqual({
+      mode: 'control',
+      deviceName: 'iPad Pro',
+      viewerCount: 2,
+    })
+
+    expect(
+      p1.clientEvents.some(
+        (e) =>
+          e.type === 'remoteDesktop.modeChanged' &&
+          e.viewerId === open1.viewerId &&
+          e.mode === 'view',
+      ),
+    ).toBe(true)
+    expect(
+      p2.clientEvents.some(
+        (e) =>
+          e.type === 'remoteDesktop.modeChanged' &&
+          e.viewerId === open2.viewerId &&
+          e.mode === 'control',
+      ),
+    ).toBe(true)
+
+    // Now Viewer 1's input is dropped while Viewer 2's input is forwarded!
+    await p1.rpc('remoteDesktop.input', {
+      viewerId: open1.viewerId,
+      event: { kind: 'key', code: 'KeyA', action: 'press' },
+    })
+    expect(h1.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+
+    await p2.rpc('remoteDesktop.input', {
+      viewerId: open2.viewerId,
+      event: { kind: 'key', code: 'KeyB', action: 'press' },
+    })
+    expect(h2.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+
+    // Host top indicator "Read-only" button demotes Viewer 2 to view-only.
+    await service.demoteActiveControllerToReadOnly()
+    expect(indicators.at(-1)?.mode).toBe('view')
+
+    await service.dispose()
+    expect(indicators.at(-1)).toBeNull()
+  })
+
+  it('enforces per-viewer maxInFlight = 2 frame gating on RPC, always delivers config, drops intermediate deltas, and requests keyframe on ack', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      bridge,
+    })
+
+    const p = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: '33333333333333333333333333333333', deviceName: 'Safari Web', via: 'relay' },
+      p.host,
+    )
+
+    const opened = (await p.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+    const handle = bridge.viewerHandles.get(opened.viewerId)!
+
+    const sendPacket = (kind: 'config' | 'key' | 'delta', seq: number): void => {
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: true,
+          seq,
+          timestampUs: seq * 16_667,
+          width: 1280,
+          height: 720,
+          payload: new Uint8Array([seq]),
+        }),
+      )
+    }
+
+    // Config + seq 1 (key) + seq 2 (delta) + seq 3, 4, 5 (deltas while inFlight === 2).
+    sendPacket('config', 0)
+    sendPacket('key', 1)
+    sendPacket('delta', 2)
+    sendPacket('delta', 3)
+    sendPacket('delta', 4)
+    sendPacket('delta', 5)
+
+    const deliveredFrames = () =>
+      p.clientEvents.filter(
+        (e): e is Extract<RemoteDesktopEvent, { type: 'remoteDesktop.frame' }> =>
+          e.type === 'remoteDesktop.frame',
+      )
+
+    // Config is always delivered + exactly 2 in-flight frames (seq 1 and seq 2).
+    expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 0],
+      ['key', 1],
+      ['delta', 2],
+    ])
+
+    // Another config packet arrives while window is full -> MUST still be delivered immediately!
+    sendPacket('config', 0)
+    expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 0],
+      ['key', 1],
+      ['delta', 2],
+      ['config', 0],
+    ])
+
+    // Ack seq 1 -> flushes newest held frame (seq 5), skips 3 & 4, and requests a fresh keyframe!
+    await p.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 1, decodeMs: 4.2 })
+    expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 0],
+      ['key', 1],
+      ['delta', 2],
+      ['config', 0],
+      ['delta', 5],
+    ])
+    expect(handle.sentControls).toContainEqual({ type: 'video.ack', seq: 1, decodeMs: 4.2 })
+    expect(handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+
+    await service.dispose()
+  })
+
+  it('triggers OS screen lock on remote controller disconnect only when autoLockOnDisconnect is enabled', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      autoLockOnDisconnect: true,
+    }
+    const lockScreen = vi.fn(async () => true)
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      lockScreen,
+      bridge,
+    })
+
+    const p = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: '44444444444444444444444444444444', deviceName: 'iPhone', via: 'relay' },
+      p.host,
+    )
+
+    const opened = (await p.rpc('remoteDesktop.open', { mode: 'control' })) as { viewerId: string }
+    await p.rpc('remoteDesktop.close', { viewerId: opened.viewerId })
+    expect(lockScreen).toHaveBeenCalledTimes(1)
+    expect(bridge.disconnectAllCalls).toBeGreaterThanOrEqual(1)
+
+    // View-only disconnect does NOT lock the screen.
+    const viewOnly = (await p.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+    await p.rpc('remoteDesktop.close', { viewerId: viewOnly.viewerId })
+    expect(lockScreen).toHaveBeenCalledTimes(1)
+
+    await service.dispose()
+  })
+
+  it('bridges a mock Tier 3 plugin over a real 0600 PluginStreamBus socket to DataLaneRouter with raw 24-byte video packets (zero base64)', async () => {
+    const socketDir = await makeTempDir()
+    let socketPathFromHandshake = ''
+    let pluginSocket: net.Socket | null = null
+    let pluginVideoStreamId = 0
+
+    const rawVideoPacket = encodeRemoteDesktopVideoFrame({
+      kind: 'key',
+      displayIndex: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      seq: 7,
+      timestampUs: 99_999,
+      width: 1920,
+      height: 1080,
+      payload: new Uint8Array([0, 0, 0, 4, 0x65, 0x88, 0x80, 0x01]),
+    })
+
+    // Mock native plugin process speaking real stdio JSON + real PluginStreamBus v1 socket frames.
+    const spawnProcess = async (): Promise<ManagedNativeProcess> => {
+      const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
+      const exitListeners: ((code: number | null, signal: string | null) => void)[] = []
+      const busDecoder = new PluginStreamFrameDecoder()
+
+      const emitStdout = (obj: unknown): void => {
+        const bytes = Buffer.from(`${JSON.stringify(obj)}\n`, 'utf8')
+        for (const l of stdoutListeners) l(bytes)
+      }
+
+      return {
+        write: (line: string) => {
+          const msg = JSON.parse(line.trim()) as Record<string, unknown>
+          if (msg.type === 'kettu.handshake') {
+            const sb = msg.streamBus as { socketPath: string; tokenHex: string }
+            socketPathFromHandshake = sb.socketPath
+            const sock = net.createConnection(sb.socketPath, () => {
+              sock.write(Buffer.from(sb.tokenHex, 'hex'))
+              emitStdout({
+                type: 'rd.ready',
+                version: '1.0.0',
+                platform: 'darwin',
+                hardwareEncoder: true,
+                permissions: { screenRecording: true, accessibility: true },
+                displays: TEST_DISPLAYS,
+              })
+            })
+            pluginSocket = sock
+            sock.on('data', (chunk: Buffer) => {
+              const decoded = busDecoder.push(chunk)
+              if (!decoded.ok) return
+              for (const frame of decoded.frames) {
+                if (frame.type === PluginStreamFrameType.OPEN) {
+                  const open = decodeOpenPayload(frame.payload)
+                  sock.write(
+                    encodeBusFrame({
+                      type: PluginStreamFrameType.ACK,
+                      streamId: frame.streamId,
+                      payload: encodeAckPayload({ ok: true, initWindow: 262_144 }),
+                    }),
+                  )
+                  if (open?.channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+                    pluginVideoStreamId = frame.streamId
+                  }
+                }
+              }
+            })
+          } else if (msg.type === 'quit') {
+            pluginSocket?.destroy()
+            for (const l of exitListeners) l(0, null)
+          }
+        },
+        onStdout: (listener) => stdoutListeners.push(listener),
+        onStderr: () => {},
+        onExit: (listener) => exitListeners.push(listener),
+        kill: () => {
+          pluginSocket?.destroy()
+          for (const l of exitListeners) l(null, 'SIGKILL')
+        },
+      }
+    }
+
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+      spawnProcess,
+      materializeHelperApp: async (binaryPath) => ({
+        appPath: binaryPath,
+        executablePath: binaryPath,
+        updated: false,
+      }),
+    })
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge: realBridge,
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+
+    const p = createMemoryPortPair()
+    const deviceId = '55555555555555555555555555555555'
+    service.connectRemotePort({ deviceId, deviceName: 'Desktop Client', via: 'direct' }, p.host)
+
+    const opened = (await p.rpc('remoteDesktop.open', { mode: 'control' })) as { viewerId: string }
+
+    // Verify the local Unix Domain Socket has strict 0600 permissions.
+    if (process.platform !== 'win32') {
+      const sockStat = await stat(socketPathFromHandshake)
+      expect(sockStat.mode & 0o777).toBe(0o600)
+    }
+
+    // Attach Data Lane rd/video stream for this viewer and capture raw binary bytes.
+    const receivedRaw: Uint8Array[] = []
+    let accepted = false
+    const device: PairedDevice = {
+      id: deviceId,
+      publicKey: '',
+      name: 'Desktop Client',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+      addedAt: 0,
+      lastConnectedAt: Date.now(),
+      account: null,
+    }
+    const target: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    }
+
+    await router.dispatch({
+      streamId: 1,
+      device,
+      via: 'direct',
+      target,
+      initWindow: 1_048_576,
+      meta: { viewerId: opened.viewerId },
+      accept: () => {
+        accepted = true
+        const sinkStream: MuxStream = {
+          id: 1,
+          target,
+          sendCredit: 1_048_576,
+          receiveWindow: 1_048_576,
+          localEnded: false,
+          remoteEnded: false,
+          closed: false,
+          done: Promise.resolve(),
+          write: async (data) => {
+            receivedRaw.push(new Uint8Array(data))
+          },
+          end: async () => {},
+          cancel: async () => {},
+          onData: () => () => {},
+          onEnd: () => () => {},
+          onClose: () => () => {},
+          consume: () => {},
+          grantCredit: () => {},
+        }
+        return sinkStream
+      },
+      reject: (err) => {
+        throw new Error(`Unexpected lane rejection: ${JSON.stringify(err)}`)
+      },
+    })
+
+    expect(accepted).toBe(true)
+    expect(pluginVideoStreamId).toBeGreaterThan(0)
+    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
+    expect(router.hasPlugin(REMOTE_DESKTOP_PLUGIN_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
+
+    // Mock plugin writes a raw 24-byte-header video frame into the local Stream Bus socket.
+    pluginSocket!.write(
+      encodeBusFrame({
+        type: PluginStreamFrameType.DATA,
+        streamId: pluginVideoStreamId,
+        payload: rawVideoPacket,
+      }),
+    )
+
+    // Wait briefly for socket -> PluginStreamBus -> RemoteDesktopHostService -> DataLane MuxStream.
+    const deadline = Date.now() + 2_000
+    while (receivedRaw.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    expect(receivedRaw.length).toBeGreaterThan(0)
+    const combined = Buffer.concat(receivedRaw.map((c) => Buffer.from(c)))
+    expect(Array.from(combined)).toEqual(Array.from(rawVideoPacket))
+
+    // RPC port must NOT have received base64 frames while Data Lane video is attached.
+    expect(p.clientEvents.filter((e) => e.type === 'remoteDesktop.frame')).toHaveLength(0)
+
+    offLane()
+    await service.dispose()
+    await realBridge.dispose()
+  })
+})

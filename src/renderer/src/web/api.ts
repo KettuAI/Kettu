@@ -12,6 +12,7 @@ import {
 } from '@shared/attention'
 import { resolveNotificationSound } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
+import { isRemoteDesktopLocalMethod, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
 import type { ArtifactContent } from '@shared/artifacts'
@@ -1224,6 +1225,26 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([data]), `${safeName(device, 'Device')}.${kind}`)
         return null
       },
+    },
+    remoteDesktop: {
+      request: (async (method: string, params: unknown) => {
+        if (isRemoteDesktopLocalMethod(method)) {
+          throw new Error(
+            'This Remote Desktop action is only available locally on the host computer',
+          )
+        }
+        return link.request(method, params)
+      }) as KettuApi['remoteDesktop']['request'],
+      onEvent: (listener) =>
+        link.onRemoteDesktopEvent((event) => {
+          const rdEvent = event as RemoteDesktopEvent
+          if (rdEvent.type === 'remoteDesktop.frame' && typeof rdEvent.data === 'string') {
+            listener({ ...rdEvent, data: new Uint8Array(fromBase64(rdEvent.data)) })
+          } else {
+            listener(rdEvent)
+          }
+        }),
+      onConnection: connectionListener,
     },
   }
 }

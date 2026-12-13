@@ -82,6 +82,10 @@ import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
+import {
+  bridgeRemoteDesktopDataLane,
+  type OpenRemoteDesktopLanePort,
+} from './device-remote-desktop'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
@@ -169,6 +173,10 @@ export interface RemoteHostDeps {
   openTerminalPort(device: PortDevice): Promise<PortChannel | null>
   /** A port to the device host for a device's mobile devices, or null while it cannot run. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
+  /** A port to the Remote Desktop host service in main, or null where unsupported. */
+  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop` (`rd/control`, `rd/video`). */
+  openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
   /** A port to main for a host's device session; only the desktop app has one. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
   /** 可选覆盖：是否允许已配对设备使用受控端口转发与端口发现（默认开启）。 */
@@ -599,6 +607,9 @@ export function startRemoteHost(
   inbox.register(dataLaneRouter)
   fileTransfer.register(dataLaneRouter)
   syncRelay.register(dataLaneRouter)
+  if (deps.openRemoteDesktopLanePort) {
+    bridgeRemoteDesktopDataLane(dataLaneRouter, deps.openRemoteDesktopLanePort, log)
+  }
   const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
     openDataStream,
     permissions: remoteBridge.permissions,
@@ -762,6 +773,8 @@ export function startRemoteHost(
       terminal,
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),
+      openRemoteDesktopPort: (device, via) =>
+        deps.openRemoteDesktopPort?.(device, via) ?? Promise.resolve(null),
       admin,
       changed,
       log,

@@ -1,0 +1,951 @@
+// Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
+// Uses only cross-platform standard primitives declared in `runtime.d.ts`.
+
+import { PortRequestError, type PortConnectionState } from './port-rpc'
+
+/** Local stdio and stream protocol version for the Remote Desktop Tier 3 native plugin. */
+export const REMOTE_DESKTOP_PROTOCOL_VERSION = 1
+
+/** Stream Bus / Data Lane logical channel for bidirectional length-prefixed UTF-8 JSON control. */
+export const REMOTE_DESKTOP_CONTROL_CHANNEL = 'rd/control' as const
+
+/** Stream Bus / Data Lane logical channel for unidirectional 24-byte-header video packets. */
+export const REMOTE_DESKTOP_VIDEO_CHANNEL = 'rd/video' as const
+
+/** Fixed Big-Endian header size for every packet on `rd/video`. */
+export const REMOTE_DESKTOP_VIDEO_HEADER_BYTES = 24
+
+/** Wire version stored in byte 0 of every `rd/video` packet. */
+export const REMOTE_DESKTOP_VIDEO_VERSION = 1
+
+/** Maximum encoded payload bytes in a single `rd/video` packet (4 MiB). */
+export const REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES = 4_194_304
+
+/** Maximum UTF-8 JSON byte length for a single `rd/control` message (64 KiB). */
+export const REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES = 65_536
+
+/** Length header bytes for `rd/control` framing (uint32 Big-Endian). */
+export const REMOTE_DESKTOP_CONTROL_HEADER_BYTES = 4
+
+/** Maximum unacknowledged video frames per viewer on the JSON/base64 RPC path. */
+export const REMOTE_DESKTOP_MAX_IN_FLIGHT_FRAMES = 2
+
+/** Maximum display index allowed in the 24-byte video packet header. */
+export const REMOTE_DESKTOP_MAX_DISPLAY_INDEX = 15
+
+/** Maximum UTF-8 byte length of a single Unicode `text` input event. */
+export const REMOTE_DESKTOP_MAX_TEXT_BYTES = 4_096
+
+/** Bitmask flags stored in byte 3 of the `rd/video` header. */
+export const REMOTE_DESKTOP_FLAG_CURSOR_INCLUDED = 0x01
+export const REMOTE_DESKTOP_FLAG_HARDWARE_ENCODED = 0x02
+
+/** Wire byte values for `frameKind` at offset 1 of the `rd/video` header. */
+export const RemoteDesktopFrameKindByte = {
+  H264_CONFIG: 0x01,
+  H264_KEY: 0x02,
+  H264_DELTA: 0x03,
+  JPEG_FRAME: 0x10,
+} as const
+
+export type RemoteDesktopFrameKindByte =
+  (typeof RemoteDesktopFrameKindByte)[keyof typeof RemoteDesktopFrameKindByte]
+
+export type RemoteDesktopFrameKind = 'config' | 'key' | 'delta' | 'jpeg'
+
+export const REMOTE_DESKTOP_QUALITIES = ['auto', 'smooth', 'crisp', 'native'] as const
+export type RemoteDesktopQuality = (typeof REMOTE_DESKTOP_QUALITIES)[number]
+
+export const REMOTE_DESKTOP_CODECS = ['h264', 'jpeg'] as const
+export type RemoteDesktopCodec = (typeof REMOTE_DESKTOP_CODECS)[number]
+
+export const REMOTE_DESKTOP_MODES = ['control', 'view'] as const
+export type RemoteDesktopMode = (typeof REMOTE_DESKTOP_MODES)[number]
+
+export const REMOTE_DESKTOP_MODIFIERS = ['meta', 'ctrl', 'alt', 'shift'] as const
+export type RemoteDesktopModifier = (typeof REMOTE_DESKTOP_MODIFIERS)[number]
+
+export const REMOTE_DESKTOP_MOUSE_BUTTONS = ['left', 'right', 'middle'] as const
+export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number]
+
+export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick'] as const
+export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
+
+export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
+export type RemoteDesktopKeyAction = (typeof REMOTE_DESKTOP_KEY_ACTIONS)[number]
+
+export const REMOTE_DESKTOP_CURSOR_SHAPES = [
+  'arrow',
+  'ibeam',
+  'pointingHand',
+  'crosshair',
+  'resizeHorizontal',
+  'resizeVertical',
+] as const
+export type RemoteDesktopCursorShape = (typeof REMOTE_DESKTOP_CURSOR_SHAPES)[number]
+
+export const REMOTE_DESKTOP_NOTICE_CODES = [
+  'uipi_blocked',
+  'permission_lost',
+  'encoder_fallback',
+] as const
+export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
+
+export const REMOTE_DESKTOP_CLOSE_REASONS = [
+  'host_disconnected',
+  'kicked_by_owner',
+  'plugin_stopped',
+  'disabled',
+] as const
+export type RemoteDesktopCloseReason = (typeof REMOTE_DESKTOP_CLOSE_REASONS)[number]
+
+export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
+export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]
+
+/** Host-side persistent Remote Desktop settings slice (`settings.remoteDesktop`). */
+export interface RemoteDesktopSettings {
+  enabled: boolean
+  defaultQuality: RemoteDesktopQuality
+  autoLockOnDisconnect: boolean
+  smartModifierMap: boolean
+}
+
+export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
+  enabled: false,
+  defaultQuality: 'auto',
+  autoLockOnDisconnect: false,
+  smartModifierMap: true,
+}
+
+export interface RemoteDesktopPermissions {
+  screenRecording: boolean
+  accessibility: boolean
+}
+
+export interface RemoteDesktopDisplay {
+  id: number
+  index: number
+  name: string
+  width: number
+  height: number
+  scaleFactor: number
+  primary: boolean
+}
+
+export interface RemoteDesktopControllerInfo {
+  viewerId: string
+  deviceId: string
+  deviceName: string
+  via: 'direct' | 'relay' | 'local'
+}
+
+export interface RemoteDesktopAgentOperator {
+  sessionId: string
+  agentName: string
+}
+
+/** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
+export interface RemoteDesktopIndicatorState {
+  mode: RemoteDesktopMode
+  deviceName: string
+  viewerCount: number
+}
+
+export interface RemoteDesktopHostStatus {
+  supported: boolean
+  installed: boolean
+  enabled: boolean
+  permissions: RemoteDesktopPermissions
+  permissionsReady: boolean
+  hardwareEncoder: boolean
+  displays: RemoteDesktopDisplay[]
+  activeController: RemoteDesktopControllerInfo | null
+  viewerCount: number
+  agentOperator: RemoteDesktopAgentOperator | null
+}
+
+export interface RemoteDesktopOpenParams {
+  mode?: RemoteDesktopMode
+  takeOver?: boolean
+  quality?: RemoteDesktopQuality
+  codec?: RemoteDesktopCodec
+  displayIndex?: number
+  mapPrimaryModifier?: boolean
+}
+
+export interface RemoteDesktopOpenResult {
+  viewerId: string
+  mode: RemoteDesktopMode
+  displays: RemoteDesktopDisplay[]
+  activeDisplayIndex: number
+  codec: RemoteDesktopCodec
+  hardwareEncoder: boolean
+  width: number
+  height: number
+  activeController: RemoteDesktopControllerInfo | null
+}
+
+export type RemoteDesktopInputEvent =
+  | { kind: 'mouseMove'; x: number; y: number }
+  | { kind: 'mouseMoveRel'; dx: number; dy: number }
+  | {
+      kind: 'mouseButton'
+      button: RemoteDesktopMouseButton
+      action: RemoteDesktopMouseAction
+      x?: number
+      y?: number
+      modifiers?: RemoteDesktopModifier[]
+    }
+  | { kind: 'wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
+  | {
+      kind: 'key'
+      code: string
+      action: RemoteDesktopKeyAction
+      modifiers?: RemoteDesktopModifier[]
+    }
+  | { kind: 'text'; text: string }
+
+/** Decoded `rd/video` packet with its 24-byte Big-Endian header fields and raw payload. */
+export interface RemoteDesktopVideoPacket {
+  kind: RemoteDesktopFrameKind
+  displayIndex: number
+  cursorIncluded: boolean
+  hardwareEncoded: boolean
+  seq: number
+  timestampUs: number
+  width: number
+  height: number
+  payload: Uint8Array
+}
+
+/** Control messages sent from host to the native Remote Desktop plugin over `rd/control`. */
+export type RemoteDesktopHostToPluginControl =
+  | {
+      type: 'session.start'
+      viewerId: string
+      mode: RemoteDesktopMode
+      quality: RemoteDesktopQuality
+      codec: RemoteDesktopCodec
+      displayIndex: number
+      mapPrimaryModifier: boolean
+    }
+  | { type: 'session.setMode'; mode: RemoteDesktopMode }
+  | { type: 'session.setQuality'; quality: RemoteDesktopQuality }
+  | { type: 'session.selectDisplay'; displayIndex: number }
+  | { type: 'session.setModifierMap'; mapPrimaryModifier: boolean }
+  | { type: 'video.pause'; paused: boolean }
+  | { type: 'video.requestKeyframe' }
+  | { type: 'video.ack'; seq: number; decodeMs?: number }
+  | { type: 'input'; event: RemoteDesktopInputEvent }
+
+/** Control messages sent from the native Remote Desktop plugin to host over `rd/control`. */
+export type RemoteDesktopPluginToHostControl =
+  | {
+      type: 'session.ready'
+      viewerId: string
+      displays: RemoteDesktopDisplay[]
+      activeDisplayIndex: number
+      codec: RemoteDesktopCodec
+      hardware: boolean
+      width: number
+      height: number
+    }
+  | {
+      type: 'displays.changed'
+      displays: RemoteDesktopDisplay[]
+      activeDisplayIndex: number
+    }
+  | {
+      type: 'cursor.state'
+      x: number
+      y: number
+      visible: boolean
+      shape: RemoteDesktopCursorShape
+    }
+  | {
+      type: 'notice'
+      code: RemoteDesktopNoticeCode
+      message: string
+    }
+
+/** RPC methods exposed to paired owner clients and local renderer windows. */
+export interface RemoteDesktopRemoteContract {
+  'remoteDesktop.status': {
+    params: Record<string, never> | undefined
+    result: RemoteDesktopHostStatus
+  }
+  'remoteDesktop.open': {
+    params: RemoteDesktopOpenParams | undefined
+    result: RemoteDesktopOpenResult
+  }
+  'remoteDesktop.close': { params: { viewerId: string }; result: { ok: true } }
+  'remoteDesktop.takeOver': {
+    params: { viewerId: string }
+    result: { mode: 'control'; activeController: RemoteDesktopControllerInfo }
+  }
+  'remoteDesktop.setMode': {
+    params: { viewerId: string; mode: RemoteDesktopMode }
+    result: { mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }
+  }
+  'remoteDesktop.selectDisplay': {
+    params: { viewerId: string; displayIndex: number }
+    result: { activeDisplayIndex: number; display: RemoteDesktopDisplay }
+  }
+  'remoteDesktop.setQuality': {
+    params: { viewerId: string; quality: RemoteDesktopQuality }
+    result: { quality: RemoteDesktopQuality }
+  }
+  'remoteDesktop.pause': {
+    params: { viewerId: string; paused: boolean }
+    result: { paused: boolean }
+  }
+  'remoteDesktop.ack': {
+    params: { viewerId: string; seq: number; decodeMs?: number }
+    result: { ok: true }
+  }
+  'remoteDesktop.input': {
+    params: { viewerId: string; event: RemoteDesktopInputEvent }
+    result: { ok: true }
+  }
+}
+
+/** Local-only setup and emergency control methods (refused for paired remote devices). */
+export interface RemoteDesktopLocalContract {
+  'remoteDesktop.probePermissions': {
+    params: Record<string, never> | undefined
+    result: RemoteDesktopHostStatus
+  }
+  'remoteDesktop.requestPermission': {
+    params: { permission: RemoteDesktopPermissionKind }
+    result: RemoteDesktopHostStatus
+  }
+  'remoteDesktop.disconnectAll': {
+    params: Record<string, never> | undefined
+    result: { ok: true }
+  }
+}
+
+export type RemoteDesktopContract = RemoteDesktopRemoteContract & RemoteDesktopLocalContract
+export type RemoteDesktopRemoteMethod = keyof RemoteDesktopRemoteContract
+export type RemoteDesktopLocalMethod = keyof RemoteDesktopLocalContract
+export type RemoteDesktopMethod = keyof RemoteDesktopContract
+export type RemoteDesktopParams<M extends RemoteDesktopMethod> = RemoteDesktopContract[M]['params']
+export type RemoteDesktopResult<M extends RemoteDesktopMethod> = RemoteDesktopContract[M]['result']
+
+export const REMOTE_DESKTOP_REMOTE_METHODS = [
+  'remoteDesktop.status',
+  'remoteDesktop.open',
+  'remoteDesktop.close',
+  'remoteDesktop.takeOver',
+  'remoteDesktop.setMode',
+  'remoteDesktop.selectDisplay',
+  'remoteDesktop.setQuality',
+  'remoteDesktop.pause',
+  'remoteDesktop.ack',
+  'remoteDesktop.input',
+] as const satisfies readonly RemoteDesktopRemoteMethod[]
+
+export const REMOTE_DESKTOP_LOCAL_METHODS = [
+  'remoteDesktop.probePermissions',
+  'remoteDesktop.requestPermission',
+  'remoteDesktop.disconnectAll',
+] as const satisfies readonly RemoteDesktopLocalMethod[]
+
+export const REMOTE_DESKTOP_METHODS = [
+  ...REMOTE_DESKTOP_REMOTE_METHODS,
+  ...REMOTE_DESKTOP_LOCAL_METHODS,
+] as const satisfies readonly RemoteDesktopMethod[]
+
+const REMOTE_METHOD_SET: ReadonlySet<string> = new Set(REMOTE_DESKTOP_REMOTE_METHODS)
+const LOCAL_METHOD_SET: ReadonlySet<string> = new Set(REMOTE_DESKTOP_LOCAL_METHODS)
+
+export function isRemoteDesktopRemoteMethod(value: unknown): value is RemoteDesktopRemoteMethod {
+  return typeof value === 'string' && REMOTE_METHOD_SET.has(value)
+}
+
+export function isRemoteDesktopLocalMethod(value: unknown): value is RemoteDesktopLocalMethod {
+  return typeof value === 'string' && LOCAL_METHOD_SET.has(value)
+}
+
+export function isRemoteDesktopMethod(value: unknown): value is RemoteDesktopMethod {
+  return isRemoteDesktopRemoteMethod(value) || isRemoteDesktopLocalMethod(value)
+}
+
+/** Real-time Remote Desktop events pushed from host to connected clients. */
+export type RemoteDesktopEvent =
+  | { type: 'remoteDesktop.status'; status: RemoteDesktopHostStatus }
+  | {
+      type: 'remoteDesktop.frame'
+      viewerId: string
+      kind: RemoteDesktopFrameKind
+      displayIndex: number
+      seq: number
+      timestampUs: number
+      width: number
+      height: number
+      cursorIncluded: boolean
+      hardwareEncoded: boolean
+      data: Uint8Array | string
+    }
+  | {
+      type: 'remoteDesktop.cursor'
+      viewerId: string
+      x: number
+      y: number
+      visible: boolean
+      shape: RemoteDesktopCursorShape
+    }
+  | {
+      type: 'remoteDesktop.displays'
+      viewerId: string
+      displays: RemoteDesktopDisplay[]
+      activeDisplayIndex: number
+    }
+  | {
+      type: 'remoteDesktop.modeChanged'
+      viewerId: string
+      mode: RemoteDesktopMode
+      activeController: RemoteDesktopControllerInfo | null
+    }
+  | {
+      type: 'remoteDesktop.notice'
+      viewerId: string
+      code: RemoteDesktopNoticeCode
+      message: string
+    }
+  | {
+      type: 'remoteDesktop.closed'
+      viewerId: string
+      reason: RemoteDesktopCloseReason
+    }
+
+/** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
+export interface RemoteDesktopApi {
+  request<M extends RemoteDesktopMethod>(
+    method: M,
+    params?: RemoteDesktopParams<M>,
+  ): Promise<RemoteDesktopResult<M>>
+  onEvent(listener: (event: RemoteDesktopEvent) => void): () => void
+  onConnection(listener: (state: PortConnectionState) => void): () => void
+}
+
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder('utf-8', { fatal: true })
+const EMPTY_BYTES = new Uint8Array(0)
+const KEY_CODE_RE = /^[A-Za-z][A-Za-z0-9]{0,31}$/
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isFiniteNum(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function clampUnit(value: number): number {
+  if (value <= 0) return 0
+  if (value >= 1) return 1
+  return value
+}
+
+export function isRemoteDesktopQuality(value: unknown): value is RemoteDesktopQuality {
+  return (
+    typeof value === 'string' && (REMOTE_DESKTOP_QUALITIES as readonly string[]).includes(value)
+  )
+}
+
+export function isRemoteDesktopCodec(value: unknown): value is RemoteDesktopCodec {
+  return typeof value === 'string' && (REMOTE_DESKTOP_CODECS as readonly string[]).includes(value)
+}
+
+export function isRemoteDesktopMode(value: unknown): value is RemoteDesktopMode {
+  return typeof value === 'string' && (REMOTE_DESKTOP_MODES as readonly string[]).includes(value)
+}
+
+export function isRemoteDesktopPermissionKind(
+  value: unknown,
+): value is RemoteDesktopPermissionKind {
+  return (
+    typeof value === 'string' &&
+    (REMOTE_DESKTOP_PERMISSION_KINDS as readonly string[]).includes(value)
+  )
+}
+
+export function isRemoteDesktopCursorShape(value: unknown): value is RemoteDesktopCursorShape {
+  return (
+    typeof value === 'string' && (REMOTE_DESKTOP_CURSOR_SHAPES as readonly string[]).includes(value)
+  )
+}
+
+export function isRemoteDesktopNoticeCode(value: unknown): value is RemoteDesktopNoticeCode {
+  return (
+    typeof value === 'string' && (REMOTE_DESKTOP_NOTICE_CODES as readonly string[]).includes(value)
+  )
+}
+
+export function isRemoteDesktopDisplay(value: unknown): value is RemoteDesktopDisplay {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.id === 'number' &&
+    Number.isSafeInteger(value.id) &&
+    value.id >= 0 &&
+    typeof value.index === 'number' &&
+    Number.isInteger(value.index) &&
+    value.index >= 0 &&
+    value.index <= REMOTE_DESKTOP_MAX_DISPLAY_INDEX &&
+    typeof value.name === 'string' &&
+    value.name.length > 0 &&
+    value.name.length <= 256 &&
+    typeof value.width === 'number' &&
+    Number.isInteger(value.width) &&
+    value.width > 0 &&
+    value.width <= 32768 &&
+    typeof value.height === 'number' &&
+    Number.isInteger(value.height) &&
+    value.height > 0 &&
+    value.height <= 32768 &&
+    isFiniteNum(value.scaleFactor) &&
+    value.scaleFactor > 0 &&
+    value.scaleFactor <= 16 &&
+    typeof value.primary === 'boolean'
+  )
+}
+
+function parseModifiers(value: unknown): RemoteDesktopModifier[] | undefined | null {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > REMOTE_DESKTOP_MODIFIERS.length) return null
+  const out: RemoteDesktopModifier[] = []
+  for (const item of value) {
+    if (
+      typeof item !== 'string' ||
+      !(REMOTE_DESKTOP_MODIFIERS as readonly string[]).includes(item)
+    ) {
+      return null
+    }
+    const mod = item as RemoteDesktopModifier
+    if (!out.includes(mod)) out.push(mod)
+  }
+  return out
+}
+
+/**
+ * Validates and normalizes an untrusted Remote Desktop input event.
+ * Clamps normalized `[0, 1]` coordinates to bounds while rejecting malformed fields or oversized text.
+ */
+export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopInputEvent | null {
+  if (!isRecord(value) || typeof value.kind !== 'string') return null
+  switch (value.kind) {
+    case 'mouseMove': {
+      if (!isFiniteNum(value.x) || !isFiniteNum(value.y)) return null
+      return { kind: 'mouseMove', x: clampUnit(value.x), y: clampUnit(value.y) }
+    }
+    case 'mouseMoveRel': {
+      if (!isFiniteNum(value.dx) || !isFiniteNum(value.dy)) return null
+      if (Math.abs(value.dx) > 10_000 || Math.abs(value.dy) > 10_000) return null
+      return { kind: 'mouseMoveRel', dx: value.dx, dy: value.dy }
+    }
+    case 'mouseButton': {
+      if (
+        typeof value.button !== 'string' ||
+        !(REMOTE_DESKTOP_MOUSE_BUTTONS as readonly string[]).includes(value.button)
+      ) {
+        return null
+      }
+      if (
+        typeof value.action !== 'string' ||
+        !(REMOTE_DESKTOP_MOUSE_ACTIONS as readonly string[]).includes(value.action)
+      ) {
+        return null
+      }
+      const hasX = value.x !== undefined
+      const hasY = value.y !== undefined
+      if (hasX !== hasY) return null
+      if (hasX && (!isFiniteNum(value.x) || !isFiniteNum(value.y))) return null
+      const modifiers = parseModifiers(value.modifiers)
+      if (modifiers === null) return null
+      return {
+        kind: 'mouseButton',
+        button: value.button as RemoteDesktopMouseButton,
+        action: value.action as RemoteDesktopMouseAction,
+        ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
+        ...(modifiers !== undefined ? { modifiers } : {}),
+      }
+    }
+    case 'wheel': {
+      if (!isFiniteNum(value.deltaX) || !isFiniteNum(value.deltaY)) return null
+      if (Math.abs(value.deltaX) > 10_000 || Math.abs(value.deltaY) > 10_000) return null
+      const hasX = value.x !== undefined
+      const hasY = value.y !== undefined
+      if (hasX !== hasY) return null
+      if (hasX && (!isFiniteNum(value.x) || !isFiniteNum(value.y))) return null
+      return {
+        kind: 'wheel',
+        deltaX: value.deltaX,
+        deltaY: value.deltaY,
+        ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
+      }
+    }
+    case 'key': {
+      if (typeof value.code !== 'string' || !KEY_CODE_RE.test(value.code)) return null
+      if (
+        typeof value.action !== 'string' ||
+        !(REMOTE_DESKTOP_KEY_ACTIONS as readonly string[]).includes(value.action)
+      ) {
+        return null
+      }
+      const modifiers = parseModifiers(value.modifiers)
+      if (modifiers === null) return null
+      return {
+        kind: 'key',
+        code: value.code,
+        action: value.action as RemoteDesktopKeyAction,
+        ...(modifiers !== undefined ? { modifiers } : {}),
+      }
+    }
+    case 'text': {
+      if (typeof value.text !== 'string' || value.text.length === 0) return null
+      if (textEncoder.encode(value.text).byteLength > REMOTE_DESKTOP_MAX_TEXT_BYTES) return null
+      return { kind: 'text', text: value.text }
+    }
+    default:
+      return null
+  }
+}
+
+/** Strict runtime type guard for a valid `RemoteDesktopInputEvent` with normalized `[0, 1]` coords. */
+export function isRemoteDesktopInputEvent(value: unknown): value is RemoteDesktopInputEvent {
+  if (!isRecord(value)) return false
+  const sanitized = sanitizeRemoteDesktopInputEvent(value)
+  if (!sanitized) return false
+  if ('x' in sanitized && sanitized.x !== undefined && value.x !== sanitized.x) return false
+  if ('y' in sanitized && sanitized.y !== undefined && value.y !== sanitized.y) return false
+  return true
+}
+
+export function frameKindToByte(kind: RemoteDesktopFrameKind): RemoteDesktopFrameKindByte {
+  switch (kind) {
+    case 'config':
+      return RemoteDesktopFrameKindByte.H264_CONFIG
+    case 'key':
+      return RemoteDesktopFrameKindByte.H264_KEY
+    case 'delta':
+      return RemoteDesktopFrameKindByte.H264_DELTA
+    case 'jpeg':
+      return RemoteDesktopFrameKindByte.JPEG_FRAME
+  }
+}
+
+export function byteToFrameKind(byte: number): RemoteDesktopFrameKind | null {
+  switch (byte) {
+    case RemoteDesktopFrameKindByte.H264_CONFIG:
+      return 'config'
+    case RemoteDesktopFrameKindByte.H264_KEY:
+      return 'key'
+    case RemoteDesktopFrameKindByte.H264_DELTA:
+      return 'delta'
+    case RemoteDesktopFrameKindByte.JPEG_FRAME:
+      return 'jpeg'
+    default:
+      return null
+  }
+}
+
+/** Encodes a `rd/video` packet into its exact 24-byte Big-Endian header + payload bytes. */
+export function encodeRemoteDesktopVideoFrame(packet: RemoteDesktopVideoPacket): Uint8Array {
+  if (
+    !Number.isInteger(packet.displayIndex) ||
+    packet.displayIndex < 0 ||
+    packet.displayIndex > REMOTE_DESKTOP_MAX_DISPLAY_INDEX
+  ) {
+    throw new RangeError(`Invalid displayIndex: ${String(packet.displayIndex)}`)
+  }
+  if (!Number.isInteger(packet.seq) || packet.seq < 0 || packet.seq > 0xffffffff) {
+    throw new RangeError(`Invalid seq: ${String(packet.seq)}`)
+  }
+  if (!Number.isSafeInteger(packet.timestampUs) || packet.timestampUs < 0) {
+    throw new RangeError(`Invalid timestampUs: ${String(packet.timestampUs)}`)
+  }
+  if (!Number.isInteger(packet.width) || packet.width < 0 || packet.width > 0xffff) {
+    throw new RangeError(`Invalid width: ${String(packet.width)}`)
+  }
+  if (!Number.isInteger(packet.height) || packet.height < 0 || packet.height > 0xffff) {
+    throw new RangeError(`Invalid height: ${String(packet.height)}`)
+  }
+  const payloadLen = packet.payload.byteLength
+  if (payloadLen > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `Video payload exceeds maximum (${payloadLen} > ${REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES})`,
+    )
+  }
+
+  const out = new Uint8Array(REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLen)
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
+  out[0] = REMOTE_DESKTOP_VIDEO_VERSION
+  out[1] = frameKindToByte(packet.kind)
+  out[2] = packet.displayIndex
+  out[3] =
+    (packet.cursorIncluded ? REMOTE_DESKTOP_FLAG_CURSOR_INCLUDED : 0) |
+    (packet.hardwareEncoded ? REMOTE_DESKTOP_FLAG_HARDWARE_ENCODED : 0)
+  view.setUint32(4, packet.seq, false)
+  view.setBigUint64(8, BigInt(packet.timestampUs), false)
+  view.setUint16(16, packet.width, false)
+  view.setUint16(18, packet.height, false)
+  view.setUint32(20, payloadLen, false)
+  if (payloadLen > 0) out.set(packet.payload, REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
+  return out
+}
+
+/** Decodes a single exact-sized `rd/video` packet; returns null on malformed header or length mismatch. */
+export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array): RemoteDesktopVideoPacket | null {
+  if (bytes.byteLength < REMOTE_DESKTOP_VIDEO_HEADER_BYTES) return null
+  if (bytes[0] !== REMOTE_DESKTOP_VIDEO_VERSION) return null
+  const kind = byteToFrameKind(bytes[1]!)
+  if (!kind) return null
+  const displayIndex = bytes[2]!
+  if (displayIndex > REMOTE_DESKTOP_MAX_DISPLAY_INDEX) return null
+  const flags = bytes[3]!
+  const view = new DataView(bytes.buffer, bytes.byteOffset, REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
+  const seq = view.getUint32(4, false)
+  const tsBig = view.getBigUint64(8, false)
+  if (tsBig > BigInt(Number.MAX_SAFE_INTEGER)) return null
+  const width = view.getUint16(16, false)
+  const height = view.getUint16(18, false)
+  const payloadLength = view.getUint32(20, false)
+  if (payloadLength > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES) return null
+  if (bytes.byteLength !== REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLength) return null
+  const payload =
+    payloadLength === 0
+      ? EMPTY_BYTES
+      : bytes.slice(
+          REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+          REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLength,
+        )
+  return {
+    kind,
+    displayIndex,
+    cursorIncluded: (flags & REMOTE_DESKTOP_FLAG_CURSOR_INCLUDED) !== 0,
+    hardwareEncoded: (flags & REMOTE_DESKTOP_FLAG_HARDWARE_ENCODED) !== 0,
+    seq,
+    timestampUs: Number(tsBig),
+    width,
+    height,
+    payload,
+  }
+}
+
+export type RemoteDesktopVideoDecodeResult =
+  | { ok: true; packets: RemoteDesktopVideoPacket[] }
+  | { ok: false; code: 'protocol_error' | 'frame_too_large'; message: string }
+
+/** Streaming incremental decoder for 24-byte-header `rd/video` packets split across chunks. */
+export class RemoteDesktopVideoStreamDecoder {
+  private buffer: Uint8Array = EMPTY_BYTES
+  private failed = false
+
+  push(chunk: Uint8Array): RemoteDesktopVideoDecodeResult {
+    if (this.failed) {
+      return { ok: false, code: 'protocol_error', message: 'Video decoder is in failed state' }
+    }
+    if (chunk.byteLength === 0) return { ok: true, packets: [] }
+
+    if (this.buffer.byteLength === 0) {
+      this.buffer = chunk.slice()
+    } else {
+      const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength)
+      merged.set(this.buffer, 0)
+      merged.set(chunk, this.buffer.byteLength)
+      this.buffer = merged
+    }
+
+    const packets: RemoteDesktopVideoPacket[] = []
+    let offset = 0
+
+    while (this.buffer.byteLength - offset >= REMOTE_DESKTOP_VIDEO_HEADER_BYTES) {
+      const version = this.buffer[offset]!
+      if (version !== REMOTE_DESKTOP_VIDEO_VERSION) {
+        return this.fail('protocol_error', `Unsupported video packet version ${version}`)
+      }
+      const kind = byteToFrameKind(this.buffer[offset + 1]!)
+      if (!kind) {
+        return this.fail('protocol_error', `Unknown video frame kind ${this.buffer[offset + 1]!}`)
+      }
+      const displayIndex = this.buffer[offset + 2]!
+      if (displayIndex > REMOTE_DESKTOP_MAX_DISPLAY_INDEX) {
+        return this.fail('protocol_error', `Invalid display index ${displayIndex}`)
+      }
+      const flags = this.buffer[offset + 3]!
+      const view = new DataView(
+        this.buffer.buffer,
+        this.buffer.byteOffset + offset,
+        REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+      )
+      const seq = view.getUint32(4, false)
+      const tsBig = view.getBigUint64(8, false)
+      if (tsBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+        return this.fail('protocol_error', 'Video timestamp exceeds safe integer range')
+      }
+      const width = view.getUint16(16, false)
+      const height = view.getUint16(18, false)
+      const payloadLength = view.getUint32(20, false)
+      if (payloadLength > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES) {
+        return this.fail(
+          'frame_too_large',
+          `Video payload ${payloadLength} exceeds maximum ${REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES}`,
+        )
+      }
+      const total = REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLength
+      if (this.buffer.byteLength - offset < total) break
+      const payload =
+        payloadLength === 0
+          ? EMPTY_BYTES
+          : this.buffer.slice(offset + REMOTE_DESKTOP_VIDEO_HEADER_BYTES, offset + total)
+      packets.push({
+        kind,
+        displayIndex,
+        cursorIncluded: (flags & REMOTE_DESKTOP_FLAG_CURSOR_INCLUDED) !== 0,
+        hardwareEncoded: (flags & REMOTE_DESKTOP_FLAG_HARDWARE_ENCODED) !== 0,
+        seq,
+        timestampUs: Number(tsBig),
+        width,
+        height,
+        payload,
+      })
+      offset += total
+    }
+
+    if (offset > 0) {
+      this.buffer = offset === this.buffer.byteLength ? EMPTY_BYTES : this.buffer.slice(offset)
+    }
+    return { ok: true, packets }
+  }
+
+  hasTrailingBytes(): boolean {
+    return this.buffer.byteLength > 0
+  }
+
+  private fail(
+    code: 'protocol_error' | 'frame_too_large',
+    message: string,
+  ): RemoteDesktopVideoDecodeResult {
+    this.failed = true
+    this.buffer = EMPTY_BYTES
+    return { ok: false, code, message }
+  }
+}
+
+/** Encodes a `rd/control` JSON message with a 4-byte Big-Endian length prefix (max 64 KiB). */
+export function encodeRemoteDesktopControlMessage(message: unknown): Uint8Array {
+  let json: string | undefined
+  try {
+    json = JSON.stringify(message)
+  } catch {
+    throw new PortRequestError({
+      code: 'invalid_params',
+      message: 'Remote desktop control message is not JSON-serializable',
+    })
+  }
+  if (json === undefined) {
+    throw new PortRequestError({
+      code: 'invalid_params',
+      message: 'Remote desktop control message cannot be undefined',
+    })
+  }
+  const body = textEncoder.encode(json)
+  if (body.byteLength === 0 || body.byteLength > REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES) {
+    throw new PortRequestError({
+      code: 'invalid_params',
+      message: `Remote desktop control message exceeds ${REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES} bytes`,
+    })
+  }
+  const out = new Uint8Array(REMOTE_DESKTOP_CONTROL_HEADER_BYTES + body.byteLength)
+  new DataView(out.buffer, out.byteOffset, REMOTE_DESKTOP_CONTROL_HEADER_BYTES).setUint32(
+    0,
+    body.byteLength,
+    false,
+  )
+  out.set(body, REMOTE_DESKTOP_CONTROL_HEADER_BYTES)
+  return out
+}
+
+export type RemoteDesktopControlDecodeResult =
+  | { ok: true; messages: unknown[] }
+  | { ok: false; code: 'message_too_large' | 'invalid_json'; message: string }
+
+/** Streaming decoder for 4-byte BE length-prefixed UTF-8 JSON messages on `rd/control`. */
+export class RemoteDesktopControlDecoder {
+  private buffer: Uint8Array = EMPTY_BYTES
+  private failed = false
+
+  push(chunk: Uint8Array): RemoteDesktopControlDecodeResult {
+    if (this.failed) {
+      return { ok: false, code: 'invalid_json', message: 'Control decoder is in failed state' }
+    }
+    if (chunk.byteLength === 0) return { ok: true, messages: [] }
+
+    if (this.buffer.byteLength === 0) {
+      this.buffer = chunk.slice()
+    } else {
+      const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength)
+      merged.set(this.buffer, 0)
+      merged.set(chunk, this.buffer.byteLength)
+      this.buffer = merged
+    }
+
+    const messages: unknown[] = []
+    let offset = 0
+
+    while (this.buffer.byteLength - offset >= REMOTE_DESKTOP_CONTROL_HEADER_BYTES) {
+      const length = new DataView(
+        this.buffer.buffer,
+        this.buffer.byteOffset + offset,
+        REMOTE_DESKTOP_CONTROL_HEADER_BYTES,
+      ).getUint32(0, false)
+      if (length === 0) {
+        return this.fail('invalid_json', 'Remote desktop control message body cannot be empty')
+      }
+      if (length > REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES) {
+        return this.fail(
+          'message_too_large',
+          `Remote desktop control message exceeds ${REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES} bytes (${length} bytes)`,
+        )
+      }
+      const total = REMOTE_DESKTOP_CONTROL_HEADER_BYTES + length
+      if (this.buffer.byteLength - offset < total) break
+      const slice = this.buffer.subarray(
+        offset + REMOTE_DESKTOP_CONTROL_HEADER_BYTES,
+        offset + total,
+      )
+      try {
+        messages.push(JSON.parse(textDecoder.decode(slice)) as unknown)
+      } catch {
+        return this.fail('invalid_json', 'Remote desktop control message is not valid UTF-8 JSON')
+      }
+      offset += total
+    }
+
+    if (offset > 0) {
+      this.buffer = offset === this.buffer.byteLength ? EMPTY_BYTES : this.buffer.slice(offset)
+    }
+    return { ok: true, messages }
+  }
+
+  hasTrailingBytes(): boolean {
+    return this.buffer.byteLength > 0
+  }
+
+  private fail(
+    code: 'message_too_large' | 'invalid_json',
+    message: string,
+  ): RemoteDesktopControlDecodeResult {
+    this.failed = true
+    this.buffer = EMPTY_BYTES
+    return { ok: false, code, message }
+  }
+}
+
+/** Derives a WebCodecs `avc1.PPCCLL` codec string from an ISO/IEC 14496-15 `avcC` record. */
+export function avcCodecFromConfig(avcC: Uint8Array): string {
+  if (avcC.byteLength < 4) return 'avc1.42e01e'
+  const hex = (byte: number): string => byte.toString(16).padStart(2, '0')
+  return `avc1.${hex(avcC[1]!)}${hex(avcC[2]!)}${hex(avcC[3]!)}`
+}
