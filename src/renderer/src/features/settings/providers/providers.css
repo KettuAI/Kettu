@@ -533,14 +533,17 @@
   color: var(--success);
 }
 
+/* Same columns as .kmp-cat-grid so partner cards line up with the common tiles below. */
 .kmp-cat-ads {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 var(--space-1);
   margin: 0 -8px;
 }
-.kmp-cat-ads > :only-child {
-  grid-column: 1 / -1;
+@media (max-width: 600px) {
+  .kmp-cat-ads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .kmp-cat-ad {
   display: flex;
