@@ -4983,3 +4983,46 @@ describe('notifications.islandStyle setting', () => {
     expect((await SettingsStore.load(dir)).get().notifications.islandStyle).toBe('pill')
   })
 })
+
+describe('appearance effort picker settings', () => {
+  it('defaults to morph with glow and trigger bars enabled, validates styles, and persists', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.effortStyle).toBe('morph')
+    expect(store.get().appearance.effortGlow).toBe(true)
+    expect(store.get().appearance.effortTriggerBars).toBe(true)
+
+    for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
+      expect(validateSettingsPatch({ appearance: { effortStyle } })).toEqual({
+        appearance: { effortStyle },
+      })
+    }
+    expect(
+      validateSettingsPatch({
+        appearance: { effortGlow: false, effortTriggerBars: false },
+      }),
+    ).toEqual({
+      appearance: { effortGlow: false, effortTriggerBars: false },
+    })
+
+    expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { effortGlow: 'yes' as never } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { effortTriggerBars: 1 as never } })).toThrow()
+
+    store.update({
+      appearance: {
+        effortStyle: 'vernier',
+        effortGlow: false,
+        effortTriggerBars: false,
+      },
+    })
+    await store.flush()
+    expect(store.get().appearance.effortStyle).toBe('vernier')
+    expect(store.get().appearance.effortGlow).toBe(false)
+    expect(store.get().appearance.effortTriggerBars).toBe(false)
+
+    const reloaded = (await SettingsStore.load(dir)).get().appearance
+    expect(reloaded.effortStyle).toBe('vernier')
+    expect(reloaded.effortGlow).toBe(false)
+    expect(reloaded.effortTriggerBars).toBe(false)
+  })
+})

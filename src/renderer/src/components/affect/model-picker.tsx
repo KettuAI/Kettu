@@ -191,6 +191,8 @@ export type ModelPickerProps = {
   effortUnavailableHint?: string;
   /** Kettu: your own effort control in place of the levels */
   effortSlot?: ReactNode;
+  /** Kettu: ambient floor effect behind the card, such as effort depth glow */
+  ambientEffect?: ReactNode;
   /** Kettu: the agent's switches in place of Extended thinking and Web search */
   toggles?: PickerToggle[];
   onToggle?: (id: string, on: boolean) => void;
@@ -662,6 +664,7 @@ export function ModelPicker({
   effortUnavailable,
   effortUnavailableHint,
   effortSlot,
+  ambientEffect,
   toggles,
   onToggle,
   selects,
@@ -874,6 +877,10 @@ export function ModelPicker({
     }
 
     if (fillState.sig === fillSig && fillState.done) {
+      if (cardOverflow && promoted > 0) {
+        setFillState({ sig: fillSig, count: promoted - 1, done: false });
+        return;
+      }
       if (rail) {
         const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
         openMinHeightRef.current = nextMin;
@@ -902,7 +909,7 @@ export function ModelPicker({
     }
 
     if (pop.offsetHeight > baselineHeightRef.current || cardOverflow) {
-      setFillState({ sig: fillSig, count: Math.max(0, promoted - 1), done: true });
+      setFillState({ sig: fillSig, count: Math.max(0, promoted - 1), done: promoted <= 1 });
     } else if (remainingMore.length > 0 && spare() >= 24) {
       setFillState({ sig: fillSig, count: promoted + 1, done: false });
     } else {
@@ -1517,6 +1524,11 @@ export function ModelPicker({
         data-rail={rail ? "" : undefined}
       >
         {rail}
+        {ambientEffect && (
+          <div className="ui-mdpc__glow ui-mdpc__glow--ambient" aria-hidden="true">
+            {ambientEffect}
+          </div>
+        )}
         {glow && (
           <div className="ui-mdpc__glow" data-leaving={glow.leaving ? "" : undefined} aria-hidden="true">
             {toggles?.find((t) => t.id === glow.id)?.effect}
@@ -1626,14 +1638,17 @@ export function ModelPicker({
               )}
               {rail && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
 
-              {toggles || selects ? (
+              {toggles || selects || effortSlot || efforts || effortUnavailable ? (
                 hasCustomSettings ? (
                   // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
                   <div className="ui-mdpc__settings">
                     {effortSlot ? (
                       <div
                         className="ui-mdpc__effort-slot"
-                        onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                        onPointerEnter={(e) =>
+                          e.pointerType === "mouse" &&
+                          setHint(effortUnavailable && !ownEffort ? "effortUnavailable" : "effort")
+                        }
                         onPointerLeave={() => setHint(null)}
                       >
                         {effortSlot}

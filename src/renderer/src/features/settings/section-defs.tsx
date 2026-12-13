@@ -80,6 +80,7 @@ import {
   UpdateRow,
 } from './about-section'
 import { AppIconTiles } from './app-icon-section'
+import { EffortStyleSection } from './effort-style-section'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { IslandManageRow } from './island-row'
@@ -592,6 +593,28 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.color-mode',
         group: themeGroup,
         render: () => <ColorMode />,
+      },
+      {
+        id: 'effort-style',
+        setting: 'appearance.effort-style',
+        group: group('model-picker', t('appearance.groups.modelPicker'), {
+          description: t('appearance.effortStyle.description'),
+          plain: true,
+        }),
+        layout: 'custom',
+        render: () => <EffortStyleSection />,
+      },
+      {
+        id: 'effort-glow',
+        setting: 'appearance.effort-glow',
+        searchOnly: true,
+        render: () => null,
+      },
+      {
+        id: 'effort-trigger-bars',
+        setting: 'appearance.effort-trigger-bars',
+        searchOnly: true,
+        render: () => null,
       },
       {
         id: 'app-icon',

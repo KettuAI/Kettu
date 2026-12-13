@@ -64,6 +64,14 @@
     "effortHint": "Higher thinks longer, uses more of your plan · {{shortcut}}",
     "effortUnsupported": "Not supported by this model",
     "effortUnsupportedHint": "This model does not support adjustable effort levels.",
+    "effortStyleSwitch": "Switch effort style",
+    "effortStyles": {
+      "morph": "Prism",
+      "vernier": "Vernier",
+      "spectrum": "Spectrum",
+      "harmonic": "Harmonic",
+      "classic": "Classic"
+    },
     "modelSettings": "Model settings",
     "speed": "Speed",
     "quality": "Quality",

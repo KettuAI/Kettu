@@ -868,6 +868,51 @@
   --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
   --dial-name-on: color-mix(in srgb, var(--composer-strong) 90%, transparent);
   --dial-lens: color-mix(in srgb, var(--control-on) 8%, transparent);
+  /* Model picker effort controls, spectrum trail, harmonic wave and ambient floor glow. */
+  --effort-well: color-mix(in srgb, var(--composer-strong) 4.5%, transparent);
+  --effort-accent: var(--control-on);
+  --effort-violet: var(--composer-ultra-text);
+  --effort-glow-1: radial-gradient(ellipse at 55% 85%, rgb(60 133 233 / 24%), transparent 72%);
+  --effort-glow-2: radial-gradient(
+    ellipse at 68% 82%,
+    rgb(60 133 233 / 32%),
+    rgb(59 130 246 / 12%) 48%,
+    transparent 75%
+  );
+  --effort-glow-3: radial-gradient(
+    ellipse at 76% 78%,
+    rgb(124 58 237 / 22%),
+    rgb(60 133 233 / 16%) 46%,
+    transparent 74%
+  );
+  --effort-trail-1: linear-gradient(90deg, rgb(60 133 233 / 3%), rgb(60 133 233 / 13%));
+  --effort-trail-2: linear-gradient(90deg, rgb(60 133 233 / 5%), rgb(60 133 233 / 20%));
+  --effort-trail-3: linear-gradient(
+    90deg,
+    rgb(60 133 233 / 4%) 0%,
+    rgb(60 133 233 / 15%) 62%,
+    rgb(124 58 237 / 19%) 100%
+  );
+  --effort-sheen: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgb(255 255 255 / 46%) 50%,
+    transparent 80%
+  );
+  --effort-thumb-ring-2:
+    0 0 0 0.75px color-mix(in srgb, var(--control-on) 42%, transparent),
+    0 2px 6px rgb(60 133 233 / 14%);
+  --effort-thumb-ring-3:
+    0 0 0 0.75px color-mix(in srgb, var(--composer-ultra-text) 46%, transparent),
+    0 2px 8px rgb(124 58 237 / 18%);
+  --effort-wave-line: rgb(18 19 23 / 8%);
+  --effort-wave-node: rgb(18 19 23 / 16%);
+  --effort-wave-node-on: rgb(60 133 233 / 48%);
+  --effort-wave-blue: #3c85e9;
+  --effort-wave-violet: #7c3aed;
+  --effort-wave-halo-blue: rgb(60 133 233 / 36%);
+  --effort-wave-halo-violet: rgb(139 92 246 / 40%);
+  --effort-wave-halo-clear: rgb(60 133 233 / 0%);
   /* The GitHub star card: the glow behind its Star button from its crest down, and the colors
      flowing through its ask. */
   --star-glow-1: color-mix(in srgb, var(--tile-amber) 85%, var(--send));
@@ -1470,6 +1515,48 @@
     --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
     --dial-name-on: color-mix(in srgb, var(--composer-strong) 95%, transparent);
     --dial-lens: color-mix(in srgb, var(--control-on) 14%, transparent);
+    --effort-well: color-mix(in srgb, var(--composer-strong) 6.5%, transparent);
+    --effort-glow-1: radial-gradient(ellipse at 55% 85%, rgb(77 148 255 / 26%), transparent 72%);
+    --effort-glow-2: radial-gradient(
+      ellipse at 68% 82%,
+      rgb(77 148 255 / 34%),
+      rgb(59 130 246 / 14%) 48%,
+      transparent 75%
+    );
+    --effort-glow-3: radial-gradient(
+      ellipse at 76% 80%,
+      rgb(139 92 246 / 34%),
+      rgb(77 148 255 / 24%) 46%,
+      transparent 76%
+    );
+    --effort-trail-1: linear-gradient(90deg, rgb(77 148 255 / 4%), rgb(77 148 255 / 16%));
+    --effort-trail-2: linear-gradient(90deg, rgb(77 148 255 / 6%), rgb(77 148 255 / 24%));
+    --effort-trail-3: linear-gradient(
+      90deg,
+      rgb(77 148 255 / 5%) 0%,
+      rgb(77 148 255 / 18%) 62%,
+      rgb(167 139 250 / 24%) 100%
+    );
+    --effort-sheen: linear-gradient(
+      105deg,
+      transparent 20%,
+      rgb(255 255 255 / 22%) 50%,
+      transparent 80%
+    );
+    --effort-thumb-ring-2:
+      0 0 0 0.75px color-mix(in srgb, var(--control-on) 48%, transparent),
+      0 2px 6px rgb(0 0 0 / 32%);
+    --effort-thumb-ring-3:
+      0 0 0 0.75px color-mix(in srgb, var(--composer-ultra-text) 52%, transparent),
+      0 2px 8px rgb(0 0 0 / 38%);
+    --effort-wave-line: rgb(255 255 255 / 8%);
+    --effort-wave-node: rgb(255 255 255 / 16%);
+    --effort-wave-node-on: rgb(77 148 255 / 56%);
+    --effort-wave-blue: #4d94ff;
+    --effort-wave-violet: #a78bfa;
+    --effort-wave-halo-blue: rgb(77 148 255 / 38%);
+    --effort-wave-halo-violet: rgb(167 139 250 / 42%);
+    --effort-wave-halo-clear: rgb(77 148 255 / 0%);
 
     /* The artifact canvas, as in the light theme. */
     --note-ink: #ededed;
@@ -2059,6 +2146,47 @@
   --dial-name: color-mix(in srgb, var(--composer-strong) 50%, transparent);
   --dial-name-on: color-mix(in srgb, var(--composer-strong) 95%, transparent);
   --dial-lens: color-mix(in srgb, var(--control-on) 14%, transparent);
+  --effort-well: color-mix(in srgb, var(--composer-strong) 6.5%, transparent);
+  --effort-glow-1: radial-gradient(ellipse at 55% 85%, rgb(77 148 255 / 26%), transparent 72%);
+  --effort-glow-2: radial-gradient(
+    ellipse at 68% 82%,
+    rgb(77 148 255 / 34%),
+    rgb(59 130 246 / 14%) 48%,
+    transparent 75%
+  );
+  --effort-glow-3: radial-gradient(
+    ellipse at 76% 80%,
+    rgb(139 92 246 / 34%),
+    rgb(77 148 255 / 24%) 46%,
+    transparent 76%
+  );
+  --effort-trail-1: linear-gradient(90deg, rgb(77 148 255 / 4%), rgb(77 148 255 / 16%));
+  --effort-trail-2: linear-gradient(90deg, rgb(77 148 255 / 6%), rgb(77 148 255 / 24%));
+  --effort-trail-3: linear-gradient(
+    90deg,
+    rgb(77 148 255 / 5%) 0%,
+    rgb(77 148 255 / 18%) 62%,
+    rgb(167 139 250 / 24%) 100%
+  );
+  --effort-sheen: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgb(255 255 255 / 22%) 50%,
+    transparent 80%
+  );
+  --effort-thumb-ring-2:
+    0 0 0 0.75px color-mix(in srgb, var(--control-on) 48%, transparent), 0 2px 6px rgb(0 0 0 / 32%);
+  --effort-thumb-ring-3:
+    0 0 0 0.75px color-mix(in srgb, var(--composer-ultra-text) 52%, transparent),
+    0 2px 8px rgb(0 0 0 / 38%);
+  --effort-wave-line: rgb(255 255 255 / 8%);
+  --effort-wave-node: rgb(255 255 255 / 16%);
+  --effort-wave-node-on: rgb(77 148 255 / 56%);
+  --effort-wave-blue: #4d94ff;
+  --effort-wave-violet: #a78bfa;
+  --effort-wave-halo-blue: rgb(77 148 255 / 38%);
+  --effort-wave-halo-violet: rgb(167 139 250 / 42%);
+  --effort-wave-halo-clear: rgb(77 148 255 / 0%);
 
   /* The artifact canvas, as in the light theme. */
   --note-ink: #ededed;
