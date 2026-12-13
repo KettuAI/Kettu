@@ -100,13 +100,18 @@ export function botWorktreeForLevel(
   return level !== 'read'
 }
 
+function placePathKey(grant: Extract<BotGrant, { kind: 'project' | 'folder' }>): string {
+  const host = grant.hostId ?? ''
+  // Remote platforms are not known here; a case-sensitive key keeps distinct paths apart.
+  return `${host}:${normalizeBotProjectPath(grant.path, 'linux')}`
+}
+
 function grantKey(grant: BotGrant): string {
   if (grant.kind === 'ssh') return `ssh:${grant.serverId}`
   if (grant.kind === 'mcp_tool') return `mcp_tool:${grant.server}\0${grant.tool}`
   const host = grant.hostId ?? ''
   if (grant.kind === 'computer') return `computer:${host}`
-  // Remote platforms are not known here; a case-sensitive key keeps distinct paths apart.
-  return `${grant.kind}:${host}:${normalizeBotProjectPath(grant.path, 'linux')}`
+  return `${grant.kind}:${placePathKey(grant)}`
 }
 
 /** Drops malformed grants, trims text and keeps one grant per resource (the last one wins). */
@@ -143,6 +148,26 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
           ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
           level: raw.level,
         }
+      }
+    }
+    if (grant.kind === 'project') {
+      // Drop any same-path folder grant so project and folder entries never coexist for one path.
+      const folderKey = `folder:${placePathKey(grant)}`
+      const existingFolder = byKey.get(folderKey)
+      if (existingFolder?.kind === 'folder') {
+        byKey.delete(folderKey)
+        if (RANK[existingFolder.level] > RANK[grant.level]) {
+          grant = { ...grant, level: existingFolder.level }
+        }
+      }
+    } else if (grant.kind === 'folder') {
+      const projectKey = `project:${placePathKey(grant)}`
+      const existingProject = byKey.get(projectKey)
+      if (existingProject?.kind === 'project') {
+        if (RANK[grant.level] > RANK[existingProject.level]) {
+          byKey.set(projectKey, { ...existingProject, level: grant.level })
+        }
+        continue
       }
     }
     const key = grantKey(grant)
