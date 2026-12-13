@@ -66,6 +66,8 @@
   --thread-add: var(--ansi-green);
   --thread-del: #dc2626;
   --thread-done: #22a06b;
+  /* The plan popover's Agent Trail blue, which the plan chip's ring shares. */
+  --thread-trail: #0190fe;
   --thread-card-shadow:
     0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px 0 rgb(0 0 0 / 5%);
   --thread-float-shadow: 0 0 0 0.5px rgb(0 0 0 / 10%), 0 6px 16px -6px rgb(0 0 0 / 20%);
@@ -1041,6 +1043,7 @@
     --thread-add: var(--ansi-green);
     --thread-del: #f87171;
     --thread-done: #3fbf86;
+    --thread-trail: #4fb0fe;
     --thread-card-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px rgb(0 0 0 / 40%);
     --thread-float-shadow: 0 0 0 0.5px rgb(255 255 255 / 14%), 0 6px 16px -6px rgb(0 0 0 / 60%);
     --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
@@ -1680,6 +1683,7 @@
   --thread-add: var(--ansi-green);
   --thread-del: #f87171;
   --thread-done: #3fbf86;
+  --thread-trail: #4fb0fe;
   --thread-card-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px rgb(0 0 0 / 40%);
   --thread-float-shadow: 0 0 0 0.5px rgb(255 255 255 / 14%), 0 6px 16px -6px rgb(0 0 0 / 60%);
   --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
