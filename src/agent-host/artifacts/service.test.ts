@@ -1071,6 +1071,36 @@ describe("a plugin's tools", () => {
         body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
       })
       expect(afterRevoke.status).toBe(401)
+
+      // Async DELETE cleanup with the recently revoked token succeeds idempotently with 204 (#5536),
+      // while GET/POST with the revoked token and DELETE with an unknown bearer token return 401.
+      const getAfterRevoke = await fetch(s2Server.url, {
+        method: 'GET',
+        headers: {
+          ...headersOf(s2Server),
+          Accept: 'text/event-stream',
+          'Mcp-Session-Id': s2McpId!,
+        },
+      })
+      expect(getAfterRevoke.status).toBe(401)
+
+      const deleteAfterRevoke = await fetch(s2Server.url, {
+        method: 'DELETE',
+        headers: {
+          ...headersOf(s2Server),
+          'Mcp-Session-Id': s2McpId!,
+        },
+      })
+      expect(deleteAfterRevoke.status).toBe(204)
+
+      const deleteUnknown = await fetch(s2Server.url, {
+        method: 'DELETE',
+        headers: {
+          Authorization: 'Bearer unknown-token-000000',
+          'Mcp-Session-Id': s2McpId!,
+        },
+      })
+      expect(deleteUnknown.status).toBe(401)
     } finally {
       await client.close()
     }

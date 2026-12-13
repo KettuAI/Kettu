@@ -4,6 +4,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { Answers } from './answers'
 import { Instance, Link, type Sharing } from './engine'
 import {
+  LEGACY_VERSION,
   META_CAPABILITIES,
   META_CLIENT,
   META_LOG_LEVEL,
@@ -109,6 +110,7 @@ function setup(options: {
   idleMs?: number | null
   startMs?: number
   stderr?: string
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }) {
   const answers = options.answers ?? new Answers(null)
   const opened: FakeServer[] = []
@@ -127,7 +129,7 @@ function setup(options: {
     },
     answers,
     client: { name: 'kettu', version: '0.0.0' },
-    log: () => {},
+    log: options.log ?? (() => {}),
     ended: () => {},
   })
   instances.push(instance)
@@ -882,5 +884,153 @@ describe('dynamic tool list changes', () => {
     expect(answers.get('srv', SPEC)?.lists['tools/list']).toMatchObject({
       tools: [{ name: 'load_tools' }, { name: 'extra_tool' }],
     })
+  })
+})
+
+describe('subscriptions capability gating and error deduplication (#5552)', () => {
+  it('answers subscriptions/listen locally with -32601 when upstream lacks subscription capabilities', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: {} },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    // Upstream never received the unsupported subscriptions/listen request.
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('answers subscriptions/listen locally with -32601 for legacy upstreams even if they advertise listChanged', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: LEGACY_VERSION,
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: 'legacy-srv', version: '1.0' },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('caches subscriptionsUnsupported after an upstream -32601 and does not double-log onerror + send rejection', async () => {
+    const logs: string[] = []
+    const { opened, link } = setup({
+      log: (_level, message) => logs.push(message),
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: { listChanged: true } },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+
+    // Simulate StreamableHTTPClientTransport reporting the same Error via onerror and send() rejection.
+    const server = opened[0]!
+    const origSend = server.send.bind(server)
+    server.send = async (message: JSONRPCMessage) => {
+      if ('method' in message && message.method === 'subscriptions/listen') {
+        server.seen.push(message as Message)
+        const err = new Error(
+          'Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: \\"subscriptions/listen\\""}}',
+        )
+        server.onerror?.(err)
+        throw err
+      }
+      return origSend(message)
+    }
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub1')).toMatchObject({ error: { code: -32601 } })
+    // Error was logged once (via onerror), NOT duplicated by send().catch().
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('Streamable HTTP error')
+
+    // A second retry is answered locally without hitting upstream or logging again.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub2',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub2')).toMatchObject({ error: { code: -32601 } })
+    expect(logs).toHaveLength(1)
   })
 })

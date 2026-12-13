@@ -185,6 +185,34 @@ export function legacyInit(
   }
 }
 
+/**
+ * Whether an upstream server advertised support for MCP 2026-07-28 `subscriptions/*` requests.
+ * Legacy upstreams and stateless servers without subscription/change-notification capabilities
+ * reject `subscriptions/listen` with `-32601`, so the router answers those locally instead.
+ */
+function supportsSubscriptions(era: Era, init: Record<string, unknown>): boolean {
+  if (era !== 'modern') return false
+  const caps = isRecord(init.capabilities) ? init.capabilities : null
+  if (!caps) return false
+  if (caps.subscriptions === false) return false
+  if (caps.subscriptions === true || isRecord(caps.subscriptions)) return true
+  if (isRecord(caps.tools) && caps.tools.listChanged === true) return true
+  if (isRecord(caps.prompts) && caps.prompts.listChanged === true) return true
+  if (
+    isRecord(caps.resources) &&
+    (caps.resources.listChanged === true || caps.resources.subscribe === true)
+  ) {
+    return true
+  }
+  return false
+}
+
+function isMethodNotFoundError(error: Response['error'] | undefined, reason?: string): boolean {
+  if (error?.code === METHOD_NOT_FOUND) return true
+  const textToCheck = reason ?? error?.message ?? ''
+  return /method not found|-32601/i.test(textToCheck)
+}
+
 /** What a new client's `server/discover` is answered with. */
 export function modernDiscover(era: Era, init: Record<string, unknown>): Record<string, unknown> {
   if (era === 'modern') {
@@ -220,6 +248,10 @@ export class Instance {
   lastCallAt: number | null = null
   /** Why the last start failed, while nothing has started since. */
   error: string | null = null
+  /** Set once an upstream rejects `subscriptions/*` with `-32601`, avoiding repeated retries. */
+  subscriptionsUnsupported = false
+  /** Transport errors already logged via `onerror`, so `send().catch()` does not log them twice. */
+  private readonly reportedErrors = new WeakSet<object>()
 
   constructor(readonly options: InstanceOptions) {}
 
@@ -293,9 +325,13 @@ export class Instance {
       throw error
     }
     this.upstream = upstream
+    this.subscriptionsUnsupported = false
     const transport = upstream.transport
     transport.onmessage = (message) => this.received(message)
-    transport.onerror = (error) => this.options.log('warn', `${serverName}: ${text(error)}`)
+    transport.onerror = (error) => {
+      if (typeof error === 'object' && error !== null) this.reportedErrors.add(error)
+      this.options.log('warn', `${serverName}: ${text(error)}`)
+    }
     transport.onclose = () => {
       if (this.upstream === upstream) this.closed(upstream)
     }
@@ -565,7 +601,11 @@ export class Instance {
     if (!upstream) return
     this.touch()
     upstream.transport.send(message as JSONRPCMessage).catch((error: unknown) => {
-      this.options.log('warn', `${this.options.serverName}: could not send: ${text(error)}`)
+      const alreadyReported =
+        typeof error === 'object' && error !== null && this.reportedErrors.has(error)
+      if (!alreadyReported) {
+        this.options.log('warn', `${this.options.serverName}: could not send: ${text(error)}`)
+      }
       if (isRequest(message)) this.failed(message.id, text(error))
     })
   }
@@ -580,6 +620,11 @@ export class Instance {
     const forwarded = this.forwarded.get(id)
     if (!forwarded) return
     this.forwarded.delete(id)
+    if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(undefined, reason)) {
+      this.subscriptionsUnsupported = true
+      forwarded.link.reply(errorResponse(forwarded.id, METHOD_NOT_FOUND, reason))
+      return
+    }
     forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, reason))
   }
 
@@ -603,6 +648,9 @@ export class Instance {
     const forwarded = this.forwarded.get(response.id)
     if (!forwarded) return
     this.forwarded.delete(response.id)
+    if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(response.error)) {
+      this.subscriptionsUnsupported = true
+    }
     const { link } = forwarded
     const result = response.result
     if (result?.resultType === 'input_required' && link.era !== 'modern') {
@@ -1018,6 +1066,21 @@ export class Link {
       case 'logging/setLevel':
         if (shared || !instance.running) return this.reply(resultResponse(request.id, {}))
         break
+    }
+    if (request.method.startsWith('subscriptions/')) {
+      const known = await this.opened()
+      if ('error' in known) {
+        return this.reply(errorResponse(request.id, SERVER_UNAVAILABLE, known.error))
+      }
+      if (instance.subscriptionsUnsupported || !supportsSubscriptions(known.era, known.init)) {
+        return this.reply(
+          errorResponse(
+            request.id,
+            METHOD_NOT_FOUND,
+            `${request.method} is not supported by ${name}`,
+          ),
+        )
+      }
     }
     const refusal = this.refusal(request)
     if (refusal !== null) {
