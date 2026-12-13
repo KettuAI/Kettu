@@ -18103,3 +18103,22 @@ button.kettu-wf-node.is-selected {
   animation: none !important;
   transition: none !important;
 }
+
+/* Agent Trail keeps the palette, card and dark mode it ships with; only its font hook takes the
+   app's interface face. */
+.ui-atrc {
+  --aui-font: var(--font-sans);
+}
+:root[data-reduce-motion='always'] .ui-atrc *,
+:root[data-reduce-motion='always'] .ui-atrc *::before,
+:root[data-reduce-motion='always'] .ui-atrc *::after {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
+  display: none;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
+  background: none;
+  color: var(--ui-atrc-accent);
+}

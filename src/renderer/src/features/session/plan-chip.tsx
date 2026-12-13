@@ -1,12 +1,4 @@
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
-import {
-  AlertCircleIcon,
-  ArrowDown01Icon,
-  ArrowUpRight01Icon,
-  CheckmarkCircle02Icon,
-  CircleIcon,
-} from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -17,8 +9,11 @@ import {
   subagentDisplayLabel,
 } from '@shared/plan-subagents'
 import type { PlanEntry, PlanItem, SessionStatus } from '@shared/thread'
-import { AgentColorDot } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import {
+  AgentTrail,
+  type TrailStep,
+  type TrailSubstep,
+} from '@renderer/components/affect/agent-trail'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -26,7 +21,6 @@ import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { shortDuration } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
-import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import {
   childSummaries,
@@ -49,7 +43,6 @@ import {
   useSubagentDigests,
   type SubagentDigest,
 } from './subagent/progress'
-import { BackgroundDots, TurnDots } from './turn-dots'
 
 const EASE_OUT_QUART = [0.165, 0.84, 0.44, 1] as const
 const EMPTY_SUMMARIES: readonly SessionSummary[] = Object.freeze([])
@@ -98,8 +91,8 @@ function subagentElapsedMs(
 
 /**
  * The session's plan in its top bar: a ring with a segment per step, the current step and which
- * step it is; pointing or clicking opens the step list where steps linked to subagents or child
- * sessions jump directly to them. It leaves once every step is done and its turn ended.
+ * step it is; pointing or clicking opens the steps as a trail, where a step's subagents or child
+ * sessions branch off it and open from there. It leaves once every step is done and its turn ended.
  */
 export function PlanChip({
   sessionId,
@@ -232,6 +225,7 @@ export function PlanChipPopoverContent({
       parentAgentId={parentAgentId}
       tone={tone}
       open={open}
+      flat
       onOpenSubagent={(child) => {
         onClose()
         openSession(child.id, child.projectPath)
@@ -333,7 +327,6 @@ function Chip({
     [plan, threadState, sessionsById, sessionId, stepTimes],
   )
 
-  const hasAnyLinked = stepSessions.some((list) => list.length > 0)
   const total = items.length
   const doing = items.findIndex((item) => item.status === 'in_progress')
   const next = items.findIndex((item) => item.status === 'pending')
@@ -390,12 +383,8 @@ function Chip({
     />
   )
 
-  const popoverClassName = cn(
-    'ks-plan-pop app-region-no-drag overflow-hidden p-0',
-    hasAnyLinked
-      ? 'w-[420px] max-w-[min(440px,calc(100vw-24px))]'
-      : 'w-max max-w-[min(420px,calc(100vw-24px))] min-w-60',
-  )
+  const popoverClassName =
+    'ks-plan-pop app-region-no-drag w-[380px] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
 
   if (tapToOpen) {
     return (
@@ -453,7 +442,7 @@ function Chip({
   )
 }
 
-/** Interactive plan step list rendered inside the top-bar PlanChip popover/hover-card. */
+/** The plan's steps as one trail, inside the top-bar PlanChip popover/hover-card and the header overflow. */
 export function PlanPopoverBody({
   items,
   stepTimes,
@@ -461,6 +450,7 @@ export function PlanPopoverBody({
   parentAgentId,
   tone,
   open,
+  flat = false,
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
@@ -469,11 +459,11 @@ export function PlanPopoverBody({
   parentAgentId: SessionSummary['agentId'] | null
   tone: Tone
   open: boolean
+  /** Drops the trail's own card when another panel already frames it. */
+  flat?: boolean
   onOpenSubagent: (child: SessionSummary) => void
 }) {
   const { t } = useTranslation('session')
-  const listIdPrefix = useId()
-  const [toggledSteps, setToggledSteps] = useState<Record<string, boolean>>({})
 
   const flatLinked = useMemo(() => {
     const seen = new Set<string>()
@@ -508,299 +498,91 @@ export function PlanPopoverBody({
     }
   }, [open, flatLinked])
 
-  const total = items.length
-  const doneCount = items.filter((item) => item.status === 'completed').length
-  const doing = items.findIndex((item) => item.status === 'in_progress')
-  const allDone = doneCount === total && total > 0
-  const hasAnyLinked = flatLinked.length > 0
-
-  const hasRunningSubagent =
+  // The trail times the plan's own running step; this clock only ticks running subagents.
+  const ticking =
     open &&
     flatLinked.some((child) => {
       const status = familyMemberStatus(child, false)
       return status === 'running' || status === 'starting' || status === 'waiting'
     })
-  const hasClockedStep =
-    open && tone === 'running' && doing >= 0 && stepTimes[doing]?.startedAt !== undefined
-  const ticking = hasRunningSubagent || hasClockedStep
   const getTime = ticking ? secondsTime : noTime
   const now = useSyncExternalStore(ticking ? subscribeSeconds : noSubscribe, getTime, getTime)
 
-  const progressText = allDone
-    ? t('planChip.metaDone', { done: doneCount, total })
-    : doing >= 0
-      ? t('planChip.metaRunning', { step: doing + 1, total })
-      : t('planChip.metaProgress', { done: doneCount, total })
-  const metaText = hasAnyLinked ? `${progressText} \u00b7 ${t('planChip.jumpHint')}` : progressText
   const fallbackSubagent = t('subagent.fallbackTitle')
+
+  const subagentStep = (child: SessionSummary): TrailSubstep => {
+    const status = familyMemberStatus(child, false)
+    const subTone = subagentTone(status)
+    const label = subagentDisplayLabel(child, fallbackSubagent, sessionTitle(child))
+    const childAgent = agentName(child.agentId, hostOfSession(child))
+    const showAgent = parentAgentId !== null && child.agentId !== parentAgentId && childAgent !== ''
+    const elapsedMs = subagentElapsedMs(child, digests[child.id]?.digest ?? null, now)
+    const statusText = t(`planChip.subagentStatus.${subTone}`)
+    const detail =
+      elapsedMs !== null && elapsedMs > 0
+        ? `${statusText} \u00b7 ${shortDuration(elapsedMs)}`
+        : statusText
+    return {
+      id: child.id,
+      title: showAgent ? `${label} (${childAgent})` : label,
+      state: subTone === 'done' || subTone === 'failed' ? 'done' : 'running',
+      detail,
+      label: `${t('planChip.openSubagent', { title: label })} (${detail})`,
+      onSelect: () => onOpenSubagent(child),
+    }
+  }
+
+  const steps = items.map((item, i): TrailStep => {
+    const timing = stepTimes[i]
+    const linked = stepSessions[i] ?? EMPTY_SUMMARIES
+    // An unfinished step whose turn ended is not running any more, so it shows as still to do.
+    const state =
+      item.status === 'completed'
+        ? 'done'
+        : item.status === 'in_progress' && tone === 'running'
+          ? 'running'
+          : item.status === 'in_progress' && tone === 'waiting'
+            ? 'waiting'
+            : 'pending'
+    return {
+      id: `${i}:${item.content}`,
+      title: item.content,
+      state,
+      // The waiting step's turn waits for the user's answer, which the trail marks as a gate.
+      gate: state === 'waiting' || undefined,
+      duration:
+        state === 'done' && timing?.durationMs !== undefined
+          ? shortDuration(timing.durationMs)
+          : undefined,
+      startedAt: state === 'running' ? timing?.startedAt : undefined,
+      substeps: linked.length > 0 ? linked.map(subagentStep) : undefined,
+    }
+  })
 
   return (
     <div data-testid="plan-popover-body">
-      <div className="ks-plan-pop__head">
-        <span>{t('planChip.title')}</span>
-        <span className="ks-plan-pop__meta tabular">{metaText}</span>
-      </div>
-      <ol className="ks-plan-steps scrollbar-thin" aria-label={t('planChip.title')}>
-        {items.map((item, i) => {
-          const linked = stepSessions[i] ?? EMPTY_SUMMARIES
-          const timing = stepTimes[i]
-          const stepKey = `${i}:${item.content}`
-          const singleChild = linked.length === 1 ? linked[0]! : null
-          const multiChildren = linked.length > 1 ? linked : null
-          const expanded = multiChildren
-            ? (toggledSteps[stepKey] ?? item.status === 'in_progress')
-            : false
-          const sublistId = `${listIdPrefix}-sub-${i}`
-
-          const stepTimeText =
-            linked.length === 0
-              ? item.status === 'completed' && timing?.durationMs !== undefined
-                ? shortDuration(timing.durationMs)
-                : item.status === 'in_progress' &&
-                    tone === 'running' &&
-                    timing?.startedAt !== undefined &&
-                    now > 0
-                  ? shortDuration(Math.max(0, now - timing.startedAt))
-                  : null
-              : null
-
-          const stepIcon = (
-            <span className="ks-plan-step__icon" data-status={item.status} aria-hidden>
-              {item.status === 'completed' ? (
-                <HugeiconsIcon icon={CheckmarkCircle02Icon} size={15} strokeWidth={1.9} />
-              ) : item.status === 'in_progress' ? (
-                <TurnDots phase="working" still={tone !== 'running'} />
-              ) : (
-                <HugeiconsIcon icon={CircleIcon} size={15} strokeWidth={1.9} />
-              )}
-            </span>
-          )
-
-          if (singleChild) {
-            const chipName = subagentDisplayLabel(
-              singleChild,
-              fallbackSubagent,
-              sessionTitle(singleChild),
-            )
-            const openLabel = t('planChip.openSubagent', { title: chipName })
-            return (
-              <li
-                key={stepKey}
-                className="ks-plan-item"
-                aria-current={item.status === 'in_progress' ? 'step' : undefined}
-              >
-                <button
-                  type="button"
-                  className="ks-plan-step"
-                  data-status={item.status}
-                  data-clickable=""
-                  data-testid={`plan-step-${i}`}
-                  aria-label={`${item.content} — ${openLabel}`}
-                  title={openLabel}
-                  onClick={() => onOpenSubagent(singleChild)}
-                >
-                  {stepIcon}
-                  <span className="ks-plan-step__title" dir="auto" title={item.content}>
-                    {item.content}
-                  </span>
-                  <span className="ks-plan-subchip" data-testid={`plan-step-chip-${i}`}>
-                    <span className="ks-plan-subchip__label" dir="auto">
-                      {chipName}
-                    </span>
-                    <HugeiconsIcon
-                      icon={ArrowUpRight01Icon}
-                      size={12}
-                      strokeWidth={1.9}
-                      aria-hidden
-                    />
-                  </span>
-                </button>
-              </li>
-            )
-          }
-
-          if (multiChildren) {
-            const toggleLabel = t('planChip.toggleSubagents', {
-              count: multiChildren.length,
-              step: item.content,
-            })
-            return (
-              <li
-                key={stepKey}
-                className="ks-plan-item"
-                aria-current={item.status === 'in_progress' ? 'step' : undefined}
-              >
-                <button
-                  type="button"
-                  className="ks-plan-step"
-                  data-status={item.status}
-                  data-clickable=""
-                  data-testid={`plan-step-${i}`}
-                  aria-expanded={expanded}
-                  aria-controls={sublistId}
-                  aria-label={toggleLabel}
-                  onClick={() =>
-                    setToggledSteps((prev) => ({
-                      ...prev,
-                      [stepKey]: !expanded,
-                    }))
-                  }
-                >
-                  {stepIcon}
-                  <span className="ks-plan-step__title" dir="auto" title={item.content}>
-                    {item.content}
-                  </span>
-                  <span
-                    className="ks-plan-subchip"
-                    data-expanded={expanded ? '' : undefined}
-                    data-testid={`plan-step-chip-${i}`}
-                  >
-                    <span className="ks-plan-subchip__label tabular">
-                      {t('planChip.subagentCount', { count: multiChildren.length })}
-                    </span>
-                    <span className="ks-plan-subchip__chevron" aria-hidden>
-                      <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={1.9} />
-                    </span>
-                  </span>
-                </button>
-                {expanded && (
-                  <div
-                    id={sublistId}
-                    role="list"
-                    className="ks-plan-sublist"
-                    data-testid={`plan-step-sublist-${i}`}
-                  >
-                    {multiChildren.map((child) => (
-                      <SubagentStepRow
-                        key={child.id}
-                        child={child}
-                        parentAgentId={parentAgentId}
-                        digest={digests[child.id]?.digest ?? null}
-                        now={now}
-                        fallbackSubagent={fallbackSubagent}
-                        onSelect={() => onOpenSubagent(child)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </li>
-            )
-          }
-
-          const staticTitle =
-            item.status !== 'pending'
-              ? `${item.content} \u00b7 ${t('planChip.mainSessionHint')}`
-              : item.content
-
-          return (
-            <li
-              key={stepKey}
-              className="ks-plan-item"
-              aria-current={item.status === 'in_progress' ? 'step' : undefined}
-            >
-              <div
-                className="ks-plan-step"
-                data-status={item.status}
-                data-testid={`plan-step-${i}`}
-                title={staticTitle}
-              >
-                {stepIcon}
-                <span className="ks-plan-step__title" dir="auto">
-                  {item.content}
-                </span>
-                {stepTimeText && <span className="ks-plan-step__time tabular">{stepTimeText}</span>}
-              </div>
-            </li>
-          )
-        })}
-      </ol>
-    </div>
-  )
-}
-
-function SubagentStepRow({
-  child,
-  parentAgentId,
-  digest,
-  now,
-  fallbackSubagent,
-  onSelect,
-}: {
-  child: SessionSummary
-  parentAgentId: SessionSummary['agentId'] | null
-  digest: SubagentDigest | null
-  now: number
-  fallbackSubagent: string
-  onSelect: () => void
-}) {
-  const { t } = useTranslation('session')
-  const status = familyMemberStatus(child, false)
-  const tone = subagentTone(status)
-  const label = subagentDisplayLabel(child, fallbackSubagent, sessionTitle(child))
-  const childHostId = hostOfSession(child)
-  const childAgent = agentName(child.agentId, childHostId)
-  const childDot = useAgentDot(child.agentId, childHostId)
-  const showAgent = parentAgentId !== null && child.agentId !== parentAgentId && childAgent !== ''
-
-  const statusText = t(`planChip.subagentStatus.${tone}`)
-  const elapsedMs = subagentElapsedMs(child, digest, now)
-  const durationText = elapsedMs !== null && elapsedMs > 0 ? shortDuration(elapsedMs) : null
-  const stateText = durationText ? `${statusText} \u00b7 ${durationText}` : statusText
-  const accessibleName = t('planChip.openSubagent', { title: label })
-
-  return (
-    <div role="listitem">
-      <button
-        type="button"
-        className="ks-plan-subrow"
-        data-testid={`plan-subrow-${child.id}`}
-        aria-label={`${accessibleName} (${stateText})`}
-        title={showAgent ? `${label} · ${childAgent}` : label}
-        onClick={onSelect}
-      >
-        <span className="ks-plan-subrow__icon" aria-hidden>
-          {status === 'waiting' ? (
-            <span className="size-2 rounded-full bg-attention-dot shadow-[0_0_0_2px_var(--attention-halo)]" />
-          ) : tone === 'failed' ? (
-            <HugeiconsIcon
-              icon={AlertCircleIcon}
-              size={14}
-              strokeWidth={1.9}
-              className="text-danger"
-            />
-          ) : status === 'starting' ? (
-            <TurnDots phase="thinking" />
-          ) : tone === 'running' ? (
-            <TurnDots phase="working" />
-          ) : tone === 'background' ? (
-            <BackgroundDots />
-          ) : (
-            <HugeiconsIcon
-              icon={CheckmarkCircle02Icon}
-              size={14}
-              strokeWidth={1.9}
-              className="text-success"
-            />
-          )}
-        </span>
-        <span className="ks-plan-subrow__title" dir="auto">
-          {label}
-          {showAgent && (
-            <span className="ks-plan-subrow__agent">
-              {' '}
-              (
-              {childDot && (
-                <AgentColorDot color={childDot} size={5} className="mr-1 align-middle" />
-              )}
-              {childAgent})
-            </span>
-          )}
-        </span>
-        <span className="ks-plan-subrow__state tabular" data-tone={tone}>
-          <span>{stateText}</span>
-          <HugeiconsIcon icon={ArrowUpRight01Icon} size={12} strokeWidth={1.9} aria-hidden />
-        </span>
-      </button>
+      <AgentTrail
+        steps={steps}
+        title={t('planChip.title')}
+        formatTime={shortDuration}
+        className={
+          flat ? 'ks-plan-trail ks-plan-trail--flat scrollbar-thin' : 'ks-plan-trail scrollbar-thin'
+        }
+        labels={{
+          title: t('planChip.title'),
+          running: t('planChip.trail.running'),
+          waiting: t('planChip.trail.waiting'),
+          failed: t('planChip.trail.failed'),
+          done: t('planChip.trail.done'),
+          pending: t('planChip.trail.pending'),
+          empty: t('planChip.trail.empty'),
+          untitled: t('planChip.trail.untitled'),
+          earlier: t('planChip.trail.earlier'),
+          more: t('planChip.trail.more'),
+          fewer: t('planChip.trail.fewer'),
+          count: t('planChip.trail.count'),
+        }}
+      />
     </div>
   )
 }
