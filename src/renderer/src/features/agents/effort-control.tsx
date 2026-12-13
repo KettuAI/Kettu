@@ -13,6 +13,14 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EFFORT_STYLES, type EffortStyle } from '@shared/settings'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import { effortVisualRank, type EffortItem, type EffortRank } from './effort-rank'
 
 export type { EffortItem, EffortRank }
@@ -30,13 +38,14 @@ export interface EffortControlProps {
   defaultExpanded?: boolean
 }
 
-function isReducedMotionActive(): boolean {
+function isMotionPaused(): boolean {
   if (typeof document === 'undefined') return false
-  if (document.documentElement.dataset.reduceMotion === 'always') return true
+  const root = document.documentElement
   return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    isPageHidden() ||
+    isWindowBlurred() ||
+    root.hasAttribute('data-page-hidden') ||
+    root.hasAttribute('data-window-blurred')
   )
 }
 
@@ -947,12 +956,12 @@ function HarmonicEffort({
     ws.activeIdx = activeIdx
     ws.count = n
     ws.targetAmp = [1.4, 3.4, 5.8, 8.0][rank]
-    if (prevIdxRef.current !== activeIdx && !isReducedMotionActive()) {
-      ws.pulse = { from: fromX, to: toX, start: performance.now(), dur: 300 }
-    } else if (isReducedMotionActive()) {
+    if (prefersReducedMotion()) {
       ws.curX = toX
       ws.amp = ws.targetAmp
       ws.pulse = null
+    } else if (prevIdxRef.current !== activeIdx) {
+      ws.pulse = { from: fromX, to: toX, start: performance.now(), dur: 300 }
     }
     prevIdxRef.current = activeIdx
   }, [activeIdx, rank, n])
@@ -964,6 +973,7 @@ function HarmonicEffort({
     if (!ctx) return
 
     let rafId = 0
+    let drawnReduced: boolean | null = null
 
     const readPalette = () => {
       const cs = getComputedStyle(canvas)
@@ -981,14 +991,24 @@ function HarmonicEffort({
     }
 
     let palette = readPalette()
+    const initialRect = canvas.getBoundingClientRect()
+    let width = Math.max(12, Math.round(initialRect.width))
+    let height = Math.max(12, Math.round(initialRect.height))
+
+    const stop = () => {
+      if (!rafId) return
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
 
     const drawFrame = (now: number) => {
+      rafId = 0
       if (!canvas.isConnected) return
-      const reduced = isReducedMotionActive()
+      const reduced = prefersReducedMotion()
+      const paused = isMotionPaused()
       const dpr = window.devicePixelRatio || 1
-      const rect = canvas.getBoundingClientRect()
-      const w = Math.max(12, Math.round(rect.width))
-      const h = Math.max(12, Math.round(rect.height))
+      const w = width
+      const h = height
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr
         canvas.height = h * dpr
@@ -1081,32 +1101,97 @@ function HarmonicEffort({
       ctx.fill()
 
       ctx.restore()
+      drawnReduced = reduced
 
-      if (!reduced) {
+      if (!reduced && !paused) {
         rafId = requestAnimationFrame(drawFrame)
       }
     }
 
-    const startOrRedraw = () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      palette = readPalette()
+    const scheduleOnce = () => {
+      stop()
       rafId = requestAnimationFrame(drawFrame)
     }
 
-    startOrRedraw()
+    const syncMotion = (restyle = false) => {
+      if (restyle) palette = readPalette()
+      if (isMotionPaused()) {
+        if (drawnReduced !== null && !restyle) {
+          stop()
+          return
+        }
+        scheduleOnce()
+        return
+      }
+      if (prefersReducedMotion()) {
+        stop()
+        if (restyle || drawnReduced !== true) {
+          scheduleOnce()
+        }
+        return
+      }
+      if (restyle || !rafId) {
+        scheduleOnce()
+      }
+    }
 
-    const mo = new MutationObserver(startOrRedraw)
+    scheduleOnce()
+
+    const mo = new MutationObserver((records) => {
+      const restyle = records.some(
+        (r) =>
+          r.attributeName === 'data-theme' ||
+          r.attributeName === 'style' ||
+          r.attributeName === 'class',
+      )
+      syncMotion(restyle)
+    })
     mo.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme', 'data-reduce-motion', 'style', 'class'],
+      attributeFilter: [
+        'data-theme',
+        'data-reduce-motion',
+        'data-window-blurred',
+        'data-page-hidden',
+        'style',
+        'class',
+      ],
     })
-    const ro = new ResizeObserver(startOrRedraw)
-    ro.observe(canvas)
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const entry = entries.at(-1)
+            if (entry) {
+              const box = entry.borderBoxSize?.[0]
+              const nextW = Math.max(12, Math.round(box ? box.inlineSize : entry.contentRect.width))
+              const nextH = Math.max(12, Math.round(box ? box.blockSize : entry.contentRect.height))
+              if (nextW === width && nextH === height && drawnReduced !== null) return
+              width = nextW
+              height = nextH
+            }
+            scheduleOnce()
+          })
+        : null
+    ro?.observe(canvas)
+
+    const onMotionChange = () => syncMotion(false)
+    const unsubVisibility = subscribePageVisibility(onMotionChange)
+    const unsubBlur = subscribeWindowBlurred(onMotionChange)
+    const unsubThemeStyle = onThemeStyleChange(() => syncMotion(true))
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null
+    mql?.addEventListener('change', onMotionChange)
 
     return () => {
-      if (rafId) cancelAnimationFrame(rafId)
+      stop()
       mo.disconnect()
-      ro.disconnect()
+      ro?.disconnect()
+      unsubVisibility()
+      unsubBlur()
+      unsubThemeStyle()
+      mql?.removeEventListener('change', onMotionChange)
     }
   }, [activeIdx, rank, n])
 

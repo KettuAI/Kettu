@@ -4,7 +4,11 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
-import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import {
+  prefersReducedMotion,
+  usePrefersReducedMotion,
+  useSettingsStore,
+} from '@renderer/stores/settings'
 import {
   useCallback,
   useEffect,
@@ -12,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -148,6 +153,12 @@ import {
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
 import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { refreshLimits } from '@renderer/stores/usage'
@@ -155,6 +166,50 @@ import { openAgentSettings } from '@renderer/stores/view'
 
 // Gradient stops come from theme tokens in affect.css (.kettu-ultra-floor).
 const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
+
+function subscribeUltraPause(listener: () => void): () => void {
+  const unsubVisibility = subscribePageVisibility(listener)
+  const unsubBlur = subscribeWindowBlurred(listener)
+  let mo: MutationObserver | null = null
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    mo = new MutationObserver(listener)
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
+    })
+  }
+  return () => {
+    unsubVisibility()
+    unsubBlur()
+    mo?.disconnect()
+  }
+}
+
+function isUltraPaused(): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  return (
+    isPageHidden() ||
+    isWindowBlurred() ||
+    root.hasAttribute('data-page-hidden') ||
+    root.hasAttribute('data-window-blurred') ||
+    root.dataset.reduceMotion === 'always'
+  )
+}
+
+const getUltraServerPaused = (): boolean => false
+
+function UltraGradientFloor() {
+  const reduced = usePrefersReducedMotion()
+  const paused = useSyncExternalStore(subscribeUltraPause, isUltraPaused, getUltraServerPaused)
+  return (
+    <GradientFloor
+      className="kettu-ultra-floor"
+      colors={ULTRA_STOPS}
+      speed={reduced || paused ? 0 : 4}
+    />
+  )
+}
 
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLES_SLOT = '__roles__'
@@ -1422,9 +1477,7 @@ export function AgentModelPicker({
                     {o.name}
                   </ShimmerText>
                 ),
-                effect: (
-                  <GradientFloor className="kettu-ultra-floor" colors={ULTRA_STOPS} speed={4} />
-                ),
+                effect: <UltraGradientFloor />,
               }
             : {}),
         }

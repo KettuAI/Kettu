@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmBadgeSummary, SwarmMember, SwarmMemberInfo, SwarmSnapshot } from '@shared/swarm'
@@ -51,24 +51,47 @@ export interface SwarmContextValue {
   ) => void
 }
 
+function subscribeSwarmCoordinator(listener: () => void): () => void {
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  const unsubThreads = useThreadsStore.subscribe(listener)
+  return () => {
+    unsubSessions()
+    unsubThreads()
+  }
+}
+
+const getNullCoordinator = (): null => null
+
 /**
  * 统一解析当前会话（或根 Coordinator）的 Swarm 快照、成员映射与安全指令路由。
  * 在 Worker 子会话中会自动静默订阅根 Coordinator 线程快照，确保右侧 Swarm 面板常驻实时同步。
  */
 export function useSwarmContext(sessionId: string | null | undefined): SwarmContextValue {
   const { t, i18n } = useTranslation('session')
-  const sessionsById = useSessionsStore((s) => s.byId)
-  const replicas = useThreadsStore((s) => s.replicas)
-
-  const coordinatorSessionId = resolveSwarmCoordinatorSessionId(sessionId, sessionsById, replicas)
-  const coordinatorSummary = coordinatorSessionId
-    ? (sessionsById[coordinatorSessionId] ?? null)
-    : null
-  const coordinatorReplica = coordinatorSessionId ? replicas[coordinatorSessionId] : undefined
-  const snapshot = coordinatorReplica?.state?.session.swarm ?? null
+  const getCoordinatorSessionId = useCallback(
+    () =>
+      resolveSwarmCoordinatorSessionId(
+        sessionId,
+        useSessionsStore.getState().byId,
+        useThreadsStore.getState().replicas,
+      ),
+    [sessionId],
+  )
+  const coordinatorSessionId = useSyncExternalStore(
+    subscribeSwarmCoordinator,
+    getCoordinatorSessionId,
+    getNullCoordinator,
+  )
+  const coordinatorSummary = useSessionsStore((s) =>
+    coordinatorSessionId ? (s.byId[coordinatorSessionId] ?? null) : null,
+  )
+  const snapshot = useThreadsStore((s) =>
+    coordinatorSessionId ? (s.replicas[coordinatorSessionId]?.state?.session.swarm ?? null) : null,
+  )
   const badge = coordinatorSummary?.swarm ?? null
-  const ownSession = sessionId ? replicas[sessionId]?.state?.session : undefined
-  const swarmMember = ownSession?.subagent?.swarmMember ?? null
+  const swarmMember = useThreadsStore((s) =>
+    sessionId ? (s.replicas[sessionId]?.state?.session.subagent?.swarmMember ?? null) : null,
+  )
   const hasSwarm = Boolean(coordinatorSessionId && (snapshot || badge || swarmMember))
 
   // 在 Worker 子会话查看 Swarm 面板时，静默加载并持续 watch 根 Coordinator 的完整快照。
@@ -175,18 +198,34 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
   )
 
   const currentMemberName = hasSwarm ? (swarmMember ? swarmMember.name : 'coordinator') : null
+  const normalizedSessionId = sessionId ?? null
 
-  return {
-    sessionId: sessionId ?? null,
-    coordinatorSessionId,
-    coordinatorSummary,
-    snapshot,
-    badge,
-    hasSwarm,
-    swarmMember,
-    currentMemberName,
-    openSwarmPane,
-    openMemberSession,
-    prefillCoordinatorAction,
-  }
+  return useMemo(
+    () => ({
+      sessionId: normalizedSessionId,
+      coordinatorSessionId,
+      coordinatorSummary,
+      snapshot,
+      badge,
+      hasSwarm,
+      swarmMember,
+      currentMemberName,
+      openSwarmPane,
+      openMemberSession,
+      prefillCoordinatorAction,
+    }),
+    [
+      normalizedSessionId,
+      coordinatorSessionId,
+      coordinatorSummary,
+      snapshot,
+      badge,
+      hasSwarm,
+      swarmMember,
+      currentMemberName,
+      openSwarmPane,
+      openMemberSession,
+      prefillCoordinatorAction,
+    ],
+  )
 }

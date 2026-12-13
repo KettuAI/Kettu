@@ -784,7 +784,8 @@ span[data-slot='spinner'] {
   & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__spinner,
   & .ui-cwc__cell[data-busy],
-  & .ui-cwc__cell[data-busy]::after {
+  & .ui-cwc__cell[data-busy]::after,
+  & .ui-gf-bleed {
     animation: none !important;
   }
   /* 应用降动效模式下彻底隐藏所有扫光叠加层，避免空转或残留高亮带。 */
@@ -848,7 +849,8 @@ span[data-slot='spinner'] {
   [data-jump-dots],
   .kettu-ring-in > svg,
   .command-run,
-  .command-run-state__dot::before {
+  .command-run-state__dot::before,
+  .ui-gf-bleed {
     animation: none !important;
   }
   [data-jump-dots] circle {
@@ -925,7 +927,8 @@ span[data-slot='spinner'] {
   & .kb-proj__name-track,
   & .command-run-state__dot::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
-  & .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
+  & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
+  & .ui-gf-bleed {
     animation-play-state: paused !important;
   }
 }
