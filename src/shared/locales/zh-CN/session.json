@@ -1822,6 +1822,11 @@
     "copyLatex": "复制 LaTeX",
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
+    "expandTable": "放大查看表格",
+    "tableDialogTitle": "表格",
+    "filterTable": "筛选行内容…",
+    "tableFilteredCount": "{{shown}} / {{total}}",
+    "noMatchingRows": "没有匹配的行",
     "tableSize": "{{rows}} · {{columns}}",
     "rows_other": "{{count}} 行",
     "columns_other": "{{count}} 列"
