@@ -2,7 +2,6 @@
 // session is a Codex thread under the thread's own id; its settings live here and go with each
 // turn, since app-server keeps none between them that Kettu could read back.
 
-import os from 'node:os'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
@@ -177,6 +176,7 @@ import type {
   TurnError,
   UserInput,
 } from './protocol'
+import { neutralCodexCwd } from './neutral-cwd'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { unwrapSubagentNotification, wrapSubagentNotification } from './subagent-notification'
 
@@ -459,12 +459,18 @@ function extractConfiguredMcp(
  * refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
  * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */
+interface BuiltSessionConfig {
+  config: Record<string, JsonValue>
+  /** MCP server keys injected dynamically for this thread only (absent from `config.toml`). */
+  dynamicMcpServers: ReadonlySet<string>
+}
+
 function sessionConfig(
   cwd: string,
   options: SessionOptions,
   folders: readonly string[] = [cwd],
   configured: ConfiguredMcpServers | null = null,
-): Record<string, JsonValue> {
+): BuiltSessionConfig {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
   const features: Record<string, JsonValue> = {
     default_mode_request_user_input: true,
@@ -525,7 +531,7 @@ function sessionConfig(
     features.memories = false
     config.memories = { use_memories: false, generate_memories: false }
   }
-  return config
+  return { config, dynamicMcpServers: used }
 }
 
 /** A server as a thread's `mcp_servers` entry; none for SSE, which Codex cannot speak. */
@@ -622,6 +628,10 @@ interface ThreadRecord {
   mapper: ThreadMapper
   running: Running | null
   prompting: Prompting | null
+  /** Active autonomous turn started by Codex without a Kettu prompt (for example, `/goal`). */
+  agentTurnId: string | null
+  /** MCP server names injected dynamically via per-thread config (not in `config.toml`). */
+  dynamicMcpServers: ReadonlySet<string>
   /** The latest token use Codex reported. */
   usage: ThreadTokenUsage | null
   /** Disk path to the thread's rollout file when reported by app-server. */
@@ -694,6 +704,8 @@ function threadRecord(
     additionalDirectories: [...(fields.additionalDirectories ?? [])],
     running: null,
     prompting: null,
+    agentTurnId: null,
+    dynamicMcpServers: new Set(),
     usage: null,
     rolloutPath: null,
     contextTracker: new CodexRolloutContextTracker(),
@@ -820,6 +832,20 @@ export class CodexConnection implements AgentConnection {
       log: (level, message) => hooks.log(level, message),
     })
     void this.rpc.closed.then(() => {
+      const closedError = new AgentRequestError('closed', 'The agent connection closed')
+      for (const record of this.threads.values()) {
+        if (record.agentTurnId === null) continue
+        record.agentTurnId = null
+        record.running = null
+        record.activeTurnSandbox = null
+        const target = this.targets.get(record.id)
+        if (target) {
+          target.apply({
+            patches: [],
+            effects: [{ kind: 'agentTurn', phase: 'failed', error: closedError }],
+          })
+        }
+      }
       this.pending.clear()
       this.startup.close()
     })
@@ -978,7 +1004,7 @@ export class CodexConnection implements AgentConnection {
     const run = await (launch.run ?? runProgram)({
       program: launch.spec.command,
       args: ['logout'],
-      cwd: os.homedir(),
+      cwd: neutralCodexCwd(),
       env: { ...launch.env, ...launch.spec.env },
       platform: launch.platform,
       timeoutMs,
@@ -1253,15 +1279,18 @@ export class CodexConnection implements AgentConnection {
   private async buildSessionConfig(
     cwd: string,
     options: SessionOptions,
-  ): Promise<Record<string, JsonValue>> {
+  ): Promise<BuiltSessionConfig> {
     const [folders, configured] = await Promise.all([
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
     ])
-    const base = sessionConfig(cwd, options, folders, configured)
+    const built = sessionConfig(cwd, options, folders, configured)
     const providerConfig = options.providerLaunch?.codexThreadConfig?.config
-    if (!providerConfig) return base
-    return { ...base, ...(providerConfig as Record<string, JsonValue>) }
+    if (!providerConfig) return built
+    return {
+      config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
+      dynamicMcpServers: built.dynamicMcpServers,
+    }
   }
 
   private async record(
@@ -1322,6 +1351,7 @@ export class CodexConnection implements AgentConnection {
     if (seen) {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
+      record.dynamicMcpServers = seen.dynamicMcpServers
     }
     this.threads.set(id, record)
     void this.publishCommands(id)
@@ -1359,12 +1389,13 @@ export class CodexConnection implements AgentConnection {
       options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE
     const mode = modeOf(initialMode)!
     await this.setSkillRoots(options.skillRoots)
+    const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
       approvalPolicy: mode.approvalPolicy,
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
-      config: await this.buildSessionConfig(cwd, options),
+      config: builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
@@ -1386,6 +1417,7 @@ export class CodexConnection implements AgentConnection {
       Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
       options.providerLaunch?.effortLevels,
     )
+    record.dynamicMcpServers = builtConfig.dynamicMcpServers
     record.settings = { ...record.settings, mode: initialMode }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     if (!hidden && this.startupConfigWarnings.size > 0) {
@@ -1409,6 +1441,7 @@ export class CodexConnection implements AgentConnection {
     const initialFullAccess = !known && options.fullAccess === true && !hidden
     const mode = known ? modeOf(known.mode) : initialFullAccess ? modeOf('agent-full-access') : null
     await this.setSkillRoots(options.skillRoots)
+    const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.resumeThread({
       threadId,
       cwd,
@@ -1419,7 +1452,7 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(mode.sandbox),
           }
         : {}),
-      config: await this.buildSessionConfig(cwd, options),
+      config: builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
@@ -1440,6 +1473,7 @@ export class CodexConnection implements AgentConnection {
       Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
       options.providerLaunch?.effortLevels,
     )
+    record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (initialFullAccess) {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
     }
@@ -1702,6 +1736,7 @@ export class CodexConnection implements AgentConnection {
       source?.mode ?? (options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE)
     const mode = modeOf(initialMode)!
     await this.setSkillRoots(options.skillRoots)
+    const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       ...(lastTurnId ? { lastTurnId } : {}),
@@ -1711,7 +1746,7 @@ export class CodexConnection implements AgentConnection {
       sandbox: sandboxMode(mode.sandbox),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(source ? { model: source.model } : {}),
-      config: await this.buildSessionConfig(cwd, options),
+      config: builtConfig.config,
       ...developerInstructions(options),
       ephemeral: hidden,
       excludeTurns: true,
@@ -1727,6 +1762,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(response.modelProvider) ||
         (from?.customProvider ?? false),
     )
+    record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (!source && initialMode === 'agent-full-access') {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
     }
@@ -1940,6 +1976,7 @@ export class CodexConnection implements AgentConnection {
     this.hooks.traffic('out', { method: 'sideQuestion', sessionId })
     // Keep `developerInstructions` identical to the parent thread so OpenAI prompt caching stays
     // warm across the entire inherited history; `SIDE_INSTRUCTIONS` goes in the tail user turn.
+    const builtConfig = await this.buildSessionConfig(cwd, { ...options, mcpServers: servers })
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       cwd,
@@ -1947,12 +1984,13 @@ export class CodexConnection implements AgentConnection {
       sandbox: 'read-only',
       ...(forkModel ? { model: forkModel } : {}),
       ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
-      config: await this.buildSessionConfig(cwd, { ...options, mcpServers: servers }),
+      config: builtConfig.config,
       ...developerInstructions(options),
       ephemeral: true,
       excludeTurns: true,
     })
     const record = await this.record(response.thread.id, cwd, response, true, source)
+    record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
       record.settings = suggestionSettings(record.settings, models ?? (await this.listModels()))
     } else if (hasOverrides) {
@@ -2059,7 +2097,8 @@ export class CodexConnection implements AgentConnection {
   ): Promise<SampleNextMessageResult | null> {
     if (this.threadSampleUnsupported || this.isClosed || signal.aborted) return null
     const record = this.threads.get(sessionId)
-    if (!record || record.hidden || record.running || record.prompting) return null
+    if (!record || record.hidden || record.running || record.prompting || record.agentTurnId)
+      return null
     const turnId = expectedTurnId ?? record.lastCompletedTurnId
     if (!turnId) return null
     if (
@@ -2210,7 +2249,10 @@ export class CodexConnection implements AgentConnection {
     if (options?.unload) return
     this.pending.delete(sessionId)
     const record = this.threads.get(sessionId)
-    if (record) record.commands = null
+    if (record) {
+      record.commands = null
+      record.agentTurnId = null
+    }
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_THREADS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -2261,6 +2303,7 @@ export class CodexConnection implements AgentConnection {
         this.subagentTitles.has(childId),
       ),
     })
+    if (from) record.dynamicMcpServers = from.dynamicMcpServers
     this.threads.set(id, record)
     return record
   }
@@ -2639,6 +2682,12 @@ export class CodexConnection implements AgentConnection {
     return root !== threadId && this.threads.get(root)?.customProvider === true
   }
 
+  private isDynamicMcpServer(threadId: string, serverName: string): boolean {
+    if (this.threads.get(threadId)?.dynamicMcpServers.has(serverName)) return true
+    const root = this.rootThreadId(threadId)
+    return root !== threadId && this.threads.get(root)?.dynamicMcpServers.has(serverName) === true
+  }
+
   /**
    * Asks the user a question Codex does not wait for, and sends the answer into the running turn,
    * or as a turn of its own once none runs, as Codex's own client does.
@@ -2682,11 +2731,25 @@ export class CodexConnection implements AgentConnection {
     record.lastCompletedTurnId = null
     record.plan = null
     const prompting = record.prompting
-    if (prompting && prompting.turnId === null) {
-      // The turn a review runs in has the one it started as its root, which is the one that ends.
-      const turnId = turn.rootTurnId ?? turn.id
-      prompting.turnId = turnId
-      if (prompting.cancel) void this.interrupt(threadId, turnId)
+    if (prompting) {
+      if (prompting.turnId === null) {
+        // The turn a review runs in has the one it started as its root, which is the one that ends.
+        const turnId = turn.rootTurnId ?? turn.id
+        prompting.turnId = turnId
+        if (prompting.cancel) void this.interrupt(threadId, turnId)
+      }
+    } else if (
+      !record.hidden &&
+      !this.parents.has(threadId) &&
+      !this.collectors.has(threadId) &&
+      record.agentTurnId === null
+    ) {
+      // Autonomous turn started by Codex on a live main thread (for example, `/goal` continuation).
+      const target = this.targets.get(threadId)
+      if (target) {
+        record.agentTurnId = turn.rootTurnId ?? turn.id
+        target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      }
     }
     record.watch?.('turn')
     if (this.parents.has(threadId)) this.toParent(threadId, [childTurnEffect(threadId, null, null)])
@@ -2818,18 +2881,39 @@ export class CodexConnection implements AgentConnection {
     const plan = record.plan
     record.plan = null
     const prompting = record.prompting
-    if (!prompting || (prompting.turnId !== null && prompting.turnId !== turn.id)) return
-    record.prompting = null
-    if (turn.status === 'failed') {
-      prompting.reject(this.turnFailure(turn.error ?? running?.error ?? null))
-      return
-    }
-    prompting.resolve({
+    const matchesPrompt =
+      prompting !== null && (prompting.turnId === null || prompting.turnId === turn.id)
+    const matchesAgentTurn =
+      !matchesPrompt && record.agentTurnId !== null && record.agentTurnId === turn.id
+    if (!matchesPrompt && !matchesAgentTurn) return
+    const result: PromptResult = {
       stopReason: turn.status === 'interrupted' ? 'cancelled' : 'end_turn',
       tokens,
       models: tokens && record.settings.model ? [{ model: record.settings.model, tokens }] : [],
       ...(turn.id ? { turnId: turn.id } : {}),
-    })
+    }
+    if (matchesPrompt) {
+      record.prompting = null
+      if (turn.status === 'failed') {
+        prompting.reject(this.turnFailure(turn.error ?? running?.error ?? null))
+        return
+      }
+      prompting.resolve(result)
+    } else {
+      record.agentTurnId = null
+      const target = this.targets.get(threadId)
+      if (target) {
+        const effect: MapperEffect =
+          turn.status === 'failed'
+            ? {
+                kind: 'agentTurn',
+                phase: 'failed',
+                error: this.turnFailure(turn.error ?? running?.error ?? null),
+              }
+            : { kind: 'agentTurn', phase: 'ended', result }
+        target.apply({ patches: [], effects: [effect] })
+      }
+    }
     if (plan && turn.status === 'completed' && record.settings.collaboration === 'plan') {
       // The host ends the turn, and with it the turn's requests, once the prompt has answered.
       setTimeout(() => void this.proposePlan(record, plan), 0)
@@ -2843,7 +2927,7 @@ export class CodexConnection implements AgentConnection {
   private async proposePlan(record: ThreadRecord, itemId: string): Promise<void> {
     const target = this.targets.get(record.id)
     // A turn that started meanwhile means the user went on without answering.
-    if (!target || this.isClosed || record.prompting || record.running) return
+    if (!target || this.isClosed || record.prompting || record.running || record.agentTurnId) return
     const ctx = target.context()
     const entryId = findToolEntryId(ctx, itemId)
     const entry = entryId ? ctx.thread.byId[entryId] : undefined
@@ -2960,8 +3044,12 @@ export class CodexConnection implements AgentConnection {
       case 'item/tool/requestUserInput':
         approval = userInputApproval(params as never, record.mapper, ctx)
         break
-      default:
-        approval = elicitationApproval(params as never, id, record.mapper, ctx)
+      default: {
+        const serverName = (params as { serverName?: unknown })?.serverName
+        const allowAlways =
+          typeof serverName !== 'string' || !this.isDynamicMcpServer(threadId, serverName)
+        approval = elicitationApproval(params as never, id, record.mapper, ctx, { allowAlways })
+      }
     }
     if (!approval) {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
@@ -3119,6 +3207,13 @@ export class CodexConnection implements AgentConnection {
       record.prompted = true
       if (turnId !== null && prompting.turnId === null) {
         prompting.turnId = turnId
+        if (record.agentTurnId === turnId) {
+          record.agentTurnId = null
+          const target = this.targets.get(record.id)
+          if (target) {
+            target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'joined' }] })
+          }
+        }
         if (prompting.cancel) void this.interrupt(record.id, turnId)
       }
     } catch (error) {
@@ -3200,7 +3295,7 @@ export class CodexConnection implements AgentConnection {
     // A command waits for the turn to end and runs as a prompt of its own.
     if (!options?.interSession && parseCommand(prompt)) return 'promptRequired'
     const record = this.threads.get(sessionId)
-    const turnId = record?.running?.id ?? record?.prompting?.turnId ?? null
+    const turnId = record?.running?.id ?? record?.prompting?.turnId ?? record?.agentTurnId ?? null
     if (!turnId) return 'promptRequired'
     try {
       await this.rpc.request('turn/steer', {
@@ -3229,7 +3324,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     // A review's own turn runs inside the one it started, which is the one to stop.
-    const turnId = record.prompting?.turnId ?? record.running?.id ?? null
+    const turnId = record.prompting?.turnId ?? record.running?.id ?? record.agentTurnId ?? null
     if (turnId) {
       await this.interrupt(sessionId, turnId)
       return

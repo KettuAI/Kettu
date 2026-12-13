@@ -392,6 +392,7 @@ import type {
   RememberedInit,
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
+import { neutralCodexCwd } from './codex/neutral-cwd'
 import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
 
 /** The process a process driver speaks over. */
@@ -415,11 +416,11 @@ export interface AgentLauncher {
  */
 export function processLauncher(platform: Platform, timings?: StopTimings): AgentLauncher {
   return {
-    launch: (_def, spec, env, output) =>
+    launch: (def, spec, env, output) =>
       spawnAgent(spec, {
         platform,
         env,
-        cwd: os.homedir(),
+        cwd: def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir(),
         onStderr: output.stderr,
         onEvent: output.event,
         ...(timings ? { timings } : {}),
