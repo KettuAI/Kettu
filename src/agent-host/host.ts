@@ -2472,6 +2472,8 @@ export class AgentHost {
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
         rearmBotWork: (targetHostId, sessionId) =>
           this.bots.rearmForRework(targetHostId, sessionId),
+        botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
+          this.bots.reportsWorkSessionTo(targetHostId, sessionId, callerSessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.bots.dispatchAsking(
@@ -3251,6 +3253,9 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
+      botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
+      botWorkReportsTo: (workSessionId, callerSessionId) =>
+        this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -3526,6 +3531,8 @@ export class AgentHost {
         this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
+        holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
+        releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
@@ -3561,6 +3568,9 @@ export class AgentHost {
           this.options.send({ type: 'host:media-revoke', sessionId })
         },
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        cancelContinue: async (sessionId) => {
+          if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
+        },
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
