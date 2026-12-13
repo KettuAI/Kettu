@@ -12672,7 +12672,9 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-as-start.kettu-start {
   flex-shrink: 0;
   justify-content: flex-start;
+  min-height: 0;
   padding-top: max(56px, calc(22vh - 8px));
+  padding-bottom: 32px;
 }
 .ui-as-start.kettu-start > .ui-as-start__composer {
   flex-shrink: 0;
@@ -12792,20 +12794,37 @@ button.kettu-ctx__part-row:focus-visible {
   border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
 }
 .kettu-pickup {
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--spacing-scale));
+  display: grid;
+  grid-template-rows: 1fr;
   width: 100%;
   max-width: 640px;
   margin-top: 28px;
   animation: ui-as-cmd-in var(--duration-open) ease both var(--duration-xs);
   transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
     opacity var(--duration-base) ease,
-    visibility 0s linear var(--duration-base);
+    visibility 0s linear 0s;
+}
+.kettu-pickup__body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-height: 0;
+  overflow: hidden;
 }
 .kettu-pickup[data-hidden] {
+  grid-template-rows: 0fr;
+  margin-top: 0;
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
+  animation: none;
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
+    opacity var(--duration-base) ease,
+    visibility 0s linear var(--duration-base);
 }
 .kettu-pickup__label {
   margin: 0;
