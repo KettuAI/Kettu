@@ -18,6 +18,7 @@ import {
   type ModelProvider,
   type ProviderModel,
   type ProviderPreset,
+  type ProviderPresetRoute,
   type ProviderSyncModelsResult,
 } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -52,9 +53,11 @@ import {
   hostOfEndpoints,
   openExternalUrl,
   presetConsoleName,
+  presetRouteDisplayName,
   protocolBrandId,
   protocolShortName,
   providerErrorKindOf,
+  resolveActivePresetRoute,
   shortEndpointUrl,
   type ModelPickerFilterTab,
 } from './helpers'
@@ -187,6 +190,28 @@ function ProviderDetailBody({
       ? `${t('providers.list.statusConnected')} · ${testedAgoLabel}`
       : t('providers.list.statusConnected')
   })()
+
+  const activePresetRoute = useMemo(
+    () => resolveActivePresetRoute(preset, provider.endpoints, provider.routeId),
+    [preset, provider.endpoints, provider.routeId],
+  )
+
+  const handleSelectRoute = (route: ProviderPresetRoute) => {
+    if (activePresetRoute?.id === route.id) return
+    setActionError(null)
+    void testRefresh
+      .run(async () => {
+        await actions.updateProvider(provider.id, {
+          routeId: route.id,
+          endpoints: { ...route.endpoints },
+        })
+        if (provider.key.set || provider.isLocal) {
+          await actions.test({ providerId: provider.id })
+        }
+        await actions.refresh()
+      })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
 
   const runConnectionTest = () => {
     setActionError(null)
@@ -508,6 +533,39 @@ function ProviderDetailBody({
               </SetButton>
             </span>
           </div>
+
+          {/* Optional Row: Multi-route selector (e.g. China Accelerated vs CF Accelerated) */}
+          {preset?.routes && preset.routes.length > 1 && (
+            <div className="kmp-row">
+              <span className="kmp-row__l">{t('providers.detail.connection.route')}</span>
+              <span className="kmp-row__r">
+                {!activePresetRoute && (
+                  <span className="kmp-meta">{t('providers.detail.connection.routeCustom')}</span>
+                )}
+                <div
+                  className="kmp-routes kmp-routes--compact"
+                  role="group"
+                  aria-label={t('providers.detail.connection.route')}
+                >
+                  {preset.routes.map((route) => {
+                    const active = activePresetRoute?.id === route.id
+                    return (
+                      <button
+                        key={route.id}
+                        type="button"
+                        className="kmp-routes__btn"
+                        aria-pressed={active}
+                        disabled={isTesting}
+                        onClick={() => handleSelectRoute(route)}
+                      >
+                        <span>{presetRouteDisplayName(route)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </span>
+            </div>
+          )}
 
           {/* Rows 2-4: Per-protocol endpoints and last test status */}
           {PROVIDER_PROTOCOLS.map((proto) => {

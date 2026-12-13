@@ -98,6 +98,26 @@ export function providerName(providerId: string, hostId: string | null = null): 
   return entry?.providers.find((p) => p.id === providerId)?.name ?? null
 }
 
+const PRESETS_REFRESH_THROTTLE_MS = 5 * 60_000
+const lastRemotePresetRefreshByHost = new Map<string, number>()
+
+function maybeRefreshRemotePresetsInBackground(scope: Pick<HostScope, 'hostId' | 'request'>): void {
+  const { hostId, request } = scope
+  const key = hostKey(hostId)
+  const now = Date.now()
+  const last = lastRemotePresetRefreshByHost.get(key) ?? 0
+  if (now - last < PRESETS_REFRESH_THROTTLE_MS) return
+  lastRemotePresetRefreshByHost.set(key, now)
+  void request('providers.presets', { refresh: true })
+    .then((presets) => {
+      patchHost(hostId, (prev) => {
+        if (prev.presets && prev.presets.sequence >= presets.sequence) return prev
+        return { ...prev, presets }
+      })
+    })
+    .catch(() => {})
+}
+
 /** 加载指定主机作用域下的模型服务商列表与内置预设清单。 */
 export async function loadHostProviders(
   scope: Pick<HostScope, 'hostId' | 'request'>,
@@ -121,18 +141,28 @@ export async function loadHostProviders(
     providers: providersRes.status === 'fulfilled' ? providersRes.value : prev.providers,
     presets: presetsRes.status === 'fulfilled' ? presetsRes.value : prev.presets,
   }))
+
+  maybeRefreshRemotePresetsInBackground(scope)
 }
 
 export function receiveProvidersChanged(hostId: string | null): void {
   const current = useProvidersStore.getState().byHost[hostKey(hostId)]
   if (!current?.loaded) return
-  const call =
+  const listCall =
     hostId === null
       ? host('providers.list', undefined)
       : hostAt(hostId, 'providers.list', undefined)
-  void call
-    .then((providers) => patchHost(hostId, (prev) => ({ ...prev, providers })))
-    .catch(() => {})
+  const presetsCall =
+    hostId === null
+      ? host('providers.presets', undefined)
+      : hostAt(hostId, 'providers.presets', undefined)
+  void Promise.allSettled([listCall, presetsCall]).then(([listRes, presetsRes]) => {
+    patchHost(hostId, (prev) => ({
+      ...prev,
+      providers: listRes.status === 'fulfilled' ? listRes.value : prev.providers,
+      presets: presetsRes.status === 'fulfilled' ? presetsRes.value : prev.presets,
+    }))
+  })
 }
 
 export function useHostProviders(hostId: string | null): HostProvidersState {

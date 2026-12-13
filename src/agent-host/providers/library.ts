@@ -43,7 +43,10 @@ import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
+  endpointsMatchRoute,
   fetchProviderManifest,
+  hasLegacyYuyuEndpoints,
+  inferPresetRoute,
   loadBundledProviderManifest,
   mergePresetIntoProvider,
   parseProviderManifest,
@@ -55,6 +58,8 @@ import { testProviderConnection } from './probe'
 
 const STORE_VERSION = 1
 const MANIFEST_REFRESH_TIMEOUT_MS = 15_000
+const MANIFEST_INITIAL_DELAY_MS = 60_000
+const MANIFEST_REFRESH_INTERVAL_MS = 60 * 60_000
 /** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
 const SENSITIVE_HEADER_NAME_RE =
   /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
@@ -95,6 +100,8 @@ interface StoredProvider {
   icon: string
   kind: ProviderKind
   presetId: string | null
+  routeId?: string | null
+  endpointsModified?: boolean
   followPresetUpdates: boolean
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
@@ -129,6 +136,8 @@ export interface ProviderLibraryDeps {
   manifestUrl?: string
   manifestKeys?: readonly string[]
   bundledManifest?: ProviderPresetManifest
+  /** When false (for example GitHub-only or offline local mode), skips remote manifest requests. */
+  canUseDownloadService?: () => boolean
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
@@ -211,6 +220,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void
 
   private cachedManifest: ProviderPresetManifest | null = null
+  private manifestReadAt = 0
+  private inFlightRefresh: Promise<boolean> | null = null
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null
+  private stopped = false
   private readonly entries = new Map<string, StoredProvider>()
   private readonly secretKeys = new Map<string, string>()
   private keysPlainText = false
@@ -230,6 +243,38 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   async load(): Promise<void> {
     await Promise.all([this.loadManifestCache(), this.loadProvidersFile()])
+    await this.reconcileLoadedProviders()
+  }
+
+  /**
+   * Schedules background manifest checks after startup and hourly thereafter, staying out of the
+   * critical startup path and respecting `canUseDownloadService`.
+   */
+  scheduleManifestRefresh(
+    delayMs = MANIFEST_INITIAL_DELAY_MS,
+    intervalMs = MANIFEST_REFRESH_INTERVAL_MS,
+  ): void {
+    if (this.stopped || this.refreshTimer) return
+    const elapsed = this.manifestReadAt > 0 ? this.now() - this.manifestReadAt : Infinity
+    const nextDelay =
+      this.manifestReadAt > 0 && elapsed < intervalMs
+        ? Math.max(delayMs, intervalMs - elapsed)
+        : delayMs
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      void this.refreshManifest().then(() => {
+        if (!this.stopped) this.scheduleManifestRefresh(intervalMs, intervalMs)
+      })
+    }, nextDelay)
+    this.refreshTimer.unref?.()
+  }
+
+  stop(): void {
+    this.stopped = true
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
   }
 
   private async loadManifestCache(): Promise<void> {
@@ -253,6 +298,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         return
       }
       this.cachedManifest = verified.manifest
+      this.manifestReadAt = typeof parsed.readAt === 'number' ? parsed.readAt : 0
     } catch {
       // Missing or unreadable cache falls back cleanly to bundled presets.
     }
@@ -347,6 +393,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       kind,
       presetId:
         typeof raw.presetId === 'string' && PROVIDER_ID_RE.test(raw.presetId) ? raw.presetId : null,
+      ...(typeof raw.routeId === 'string' && PROVIDER_ID_RE.test(raw.routeId)
+        ? { routeId: raw.routeId }
+        : {}),
+      ...(typeof raw.endpointsModified === 'boolean'
+        ? { endpointsModified: raw.endpointsModified }
+        : {}),
       followPresetUpdates: raw.followPresetUpdates === true,
       endpoints,
       authKind,
@@ -413,6 +465,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       icon: stored.icon,
       kind: isLocal && stored.kind !== 'plugin' ? 'local' : stored.kind,
       presetId: stored.presetId,
+      ...(stored.routeId ? { routeId: stored.routeId } : {}),
       followPresetUpdates: stored.followPresetUpdates,
       isLocal,
       endpoints: { ...stored.endpoints },
@@ -469,6 +522,20 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   async refreshManifest(): Promise<boolean> {
+    if (this.deps.canUseDownloadService && !this.deps.canUseDownloadService()) {
+      return false
+    }
+    if (this.inFlightRefresh) return this.inFlightRefresh
+    const task = this.runManifestRefresh()
+    this.inFlightRefresh = task
+    try {
+      return await task
+    } finally {
+      if (this.inFlightRefresh === task) this.inFlightRefresh = null
+    }
+  }
+
+  private async runManifestRefresh(): Promise<boolean> {
     try {
       const body = await fetchProviderManifest({
         timeoutMs: MANIFEST_REFRESH_TIMEOUT_MS,
@@ -484,7 +551,10 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       await this.saveManifestCache(verified.signed)
       this.cachedManifest = verified.manifest
-      await this.applyPresetUpdates(verified.manifest)
+      const entriesChanged = await this.applyPresetUpdates(verified.manifest, { notify: false })
+      if (entriesChanged || verified.manifest.sequence > currentSequence) {
+        this.notify()
+      }
       return true
     } catch (error) {
       this.log('warn', `Could not refresh provider manifest: ${(error as Error).message}`)
@@ -493,16 +563,51 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private async saveManifestCache(signed: SignedProviderManifest): Promise<void> {
+    const readAt = this.now()
     const cache: StoredManifestCache = {
       version: 1,
-      readAt: this.now(),
+      readAt,
       payload: signed.payload,
       signature: signed.signature,
     }
+    this.manifestReadAt = readAt
     await writeAtomicJson(this.manifestCacheFile, cache)
   }
 
-  private async applyPresetUpdates(manifest: ProviderPresetManifest): Promise<void> {
+  private isPresetStandardEndpoints(preset: ProviderPreset, endpoints: ProviderEndpoints): boolean {
+    if (endpointsMatchRoute(endpoints, preset.endpoints)) return true
+    if (preset.routes?.some((r) => endpointsMatchRoute(endpoints, r.endpoints))) return true
+    return false
+  }
+
+  private async reconcileLoadedProviders(): Promise<void> {
+    const manifest = this.activeManifest().manifest
+    const yuyuPreset = manifest.presets.find((p) => p.id === 'yuyu') ?? null
+    let healed = false
+    if (yuyuPreset) {
+      for (const [id, stored] of this.entries) {
+        if (!hasLegacyYuyuEndpoints(stored.endpoints)) continue
+        const route = yuyuPreset.routes?.[0] ?? null
+        this.entries.set(id, {
+          ...stored,
+          endpoints: { ...yuyuPreset.endpoints },
+          ...(route ? { routeId: route.id } : {}),
+          endpointsModified: false,
+          updatedAt: this.now(),
+        })
+        healed = true
+      }
+    }
+    const updatedFromManifest = await this.applyPresetUpdates(manifest, { notify: false })
+    if (healed && !updatedFromManifest) {
+      await this.persist()
+    }
+  }
+
+  private async applyPresetUpdates(
+    manifest: ProviderPresetManifest,
+    options?: { notify?: boolean },
+  ): Promise<boolean> {
     const byId = new Map(manifest.presets.map((preset) => [preset.id, preset]))
     let anyChanged = false
     for (const [id, stored] of this.entries) {
@@ -510,11 +615,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       const preset = byId.get(stored.presetId)
       if (!preset) continue
       const view = this.toPublicView(stored)
-      const merged = mergePresetIntoProvider(view, preset)
+      const merged = mergePresetIntoProvider(view, preset, {
+        endpointsModified: stored.endpointsModified === true,
+      })
       if (!merged.changed) continue
       this.entries.set(id, {
         ...stored,
         endpoints: merged.endpoints,
+        routeId: merged.routeId,
+        ...(hasLegacyYuyuEndpoints(stored.endpoints) ? { endpointsModified: false } : {}),
         models: merged.models,
         updatedAt: this.now(),
       })
@@ -522,8 +631,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     if (anyChanged) {
       await this.persist()
-      this.notify()
+      if (options?.notify !== false) this.notify()
     }
+    return anyChanged
   }
 
   private allocateId(preferred?: string, presetId?: string | null, name?: string): string {
@@ -567,12 +677,22 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? presetModelsToProviderModels(preset.models)
         : []
 
+    const resolvedRoute = preset ? inferPresetRoute(preset, input.endpoints, input.routeId) : null
+    const endpointsModified =
+      preset && !isLocal ? !this.isPresetStandardEndpoints(preset, input.endpoints) : false
+
     const stored: StoredProvider = {
       id,
       name: input.name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
       kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
+      ...(resolvedRoute
+        ? { routeId: resolvedRoute.id }
+        : input.routeId
+          ? { routeId: input.routeId }
+          : {}),
+      ...(endpointsModified ? { endpointsModified: true } : {}),
       followPresetUpdates: input.followPresetUpdates ?? Boolean(preset),
       endpoints: { ...input.endpoints },
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
@@ -615,10 +735,31 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
     const isLocal = isLocalEndpoints(nextEndpoints)
+    const preset = current.presetId ? this.findPreset(current.presetId) : null
+    const inferredRoute = preset
+      ? inferPresetRoute(
+          preset,
+          nextEndpoints,
+          patch.routeId !== undefined ? patch.routeId : current.routeId,
+        )
+      : null
+    const nextRouteId =
+      patch.routeId !== undefined
+        ? patch.routeId
+        : patch.endpoints && preset
+          ? (inferredRoute?.id ?? null)
+          : (current.routeId ?? null)
+    const nextEndpointsModified =
+      patch.endpoints && preset && !isLocal
+        ? !this.isPresetStandardEndpoints(preset, nextEndpoints)
+        : (current.endpointsModified ?? false)
+
     const updated: StoredProvider = {
       ...cloneProvider(current),
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+      routeId: nextRouteId,
+      endpointsModified: nextEndpointsModified,
       ...(patch.followPresetUpdates !== undefined
         ? { followPresetUpdates: patch.followPresetUpdates }
         : {}),
