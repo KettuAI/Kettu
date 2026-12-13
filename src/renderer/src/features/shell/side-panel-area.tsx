@@ -458,10 +458,10 @@ export function SidePanelArea({
     })
   }
 
-  // rAF-coalesced direct DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
+  // Direct synchronous DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
   // marks `.ui-as-app[data-resizing]` synchronously so layout ResizeObservers and xterm refits
   // defer until release while active native browser views keep syncing bounds per frame, and
-  // commits to react-resizable-panels + storage once.
+  // commits to react-resizable-panels + storage once without per-frame rAF or ARIA-attribute lag.
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized) return
     if (glide) cancelGlide()
@@ -500,8 +500,6 @@ export function SidePanelArea({
     const releaseShellResize = beginShellResize(area)
     handle.setAttribute('data-dragging', '')
 
-    let rafId = 0
-    let pendingContentPx: number | null = null
     let lastAppliedContentPx = startContentW
     let lastAppliedLayout: Layout = startLayout
     let moved = false
@@ -516,7 +514,6 @@ export function SidePanelArea({
       liveDragLayoutRef.current = nextLayout
       contentEl.style.flexGrow = String(nextLayout.content)
       sideEl.style.flexGrow = String(nextLayout[PANEL.id])
-      handle.setAttribute('aria-valuenow', String(nextLayout.content))
       const nextFolded = contentPx === 0
       if (nextFolded !== foldedRef.current) {
         foldedRef.current = nextFolded
@@ -527,12 +524,6 @@ export function SidePanelArea({
     const finish = (commit: boolean): void => {
       if (finished) return
       finished = true
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId)
-        rafId = 0
-      }
-      const queued = pendingContentPx
-      pendingContentPx = null
 
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
@@ -546,10 +537,6 @@ export function SidePanelArea({
         handle.releasePointerCapture?.(pointerId)
       }
 
-      if (commit && queued !== null) {
-        applyPreview(queued)
-      }
-
       liveDragLayoutRef.current = null
       handle.removeAttribute('data-dragging')
 
@@ -559,6 +546,7 @@ export function SidePanelArea({
           settled.current = restoreLayout
           contentEl.style.flexGrow = String(restoreLayout.content ?? '')
           sideEl.style.flexGrow = String(restoreLayout[PANEL.id] ?? '')
+          handle.setAttribute('aria-valuenow', String(restoreLayout.content ?? ''))
           groupRef.current?.setLayout(restoreLayout)
           if (foldedRef.current) {
             foldedRef.current = false
@@ -569,6 +557,7 @@ export function SidePanelArea({
           const applied = groupRef.current?.setLayout(lastAppliedLayout) ?? lastAppliedLayout
           contentEl.style.flexGrow = String(applied.content ?? '')
           sideEl.style.flexGrow = String(applied[PANEL.id] ?? '')
+          handle.setAttribute('aria-valuenow', String(applied.content ?? ''))
           settled.current = applied
           layout.onLayoutChanged(applied, {
             isUserInteraction: true,
@@ -604,21 +593,7 @@ export function SidePanelArea({
         available,
         MIN_WIDTH,
       )
-      if (
-        nextPx === pendingContentPx ||
-        (pendingContentPx === null && nextPx === lastAppliedContentPx)
-      ) {
-        return
-      }
-      pendingContentPx = nextPx
-      if (rafId === 0) {
-        rafId = requestAnimationFrame(() => {
-          rafId = 0
-          const queued = pendingContentPx
-          pendingContentPx = null
-          if (queued !== null) applyPreview(queued)
-        })
-      }
+      applyPreview(nextPx)
     }
 
     const onUp = () => finish(true)
@@ -863,6 +838,9 @@ export function SidePanelArea({
           {/* The desk between the two sheets, with a thin fading line and wider hit strip. */}
           <ResizableHandle
             elementRef={resizerRef}
+            onMouseDown={(event) => {
+              if (event.button === 0) event.preventDefault()
+            }}
             onPointerDown={onResizerPointerDown}
             onDoubleClick={onResizerDoubleClick}
             onKeyDown={onResizerKeyDown}

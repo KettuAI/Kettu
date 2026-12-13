@@ -20,6 +20,7 @@ import {
 } from '@renderer/features/artifacts/thumbnails'
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { artifactRefOf, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -501,7 +502,9 @@ function ChangedChips({ label, chips }: { label: string; chips: readonly ChangeC
       }
     }
 
+    const resizeDefer = createShellResizeDeferrer(row, measure)
     const observer = new ResizeObserver((entries) => {
+      if (resizeDefer.defer()) return
       const entry = entries[entries.length - 1]
       if (!entry) return
       const inlineSize = entry.contentBoxSize?.[0]?.inlineSize
@@ -515,6 +518,7 @@ function ChangedChips({ label, chips }: { label: string; chips: readonly ChangeC
     observer.observe(row)
     return () => {
       active = false
+      resizeDefer.dispose()
       observer.disconnect()
     }
   }, [contentKey, candidateCount, totalCount])

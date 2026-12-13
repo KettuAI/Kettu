@@ -398,6 +398,8 @@ export function AppShell({
     root.current?.toggleAttribute("data-resizing", dragging);
   };
   const sideRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const [narrow, setNarrow] = useState(false);
   const narrowNow = useRef(false);
   const [drawerOwn, setDrawerOwn] = useState(false);
@@ -1069,16 +1071,41 @@ export function AppShell({
       </aside>
       {/* Drag handles on the edges of the main area – wide screens only; in the tab order after the sidebar and before the work area */}
       {!sideHidden && !narrow && !rail && (
-        <Resizer edge="left" label={labels?.resize ?? "Resize sidebar"} value={sideW} {...side} onPreview={previewSideW} onChange={setSideW} onDrag={setResizing} root={root} onCollapse={onCollapsedChange && (() => setCollapsed(true))} />
+        <Resizer
+          edge="left"
+          label={labels?.resize ?? "Resize sidebar"}
+          value={sideW}
+          {...side}
+          otherCol={panel && paneOpen && !narrow ? paneW : 0}
+          onChange={setSideW}
+          onDrag={setResizing}
+          root={root}
+          sideRef={sideRef}
+          mainRef={mainRef}
+          panelRef={panelRef}
+          onCollapse={onCollapsedChange && (() => setCollapsed(true))}
+        />
       )}
-      <main className="ui-as-main" inert={!!overlay || overlayClosing}>
+      <main ref={mainRef} className="ui-as-main" inert={!!overlay || overlayClosing}>
         {children}
       </main>
       {panel && paneOpen && !narrow && (
-        <Resizer edge="right" label={`Resize ${panelTitle.toLowerCase()}`} value={paneW} {...pane} onPreview={previewPaneW} onChange={setPaneW} onDrag={setResizing} root={root} />
+        <Resizer
+          edge="right"
+          label={`Resize ${panelTitle.toLowerCase()}`}
+          value={paneW}
+          {...pane}
+          otherCol={sideW}
+          onChange={setPaneW}
+          onDrag={setResizing}
+          root={root}
+          sideRef={sideRef}
+          mainRef={mainRef}
+          panelRef={panelRef}
+        />
       )}
       {panel && (
-        <aside className="ui-as-panel" aria-label={panelTitle} inert={!paneOpen || overlay === "side"}>
+        <aside ref={panelRef} className="ui-as-panel" aria-label={panelTitle} inert={!paneOpen || overlay === "side"}>
           <header className="ui-as-panel__head">
             <span className="ui-as-panel__title" title={typeof (panelHeading ?? panelTitle) === "string" ? String(panelHeading ?? panelTitle) : undefined}>
                 {panelHeading ?? panelTitle}
@@ -1096,8 +1123,9 @@ export function AppShell({
 
 /**
  * The edge between the main area and a sidebar: drag it, use the arrow keys, or double-click it for the default width.
- * On hover the whole edge of the page darkens. The pointer's travel is divided by the app's scale, so a scaled-down
- * preview still follows the pointer exactly.
+ * On hover the whole edge of the page darkens. During pointer dragging it writes `grid-template-columns`, the adjacent
+ * column width, and the handle offset synchronously in `pointermove` without mutating custom properties on `.ui-as-app`
+ * or spamming `aria-valuenow`, eliminating extra-frame pipeline lag and per-frame accessibility / root invalidations.
  */
 function Resizer({
   edge,
@@ -1106,10 +1134,13 @@ function Resizer({
   default: initial,
   min,
   max,
-  onPreview,
+  otherCol,
   onChange,
   onDrag,
   root,
+  sideRef,
+  mainRef,
+  panelRef,
   onCollapse,
 }: {
   edge: "left" | "right";
@@ -1118,36 +1149,79 @@ function Resizer({
   default: number;
   min: number;
   max: number;
-  onPreview?: (width: number) => void;
+  otherCol: number;
   onChange: (width: number) => void;
   onDrag: (dragging: boolean) => void;
   root: RefObject<HTMLDivElement | null>;
+  sideRef: RefObject<HTMLElement | null>;
+  mainRef: RefObject<HTMLElement | null>;
+  panelRef: RefObject<HTMLElement | null>;
   /** Dragged well past the minimum, the sidebar folds away */
   onCollapse?: () => void;
 }) {
   const elRef = useRef<HTMLDivElement>(null);
-  const start = useRef<{ x: number; width: number; scale: number } | null>(null);
-  const raf = useRef(0);
-  const pending = useRef<number | null>(null);
-  const lastCommitted = useRef<number | null>(null);
+  const start = useRef<{
+    x: number;
+    startWidth: number;
+    initialValue: number;
+    currentWidth: number;
+    moved: boolean;
+    scale: number;
+    appWidth: number;
+    otherCol: number;
+    isKettuFrame: boolean;
+    isFlat: boolean;
+  } | null>(null);
+  const restoreRaf = useRef(0);
   const onDragRef = useRef(onDrag);
   onDragRef.current = onDrag;
-  const [dragging, setDragging] = useState(false);
   const sign = edge === "left" ? 1 : -1;
 
-  const cancelFrame = () => {
-    if (raf.current !== 0) {
-      cancelAnimationFrame(raf.current);
-      raf.current = 0;
+  const cancelRestore = () => {
+    if (restoreRaf.current !== 0) {
+      cancelAnimationFrame(restoreRaf.current);
+      restoreRaf.current = 0;
     }
-    pending.current = null;
+  };
+
+  const clearDirectOverrides = (resizerEl: HTMLDivElement | null, deferTransitionRestore: boolean) => {
+    const app = root.current;
+    const sideEl = sideRef.current;
+    const mainEl = mainRef.current;
+    const panelEl = panelRef.current;
+
+    if (app) app.style.gridTemplateColumns = "";
+    if (edge === "left") {
+      if (sideEl) sideEl.style.width = "";
+      if (resizerEl) resizerEl.style.left = "";
+    } else {
+      if (panelEl) panelEl.style.width = "";
+      if (resizerEl) resizerEl.style.right = "";
+    }
+
+    const restoreTransitions = () => {
+      restoreRaf.current = 0;
+      if (app) app.style.transition = "";
+      if (sideEl) sideEl.style.transition = "";
+      if (mainEl) mainEl.style.transition = "";
+      if (panelEl) panelEl.style.transition = "";
+    };
+
+    cancelRestore();
+    if (deferTransitionRestore && typeof requestAnimationFrame === "function") {
+      restoreRaf.current = requestAnimationFrame(restoreTransitions);
+    } else {
+      restoreTransitions();
+    }
   };
 
   useEffect(() => {
     return () => {
-      cancelFrame();
+      cancelRestore();
       if (start.current) {
         start.current = null;
+        elRef.current?.removeAttribute("data-dragging");
+        clearDirectOverrides(elRef.current, false);
         onDragRef.current(false);
       }
     };
@@ -1156,63 +1230,111 @@ function Resizer({
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const el = root.current;
-    const scale = el && el.offsetWidth ? el.getBoundingClientRect().width / el.offsetWidth : 1;
-    start.current = { x: e.clientX, width: value, scale: scale || 1 };
-    lastCommitted.current = value;
-    cancelFrame();
+    const appWidth = el ? el.offsetWidth : 0;
+    const scale = appWidth > 0 && el ? el.getBoundingClientRect().width / appWidth : 1;
+    const isKettuFrame = Boolean(el && el.classList.contains("kettu-frame"));
+    const isFlat = Boolean(
+      el &&
+        (el.dataset.layout === "flat" ||
+          (el.dataset.layout !== "inset" && el.closest('[data-shell="flat"]'))),
+    );
+    const measuredOther = edge === "left" ? otherCol : (sideRef.current?.offsetWidth ?? otherCol);
+    // Match the medium-window cap in affect.css (`min(--side-w, max(220px, 100cqi - 440px))`) so
+    // dragging starts from the visible edge without a dead zone on medium-width windows.
+    const cap =
+      edge === "left" && isKettuFrame && appWidth > NARROW
+        ? Math.max(220, appWidth - 440)
+        : max;
+    const startWidth = edge === "left" ? Math.min(value, cap) : value;
+
+    cancelRestore();
+    start.current = {
+      x: e.clientX,
+      startWidth,
+      initialValue: value,
+      currentWidth: startWidth,
+      moved: false,
+      scale: scale || 1,
+      appWidth,
+      otherCol: measuredOther,
+      isKettuFrame,
+      isFlat,
+    };
+
+    if (el) el.style.transition = "none";
+    if (sideRef.current) sideRef.current.style.transition = "none";
+    if (mainRef.current) mainRef.current.style.transition = "none";
+    if (panelRef.current) panelRef.current.style.transition = "none";
+
+    e.currentTarget.setAttribute("data-dragging", "");
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
-    setDragging(true);
     onDrag(true);
   };
   const move = (e: ReactPointerEvent<HTMLDivElement>) => {
     const s = start.current;
     if (!s) return;
-    const width = Math.round(s.width + ((e.clientX - s.x) / s.scale) * sign);
+    if (e.buttons === 0) {
+      up(e);
+      return;
+    }
+    const width = Math.round(s.startWidth + ((e.clientX - s.x) / s.scale) * sign);
     if (onCollapse && width < min / 2) {
-      const committed = lastCommitted.current;
-      cancelFrame();
+      const committed = s.currentWidth;
+      const moved = s.moved;
       start.current = null;
-      setDragging(false);
+      e.currentTarget.removeAttribute("data-dragging");
+      clearDirectOverrides(e.currentTarget, false);
       onDrag(false);
-      if (committed !== null && committed !== s.width) onChange(committed);
+      if (moved && committed !== s.initialValue) {
+        e.currentTarget.setAttribute("aria-valuenow", String(committed));
+        onChange(committed);
+      }
       onCollapse();
       return;
     }
     const clamped = clamp(width, min, max);
-    if (clamped === pending.current || (pending.current === null && clamped === lastCommitted.current)) {
-      return;
-    }
-    pending.current = clamped;
-    if (raf.current === 0) {
-      raf.current = requestAnimationFrame(() => {
-        raf.current = 0;
-        const next = pending.current;
-        pending.current = null;
-        if (next === null || next === lastCommitted.current) return;
-        lastCommitted.current = next;
-        elRef.current?.setAttribute("aria-valuenow", String(next));
-        (onPreview ?? onChange)(next);
-      });
+    if (clamped === s.currentWidth) return;
+    s.moved = true;
+    s.currentWidth = clamped;
+
+    const app = root.current;
+    if (app) {
+      if (edge === "left") {
+        const effective =
+          s.isKettuFrame && s.appWidth > NARROW
+            ? Math.min(clamped, Math.max(220, s.appWidth - 440))
+            : clamped;
+        app.style.gridTemplateColumns = `${effective}px minmax(0, 1fr) ${s.otherCol}px`;
+        if (sideRef.current) sideRef.current.style.width = `${effective}px`;
+        e.currentTarget.style.left = `${effective - 6}px`;
+      } else {
+        app.style.gridTemplateColumns = `${s.otherCol}px minmax(0, 1fr) ${clamped}px`;
+        if (panelRef.current) {
+          panelRef.current.style.width = s.isFlat
+            ? `${clamped}px`
+            : `calc(${clamped}px - 1.5 * var(--frame-gap))`;
+        }
+        e.currentTarget.style.right = s.isFlat
+          ? `${clamped - 6}px`
+          : `calc(${clamped}px - var(--frame-gap) / 2 - 6px)`;
+      }
     }
   };
-  const up = () => {
+  const up = (e?: ReactPointerEvent<HTMLDivElement>) => {
     const s = start.current;
     if (!s) return;
-    const queued = pending.current;
-    cancelFrame();
+    const finalWidth = s.currentWidth;
+    const moved = s.moved;
     start.current = null;
-    const finalWidth = queued ?? lastCommitted.current ?? s.width;
-    if (queued !== null && queued !== lastCommitted.current) {
-      lastCommitted.current = queued;
-      elRef.current?.setAttribute("aria-valuenow", String(queued));
-      (onPreview ?? onChange)(queued);
-    }
-    setDragging(false);
-    onDrag(false);
-    if (finalWidth !== s.width) {
+    const handleEl = e?.currentTarget ?? elRef.current;
+    handleEl?.removeAttribute("data-dragging");
+    if (moved && finalWidth !== s.initialValue) {
+      handleEl?.setAttribute("aria-valuenow", String(finalWidth));
       onChange(finalWidth);
     }
+    clearDirectOverrides(handleEl, true);
+    onDrag(false);
   };
   const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 48 : 16;
@@ -1235,7 +1357,10 @@ function Resizer({
       aria-valuemin={min}
       aria-valuemax={max}
       tabIndex={0}
-      data-dragging={dragging || undefined}
+      onMouseDown={(e) => {
+        // Prevent pointer grabs from stealing focus out of the editor (which forces a full reflow).
+        if (e.button === 0) e.preventDefault();
+      }}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 
 /** Fold steps, least needed first; step N sets `data-fold-N` on the tray, which its styles read. */
@@ -197,16 +198,22 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
       remember(contentHintCache, hintKey, { width, level: nextLevel })
     }
 
-    // Folding resizes what is watched, so it waits a frame instead of looping inside the observer.
+    // Folding resizes what is watched, so it waits a frame instead of looping inside the observer,
+    // and defers while a shell divider drag is active so the tray settles once on pointer release.
     let frame = 0
     const schedule = () => {
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
+        if (resizeDefer.defer()) return
         fit()
       })
     }
-    const sizes = new ResizeObserver(schedule)
+    const resizeDefer = createShellResizeDeferrer(tray, schedule)
+    const sizes = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      schedule()
+    })
     const watch = () => {
       sizes.disconnect()
       sizes.observe(tray)
@@ -225,6 +232,7 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
     fit()
     return () => {
       cancelAnimationFrame(frame)
+      resizeDefer.dispose()
       sizes.disconnect()
       items.disconnect()
       unsubTheme()

@@ -7,6 +7,10 @@ import {
   shouldEnableCollapsibleSticky,
   type CollapsibleBlockKind,
 } from '@shared/collapsible-sticky'
+import {
+  createShellResizeDeferrer,
+  type ShellResizeDeferrer,
+} from '@renderer/features/shell/shell-resize'
 
 const VIEWPORT_SELECTOR = '[data-slot="message-scroller-viewport"]'
 const ITEM_SELECTOR = '[data-slot="message-scroller-item"]'
@@ -24,6 +28,7 @@ interface ViewportStickyRegistry {
   entries: Set<RegisteredStickyBlock>
   frame: number
   resizeObserver: ResizeObserver | null
+  resizeDefer: ShellResizeDeferrer | null
   schedule: () => void
   onScroll: () => void
 }
@@ -106,6 +111,7 @@ function getOrCreateRegistry(viewport: HTMLElement): ViewportStickyRegistry {
     entries: new Set(),
     frame: 0,
     resizeObserver: null,
+    resizeDefer: null,
     schedule: () => {
       if (created.frame !== 0) return
       created.frame = requestAnimationFrame(() => runRegistryCheck(created))
@@ -124,7 +130,12 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
   if (wasEmpty) {
     viewport.addEventListener('scroll', registry.onScroll, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
-      registry.resizeObserver = new ResizeObserver(() => registry.schedule())
+      const resizeDefer = createShellResizeDeferrer(viewport, () => registry.schedule())
+      registry.resizeDefer = resizeDefer
+      registry.resizeObserver = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        registry.schedule()
+      })
       registry.resizeObserver.observe(viewport)
     }
   }
@@ -134,6 +145,8 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
     registry.entries.delete(entry)
     if (registry.entries.size === 0) {
       viewport.removeEventListener('scroll', registry.onScroll)
+      registry.resizeDefer?.dispose()
+      registry.resizeDefer = null
       registry.resizeObserver?.disconnect()
       registry.resizeObserver = null
       if (registry.frame !== 0) {
@@ -319,11 +332,16 @@ export function useCollapsibleSticky({
       scheduleViewportStickyCheck(viewport)
     }
 
-    const ro = new ResizeObserver(update)
+    const resizeDefer = createShellResizeDeferrer(root, update)
+    const ro = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      update()
+    })
     ro.observe(content)
     if (kind === 'group') ro.observe(header)
     if (viewport) ro.observe(viewport)
     return () => {
+      resizeDefer.dispose()
       ro.disconnect()
       if (kind === 'group') root.style.removeProperty('--ui-tcc-group-head-h')
     }
