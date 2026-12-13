@@ -1026,4 +1026,98 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(afterRefresh.routeId).toBe('cf')
     expect(afterRefresh.endpoints.chat).toBe('https://cf.anzhiyu.com/v1')
   })
+
+  it('classifies missing multi-endpoint routes as unsupported and tolerates 401 on /v1/models during single-address detection', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Multi-endpoint preset where Anthropic works, Chat & Responses return 404 everywhere.
+    const multiLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://claude-only.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing max_tokens' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await multiLib.load()
+
+    const multiRes = await multiLib.test({
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://claude-only.example.com/v1',
+        responses: 'https://claude-only.example.com/v1',
+      },
+      apiKey: 'sk-ant-only',
+      authKind: 'bearer',
+    })
+    expect(multiRes.outcome).toBe('ok')
+    expect(multiRes.protocols?.anthropic?.status).toBe('ok')
+    expect(multiRes.protocols?.chat?.status).toBe('unsupported')
+    expect(multiRes.protocols?.chat?.httpStatus).toBe(404)
+    expect(multiRes.protocols?.responses?.status).toBe('unsupported')
+    expect(multiRes.protocols?.responses?.httpStatus).toBe(404)
+
+    // Case 2: Single-address auto-detect on an Anthropic-only server that rejects `/v1/models` with 401
+    // yet accepts `/v1/messages` -> must not abort before probing Anthropic.
+    const singleLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://ant-401-models.example.com/v1/models') {
+          return new Response('unauthorized for openai models', { status: 401 })
+        }
+        if (url === 'https://ant-401-models.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://ant-401-models.example.com/v1/chat/completions') {
+          return new Response('unauthorized for openai', { status: 401 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await singleLib.load()
+
+    const singleRes = await singleLib.test({
+      baseUrl: 'https://ant-401-models.example.com',
+      apiKey: 'sk-ant-key',
+      authKind: 'x-api-key',
+    })
+    expect(singleRes.outcome).toBe('ok')
+    expect(singleRes.detectedEndpoints).toEqual({
+      anthropic: 'https://ant-401-models.example.com',
+    })
+    expect(singleRes.protocols?.anthropic?.status).toBe('ok')
+    expect(singleRes.protocols?.chat?.status).toBe('error')
+    expect(singleRes.protocols?.chat?.httpStatus).toBe(401)
+    expect(singleRes.protocols?.responses?.status).toBe('unsupported')
+
+    // Case 3: Updating an endpoint URL clears its stale per-protocol probe result.
+    const created = await multiLib.create({
+      name: 'Claude Only',
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://claude-only.example.com/v1',
+      },
+      apiKey: 'sk-ant-only',
+    })
+    await multiLib.test({ providerId: created.id })
+    expect(multiLib.get(created.id)?.status.protocols?.chat?.status).toBe('unsupported')
+
+    const updated = await multiLib.update(created.id, {
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://openai-fixed.example.com/v1',
+      },
+    })
+    expect(updated.status.protocols?.anthropic?.status).toBe('ok')
+    expect(updated.status.protocols?.chat).toBeUndefined()
+  })
 })
