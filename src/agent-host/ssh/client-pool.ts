@@ -956,7 +956,7 @@ export class SshClientPool {
             stderrBytes = next.bytes
             if (next.truncated) truncated = true
           })
-          stream.once('error', (streamErr: Error) => {
+          stream.on('error', (streamErr: Error) => {
             if (done) return
             done = true
             cleanup()
@@ -1019,9 +1019,24 @@ export class SshClientPool {
           else resolve(wrapper)
         })
       })
+      let onSftpAbort: ((err: Error) => void) | null = null
+      sftp.on('error', (err: Error) => {
+        onSftpAbort?.(err)
+      })
       try {
         const stats = await new Promise<{ size: number }>((resolve, reject) => {
+          let settled = false
+          const fail = (err: Error): void => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            reject(err)
+          }
+          onSftpAbort = fail
           sftp.stat(options.remotePath, (err, st) => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
             if (err) reject(err)
             else resolve({ size: st.size })
           })
@@ -1038,13 +1053,49 @@ export class SshClientPool {
             return
           }
           const chunks: Buffer[] = []
+          let settled = false
+          let ended = false
           const stream = sftp.createReadStream(options.remotePath, {
             start: startOffset,
             end: startOffset + bytesToRead - 1,
           })
+          const finishError = (err: Error): void => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            sftp.removeListener('close', onChannelClosed)
+            sftp.removeListener('end', onChannelClosed)
+            reject(err)
+          }
+          const onChannelClosed = (): void => {
+            if (!ended) {
+              finishError(new Error('SFTP channel closed before file read completed.'))
+            }
+          }
+          onSftpAbort = finishError
+          sftp.once('close', onChannelClosed)
+          sftp.once('end', onChannelClosed)
           stream.on('data', (chunk: Buffer) => chunks.push(chunk))
-          stream.once('error', reject)
-          stream.once('end', () => resolve(Buffer.concat(chunks)))
+          // Keep an error listener attached for the full lifetime of ReadStream: when an SFTP
+          // channel drops mid-read, ssh2 emits a first error from cleanupRequests and a second
+          // error on nextTick when autoClose's _destroy -> sftp.close fails.
+          stream.on('error', (err: Error) => {
+            finishError(err)
+          })
+          stream.once('close', () => {
+            if (!ended) {
+              finishError(new Error('SFTP read stream closed before reaching EOF.'))
+            }
+          })
+          stream.once('end', () => {
+            ended = true
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            sftp.removeListener('close', onChannelClosed)
+            sftp.removeListener('end', onChannelClosed)
+            resolve(Buffer.concat(chunks))
+          })
         })
 
         if (looksBinary(buf)) {
