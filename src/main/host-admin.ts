@@ -92,6 +92,7 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
@@ -1455,20 +1456,22 @@ export class HostAdmin {
         const { entries } = fields(params)
         if (
           !Array.isArray(entries) ||
-          !entries.every(
-            (e) =>
-              typeof e === 'object' &&
-              e !== null &&
-              typeof (e as Record<string, unknown>).serverId === 'string' &&
-              typeof (e as Record<string, unknown>).algorithm === 'string' &&
-              typeof (e as Record<string, unknown>).fingerprint === 'string',
-          )
+          !entries.every((e) => {
+            if (typeof e !== 'object' || e === null) return false
+            const rec = e as Record<string, unknown>
+            return (
+              typeof rec.serverId === 'string' &&
+              typeof rec.algorithm === 'string' &&
+              typeof rec.fingerprint === 'string' &&
+              (rec.publicKeyBase64 === undefined || typeof rec.publicKeyBase64 === 'string') &&
+              (rec.hostPattern === undefined || typeof rec.hostPattern === 'string') &&
+              (rec.replace === undefined || typeof rec.replace === 'boolean')
+            )
+          })
         ) {
           throw invalid('entries must be a list of host key records')
         }
-        return this.deps.sshVault.trustHostKeys(
-          entries as { serverId: string; algorithm: string; fingerprint: string }[],
-        )
+        return this.deps.sshVault.trustHostKeys(entries as SshTrustHostKeyEntry[])
       }
       case 'sshVault.upsertCredential': {
         if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')

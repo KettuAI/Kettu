@@ -843,6 +843,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshVault: () => sshVault.snapshot(),
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
+    onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     ensureProtocolBridge: (onProgress) =>
       ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),

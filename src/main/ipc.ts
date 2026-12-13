@@ -152,6 +152,7 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
@@ -1357,9 +1358,7 @@ export function registerIpcHandlers({
   })
   handle('ssh-vault:trust-host-keys', 1, (_, entries) => {
     if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
-    return sshVault.trustHostKeys(
-      entries as { serverId: string; algorithm: string; fingerprint: string }[],
-    )
+    return sshVault.trustHostKeys(entries as SshTrustHostKeyEntry[])
   })
   handle('ssh-vault:upsert-credential', 1, (_, input) => {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -1383,6 +1382,14 @@ export function registerIpcHandlers({
     sshAudit.query(query as SshAuditQuery | undefined),
   )
   handle('ssh-vault:export-audit', 0, () => sshAudit.exportJsonl())
+  handle('ssh-vault:open-config', 1, async (_, serverId) => {
+    if (serverId !== undefined && typeof serverId !== 'string') {
+      throw new TypeError('serverId must be a string')
+    }
+    const target = sshVault.configFileFor(serverId)
+    const err = await shell.openPath(target)
+    if (err) shell.showItemInFolder(target)
+  })
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.

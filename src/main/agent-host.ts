@@ -75,7 +75,12 @@ import type {
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
-import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
+import type {
+  SshAuditRecord,
+  SshSecretsPush,
+  SshTestResult,
+  SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-resume'
 import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
@@ -164,6 +169,8 @@ export interface AgentHostDeps {
   sshSecrets?(): SshSecretsPush
   /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
   onSshAudit?(record: SshAuditRecord): void
+  /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
+  onSshProbeResults?(results: SshTestResult[]): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
@@ -1636,6 +1643,11 @@ export class AgentHost {
       case 'host:ssh-audit':
         if (typeof message.record === 'object' && message.record !== null) {
           this.deps.onSshAudit?.(message.record)
+        }
+        break
+      case 'host:ssh-probe-results':
+        if (Array.isArray(message.results)) {
+          this.deps.onSshProbeResults?.(message.results)
         }
         break
       case 'host:first-start':

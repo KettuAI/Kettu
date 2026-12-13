@@ -778,6 +778,48 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(probe.username).toBe('张三')
     expect(probe.fingerprint).toBe(node.fingerprint)
   })
+
+  it('reads ssh2 host key before authentication even when no credential is bound', async () => {
+    const hostKey = generateRsaPem()
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0, stdout: 'ok\n' }),
+    })
+    closers.push(() => node.close())
+
+    const server: ManagedSshServer = {
+      id: 'no-cred-1',
+      alias: 'manual-box',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      updatedAt: 1,
+    }
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    // Unverified + no credential still returns new_fingerprint with algorithm and SHA256.
+    const probeNew = await probeManagedSshServer(server, [server], [], secrets)
+    expect(probeNew.status).toBe('new_fingerprint')
+    expect(probeNew.algorithm).toBe(node.algorithm)
+    expect(probeNew.fingerprint).toBe(node.fingerprint)
+
+    // Pinned wrong key + no credential detects mismatch before authentication.
+    server.hostKey = { algorithm: node.algorithm, fingerprint: 'SHA256:WRONG', verifiedAt: 1 }
+    const probeMismatch = await probeManagedSshServer(server, [server], [], secrets)
+    expect(probeMismatch.status).toBe('mismatch')
+    expect(probeMismatch.expectedFingerprint).toBe('SHA256:WRONG')
+    expect(probeMismatch.fingerprint).toBe(node.fingerprint)
+
+    // Pinned matching key + no credential reports auth_failed (not new_fingerprint).
+    server.hostKey = { algorithm: node.algorithm, fingerprint: node.fingerprint, verifiedAt: 1 }
+    const probeAuth = await probeManagedSshServer(server, [server], [], secrets)
+    expect(probeAuth.status).toBe('auth_failed')
+    expect(probeAuth.authReason).toBe('no_credential')
+  })
 })
 
 describe('Managed SSH tools in a Bot session', () => {

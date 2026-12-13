@@ -12,6 +12,7 @@ import {
   parseSshPublicKeyFilter,
   sshSecretsFile,
 } from './ssh-secrets'
+import { sshKnownHostsFile } from './ssh-known-hosts'
 import { SshVault, isSshAgentSocketPath, sshVaultFile } from './ssh-vault'
 import { utils as sshUtils } from 'ssh2'
 
@@ -365,6 +366,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
           username: '测试用户',
           groups: [],
           tier: 'standard',
+          source: 'ssh_config',
+          configFile: join(fakeHome, '.ssh', 'config'),
           alreadyAdded: false,
         },
       ],
@@ -381,8 +384,133 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
         tier: 'standard',
       },
     ])
-    expect(imported.imported.map((s) => [s.alias, s.username])).toEqual([['win-cfg', '测试用户']])
+    expect(imported.imported.map((s) => [s.alias, s.username, s.signIn, s.source])).toEqual([
+      ['win-cfg', '测试用户', 'ssh_config', 'ssh_config'],
+    ])
     expect(imported.skipped).toEqual(['bad-import'])
+  })
+
+  it('migrates credential-less servers present in SSH config to ssh_config while keeping bound servers intact', async () => {
+    const home = join(dir, 'home')
+    await mkdir(join(home, '.ssh'), { recursive: true })
+    await writeFile(join(home, '.ssh', 'config'), 'Host prod-web\nHost bound-web\n')
+
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-migrate'),
+    })
+
+    // Seed a legacy v1 ssh-servers.json without signIn or configSignInMigrated.
+    await writeFile(
+      sshVaultFile(dir),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        servers: [
+          {
+            id: 'srv-config',
+            alias: 'prod-web',
+            host: '10.0.1.11',
+            port: 22,
+            username: 'deploy',
+            groups: ['Cloud'],
+            tier: 'production',
+            note: '',
+            updatedAt: 1,
+          },
+          {
+            id: 'srv-bound',
+            alias: 'bound-web',
+            host: '10.0.1.12',
+            port: 22,
+            username: 'deploy',
+            groups: ['Cloud'],
+            tier: 'standard',
+            note: '',
+            credentialId: 'cred-1',
+            updatedAt: 1,
+          },
+          {
+            id: 'srv-manual',
+            alias: 'manual-only',
+            host: '10.0.9.9',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            updatedAt: 1,
+          },
+        ],
+        credentials: [
+          {
+            id: 'cred-1',
+            name: 'ops-pass',
+            authType: 'managed_password',
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-migrate'),
+      sshConfig: {
+        home,
+        platform: 'linux',
+        resolve: async (alias) => ({
+          stdout: `user deploy\nhostname 10.0.1.11\nport 22\nproxyjump bastion\nhost ${alias}\n`,
+        }),
+      },
+    })
+
+    const snap = vault.snapshot()
+    const migrated = snap.servers.find((s) => s.id === 'srv-config')
+    const bound = snap.servers.find((s) => s.id === 'srv-bound')
+    const manual = snap.servers.find((s) => s.id === 'srv-manual')
+
+    expect(migrated?.signIn).toBe('ssh_config')
+    expect(migrated?.source).toBe('ssh_config')
+    expect(migrated?.proxyJump).toBe('bastion')
+    expect(bound?.signIn).toBeUndefined()
+    expect(bound?.credentialId).toBe('cred-1')
+    expect(manual?.signIn).toBeUndefined()
+    expect(manual?.credentialId).toBeUndefined()
+
+    // New SSH agent credentials default to system (SSH_AUTH_SOCK), not 1Password.
+    const defaultAgent = await vault.upsertCredential({
+      name: 'default-agent',
+      authType: 'ssh_agent',
+    })
+    expect(defaultAgent.agentProvider).toBe('system')
+
+    // Trusting an ssh_config server writes to Kettu's own ssh-known-hosts file (0600).
+    const keyBlob = Buffer.concat([
+      Buffer.from([0, 0, 0, 11]),
+      Buffer.from('ssh-ed25519', 'ascii'),
+      Buffer.from([0, 0, 0, 32]),
+      Buffer.alloc(32, 5),
+    ])
+    const pubB64 = keyBlob.toString('base64')
+    await vault.trustHostKeys([
+      {
+        serverId: 'srv-config',
+        algorithm: 'ssh-ed25519',
+        fingerprint: 'SHA256:ignored-derived',
+        publicKeyBase64: pubB64,
+        hostPattern: '10.0.1.11',
+      },
+    ])
+    const khContent = await readFile(sshKnownHostsFile(dir), 'utf8')
+    expect(khContent).toContain(`10.0.1.11 ssh-ed25519 ${pubB64}`)
+    expect(vault.snapshot().servers.find((s) => s.id === 'srv-config')?.hostKey?.trustSource).toBe(
+      'kettu_known_hosts',
+    )
   })
 
   it('appends and queries local SSH audit records in reverse chronological order', async () => {

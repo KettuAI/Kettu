@@ -205,7 +205,6 @@ import { removeSessionAttachmentCopies } from './file-access/copy'
 import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
-import { probeManagedSshServers } from './ssh/client-pool'
 import { SshTools } from './ssh/tools'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
@@ -1562,6 +1561,7 @@ export class AgentHost {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
         })
       },
+      systemTransport: { dataPath: options.userDataPath },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -6263,17 +6263,23 @@ export class AgentHost {
       this.sshTools.disconnectAll()
       return
     }
-    // 当服务器被删除、主机地址/端口变更或信任指纹被清除/替换时，立即回收对应连接与活跃隧道。
+    // Tear down active connections and tunnels when a server is removed or its endpoint, sign-in,
+    // credential, or previously trusted host key changes.
     const nextById = new Map(vault.servers.filter((s) => !s.deletedAt).map((s) => [s.id, s]))
     const invalidated: string[] = []
     for (const oldServer of prev.servers) {
       const next = nextById.get(oldServer.id)
+      const hostKeyChanged =
+        oldServer.hostKey !== undefined &&
+        next?.hostKey?.fingerprint !== oldServer.hostKey.fingerprint
       if (
         !next ||
         next.host !== oldServer.host ||
         next.port !== oldServer.port ||
         next.username !== oldServer.username ||
-        next.hostKey?.fingerprint !== oldServer.hostKey?.fingerprint
+        next.signIn !== oldServer.signIn ||
+        next.credentialId !== oldServer.credentialId ||
+        hostKeyChanged
       ) {
         invalidated.push(oldServer.id)
       }
@@ -10397,7 +10403,16 @@ export class AgentHost {
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
           .filter((s): s is NonNullable<typeof s> => Boolean(s))
-        return probeManagedSshServers(targets, snap.servers, snap.credentials, this.sshSecrets)
+        const results = await this.sshTools.pool.probeServers(
+          targets,
+          snap.servers,
+          snap.credentials,
+          this.sshSecrets,
+        )
+        if (results.length > 0) {
+          this.options.send({ type: 'host:ssh-probe-results', results })
+        }
+        return results
       },
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
