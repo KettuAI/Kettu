@@ -27,7 +27,7 @@ patchedDependencies:
     hash: 44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d
     path: patches/app-builder-lib@26.18.0.patch
   pdfjs-dist@6.5.438:
-    hash: 1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093
+    hash: f7ce568938b32a1b61bc4d1d258cbeb610155f29c89037e920bcd530cafbb2fa
     path: patches/pdfjs-dist@6.5.438.patch
   streamdown@2.7.1:
     hash: 9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd
@@ -304,7 +304,7 @@ importers:
         version: 14.4.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       pdfjs-dist:
         specifier: 6.5.438
-        version: 6.5.438(patch_hash=1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093)
+        version: 6.5.438(patch_hash=f7ce568938b32a1b61bc4d1d258cbeb610155f29c89037e920bcd530cafbb2fa)
       perfect-freehand:
         specifier: ^1.2.3
         version: 1.2.3
@@ -12330,7 +12330,7 @@ snapshots:
 
   path-to-regexp@8.4.2: {}
 
-  pdfjs-dist@6.5.438(patch_hash=1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093):
+  pdfjs-dist@6.5.438(patch_hash=f7ce568938b32a1b61bc4d1d258cbeb610155f29c89037e920bcd530cafbb2fa):
     optionalDependencies:
       '@napi-rs/canvas': 1.2.0
 

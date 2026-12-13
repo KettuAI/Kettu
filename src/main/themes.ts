@@ -1215,6 +1215,16 @@ export class ThemeStore {
   } | null = null
   // Changes to the folder, one at a time, so two installs never write the same file at once.
   private queue: Promise<unknown> = Promise.resolve()
+  // Coalesces rapid back-to-back `setTweak` calls per theme while preserving strict ordering
+  // around every non-coalesced folder mutation.
+  private readonly pendingTweakBatches = new Map<
+    string,
+    Array<{
+      input: ThemeTweakSaveInput
+      resolve: (result: ThemeTweakSaveResult) => void
+      reject: (error: unknown) => void
+    }>
+  >()
   private safeModeState: ThemeSafeModeState | null = null
   private tweaks: ThemeTweaksFolder
   private readonly tweaksDir: string
@@ -1739,7 +1749,8 @@ export class ThemeStore {
 
   /**
    * Validates and persists per-theme user tweaks (and optional tweak `theme.css`) without mutating
-   * the installed theme's package files. Rejects invalid data with the first actionable error.
+   * the installed theme's package files. Rejects invalid data with the first actionable error, and
+   * coalesces rapid back-to-back writes for the same theme into a single disk flush and publish.
    */
   async setTweak(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult> {
     if (typeof id !== 'string' || !THEME_ID.test(id)) {
@@ -1755,54 +1766,118 @@ export class ThemeStore {
       }
     }
 
-    return this.serial(async () => {
-      const existing = this.tweaks.get(id)
-      const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
-      const availableAssets = this.availableAssetsMap(id)
-      const nextCss =
-        input.cssText === undefined ? (existing?.cssText ?? null) : (input.cssText ?? null)
-      const normalizedCss = nextCss && nextCss.trim().length > 0 ? nextCss : null
-
-      const checked = validateThemeTweak(input.tweak, {
-        file: 'tweak.json',
-        baseTheme: baseInstalled?.theme ?? null,
-        availableAssets,
-        cssText: normalizedCss,
-      })
-      if (!checked.ok) return checked
-
-      const manifestText = `${JSON.stringify(checked.tweak, null, 2)}\n`
-      const manifestBytes = UTF8_ENCODER.encode(manifestText).byteLength
-      const cssBytes = normalizedCss ? UTF8_ENCODER.encode(normalizedCss).byteLength : 0
-      const baseUsage = await this.basePackageBudgetUsage(id)
-      const existingAssetsBytes = existing
-        ? Math.max(
-            0,
-            existing.totalBytes -
-              UTF8_ENCODER.encode(`${JSON.stringify(existing.tweak, null, 2)}\n`).byteLength -
-              (existing.cssText ? UTF8_ENCODER.encode(existing.cssText).byteLength : 0),
-          )
-        : 0
-      const existingAssetsCount = existing?.assets.size ?? 0
-      const nextFiles = baseUsage.files + existingAssetsCount + 1 + (normalizedCss ? 1 : 0)
-      const nextBytes = baseUsage.bytes + existingAssetsBytes + manifestBytes + cssBytes
-      if (nextBytes > THEME_PACKAGE_MAX_BYTES || nextFiles > THEME_PACKAGE_MAX_FILES) {
-        return {
-          ok: false,
-          error: { code: 'too-large', file: normalizedCss ? 'theme.css' : 'tweak.json', line: 1 },
+    return new Promise<ThemeTweakSaveResult>((resolve, reject) => {
+      const existingBatch = this.pendingTweakBatches.get(id)
+      if (existingBatch) {
+        existingBatch.push({ input, resolve, reject })
+        return
+      }
+      const batch = [{ input, resolve, reject }]
+      this.pendingTweakBatches.set(id, batch)
+      void this.enqueueSerial(async () => {
+        if (this.pendingTweakBatches.get(id) === batch) {
+          this.pendingTweakBatches.delete(id)
         }
+        await this.flushTweakBatch(id, batch)
+      })
+    })
+  }
+
+  private async flushTweakBatch(
+    id: string,
+    batch: Array<{
+      input: ThemeTweakSaveInput
+      resolve: (result: ThemeTweakSaveResult) => void
+      reject: (error: unknown) => void
+    }>,
+  ): Promise<void> {
+    if (id !== BUILTIN_THEME_ID && !this.shown(id)) {
+      const missing: ThemeTweakSaveResult = {
+        ok: false,
+        error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+      }
+      for (const entry of batch) entry.resolve(missing)
+      return
+    }
+
+    const existing = this.tweaks.get(id)
+    const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
+    const availableAssets = this.availableAssetsMap(id)
+    const existingAssetsBytes = existing
+      ? Math.max(
+          0,
+          existing.totalBytes -
+            UTF8_ENCODER.encode(`${JSON.stringify(existing.tweak, null, 2)}\n`).byteLength -
+            (existing.cssText ? UTF8_ENCODER.encode(existing.cssText).byteLength : 0),
+        )
+      : 0
+    const existingAssetsCount = existing?.assets.size ?? 0
+
+    let baseUsage: { bytes: number; files: number } | null = null
+    let effectiveCss = existing?.cssText ?? null
+    let lastValid: {
+      tweak: ThemeTweak
+      manifestText: string
+      normalizedCss: string | null
+    } | null = null
+    const succeeded: typeof batch = []
+
+    try {
+      for (const entry of batch) {
+        const nextCss =
+          entry.input.cssText === undefined ? effectiveCss : (entry.input.cssText ?? null)
+        const normalizedCss = nextCss && nextCss.trim().length > 0 ? nextCss : null
+
+        const checked = validateThemeTweak(entry.input.tweak, {
+          file: 'tweak.json',
+          baseTheme: baseInstalled?.theme ?? null,
+          availableAssets,
+          cssText: normalizedCss,
+        })
+        if (!checked.ok) {
+          entry.resolve(checked)
+          continue
+        }
+
+        const manifestText = `${JSON.stringify(checked.tweak, null, 2)}\n`
+        const manifestBytes = UTF8_ENCODER.encode(manifestText).byteLength
+        const cssBytes = normalizedCss ? UTF8_ENCODER.encode(normalizedCss).byteLength : 0
+        baseUsage ??= await this.basePackageBudgetUsage(id)
+        const nextFiles = baseUsage.files + existingAssetsCount + 1 + (normalizedCss ? 1 : 0)
+        const nextBytes = baseUsage.bytes + existingAssetsBytes + manifestBytes + cssBytes
+        if (nextBytes > THEME_PACKAGE_MAX_BYTES || nextFiles > THEME_PACKAGE_MAX_FILES) {
+          entry.resolve({
+            ok: false,
+            error: {
+              code: 'too-large',
+              file: normalizedCss ? 'theme.css' : 'tweak.json',
+              line: 1,
+            },
+          })
+          continue
+        }
+
+        effectiveCss = normalizedCss
+        lastValid = { tweak: checked.tweak, manifestText, normalizedCss }
+        succeeded.push(entry)
       }
 
+      if (!lastValid) return
+
       const dir = join(this.tweaksDir, id)
-      if (isEmptyThemeTweak(checked.tweak) && normalizedCss === null && existingAssetsCount === 0) {
+      if (
+        isEmptyThemeTweak(lastValid.tweak) &&
+        lastValid.normalizedCss === null &&
+        existingAssetsCount === 0
+      ) {
         await rm(dir, { recursive: true, force: true })
         this.tweaks.delete(id)
       } else {
         await mkdir(dir, { recursive: true })
-        await writeFileAtomic(join(dir, 'tweak.json'), manifestText)
+        await writeFileAtomic(join(dir, 'tweak.json'), lastValid.manifestText)
         const cssFilePath = join(dir, 'theme.css')
-        if (normalizedCss !== null) {
-          await writeFileAtomic(cssFilePath, normalizedCss)
+        if (lastValid.normalizedCss !== null) {
+          await writeFileAtomic(cssFilePath, lastValid.normalizedCss)
         } else {
           await rm(cssFilePath, { force: true }).catch(() => {})
         }
@@ -1812,8 +1887,11 @@ export class ThemeStore {
       }
 
       this.publish()
-      return { ok: true, state: this.state() }
-    })
+      const state = this.state()
+      for (const entry of succeeded) entry.resolve({ ok: true, state })
+    } catch (error) {
+      for (const entry of batch) entry.reject(error)
+    }
   }
 
   /** Validates and stores a user-picked tweak asset under `theme-tweaks/<id>/assets/tweaks/`. */
@@ -2333,10 +2411,16 @@ export class ThemeStore {
     await writeFileAtomic(this.deps.sourcesFile, `${JSON.stringify(data, null, 2)}\n`)
   }
 
-  private serial<T>(task: () => Promise<T>): Promise<T> {
+  private enqueueSerial<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task)
     this.queue = run.catch(() => undefined)
     return run
+  }
+
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    // Non-coalesced operations act as a FIFO barrier so later tweaks never merge ahead of them.
+    this.pendingTweakBatches.clear()
+    return this.enqueueSerial(task)
   }
 
   private publish(): void {

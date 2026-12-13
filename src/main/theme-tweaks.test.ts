@@ -57,6 +57,7 @@ async function createStoreEnv(root: string, initialChosen = BUILTIN_THEME_ID) {
   const sourcesFile = join(root, 'theme-sources.json')
   const pluginFile = join(root, 'plugin-themes.json')
   let chosen = initialChosen
+  let changedCalls = 0
   const store = new ThemeStore(
     await readThemeFolder(dir),
     await readThemeSources(sourcesFile),
@@ -72,10 +73,20 @@ async function createStoreEnv(root: string, initialChosen = BUILTIN_THEME_ID) {
         chosen = id
         store.choose(id)
       },
-      changed: () => {},
+      changed: () => {
+        changedCalls += 1
+      },
     },
   )
-  return { dir, tweaksDir, sourcesFile, pluginFile, store, getChosen: () => chosen }
+  return {
+    dir,
+    tweaksDir,
+    sourcesFile,
+    pluginFile,
+    store,
+    getChosen: () => chosen,
+    getChangedCalls: () => changedCalls,
+  }
 }
 
 const SAMPLE_THEME_A: Theme = {
@@ -333,6 +344,78 @@ describe('ThemeStore per-theme tweaks', () => {
     expect(roundTrip.assets).toEqual(
       expect.arrayContaining([bgRes.asset, soundRes.asset, iconRes.asset]),
     )
+  })
+
+  it('coalesces concurrent setTweak bursts while preserving validation errors, CSS inheritance, and FIFO barriers', async () => {
+    const root = makeTempDir()
+    const env = await createStoreEnv(root, BUILTIN_THEME_ID)
+    const beforeBurst = env.getChangedCalls()
+
+    // Burst of 10 concurrent writes for the same theme should collapse into one disk write/publish.
+    const colors = [
+      '#004400',
+      '#115511',
+      '#226622',
+      '#448844',
+      '#66aa66',
+      '#88cc88',
+      '#aadbaa',
+      '#cceecc',
+      '#eef7ee',
+      '#ffffff',
+    ]
+    const burstResults = await Promise.all(
+      colors.map((bg) =>
+        env.store.setTweak(BUILTIN_THEME_ID, {
+          tweak: { version: 1, light: { colors: { 'bg-app': bg } } },
+        }),
+      ),
+    )
+    expect(burstResults.every((r) => r.ok)).toBe(true)
+    expect(env.getChangedCalls() - beforeBurst).toBe(1)
+    expect(env.store.chosenTheme()?.light?.colors['bg-app']).toBe('#ffffff')
+
+    // Interleaved valid CSS, invalid CSS, and valid color tweak (cssText omitted): invalid call
+    // rejects with exact error while valid calls inherit the earlier valid CSS and persist once.
+    const beforeMixed = env.getChangedCalls()
+    const [validCssRes, badCssRes, followUpRes] = await Promise.all([
+      env.store.setTweak(BUILTIN_THEME_ID, {
+        tweak: { version: 1, light: { colors: { 'bg-app': '#f0f4f8' } } },
+        cssText: '.coalesced { opacity: 0.95; }\n',
+      }),
+      env.store.setTweak(BUILTIN_THEME_ID, {
+        tweak: { version: 1, light: { colors: { 'bg-app': '#000000' } } },
+        cssText: '@import "https://evil.test/x.css";\n',
+      }),
+      env.store.setTweak(BUILTIN_THEME_ID, {
+        tweak: { version: 1, light: { colors: { 'bg-app': '#fafafa' } } },
+      }),
+    ])
+    expect(validCssRes.ok).toBe(true)
+    expect(badCssRes).toEqual({
+      ok: false,
+      error: { code: 'css-import', file: 'theme.css', line: 1 },
+    })
+    expect(followUpRes.ok).toBe(true)
+    expect(env.getChangedCalls() - beforeMixed).toBe(1)
+    expect(env.store.chosenTheme()?.light?.colors['bg-app']).toBe('#fafafa')
+    expect(await env.store.readTweakCss(BUILTIN_THEME_ID)).toContain('.coalesced')
+
+    // clearTweak acts as a FIFO barrier so a tweak queued after clearTweak never merges before it.
+    const [preClear, , postClear] = await Promise.all([
+      env.store.setTweak(BUILTIN_THEME_ID, {
+        tweak: { version: 1, light: { colors: { 'bg-app': '#123456' } } },
+      }),
+      env.store.clearTweak(BUILTIN_THEME_ID),
+      env.store.setTweak(BUILTIN_THEME_ID, {
+        tweak: { version: 1, light: { colors: { 'bg-app': '#abcdef' } } },
+      }),
+    ])
+    expect(preClear.ok).toBe(true)
+    expect(postClear.ok).toBe(true)
+    expect(env.store.chosenTheme()?.light?.colors['bg-app']).toBe('#abcdef')
+    // CSS from before clearTweak was wiped by the barrier and not resurrected by postClear.
+    expect(await env.store.readTweakCss(BUILTIN_THEME_ID)).toBe('')
   })
 })
 

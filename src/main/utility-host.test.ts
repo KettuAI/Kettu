@@ -39,6 +39,7 @@ class FakeChild extends EventEmitter {
 class FakeWebContents extends EventEmitter {
   destroyed = false
   readonly sent: Array<{ channel: string; ports: unknown[] }> = []
+  readonly resets: Array<{ channel: string; event: unknown }> = []
 
   constructor(readonly id: number) {
     super()
@@ -56,7 +57,9 @@ class FakeWebContents extends EventEmitter {
     this.sent.push({ channel, ports })
   }
 
-  send(): void {}
+  send(channel: string, event: unknown): void {
+    this.resets.push({ channel, event })
+  }
 
   destroy(): void {
     if (this.destroyed) return
@@ -285,5 +288,130 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
     await stopPromise
     expect(host.state).toBe('stopped')
     expect(children).toHaveLength(1)
+  })
+
+  it('reclaims idle host after revoking a still-open window, respawns on reconnect without duplicate listeners, and respects isIdle()', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    let idle = false
+    const exits: Array<{ clean: boolean; reason?: UtilityHostExitReason }> = []
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'terminal-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        idleTimeoutMs: 5_000,
+        isIdle: () => idle,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        onExit: (clean, reason) => exits.push({ clean, reason }),
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    const wc = new FakeWebContents(11)
+    host.connect(wc as unknown as WebContents)
+    children[0]!.emitReady()
+    expect(wc.sent).toHaveLength(1)
+    expect(wc.listenerCount('destroyed')).toBe(1)
+
+    // Revoke connection while window stays alive: reset event is sent, active background work still keeps host alive.
+    host.revoke(wc as unknown as WebContents)
+    expect(wc.resets).toEqual([
+      { channel: 'terminal-host:reset', event: { failed: true, revoked: true } },
+    ])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('ready')
+
+    // Once background work finishes, idle reclamation proceeds even though the window was not destroyed.
+    idle = true
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+    children[0]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+    expect(exits).toEqual([{ clean: true, reason: 'idle' }])
+
+    // Re-authorizing the same live window respawns cleanly and does not duplicate the destroyed listener.
+    host.connect(wc as unknown as WebContents)
+    expect(wc.listenerCount('destroyed')).toBe(1)
+    expect(children).toHaveLength(2)
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+    expect(wc.sent).toHaveLength(2)
+
+    // While reconnected, host must not idle-stop.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(host.state).toBe('ready')
+
+    // Destroying the window cleanly detaches it and allows idle reclamation again.
+    wc.destroy()
+    expect(wc.listenerCount('destroyed')).toBe(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+    children[1]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+  })
+
+  it('handles revoke before ready, multi-window revocation, and later destruction of an already-revoked window', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'device-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        idleTimeoutMs: 5_000,
+        isIdle: () => true,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    // Revoking while still starting prevents port delivery on ready and lets the host reap on idle.
+    const pendingWc = new FakeWebContents(21)
+    host.connect(pendingWc as unknown as WebContents)
+    host.revoke(pendingWc as unknown as WebContents)
+    children[0]!.emitReady()
+    expect(pendingWc.sent).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+    children[0]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+
+    // Multi-window: revoking wc1 leaves wc2 connected so the host stays alive; once wc2 is revoked,
+    // destroying the already-revoked wc1 mid-countdown must not postpone the idle timer.
+    const wc1 = new FakeWebContents(22)
+    const wc2 = new FakeWebContents(23)
+    host.connect(wc1 as unknown as WebContents)
+    host.connect(wc2 as unknown as WebContents)
+    children[1]!.emitReady()
+    expect(wc1.sent).toHaveLength(1)
+    expect(wc2.sent).toHaveLength(1)
+
+    host.revoke(wc1 as unknown as WebContents)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(host.state).toBe('ready')
+
+    host.revoke(wc2 as unknown as WebContents)
+    await vi.advanceTimersByTimeAsync(3_000)
+    wc1.destroy()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(host.state).toBe('stopping')
+    children[1]!.emitCleanExit()
+    expect(host.state).toBe('idle')
   })
 })
