@@ -6634,6 +6634,17 @@ export class SessionManager {
     resolve?.(answer)
   }
 
+  private settleBlockingGenUi(live: Live, options?: { notify?: boolean }): boolean {
+    let settled = false
+    for (const [requestId, entryId] of [...live.origins]) {
+      if (!requestId.startsWith('genui:')) continue
+      settled = true
+      this.settleGenUi(live.id, entryId, { kind: 'dismissed' })
+    }
+    if (settled && options?.notify !== false) this.persist(live)
+    return settled
+  }
+
   /** Reads an existing decision card's title and context so v2+ updates can omit unchanged fields. */
   decisionTitleAndContext(
     sessionId: string,
@@ -6709,6 +6720,7 @@ export class SessionManager {
     const current = live.thread.byId[entryId]
     if (current?.kind !== 'decision') return null
     this.cancelDecisionDispatch(sessionId, entryId)
+    this.dropQueuedDecisionEvents(live, new Set([entryId]))
     for (const blob of req.blobs) live.blobs.set(blob.hash, blob)
 
     const snapshot: DecisionSnapshot = {
@@ -6909,6 +6921,7 @@ export class SessionManager {
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'decision') return null
     this.cancelDecisionDispatch(sessionId, entryId)
+    this.dropQueuedDecisionEvents(live, new Set([entryId]))
     if (this.decisionWaits.has(entryId)) {
       this.settleDecisionWait(sessionId, entryId, { kind: 'withdrawn' })
     } else {
@@ -7125,6 +7138,109 @@ export class SessionManager {
     this.decisionDispatches.delete(key)
   }
 
+  /** Drops queued `decision_answer` / `decision_undo` prompts targeting any of `entryIds`. */
+  private dropQueuedDecisionEvents(live: Live, entryIds: ReadonlySet<string>): boolean {
+    if (entryIds.size === 0) return false
+    const { queue } = live.thread.session
+    if (queue.length === 0) return false
+    const kept: QueuedPrompt[] = []
+    const dropped: QueuedPrompt[] = []
+    for (const item of queue) {
+      const event = item.from?.event
+      if (
+        (event?.kind === 'decision_answer' || event?.kind === 'decision_undo') &&
+        entryIds.has(event.decisionId)
+      ) {
+        dropped.push(item)
+      } else {
+        kept.push(item)
+      }
+    }
+    if (dropped.length === 0) return false
+    for (const item of dropped) {
+      live.queuedBy.delete(item.id)
+      live.queuedLanguages.delete(item.id)
+      const meta = live.kettuQueued.get(item.id)
+      live.kettuQueued.delete(item.id)
+      meta?.onDropped?.()
+    }
+    this.update(live, { queue: kept, ...(kept.length === 0 ? { queuePaused: false } : {}) })
+    return true
+  }
+
+  /**
+   * Withdraws waiting decision cards superseded by a new prompt entering the session:
+   * - Blocking decisions (`wait: true`) settle on any incoming prompt/steer so the blocked tool
+   *   call unblocks instead of deadlocking behind the message;
+   * - Non-blocking decisions (`wait: false`) withdraw when the user personally sends or steers a
+   *   message (`includeNonBlocking = true`), clearing `permissionCount` and the waiting badge
+   *   immediately and across restarts without disturbing other waiting cards on automated turns.
+   */
+  private settleWaitingDecisionsForPrompt(
+    live: Live,
+    includeNonBlocking: boolean,
+    options?: { notify?: boolean },
+  ): boolean {
+    const withdrawnIds = new Set<string>()
+    let changed = false
+    const withdrawOne = (entryId: string): void => {
+      withdrawnIds.add(entryId)
+      changed = true
+      this.cancelDecisionDispatch(live.id, entryId)
+      if (this.decisionWaits.has(entryId)) {
+        this.settleDecisionWait(live.id, entryId, { kind: 'withdrawn' })
+        return
+      }
+      live.origins.delete(`decision:${entryId}`)
+      live.lateCards.delete(entryId)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'decision' && entry.status === 'waiting') {
+        this.emit(live, [
+          { op: 'entry.update', id: entryId, changes: { status: 'withdrawn', blocking: false } },
+        ])
+      }
+    }
+
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (entry?.kind !== 'decision' || entry.status !== 'waiting') continue
+      const isBlocking = this.decisionWaits.has(entry.id) || entry.blocking
+      if (!includeNonBlocking && !isBlocking) continue
+      withdrawOne(entry.id)
+    }
+
+    for (const [requestId, entryId] of [...live.origins]) {
+      if (!requestId.startsWith('decision:') || withdrawnIds.has(entryId)) continue
+      const entry = live.thread.byId[entryId]
+      const isBlocking =
+        this.decisionWaits.has(entryId) || (entry?.kind === 'decision' && entry.blocking)
+      if (!includeNonBlocking && !isBlocking) continue
+      withdrawOne(entryId)
+    }
+
+    if (withdrawnIds.size > 0 && this.dropQueuedDecisionEvents(live, withdrawnIds)) {
+      changed = true
+    }
+
+    if (includeNonBlocking && live.record.waitingDecisions?.length) {
+      this.syncWaitingDecisionsRecord(live)
+      changed = true
+    } else if (changed) {
+      this.syncWaitingDecisionsRecord(live)
+    }
+
+    if (!changed) return false
+    if (options?.notify !== false) {
+      this.stopWaiting(live)
+      this.persist(live)
+      this.touch(live.id)
+    } else if (live.thread.session.status === 'awaiting_permission') {
+      this.stopWaiting(live)
+    }
+    this.updateBadge()
+    return true
+  }
+
   private async commitDecisionAnswer(
     sessionId: string,
     entryId: string,
@@ -7283,10 +7399,12 @@ export class SessionManager {
     const record = this.records.get(sessionId)
     const live = this.live.get(sessionId)
     if (live) {
+      const withdrawnIds = new Set<string>()
       let changed = false
       for (const id of live.thread.order) {
         const entry = live.thread.byId[id]
         if (entry?.kind !== 'decision' || entry.status !== 'waiting') continue
+        withdrawnIds.add(entry.id)
         changed = true
         if (this.decisionWaits.has(entry.id)) {
           this.settleDecisionWait(live.id, entry.id, { kind: 'withdrawn' })
@@ -7297,6 +7415,9 @@ export class SessionManager {
             { op: 'entry.update', id: entry.id, changes: { status: 'withdrawn', blocking: false } },
           ])
         }
+      }
+      if (withdrawnIds.size > 0 && this.dropQueuedDecisionEvents(live, withdrawnIds)) {
+        changed = true
       }
       if (live.record.waitingDecisions) {
         delete live.record.waitingDecisions
@@ -22523,6 +22644,7 @@ export class SessionManager {
       language,
       channel,
     )
+    if (live.userTurn) this.settleWaitingDecisionsForPrompt(live, true, { notify: false })
     this.startTurn(live, content, now, entryId, portId, interSession === true, recoverGoneWorktree)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
@@ -24118,6 +24240,7 @@ export class SessionManager {
         updatedAt: now,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
       })
+      if (live.userTurn) this.settleWaitingDecisionsForPrompt(live, true, { notify: false })
       this.persist(live)
       this.touch(live.id)
       this.skipQuestions(live, live.userTurn)
@@ -24385,6 +24508,8 @@ export class SessionManager {
         this.deps.task?.current?.turnStarted(live.id, { byUser: false })
       }
     }
+    this.settleWaitingDecisionsForPrompt(live, isUserMessage, { notify: false })
+    this.settleBlockingGenUi(live, { notify: false })
     this.persist(live)
     this.touch(live.id)
     this.skipQuestions(live)
