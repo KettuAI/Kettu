@@ -18103,3 +18103,48 @@ button.kettu-wf-node.is-selected {
   animation: none !important;
   transition: none !important;
 }
+
+/* Agent Trail in the plan popover: done steps and the walked trail take the plan ring's done color,
+   the running step its live color, so the trail matches the ring on the chip. */
+.ui-atrc.ui-atrc {
+  --ui-atrc-card: var(--popover);
+  --ui-atrc-strong: var(--text-primary);
+  --ui-atrc-ink: var(--text-primary);
+  --ui-atrc-text: var(--text-secondary);
+  --ui-atrc-muted: var(--text-tertiary);
+  --ui-atrc-faint: var(--text-disabled);
+  --ui-atrc-line: var(--border-default);
+  --ui-atrc-divider: var(--border-subtle);
+  --ui-atrc-hover: var(--bg-hover);
+  --ui-atrc-focus: var(--focus);
+  --ui-atrc-accent: var(--thread-done);
+  --ui-atrc-wash: color-mix(in srgb, var(--thread-done) 14%, transparent);
+  --ui-atrc-orange: var(--thread-fox);
+  --ui-atrc-badge: var(--attention);
+  --ui-atrc-badge-wash: color-mix(in srgb, var(--attention-dot) 14%, transparent);
+  --ui-atrc-red: var(--danger);
+  --ui-atrc-red-wash: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ui-atrc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
+  font-family: inherit;
+}
+.ui-atrc .ui-atrc__step[data-state='running'] {
+  --ui-atrc-accent: var(--thread-fox);
+  --ui-atrc-wash: color-mix(in srgb, var(--thread-fox) 16%, transparent);
+}
+/* The walked line into the running step stays the done color up to its marker. */
+.ui-atrc.ui-atrc .ui-atrc__step[data-state='running'][data-in='on'] > .ui-atrc__row::before {
+  background: var(--thread-done);
+}
+:root[data-reduce-motion='always'] .ui-atrc *,
+:root[data-reduce-motion='always'] .ui-atrc *::before,
+:root[data-reduce-motion='always'] .ui-atrc *::after {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
+  display: none;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
+  background: none;
+  color: var(--ui-atrc-accent);
+}

@@ -932,20 +932,26 @@
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
     "count": "{{step}}/{{total}}",
-    "metaRunning": "进行中 {{step}}/{{total}}",
-    "metaDone": "已完成 {{done}}/{{total}}",
-    "metaProgress": "{{done}}/{{total}}",
-    "jumpHint": "点击步骤跳转子会话",
-    "subagentCount_other": "{{count}} 个子会话",
     "openSubagent": "跳转到子会话 {{title}}",
-    "toggleSubagents": "展开或收起「{{step}}」的 {{count}} 个子会话",
-    "mainSessionHint": "主会话执行",
     "subagentStatus": {
       "running": "运行中",
       "waiting": "待审批",
       "background": "后台运行",
       "failed": "失败",
       "done": "已完成"
+    },
+    "trail": {
+      "running": "进行中",
+      "waiting": "待审批",
+      "failed": "失败",
+      "done": "已完成",
+      "pending": "待开始",
+      "empty": "还没有步骤",
+      "untitled": "未命名步骤",
+      "earlier": "条更早",
+      "more": "条更多",
+      "fewer": "收起",
+      "count": "已完成 {done}/{total} 步"
     }
   },
   "userActions": {
