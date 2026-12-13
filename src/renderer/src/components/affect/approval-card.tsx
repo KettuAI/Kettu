@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
  * Approval Card – an AI agent asks before it does something consequential, in a single self-contained file.
@@ -255,7 +256,7 @@ export function ApprovalCard({
     }
 
     // Keep focus in the card: on the resolved row, or back on Approve for a new request
-    const active = document.activeElement;
+    const active = activeElementInRoot(el);
     if (resolved && active && el.contains(active)) row.current?.focus({ preventScroll: true });
     if (!resolved && rowFocused.current) approveBtn.current?.focus({ preventScroll: true });
     rowFocused.current = false;

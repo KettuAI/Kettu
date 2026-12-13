@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { activeElementInRoot, eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Model Picker (clean style) – the model menu of an AI chat, in a single self-contained file.
@@ -1069,13 +1070,13 @@ export function ModelPicker({
   useEffect(() => {
     if (!isOpen) return;
     const down = (e: globalThis.PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      if (!eventTargetsContainer(e, rootRef.current)) setOpen(false);
     };
     document.addEventListener("pointerdown", down);
     return () => document.removeEventListener("pointerdown", down);
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const focusInside = () => rootRef.current?.contains(document.activeElement) ?? false;
+  const focusInside = () => rootRef.current?.contains(activeElementInRoot(rootRef.current)) ?? false;
 
   /* ---------- Changing things ---------- */
 
@@ -1121,7 +1122,7 @@ export function ModelPicker({
   const closeFlySoon = () => {
     window.clearTimeout(flyTimer.current);
     flyTimer.current = window.setTimeout(() => {
-      if (!flyRef.current?.contains(document.activeElement)) closeFly();
+      if (!flyRef.current?.contains(activeElementInRoot(flyRef.current))) closeFly();
     }, 220);
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);

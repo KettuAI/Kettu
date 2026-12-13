@@ -11,6 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
  * Segmented Control (Clean) – switch between two to six options, in a single self-contained file.
@@ -220,7 +221,7 @@ export function SegmentedControl<T extends string = string>({
     place(!first);
     reveal(!first);
     const t = track.current;
-    if (!first && t && t.contains(document.activeElement)) buttons()[activeIndex]?.focus({ preventScroll: true });
+    if (!first && t && t.contains(activeElementInRoot(t))) buttons()[activeIndex]?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
 

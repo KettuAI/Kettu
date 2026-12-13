@@ -2,7 +2,11 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { applyDateRangePanelLayout, resolvePopoverClipAncestors } from "../../lib/affect-popover";
+import {
+  applyDateRangePanelLayout,
+  eventTargetsContainer,
+  resolvePopoverClipAncestors,
+} from "../../lib/affect-popover";
 
 /*
  * Date Range Picker (Clean) – pick a period from presets or two calendars, in a single self-contained file.
@@ -272,7 +276,7 @@ export function DateRangePicker({
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
-      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+      if (root.current && !eventTargetsContainer(e, root.current)) setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
