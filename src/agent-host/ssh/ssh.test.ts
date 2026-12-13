@@ -78,6 +78,7 @@ async function startMockSshd(options: {
   authDelayMs?: number
   execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
   files?: Record<string, string>
+  dropSftpOnRead?: boolean
 }): Promise<MockSshd> {
   const parsedHost = sshUtils.parseKey(options.hostKeyPem)
   if (parsedHost instanceof Error || Array.isArray(parsedHost)) {
@@ -171,6 +172,12 @@ async function startMockSshd(options: {
             sftp.handle(reqid, handleBuf)
           })
           sftp.on('READ', (reqid, handleBuf, offset, length) => {
+            if (options.dropSftpOnRead) {
+              // Drop the SFTP channel while READ is in flight so the client triggers
+              // cleanupRequests ('No response from server') followed by autoClose _destroy errors.
+              sftp.end()
+              return
+            }
             const id = handleBuf.readUInt32BE(0)
             const buf = handles.get(id)
             if (!buf || offset >= buf.length) {
@@ -1052,5 +1059,68 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(JSON.stringify(listed)).toContain('db-01')
     const exec = await tools.call(SSH_EXEC, { servers: ['build-01'], command: 'uptime' }, caller)
     expect((exec.content[0] as { text: string }).text).toContain('lease')
+  })
+
+  it('rejects readFile cleanly without unhandled ReadStream error events when SFTP channel closes mid-read', async () => {
+    const clientKey = generateRsaPem()
+    const hostKey = generateRsaPem()
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0 }),
+      files: { '/var/log/app.log': 'hello world\n'.repeat(64) },
+      dropSftpOnRead: true,
+    })
+
+    const pool = new SshClientPool()
+    const server: ManagedSshServer = {
+      id: 'drop-1',
+      alias: 'drop-node',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-drop',
+      hostKey: {
+        algorithm: node.algorithm,
+        fingerprint: node.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred-drop', name: 'key', authType: 'managed_key', updatedAt: 1 },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-drop': { privateKey: clientKey.privateKey } },
+      plainText: false,
+    }
+
+    const uncaught: unknown[] = []
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+    try {
+      await expect(
+        pool.readFile({
+          sessionId: 'sess-drop',
+          server,
+          allServers: [server],
+          credentials,
+          secrets,
+          remotePath: '/var/log/app.log',
+        }),
+      ).rejects.toThrow(/No response from server|SFTP/)
+      // Allow nextTick / macrotask destroy callbacks from ReadStream._destroy -> sftp.close to flush.
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      pool.disconnectAll()
+      await node.close()
+    }
   })
 })

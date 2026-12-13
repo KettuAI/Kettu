@@ -353,7 +353,7 @@ export class SshPortForwardManager {
               // 忽略流关闭异常。
             }
           }
-          localSocket.once('error', tearBoth)
+          localSocket.on('error', tearBoth)
           localSocket.once('close', () => {
             try {
               stream.close()
@@ -361,7 +361,7 @@ export class SshPortForwardManager {
               // 忽略流关闭异常。
             }
           })
-          stream.once('error', tearBoth)
+          stream.on('error', tearBoth)
           stream.once('close', () => {
             if (!localSocket.destroyed) localSocket.destroy()
           })
