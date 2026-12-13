@@ -6,19 +6,28 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { NativePluginManifestEntry, SignedReleaseManifest } from '@shared/native-plugins'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  type NativePluginManifestEntry,
+  type SignedReleaseManifest,
+} from '@shared/native-plugins'
 import { updateFileMessage } from '../update-sources'
 import {
+  channelManifestSigningBytes,
   exportRawEd25519PublicKey,
+  fetchSignedChannelManifest,
   fetchSignedReleaseManifest,
   installNativePluginBinary,
   NativePluginError,
   pluginBinaryPath,
   pluginRootDir,
   resolveBinaryUrls,
+  resolveChannelManifestUrls,
   resolveManifestUrls,
   rollbackNativePluginVersion,
+  selectCompatibleChannelRelease,
   signReleaseManifest,
+  verifyChannelManifest,
   verifyReleaseManifest,
   type NativePluginFetcher,
   type NativePluginFetchResponse,
@@ -436,5 +445,107 @@ describe('原子下载、SHA-256 校验、权限设置与版本回滚', () => {
         expectedSha256: v2Entry.sha256,
       }),
     ).rejects.toMatchObject({ name: 'NativePluginError', code: 'integrity' })
+  })
+})
+
+describe('独立原生插件频道清单（schema v2）与协议兼容筛选', () => {
+  it('校验 Ed25519 频道签名并按协议范围与 minKettuVersion 选出最高兼容版本', async () => {
+    const keys = makeEd25519Keys()
+    const v10 = makeEntry(Buffer.from('v1.0.0', 'utf8'), {
+      version: '1.0.0',
+      minProtocolVersion: 4,
+      maxProtocolVersion: 4,
+      minKettuVersion: '0.1.60',
+    })
+    const v11 = makeEntry(Buffer.from('v1.1.0', 'utf8'), {
+      version: '1.1.0',
+      minProtocolVersion: 4,
+      maxProtocolVersion: 4,
+      minKettuVersion: '0.1.64',
+    })
+    const v20 = makeEntry(Buffer.from('v2.0.0', 'utf8'), {
+      version: '2.0.0',
+      minProtocolVersion: 5,
+      maxProtocolVersion: 5,
+      minKettuVersion: '0.2.0',
+    })
+
+    const unsigned = {
+      schemaVersion: 2 as const,
+      pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+      releasedAt: '2026-12-13T00:00:00Z',
+      releases: [v20, v11, v10],
+    }
+    const sig = cryptoSign(null, channelManifestSigningBytes(unsigned), keys.privateKey).toString(
+      'base64url',
+    )
+    const signed = { ...unsigned, signature: sig }
+
+    const verified = verifyChannelManifest(signed, {
+      keys: [keys.rawPublicKey],
+      expectedPluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+    })
+    expect(verified.ok).toBe(true)
+    if (!verified.ok) return
+
+    // 协议 v4 且 Kettu 0.1.64：自动忽略要求协议 v5 的 2.0.0，选中 1.1.0
+    const forV4New = selectCompatibleChannelRelease(verified.manifest, {
+      platform: 'darwin',
+      arch: 'arm64',
+      hostProtocolVersion: 4,
+      appVersion: '0.1.64',
+    })
+    expect(forV4New?.version).toBe('1.1.0')
+
+    // 协议 v4 但 Kettu 0.1.62（低于 1.1.0 的 minKettuVersion 0.1.64）：自动选中 1.0.0
+    const forV4Old = selectCompatibleChannelRelease(verified.manifest, {
+      platform: 'darwin',
+      arch: 'arm64',
+      hostProtocolVersion: 4,
+      appVersion: '0.1.62',
+    })
+    expect(forV4Old?.version).toBe('1.0.0')
+
+    // 协议 v5 且 Kettu 0.2.0：选中 2.0.0
+    const forV5 = selectCompatibleChannelRelease(verified.manifest, {
+      platform: 'darwin',
+      arch: 'arm64',
+      hostProtocolVersion: 5,
+      appVersion: '0.2.0',
+    })
+    expect(forV5?.version).toBe('2.0.0')
+
+    // 篡改内容后严拒信任
+    const tampered = { ...signed, releasedAt: '2099-01-01T00:00:00Z' }
+    expect(verifyChannelManifest(tampered, { keys: [keys.rawPublicKey] })).toMatchObject({
+      ok: false,
+      reason: 'untrusted',
+    })
+
+    // 解析双线路 URL 与回退拉取
+    const urls = resolveChannelManifestUrls(DYNAMIC_ISLAND_PLUGIN_ID, {
+      downloadSource: 'auto',
+      cloudEnabled: true,
+    })
+    expect(urls.map((u) => u.source)).toEqual(['mirror', 'github'])
+    expect(urls[0]!.url).toBe(
+      `https://download.kettu.sh/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/latest/manifest.json`,
+    )
+    expect(urls[1]!.url).toBe(
+      'https://github.com/KettuAI/plugins/releases/download/dynamic-island-latest/manifest.json',
+    )
+
+    const fetched = await fetchSignedChannelManifest({
+      pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+      appVersion: '0.1.64',
+      route: { downloadSource: 'auto', cloudEnabled: true },
+      keys: [keys.rawPublicKey],
+      fetcher: async (url) =>
+        url.includes('download.kettu.sh')
+          ? makeJsonResponse({}, 503)
+          : makeJsonResponse(signed, 200),
+    })
+    expect(fetched.source).toBe('github')
+    expect(fetched.manifest.releases).toHaveLength(3)
   })
 })

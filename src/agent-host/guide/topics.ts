@@ -194,7 +194,7 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
 2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
-3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
+3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
 ## Reusing vs archiving and starting fresh
@@ -458,7 +458,7 @@ The computer tools read and drive the desktop apps on the user's own computer. U
 
 ## Before you start
 
-Prefer commands, files, APIs and Kettu's browser (${ref('browser')}); use these tools only for what needs an app's own window. Password managers and the keychain, terminals, system settings and Kettu itself are never available through Computer use. To view or control the user's desktop Chrome, Edge, Brave or Arc browser, use Kettu's \`browser_*\` tools (${ref('browser')}) with Desktop extension or Chrome direct enabled rather than Computer use.
+Prefer commands, files, APIs and Kettu's browser (${ref('browser')}); use these tools only for what needs an app's own window. Inside Kettu, all agents (including Codex) use Kettu's built-in \`computer_*\` MCP tools rather than Codex Desktop App's \`@Computer\`. Password managers and the keychain, terminals, system settings, browsers, and Kettu itself are on Kettu's security denylist (\`computer/policy.ts\`) and are never available through Computer use. To find or change Kettu's own settings, use Kettu's settings tools (\`find_settings\`, \`change_settings\`, \`open_settings\` — see ${ref('settings')}) instead of trying to click Kettu's UI. To view or control the user's desktop Chrome, Edge, Brave or Arc browser, use Kettu's \`browser_*\` tools (${ref('browser')}) with Desktop extension or Chrome direct enabled rather than Computer use.
 
 When computer use is off, or the system has not given it a permission it needs, your first call shows the user a setup card and waits while they follow it. When they choose Not now or do not finish in time, do not use the computer again in this turn: do the task another way, or tell the user what you needed it for.
 
@@ -734,8 +734,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'are not listed. Who created a Bot is a record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
-      '`read_session_history`, `send_message`, `stop_session`, `archive_session`, `unarchive_session`) plus `read_bot_work` ' +
-      'for the Bot ledger and offline pending queue.\n' +
+      '`read_session_history`, `send_message`, `stop_session`, `rename_session`, `archive_session`, ' +
+      '`unarchive_session`, `set_session_visibility`) plus `read_bot_work` for the Bot ledger and ' +
+      'offline pending queue. Calling `list_sessions` without `project` returns all sessions in ' +
+      'granted projects plus this Bot’s own work sessions (including `bot_private`).\n' +
+      '- Work session visibility (`bot_private` ↔ `project`): by default, project work sessions ' +
+      'start `bot_private` (hidden from outside project sidebars/overview/search and read-only to ' +
+      'the user unless the Bot enabled `showWorkInProjects`). Pass `visibility: "project"` or ' +
+      '`"bot_private"` to `start_session` to override per dispatch, or call ' +
+      '`set_session_visibility` in place to show an existing project work session in the outside ' +
+      'project list (unlocking direct user collaboration) or move it back to `bot_private`.\n' +
       '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
@@ -754,10 +762,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
       'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
-      "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
-      'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
-      "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
-      'stop, archive, unarchive or rename it, and archived sessions are out of reach.\n' +
+      '- In granted projects, session ownership and permissions follow the Project: in an ' +
+      'owner-direct Bot main chat with a non-`read` grant, a Bot can list, inspect, `send_message` ' +
+      '(including `now: true` interrupts), `stop_session`, `rename_session`, `archive_session`, ' +
+      '`unarchive_session`, and view archived sessions for the user’s sessions in that project. ' +
+      'If a user session’s mode exceeds the Bot’s grant, Kettu automatically asks the user to ' +
+      'upgrade the grant. Projects with a `read`-only grant remain read-only, external/untrusted ' +
+      'entries cannot manage user sessions, and scratch / other Bots / Workflow / Routine sessions ' +
+      'stay isolated.\n' +
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
@@ -770,10 +782,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
-      '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
-      'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
-      'card in every permission mode (Full access included), one at a time, and nothing changes ' +
-      'until the user confirms. Deleting a Bot keeps historical sessions as normal sessions by default.',
+      '- Self-management (`create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ONLY call ' +
+      'when the user explicitly asks. In an owner-direct Bot main chat in Full access mode, ' +
+      'non-sensitive Kettu settings (`change_settings`) apply directly with inline Undo, and ' +
+      'non-privilege self-updates via `update_bot` (`name`, `handle`, `description`, `avatar`, ' +
+      '`roleMarkdown`, `model`, `effort`, tightening limits, `showWorkInProjects`) apply directly ' +
+      'with an inline receipt. Changing `grants`, loosening limits, switching `agent`, updating ' +
+      'another Bot, `create_bot`, `delete_bot`, sensitive settings, or calling outside ' +
+      'owner-direct Full access ALWAYS shows an interactive confirmation card. Bot work sessions ' +
+      'cannot call `change_settings` directly and should report setting changes back to the Bot ' +
+      'main chat. Deleting a Bot keeps historical sessions as normal sessions by default.',
   },
   {
     name: 'kettu-genui',

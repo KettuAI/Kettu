@@ -31,7 +31,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { SurfaceControl } from '@shared/control'
 import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
@@ -784,9 +784,7 @@ export function SurfaceTabs({
   const { t } = useTranslation(['shell', 'terminal', 'browser', 'devices', 'common'])
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   const corneredArea = useCornered()

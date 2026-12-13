@@ -2,6 +2,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
  * Profile Menu (Clean) – an account card with the signed-in user, menu actions and profile setup progress, in a single self-contained file.
@@ -124,7 +125,7 @@ export function ProfileMenu({
   // Arrow keys move between the actions, like in a native menu; controls and titles are passed over
   const move = (box: HTMLElement | null, e: KeyboardEvent) => {
     const buttons = [...(box?.querySelectorAll<HTMLButtonElement>(":scope > .ui-pmc__item") ?? [])];
-    const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const i = buttons.indexOf(activeElementInRoot(box) as HTMLButtonElement);
     const next =
       e.key === "ArrowDown" ? (i + 1) % buttons.length
       : e.key === "ArrowUp" ? (i - 1 + buttons.length) % buttons.length
@@ -145,7 +146,7 @@ export function ProfileMenu({
   };
   const onKey = (e: KeyboardEvent) => {
     if (move(listRef.current, e)) return;
-    const row = document.activeElement as HTMLElement | null;
+    const row = activeElementInRoot(listRef.current) as HTMLElement | null;
     const id = row?.dataset.sub;
     if (id && (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")) {
       e.preventDefault();

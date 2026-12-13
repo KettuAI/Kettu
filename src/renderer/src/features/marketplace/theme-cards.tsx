@@ -65,15 +65,23 @@ export function SummaryContrastBadge({
   )
 }
 
-/** Rich theme card for Discover > Themes, Discover > All, Search, and Publisher pages. */
+export type ThemeCardVariant = 'compact' | 'rich'
+
+/**
+ * Theme card for Discover, Search, Publisher, and Related grids.
+ * Uses the unified compact card layout in mixed grids (so row heights and alignment match
+ * sibling MCP/plugin/skill/workflow cards) and the rich preview card in theme-only grids.
+ */
 export function ThemeDiscoverCard({
   item,
   tab,
   hideKind = false,
+  variant = 'compact',
 }: {
   item: CommunityItem
   tab: MarketplaceTab
   hideKind?: boolean
+  variant?: ThemeCardVariant
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -103,6 +111,7 @@ export function ThemeDiscoverCard({
   const parts = summary?.parts ?? (installed ? themePartsOf(installed.theme, installed.hasCss) : [])
   const shownParts = parts.slice(0, CARD_PARTS_SHOWN)
   const moreParts = parts.length - shownParts.length
+  const rich = variant === 'rich'
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
@@ -115,28 +124,44 @@ export function ThemeDiscoverCard({
   return (
     <>
       <article
-        className="mx-card mx-theme-card"
+        className={rich ? 'mx-card mx-theme-card' : 'mx-card'}
         tabIndex={0}
         role="link"
         onClick={open}
         onKeyDown={onKeyDown}
       >
-        <div className="mx-theme-card__stage">
-          {item.themeImage ? (
-            <img src={item.themeImage} alt="" className="mx-theme-card__img" />
-          ) : (
-            <ThemePreview
-              light={lightPreview}
-              dark={darkPreview}
-              className="mx-theme-card__swatch"
-            />
-          )}
-          {singleMode && (
-            <span className="mx-theme-card__mode">{t(`themes.modeOnly.${singleMode}`)}</span>
-          )}
-        </div>
+        {rich && (
+          <div className="mx-theme-card__stage">
+            {item.themeImage ? (
+              <img src={item.themeImage} alt="" className="mx-theme-card__img" />
+            ) : (
+              <ThemePreview
+                light={lightPreview}
+                dark={darkPreview}
+                className="mx-theme-card__swatch"
+              />
+            )}
+            {singleMode && (
+              <span className="mx-theme-card__mode">{t(`themes.modeOnly.${singleMode}`)}</span>
+            )}
+          </div>
+        )}
 
         <div className="mx-card__top">
+          {!rich && (
+            <span aria-hidden className="mx-theme-tile">
+              {item.themeImage ? (
+                <img src={item.themeImage} alt="" className="mx-theme-tile__img" />
+              ) : (
+                <ThemePreview
+                  light={lightPreview}
+                  dark={darkPreview}
+                  compact
+                  className="mx-theme-tile__swatch"
+                />
+              )}
+            </span>
+          )}
           <div className="mx-id">
             <span className="mx-id__name">
               <span title={name}>{name}</span>
@@ -204,7 +229,7 @@ export function ThemeDiscoverCard({
 
         {description && <p className="mx-card__desc">{description}</p>}
 
-        {shownParts.length > 0 && (
+        {rich && shownParts.length > 0 && (
           <div className="mx-theme-parts-row">
             {shownParts.map((part) => (
               <span key={part} className="mx-pill">

@@ -900,4 +900,63 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(offline.hosts[0]?.online).toBe(false)
     expect(offline.summary).toEqual({ running: 0, waiting: 0, unread: 0 })
   })
+
+  it('sends cutout style in hello and pushes live style updates on settingsChanged', async () => {
+    let style: 'auto' | 'notch' | 'pill' = 'pill'
+    const written: Array<Record<string, unknown>> = []
+    const stdoutListeners: Array<(chunk: Uint8Array) => void> = []
+    const fakeHelper: HelperProcess = {
+      write: (line) => {
+        written.push(JSON.parse(line.trim()) as Record<string, unknown>)
+      },
+      unread: () => 0,
+      onStdout: (listener) => {
+        stdoutListeners.push(listener)
+      },
+      onStderr: () => {},
+      onExit: () => {},
+      kill: () => {},
+    }
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      style: () => style,
+      version: '0.1.64',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => fakeHelper,
+      connectLocal: () => null,
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(written[0]?.type).toBe('hello')
+    expect(written[0]?.style).toBe('pill')
+
+    const readyChunk = new TextEncoder().encode(
+      `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.64' })}\n`,
+    )
+    for (const listener of stdoutListeners) listener(readyChunk)
+
+    style = 'notch'
+    bridge.settingsChanged()
+    expect(written.some((msg) => msg.type === 'style' && msg.style === 'notch')).toBe(true)
+
+    style = 'auto'
+    bridge.settingsChanged()
+    expect(written.some((msg) => msg.type === 'style' && msg.style === 'auto')).toBe(true)
+
+    bridge.quit()
+  })
 })

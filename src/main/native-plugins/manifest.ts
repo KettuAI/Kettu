@@ -14,14 +14,19 @@ import { constants as fsConstants, createReadStream, createWriteStream } from 'n
 import { access, chmod, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
+  compareNativePluginVersions,
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  isNativePluginCompatible,
   isNativePluginId,
   isSafeNativeBinaryName,
   type NativePluginArch,
   type NativePluginDownloadUrls,
+  type NativePluginId,
   type NativePluginInstallProgress,
   type NativePluginLocaleText,
   type NativePluginManifestEntry,
   type NativePluginPlatform,
+  type SignedNativePluginChannelManifest,
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
 import { isPluginPermission } from '@shared/plugins'
@@ -42,6 +47,12 @@ export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
 
 /** 清单签名域分隔前缀，防止跨用途签名重放。 */
 const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
+
+/** 独立原生插件频道清单（schema v2）的签名域分隔前缀，与主程序版本解耦。 */
+export const CHANNEL_MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugin-channel-v1\n'
+
+/** 官方独立插件仓库的 GitHub Releases 根地址。 */
+export const PLUGINS_GITHUB_RELEASES_URL = 'https://github.com/KettuAI/plugins/releases'
 
 /** 单个原生插件二进制最大允许体积（256 MiB）。 */
 export const MAX_NATIVE_BINARY_BYTES = 256 * 1024 * 1024
@@ -316,6 +327,7 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
   if (raw.notarized !== undefined && typeof raw.notarized !== 'boolean') return null
   if (raw.headless !== undefined && typeof raw.headless !== 'boolean') return null
   if (raw.streamBus !== undefined && typeof raw.streamBus !== 'boolean') return null
+  if (raw.minKettuVersion !== undefined && !isSafeVersionSegment(raw.minKettuVersion)) return null
   let permissions: string[] | undefined
   if (raw.permissions !== undefined) {
     if (
@@ -329,6 +341,16 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
   }
   const locales = parseLocales(raw.locales)
   if (locales === null) return null
+
+  let releaseNotes: Record<string, string> | undefined
+  if (raw.releaseNotes !== undefined) {
+    if (!isRecord(raw.releaseNotes)) return null
+    releaseNotes = {}
+    for (const [lang, value] of Object.entries(raw.releaseNotes)) {
+      if (typeof value !== 'string' || value.length > 2000) return null
+      releaseNotes[lang] = value
+    }
+  }
 
   return {
     id: raw.id,
@@ -349,11 +371,13 @@ function parseManifestEntry(raw: unknown): NativePluginManifestEntry | null {
     urls,
     minProtocolVersion: raw.minProtocolVersion,
     maxProtocolVersion: raw.maxProtocolVersion,
+    ...(raw.minKettuVersion !== undefined ? { minKettuVersion: raw.minKettuVersion } : {}),
     ...(raw.signature !== undefined ? { signature: raw.signature } : {}),
     ...(raw.signingIdentity !== undefined ? { signingIdentity: raw.signingIdentity } : {}),
     ...(raw.license !== undefined ? { license: raw.license } : {}),
     ...(raw.notarized !== undefined ? { notarized: raw.notarized } : {}),
     ...(locales !== undefined ? { locales } : {}),
+    ...(releaseNotes !== undefined ? { releaseNotes } : {}),
   }
 }
 
@@ -559,6 +583,243 @@ export async function fetchSignedReleaseManifest(options: {
   throw new NativePluginError(
     'network',
     `无法获取原生插件发版清单: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    lastError,
+  )
+}
+
+export type ChannelManifestVerifyResult =
+  | { ok: true; manifest: SignedNativePluginChannelManifest }
+  | { ok: false; reason: 'untrusted' | 'invalid'; message: string }
+
+/** 构造独立原生插件频道清单的 Ed25519 签名字节序列。 */
+export function channelManifestSigningBytes(
+  payload: Omit<SignedNativePluginChannelManifest, 'signature'>,
+): Buffer {
+  return Buffer.from(`${CHANNEL_MANIFEST_SIGNING_DOMAIN}${canonicalJson(payload)}`, 'utf8')
+}
+
+/** 校验独立原生插件频道清单（schema v2）的结构与 Ed25519 签名（不绑定 kettuVersion）。 */
+export function verifyChannelManifest(
+  raw: unknown,
+  options: { keys?: readonly string[]; expectedPluginId?: NativePluginId } = {},
+): ChannelManifestVerifyResult {
+  if (!isRecord(raw)) {
+    return { ok: false, reason: 'invalid', message: '频道清单格式无效：根节点不是对象' }
+  }
+  if (raw.schemaVersion !== 2) {
+    return { ok: false, reason: 'invalid', message: '频道清单 schemaVersion 必须为 2' }
+  }
+  if (!isNativePluginId(raw.pluginId)) {
+    return { ok: false, reason: 'invalid', message: '频道清单缺少合法的 pluginId' }
+  }
+  if (options.expectedPluginId && raw.pluginId !== options.expectedPluginId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `频道清单 pluginId (${raw.pluginId}) 与目标插件 (${options.expectedPluginId}) 不匹配`,
+    }
+  }
+  if (typeof raw.releasedAt !== 'string' || raw.releasedAt.trim() === '') {
+    return { ok: false, reason: 'invalid', message: '频道清单缺少合法的 releasedAt' }
+  }
+  if (typeof raw.signature !== 'string') {
+    return { ok: false, reason: 'untrusted', message: '频道清单缺少 Ed25519 签名' }
+  }
+  const sigBytes = decodeEd25519Signature(raw.signature)
+  if (!sigBytes) {
+    return { ok: false, reason: 'untrusted', message: '频道清单 Ed25519 签名格式无效' }
+  }
+  if (
+    !Array.isArray(raw.releases) ||
+    raw.releases.length === 0 ||
+    raw.releases.length > MAX_MANIFEST_PLUGINS
+  ) {
+    return { ok: false, reason: 'invalid', message: '频道清单 releases 字段无效或为空' }
+  }
+
+  const { signature: rawSignature, ...rawUnsigned } = raw
+  const keys = options.keys ?? RELEASE_KEYS
+  const validSig = verifySignature(
+    channelManifestSigningBytes(
+      rawUnsigned as Omit<SignedNativePluginChannelManifest, 'signature'>,
+    ),
+    sigBytes,
+    keys,
+  )
+  if (!validSig) {
+    return { ok: false, reason: 'untrusted', message: '频道清单 Ed25519 签名校验失败，已拒绝信任' }
+  }
+
+  const releases: NativePluginManifestEntry[] = []
+  for (const item of raw.releases) {
+    const parsed = parseManifestEntry(item)
+    if (!parsed || parsed.id !== raw.pluginId) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: '频道清单中存在字段不合法或 ID 不匹配的发布条目',
+      }
+    }
+    releases.push(parsed)
+  }
+
+  return {
+    ok: true,
+    manifest: {
+      schemaVersion: 2,
+      pluginId: raw.pluginId,
+      releasedAt: raw.releasedAt,
+      releases,
+      signature: rawSignature,
+    },
+  }
+}
+
+/** 根据当前平台、架构、宿主协议版本与 Kettu 版本，从独立频道清单中选出兼容的最高版本条目。 */
+export function selectCompatibleChannelRelease(
+  manifest: SignedNativePluginChannelManifest,
+  options: {
+    platform: NodeJS.Platform | string
+    arch?: string
+    headlessOnly?: boolean
+    hostProtocolVersion?: number | null
+    appVersion?: string
+  },
+): NativePluginManifestEntry | null {
+  const compatible = manifest.releases.filter((entry) => {
+    if (
+      !isNativePluginCompatible(entry, options.platform, options.arch, {
+        headlessOnly: options.headlessOnly,
+      })
+    ) {
+      return false
+    }
+    if (
+      typeof options.hostProtocolVersion === 'number' &&
+      (options.hostProtocolVersion < entry.minProtocolVersion ||
+        options.hostProtocolVersion > entry.maxProtocolVersion)
+    ) {
+      return false
+    }
+    if (
+      entry.minKettuVersion &&
+      options.appVersion &&
+      options.appVersion !== '0.0.0' &&
+      compareNativePluginVersions(options.appVersion, entry.minKettuVersion) < 0
+    ) {
+      return false
+    }
+    return true
+  })
+  if (compatible.length === 0) return null
+  compatible.sort((a, b) => compareNativePluginVersions(b.version, a.version))
+  return compatible[0] ?? null
+}
+
+/** 将插件 ID 映射为 `KettuAI/plugins` 仓库中独立发布频道的 rolling latest tag。 */
+export function pluginChannelLatestTag(pluginId: NativePluginId): string {
+  if (pluginId === DYNAMIC_ISLAND_PLUGIN_ID) return 'dynamic-island-latest'
+  const slug = pluginId.replace(/^sh\.kettu\./, '').replace(/[^a-z0-9-]/gi, '-')
+  return `${slug}-latest`
+}
+
+/** 按双线路策略解析独立原生插件频道清单的尝试顺序（镜像优先，回退 GitHub `KettuAI/plugins`）。 */
+export function resolveChannelManifestUrls(
+  pluginId: NativePluginId,
+  route: DownloadRouteOptions,
+): { source: 'mirror' | 'github'; url: string }[] {
+  const githubOnly = route.downloadSource === 'github' || !route.cloudEnabled
+  const github = {
+    source: 'github' as const,
+    url: `${PLUGINS_GITHUB_RELEASES_URL}/download/${encodeURIComponent(pluginChannelLatestTag(pluginId))}/manifest.json`,
+  }
+  if (githubOnly) return [github]
+  const mirrors =
+    route.mirrorSources && route.mirrorSources.length > 0
+      ? route.mirrorSources
+      : [{ id: 'kettu', url: DOWNLOADS_URL }]
+  const out: { source: 'mirror' | 'github'; url: string }[] = []
+  const seen = new Set<string>()
+  for (const mirror of mirrors) {
+    if (mirror.url === GITHUB_SOURCE.url) continue
+    const base = mirror.url.replace(/\/+$/, '')
+    const url = `${base}/native-plugins/${encodeURIComponent(pluginId)}/latest/manifest.json`
+    if (!seen.has(url)) {
+      seen.add(url)
+      out.push({ source: 'mirror', url })
+    }
+  }
+  if (!seen.has(github.url)) out.push(github)
+  return out
+}
+
+/** 拉取并严格验签单个原生插件的独立频道清单（schema v2）。 */
+export async function fetchSignedChannelManifest(options: {
+  pluginId: NativePluginId
+  appVersion: string
+  route: DownloadRouteOptions
+  keys?: readonly string[]
+  platform?: NodeJS.Platform
+  arch?: string
+  fetcher?: NativePluginFetcher
+  signal?: AbortSignal
+}): Promise<{ manifest: SignedNativePluginChannelManifest; source: 'mirror' | 'github' }> {
+  const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
+  const candidates = resolveChannelManifestUrls(options.pluginId, options.route)
+  const headers = {
+    'User-Agent': updaterUserAgent(
+      options.appVersion,
+      options.platform ?? process.platform,
+      options.arch ?? process.arch,
+    ),
+    Accept: 'application/json',
+  }
+
+  let untrustedError: NativePluginError | null = null
+  let lastError: unknown = null
+
+  for (const candidate of candidates) {
+    try {
+      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
+        continue
+      }
+      const text = await response.text()
+      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
+        lastError = new NativePluginError('invalid', '频道清单体积超过上限')
+        continue
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch (error) {
+        lastError = new NativePluginError('invalid', '频道清单不是合法的 JSON', error)
+        continue
+      }
+      const verified = verifyChannelManifest(parsed, {
+        keys: options.keys,
+        expectedPluginId: options.pluginId,
+      })
+      if (!verified.ok) {
+        if (verified.reason === 'untrusted') {
+          untrustedError = new NativePluginError('untrusted', verified.message)
+        } else {
+          lastError = new NativePluginError('invalid', verified.message)
+        }
+        continue
+      }
+      return { manifest: verified.manifest, source: candidate.source }
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      lastError = error
+    }
+  }
+
+  if (untrustedError) throw untrustedError
+  throw new NativePluginError(
+    'network',
+    `无法获取 ${options.pluginId} 独立频道清单: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
     lastError,
   )
 }

@@ -22,6 +22,7 @@ import {
   deriveToastFlags,
   reduceToastInteraction,
 } from "@renderer/lib/toast-interaction";
+import { deepActiveElement, eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Toaster – calm toasts with an imperative API, in a single self-contained file.
@@ -605,7 +606,7 @@ export function Toaster({
   useEffect(() => {
     if (!interaction.touched) return;
     const onDown = (e: PointerEvent) => {
-      if (!sectionRef.current?.contains(e.target as Node)) dispatchInteraction({ type: "touch", active: false });
+      if (!eventTargetsContainer(e, sectionRef.current)) dispatchInteraction({ type: "touch", active: false });
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
@@ -621,7 +622,8 @@ export function Toaster({
       const first = toastNodes().find((el) => !el.inert);
       if (!first) return;
       e.preventDefault();
-      if (!sectionRef.current?.contains(document.activeElement)) returnFocus.current = document.activeElement as HTMLElement | null;
+      const active = deepActiveElement();
+      if (!sectionRef.current?.contains(active)) returnFocus.current = active as HTMLElement | null;
       first.focus();
     };
     window.addEventListener("keydown", onKey);
@@ -641,7 +643,7 @@ export function Toaster({
     const nextNode = next && toastNodes().find((el) => el.dataset.toastId === keyOf(next));
     if (nextNode) nextNode.focus();
     else if (returnFocus.current?.isConnected) returnFocus.current.focus();
-    else (document.activeElement as HTMLElement | null)?.blur();
+    else (deepActiveElement() as HTMLElement | null)?.blur();
   };
 
   const onFocus = (e: ReactFocusEvent<HTMLElement>) => {

@@ -3,6 +3,7 @@
 
 import type { SessionAttention, SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
+import type { BotWorkVisibility } from './bots'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
@@ -208,6 +209,12 @@ export type HostBridgeCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
   | { kind: 'unarchive_session'; hostId: string; sessionId: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
+  | {
+      kind: 'set_session_visibility'
+      hostId: string
+      sessionId: string
+      visibility: BotWorkVisibility
+    }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
 
 /** The answer to a cross-host bridge call. */

@@ -781,3 +781,64 @@ export function applyDateRangePanelLayout(
 
   return layout
 }
+
+/**
+ * Returns the original event target before Shadow DOM retargeting (`composedPath()[0]`), falling
+ * back to `event.target` when `composedPath` is unavailable or empty.
+ */
+export function eventOriginTarget(
+  event: Pick<Event, 'target'> & { composedPath?: () => EventTarget[] },
+): EventTarget | null {
+  if (typeof event.composedPath === 'function') {
+    const path = event.composedPath()
+    if (path.length > 0) return path[0] ?? event.target
+  }
+  return event.target
+}
+
+/**
+ * Returns true when `event` originated at or inside `container`, piercing open Shadow DOM
+ * boundaries via `composedPath()` so document-level outside-click handlers work inside
+ * protected Shadow DOM dialogs and surfaces.
+ */
+export function eventTargetsContainer(
+  event: Pick<Event, 'target'> & { composedPath?: () => EventTarget[] },
+  container: Node | null | undefined,
+): boolean {
+  if (!container) return false
+  if (typeof event.composedPath === 'function') {
+    const path = event.composedPath()
+    if (path.length > 0) return path.includes(container)
+  }
+  const target = event.target
+  return target !== null && typeof target === 'object' && 'nodeType' in target
+    ? container.contains(target as Node)
+    : false
+}
+
+/**
+ * Returns the active element within `node`'s root (ShadowRoot or Document), avoiding the
+ * shadow-host retargeting of `document.activeElement` when focus sits inside a protected dialog.
+ */
+export function activeElementInRoot(node: Node | null | undefined): Element | null {
+  const root = node?.getRootNode?.()
+  if (root && 'activeElement' in root) {
+    return (root as Document | ShadowRoot).activeElement
+  }
+  return typeof document !== 'undefined' ? document.activeElement : null
+}
+
+/**
+ * Drills through open shadow roots starting from `root` to find the deepest focused element.
+ */
+export function deepActiveElement(
+  root: { activeElement: Element | null } | null | undefined = typeof document !== 'undefined'
+    ? document
+    : null,
+): Element | null {
+  let active = root?.activeElement ?? null
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement
+  }
+  return active
+}

@@ -1469,6 +1469,7 @@ export class AgentHost {
       },
       local: () => this.settingsLocal(),
       fullAccess: (sessionId) => this.sessions.settingsFullAccess(sessionId),
+      isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
       settle: (sessionId, entryId, outcome) =>
@@ -1676,6 +1677,11 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      canAutoApplySelfUpdate: (sessionId) =>
+        this.sessions.isOwnerDirectBotMain(sessionId) && this.sessions.starterRank(sessionId) === 4,
+      recordApplied: (sessionId, ask, outcome) => {
+        this.sessions.botChangeApplied(sessionId, ask, outcome)
+      },
       askTargetAccess: (sessionId, ask, waitMs) => {
         const asked = this.sessions.botTargetAccessAsked(sessionId, ask, waitMs)
         if (asked) {
@@ -2432,6 +2438,10 @@ export class AgentHost {
         dispatcher: this.dispatcher,
         botIdOfSession: (sessionId) =>
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
+        setBotWorkVisibility: (sessionId, visibility) => {
+          this.sessions.setBotWorkVisibility(sessionId, visibility)
+        },
         botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
@@ -2455,7 +2465,8 @@ export class AgentHost {
             : answer.message
         },
         botSender: (botId) => this.bots.senderOf(botId),
-        sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
+        sendFromBot: (sessionId, text, from, options) =>
+          this.sessions.sendFromBot(sessionId, text, from, options),
         handoffFollowUp: (callerSessionId, targetSessionId, text) =>
           this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
         rearmBotWork: (targetHostId, sessionId) =>
@@ -2477,6 +2488,7 @@ export class AgentHost {
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
+              ...(params.visibility ? { visibility: params.visibility } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
               ...(params.fromFolderWork
@@ -3258,6 +3270,29 @@ export class AgentHost {
       },
       botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
         this.bots.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
+      botDefaultWorkVisibility: (botId) => this.bots?.defaultWorkVisibility(botId) ?? 'bot_private',
+      onBotWorkVisibilityChanged: (workSessionId, visibility) => {
+        this.bots?.onWorkVisibilityChanged(workSessionId, visibility)
+      },
+      botWorkComputerAppRequested: (info) => {
+        void this.bots?.onWorkComputerAppRequested(info).catch((error: unknown) => {
+          log(
+            'warn',
+            `Failed to escalate Bot work Computer Use app request ${info.requestId}: ${String(error)}`,
+          )
+        })
+      },
+      botWorkComputerSetupRequested: (info) => {
+        void this.bots?.onWorkComputerSetupRequested(info).catch((error: unknown) => {
+          log(
+            'warn',
+            `Failed to escalate Bot work Computer Use setup request ${info.requestId}: ${String(error)}`,
+          )
+        })
+      },
+      botWorkComputerRequestSettled: (workSessionId, key) => {
+        this.bots?.onWorkComputerRequestSettled(workSessionId, key)
+      },
       showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
       onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
@@ -3568,6 +3603,34 @@ export class AgentHost {
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
         settleBotWorkRequestEntry: (mainSessionId, requestId, result) =>
           this.sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result),
+        mirrorComputerAppToBotMain: (
+          mainSessionId,
+          requestId,
+          app,
+          workSessionId,
+          workSessionTitle,
+        ) =>
+          this.sessions.mirrorComputerAppToBotMain(
+            mainSessionId,
+            requestId,
+            app,
+            workSessionId,
+            workSessionTitle,
+          ),
+        mirrorComputerSetupToBotMain: (
+          mainSessionId,
+          requestId,
+          steps,
+          workSessionId,
+          workSessionTitle,
+        ) =>
+          this.sessions.mirrorComputerSetupToBotMain(
+            mainSessionId,
+            requestId,
+            steps,
+            workSessionId,
+            workSessionTitle,
+          ),
         respondWorkPermission: (workSessionId, requestId, answer, device) =>
           this.sessions.respondFromBot(workSessionId, requestId, answer, device),
         pendingWorkPermissions: (workSessionId) =>
@@ -9197,8 +9260,11 @@ export class AgentHost {
       },
       'sessions.toolSend': ({ sessionId, text, from, now }) =>
         sessions.sendFromTool(sessionId, text, from, now === true),
-      'sessions.botSend': ({ sessionId, text, from }) =>
-        sessions.sendFromBot(sessionId, text, from),
+      'sessions.botSend': ({ sessionId, text, from, now }) =>
+        sessions.sendFromBot(sessionId, text, from, now !== undefined ? { now } : undefined),
+      'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
+        sessions.setBotWorkVisibility(sessionId, visibility)
+      },
       'sessions.toolStop': async ({ sessionId, cascade }) => {
         const effectiveCascade = cascade !== false
         const stopId = this.bots.beginSessionStop({

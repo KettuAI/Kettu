@@ -15,6 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Chat Composer (Clean) – a single self-contained file.
@@ -1058,8 +1059,7 @@ function PopMenu({
   useEffect(() => {
     if (!open) return;
     const away = (event: globalThis.PointerEvent) => {
-      const target = event.target as Node;
-      if (panel.current?.contains(target) || anchor.current?.contains(target)) return;
+      if (eventTargetsContainer(event, panel.current) || eventTargetsContainer(event, anchor.current)) return;
       onClose(false);
     };
     document.addEventListener("pointerdown", away);

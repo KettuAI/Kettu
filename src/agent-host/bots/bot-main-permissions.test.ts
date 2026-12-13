@@ -441,6 +441,74 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
   })
 
+  it('enables settingsFullAccess only for owner-direct Full-access bot_main, never for lower modes, external chats, or bot_work (Module 3)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const { sessions } = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await sessions.load()
+    const bot = makeBot({ agentId: 'claude-code' })
+
+    const { sessionId: ownerMain } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'commands',
+    })
+    expect(sessions.isOwnerDirectBotMain(ownerMain)).toBe(true)
+    expect(sessions.settingsFullAccess(ownerMain)).toBe(false)
+
+    await sessions.setConfigOption(ownerMain, 'mode', 'bypassPermissions')
+    expect(sessions.settingsFullAccess(ownerMain)).toBe(true)
+
+    await sessions.setConfigOption(ownerMain, 'mode', 'auto')
+    expect(sessions.settingsFullAccess(ownerMain)).toBe(false)
+
+    const { sessionId: channelMain } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Team group',
+      level: 'full',
+      outside: true,
+    })
+    expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
+    expect(sessions.settingsFullAccess(channelMain)).toBe(false)
+
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Do task',
+      title: 'Work',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+    expect(sessions.isOwnerDirectBotMain(workId)).toBe(false)
+    expect(sessions.settingsFullAccess(workId)).toBe(false)
+  })
+
   it('外部群聊 Bot 对话受入口权限上限强制约束，越权切换原生模式时被拒绝', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',

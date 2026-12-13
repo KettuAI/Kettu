@@ -21,6 +21,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
+  FolderOpenIcon,
   GitBranchIcon,
   Idea01Icon,
   LaptopIcon,
@@ -33,6 +34,7 @@ import {
   Tick02Icon,
   Upload01Icon,
   ViewIcon,
+  ViewOffSlashIcon,
   WebhookIcon,
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
@@ -69,7 +71,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -86,8 +88,9 @@ import {
   type BotSpaceFileFocus,
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
-import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -2364,24 +2367,76 @@ function TaskDetail({
 
   const isActiveCleanup = !ended || status === 'approval_timeout' || choosing
   const hasUsableSession = Boolean(request.sessionId) && !sessionLost
+  const workSummary = useSessionsStore((s) =>
+    request.sessionId ? s.byId[request.sessionId] : undefined,
+  )
+  const workVisibility = useBotWorkVisibility(workSummary)
+  const canToggleVisibility = useProjectsStore((s) =>
+    Boolean(
+      !offline &&
+      hasUsableSession &&
+      workSummary &&
+      !request.workspace &&
+      !workSummary.scratch &&
+      findProjectForSession(s.projects, workSummary),
+    ),
+  )
+  const [togglingVisibility, setTogglingVisibility] = useState(false)
+  const toggleVisibility = async () => {
+    if (!workSummary || togglingVisibility) return
+    const next = workVisibility === 'project' ? 'bot_private' : 'project'
+    setTogglingVisibility(true)
+    try {
+      await host('sessions.setBotWorkVisibility', {
+        sessionId: workSummary.id,
+        visibility: next,
+      })
+      toast(t(next === 'project' ? 'work.movedToProject' : 'work.movedToBotPrivate'))
+    } catch (error) {
+      toast(errorMessage(error))
+    } finally {
+      setTogglingVisibility(false)
+    }
+  }
+  const visibilityTool = canToggleVisibility ? (
+    <button
+      type="button"
+      className="kbp-subbar__tool"
+      disabled={togglingVisibility}
+      title={t(workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject')}
+      onClick={() => void toggleVisibility()}
+    >
+      <Glyph icon={workVisibility === 'project' ? ViewOffSlashIcon : FolderOpenIcon} size={13} />
+      <span>
+        {t(workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject')}
+      </span>
+    </button>
+  ) : null
 
   let inlineTools: ReactNode = null
   if (deliveredClean) {
-    if (!offline && canArchiveBotRequest(request)) {
+    const canDismiss = !offline && canArchiveBotRequest(request)
+    if (visibilityTool || canDismiss) {
       inlineTools = (
-        <button
-          type="button"
-          className="kbp-subbar__tool"
-          disabled={busy}
-          title={t('tasks.dismiss')}
-          onClick={() => {
-            actions.archive([request], 'single')
-            onBack()
-          }}
-        >
-          <Glyph icon={Cancel01Icon} size={13} />
-          <span>{t('tasks.removeFromList')}</span>
-        </button>
+        <>
+          {visibilityTool}
+          {visibilityTool && canDismiss && <span className="kbp-subbar__sep" aria-hidden="true" />}
+          {canDismiss && (
+            <button
+              type="button"
+              className="kbp-subbar__tool"
+              disabled={busy}
+              title={t('tasks.dismiss')}
+              onClick={() => {
+                actions.archive([request], 'single')
+                onBack()
+              }}
+            >
+              <Glyph icon={Cancel01Icon} size={13} />
+              <span>{t('tasks.removeFromList')}</span>
+            </button>
+          )}
+        </>
       )
     }
   } else if (hasUsableSession) {
@@ -2396,6 +2451,12 @@ function TaskDetail({
           <Glyph icon={ViewIcon} size={13} />
           <span>{t('tasks.openSession')}</span>
         </button>
+        {visibilityTool && (
+          <>
+            <span className="kbp-subbar__sep" aria-hidden="true" />
+            {visibilityTool}
+          </>
+        )}
         <span className="kbp-subbar__sep" aria-hidden="true" />
         <button
           type="button"

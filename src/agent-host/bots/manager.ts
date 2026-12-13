@@ -51,6 +51,7 @@ import {
   botChatOfSession,
   botChats,
   botDefaultChat,
+  botDefaultWorkVisibility,
   isBotDefaultCandidate,
   isBotDefaultChat,
   botProjectBasename,
@@ -71,6 +72,7 @@ import {
   isBotGrant,
   isBotHandle,
   isBotPlaceGrant,
+  isBotWorkVisibility,
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
   normalizeBotChannels,
@@ -144,6 +146,7 @@ import {
   type BotWebhookInput,
   type BotWorkPermissionAnswer,
   type BotWorkSessionState,
+  type BotWorkVisibility,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
@@ -192,6 +195,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
@@ -579,6 +583,22 @@ export interface BotSessionBridge {
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
   ): boolean
+  /** Mirrors a pending local `bot_work` Computer Use app approval card into the Bot's main chat. */
+  mirrorComputerAppToBotMain?(
+    mainSessionId: string,
+    requestId: number,
+    app: ComputerApp,
+    workSessionId: string,
+    workSessionTitle: string,
+  ): Promise<string | null>
+  /** Mirrors a pending local `bot_work` Computer Use setup card into the Bot's main chat. */
+  mirrorComputerSetupToBotMain?(
+    mainSessionId: string,
+    requestId: number,
+    steps: ComputerSetupStep[],
+    workSessionId: string,
+    workSessionTitle: string,
+  ): Promise<string | null>
   /** Answers a pending permission request on a local Bot work session. */
   respondWorkPermission?(
     workSessionId: string,
@@ -760,6 +780,8 @@ export interface DispatchParams {
   worktree?: boolean
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
+  /** Placement/visibility override for this work session (`bot_private` or `project`). */
+  visibility?: BotWorkVisibility
   dedupKey?: string | null
   source?: BotRequestSource
   /** Runs in the Bot's own folder on its home computer instead of a granted target. */
@@ -1464,6 +1486,18 @@ export class BotManager {
   private readonly webhookStarts = new Map<string, Promise<void>>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
+  /** Tracked pending local `bot_work` Computer Use cards mirrored into Bot main chats. */
+  private readonly workComputerRequests = new Map<
+    string,
+    {
+      workSessionId: string
+      botId: string
+      botRequestId: string
+      mainSessionId: string
+      entryId: string
+      title: string
+    }
+  >()
   /** Index of escalated work-session requests by permission requestId for fast answer routing. */
   private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
   /** 正在处理中的工作会话审批请求（按 requestId 索引），防止跨端/主对话与工作会话并发重复提交。 */
@@ -3833,7 +3867,7 @@ export class BotManager {
       ...(draft.chatLevel && isBotGrantLevel(draft.chatLevel)
         ? { chatLevel: draft.chatLevel }
         : {}),
-      ...(draft.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
+      ...(draft.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
       createdAt: now,
@@ -3958,7 +3992,7 @@ export class BotManager {
       else next.collab = collab
     }
     if (changes.showWorkInProjects !== undefined) {
-      if (changes.showWorkInProjects === false) next.showWorkInProjects = false
+      if (changes.showWorkInProjects === true) next.showWorkInProjects = true
       else delete next.showWorkInProjects
     }
     const requestedRole =
@@ -4189,8 +4223,8 @@ export class BotManager {
       } else {
         delete next.collab
       }
-      if (item.showWorkInProjects === false) {
-        next.showWorkInProjects = false
+      if (item.showWorkInProjects === true) {
+        next.showWorkInProjects = true
       } else {
         delete next.showWorkInProjects
       }
@@ -4292,7 +4326,7 @@ export class BotManager {
       ...(item.chatLevel && isBotGrantLevel(item.chatLevel) ? { chatLevel: item.chatLevel } : {}),
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
-      ...(item.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
+      ...(item.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy: { kind: 'user', at: now },
       createdAt: now,
@@ -5240,7 +5274,193 @@ export class BotManager {
     for (const item of this.workPermissions.values()) {
       if (item.workSessionId === workSessionId && item.state === 'escalated') return true
     }
+    for (const item of this.workComputerRequests.values()) {
+      if (item.workSessionId === workSessionId) return true
+    }
     return false
+  }
+
+  /** Returns the default work-session visibility configured for a Bot (`bot_private` unless opted in). */
+  defaultWorkVisibility(botId: string): BotWorkVisibility {
+    return botDefaultWorkVisibility(this.bots.get(botId))
+  }
+
+  /** Keeps the Bot ledger's `visibility` field in sync when a work session toggles visibility in place. */
+  onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility): void {
+    const req = [...this.requests.values()].find((item) => item.sessionId === sessionId)
+    if (!req || req.visibility === visibility) return
+    req.visibility = visibility
+    req.updatedAt = this.now()
+    void this.persistRequests()
+    this.emitRequest(req)
+  }
+
+  /** Escalates a local `bot_work` Computer Use app approval request into the Bot's main conversation. */
+  async onWorkComputerAppRequested(info: {
+    workSessionId: string
+    workSessionTitle: string
+    botId: string
+    requestId: number
+    app: ComputerApp
+  }): Promise<void> {
+    await this.load()
+    const key = `computer_app:${info.requestId}`
+    await this.escalateWorkComputerRequest(key, {
+      workSessionId: info.workSessionId,
+      workSessionTitle: info.workSessionTitle,
+      botId: info.botId,
+      waitingTitle: info.app.name,
+      mirror: (mainSessionId) =>
+        this.deps.sessions.mirrorComputerAppToBotMain?.(
+          mainSessionId,
+          info.requestId,
+          info.app,
+          info.workSessionId,
+          info.workSessionTitle,
+        ) ?? Promise.resolve(null),
+    })
+  }
+
+  /** Escalates a local `bot_work` Computer Use setup request into the Bot's main conversation. */
+  async onWorkComputerSetupRequested(info: {
+    workSessionId: string
+    workSessionTitle: string
+    botId: string
+    requestId: number
+    steps: ComputerSetupStep[]
+  }): Promise<void> {
+    await this.load()
+    const key = `computer_setup:${info.requestId}`
+    await this.escalateWorkComputerRequest(key, {
+      workSessionId: info.workSessionId,
+      workSessionTitle: info.workSessionTitle,
+      botId: info.botId,
+      waitingTitle: 'Computer Use setup',
+      mirror: (mainSessionId) =>
+        this.deps.sessions.mirrorComputerSetupToBotMain?.(
+          mainSessionId,
+          info.requestId,
+          info.steps,
+          info.workSessionId,
+          info.workSessionTitle,
+        ) ?? Promise.resolve(null),
+    })
+  }
+
+  private async escalateWorkComputerRequest(
+    key: string,
+    params: {
+      workSessionId: string
+      workSessionTitle: string
+      botId: string
+      waitingTitle: string
+      mirror: (mainSessionId: string) => Promise<string | null>
+    },
+  ): Promise<void> {
+    if (this.workComputerRequests.has(key)) return
+    const bot = this.bots.get(params.botId)
+    if (!bot) return
+    const req = [...this.requests.values()].find(
+      (item) => item.sessionId === params.workSessionId && item.botId === params.botId,
+    )
+    const preferredChat = req ? botRequestChatSession(bot, req) : null
+    let mainSessionId =
+      preferredChat && this.openChatOf(bot, preferredChat) ? preferredChat : bot.mainSessionId
+    if (!mainSessionId) {
+      try {
+        mainSessionId = await this.ensureMainSession(bot.id)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not create main session while escalating computer request ${key}: ${String(error)}`,
+        )
+        return
+      }
+    }
+    const entryId = await params.mirror(mainSessionId)
+    if (!entryId) return
+    this.workComputerRequests.set(key, {
+      workSessionId: params.workSessionId,
+      botId: bot.id,
+      botRequestId: req?.id ?? '',
+      mainSessionId,
+      entryId,
+      title: params.waitingTitle,
+    })
+    if (!req) return
+    const prevStatus = req.status
+    req.status = 'waiting_user'
+    req.waitingTitle = params.waitingTitle
+    req.escalatedEntryId = entryId
+    req.escalatedSessionId = mainSessionId
+    req.updatedAt = this.now()
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, req)
+    this.emitRequest(req)
+    await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    if (prevStatus !== 'waiting_user') {
+      void this.channels.notifyWaitingApproval(req)
+    }
+    if (prevStatus !== req.status) {
+      await this.reconcileHandoffsForRequest(req, { allowSettle: false })
+    }
+  }
+
+  /** Settles a mirrored local `bot_work` Computer Use escalation and resumes request state. */
+  async onWorkComputerRequestSettled(workSessionId: string, key: string): Promise<void> {
+    const tracked = this.workComputerRequests.get(key)
+    if (!tracked) return
+    this.workComputerRequests.delete(key)
+    const bot = this.bots.get(tracked.botId)
+    const req = tracked.botRequestId ? this.requests.get(tracked.botRequestId) : undefined
+    if (!req) return
+    const nextPerm = [...this.workPermissions.values()].find(
+      (item) => item.workSessionId === workSessionId && item.state === 'escalated',
+    )
+    const nextComp = [...this.workComputerRequests.values()].find(
+      (item) => item.workSessionId === workSessionId,
+    )
+    let changed = false
+    if (nextPerm) {
+      req.waitingTitle = nextPerm.waitingTitle
+      req.escalatedEntryId = nextPerm.escalatedEntryId
+      req.escalatedSessionId = nextPerm.escalatedSessionId
+      changed = true
+    } else if (nextComp) {
+      req.waitingTitle = nextComp.title
+      req.escalatedEntryId = nextComp.entryId
+      req.escalatedSessionId = nextComp.mainSessionId
+      changed = true
+    } else {
+      if (req.waitingTitle) {
+        req.waitingTitle = null
+        changed = true
+      }
+      if (req.escalatedEntryId) {
+        req.escalatedEntryId = null
+        req.escalatedSessionId = null
+        changed = true
+      }
+      if (
+        (req.status === 'waiting_user' || req.status === 'approval_timeout') &&
+        !BOT_TERMINAL_STATUSES.has(req.status)
+      ) {
+        delete req.releasedAt
+        req.status = 'running'
+        changed = true
+      }
+    }
+    if (changed) {
+      req.updatedAt = this.now()
+      await this.persistRequests()
+      if (bot) {
+        this.syncMainDispatchCard(bot, req)
+        this.emitRequest(req)
+        await this.emitBotChanged(bot)
+      } else {
+        this.emitRequest(req)
+      }
+    }
   }
 
   private async escalateTrackedPermission(
@@ -6529,20 +6749,29 @@ export class BotManager {
     }
     const project = await this.deps.addProject(checked.path)
     const current = this.bots.get(bot.id) ?? bot
-    const same = (p: string) =>
-      normalizeBotProjectPath(p, host.platform) ===
-        normalizeBotProjectPath(project.path, host.platform) ||
-      normalizeBotProjectPath(p, host.platform) ===
-        normalizeBotProjectPath(checked.path, host.platform)
+    const targetPaths = await Promise.all(
+      [folder.path, checked.path, project.path].map((p) => this.targetPaths(null, p)),
+    )
+    const targetKeys = new Set(
+      targetPaths
+        .flat()
+        .map((p) => normalizeBotProjectPath(p, host.platform))
+        .filter((k) => k.length > 0),
+    )
+    const matchesTarget = async (p: string): Promise<boolean> => {
+      const candidates = await this.targetPaths(null, p)
+      return candidates.some((c) => targetKeys.has(normalizeBotProjectPath(c, host.platform)))
+    }
 
-    const oldFolders = current.grants.filter(
-      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
-        g.kind === 'folder' && g.hostId === null && same(g.path),
-    )
-    const oldProjects = current.grants.filter(
-      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
-        g.kind === 'project' && g.hostId === null && same(g.path),
-    )
+    const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+    const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+    for (const g of current.grants) {
+      if (g.kind === 'folder' && g.hostId === null && (await matchesTarget(g.path))) {
+        oldFolders.push(g)
+      } else if (g.kind === 'project' && g.hostId === null && (await matchesTarget(g.path))) {
+        oldProjects.push(g)
+      }
+    }
     let effectiveLevel: BotGrantLevel = level
     for (const old of [...oldFolders, ...oldProjects]) {
       if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
@@ -6629,12 +6858,21 @@ export class BotManager {
     },
   ): Promise<void> {
     if (params.decision === 'allow_permanent') {
-      const same = (path: string) =>
-        normalizeBotProjectPath(path, host.platform) ===
-        normalizeBotProjectPath(folder.path, host.platform)
-      const had = bot.grants.find(
-        (g) => g.kind === 'folder' && g.hostId === host.hostId && same(g.path),
+      const folderPaths = await this.targetPaths(host.hostId, folder.path)
+      const folderKeys = new Set(
+        folderPaths
+          .map((p) => normalizeBotProjectPath(p, host.platform))
+          .filter((k) => k.length > 0),
       )
+      let had: BotGrant | undefined
+      for (const g of bot.grants) {
+        if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
+        const candidates = await this.targetPaths(host.hostId, g.path)
+        if (candidates.some((c) => folderKeys.has(normalizeBotProjectPath(c, host.platform)))) {
+          had = g
+          break
+        }
+      }
       const grant: BotGrant = {
         kind: 'folder',
         hostId: host.hostId,
@@ -7765,8 +8003,11 @@ export class BotManager {
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
       `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
-      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, rename_session, archive_session, unarchive_session, set_session_visibility) together with read_bot_work, then report clearly to the user.',
       'For non-project work (server/SSH/Docker ops, research, or general tasks that belong to no granted project), omit project (or pass project: null) in start_session on this computer so it runs in this Bot’s own workspace — never pick an unrelated project from Computers & projects. Only pass a project or extra folder when the task actually belongs to it; for an unregistered local directory, pass its actual path so Kettu asks the user to grant it as an extra folder.',
+      'In authorized projects, all sessions (both user-created and your work sessions) belong to that project. Calling list_sessions without project returns sessions across all your granted projects plus all of your own work sessions (including bot_private). When chatting directly with the owner and holding a non-read grant on a project, you may manage sessions in that project (stop_session, rename_session, archive_session, unarchive_session, send_message with now: true, and read archived sessions); read-only grants remain strictly read-only.',
+      'Project work sessions default to your Bot’s configured visibility (bot_private unless "Show work sessions under projects" is enabled). Pass visibility ("bot_private" or "project") on start_session to override per task, or call set_session_visibility on one of your own project work sessions to move it between bot_private (hidden from outer project lists, read-only to user) and project (shown in the outer project list where the user can collaborate directly) without interrupting it.',
+      'Desktop automation uses Kettu’s built-in computer_* MCP tools (even on Codex — never Codex Desktop’s @Computer). Kettu itself, System Settings, password managers, terminals, and browsers are on the Computer Use safety denylist; to change Kettu settings or your own profile, use Kettu’s settings/Bot tools instead of clicking Kettu’s UI.',
       isBotOutsideChat(chat)
         ? ''
         : 'Bots are peers: you may hand one job belonging to another Bot’s role to it with list_bots and handoff_to_bot, like a ticket: only that job’s answer and files come back. Work the user started may be passed on again, but never back to a Bot already on its chain; work from outside is never handed to any Bot. Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
@@ -8674,6 +8915,9 @@ export class BotManager {
       ...(params.once ? { once: true as const } : {}),
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
+      visibility: isBotWorkVisibility(params.visibility)
+        ? params.visibility
+        : botDefaultWorkVisibility(bot),
       worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
@@ -8971,6 +9215,7 @@ export class BotManager {
       level,
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
+      visibility: 'bot_private',
       worktree: false,
       branch: null,
       sessionId: null,
@@ -9498,6 +9743,9 @@ export class BotManager {
       botName: bot.name,
       botHandle: bot.handle,
       sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
+      visibility: request.workspace
+        ? 'bot_private'
+        : (request.visibility ?? botDefaultWorkVisibility(bot)),
     }
     const level = request.level ?? grantLevelOfScope(request.scope.level)
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)

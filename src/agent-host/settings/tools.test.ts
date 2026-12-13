@@ -189,3 +189,93 @@ describe('standalone Harnesses settings section', () => {
     expect(row?.place).not.toContain('sections.agents')
   })
 })
+
+describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3)', () => {
+  const caller = { sessionId: 'bot-main-1', agentId: 'codex' as const, project: '/bot-space' }
+
+  function makeBotSettingsTools(options: {
+    fullAccess: boolean
+    isBotWork?: boolean
+    askDecision?: 'change' | 'keep'
+  }) {
+    let file: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+    const askSpy = vi.fn(() => ({
+      entryId: 'ask-1',
+      answer: Promise.resolve({ decision: options.askDecision ?? 'change' }),
+    }))
+    const recordedSpy = vi.fn(() => 'rec-1')
+    const applySpy = vi.fn(async (patch: SettingsPatch) => {
+      file = {
+        ...file,
+        ...(patch.general ? { general: { ...file.general, ...patch.general } } : {}),
+      }
+      return { file: structuredClone(file), facts: {}, desktop: true }
+    })
+    const deps: SettingsToolsDeps = {
+      platform: 'darwin',
+      read: async () => ({ file: structuredClone(file), facts: {}, desktop: true }),
+      apply: applySpy,
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [{ id: 'codex', name: 'Codex', harnessId: 'codex' }],
+        harnesses: [{ id: 'codex', name: 'Codex' }],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      fullAccess: () => options.fullAccess,
+      isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
+      ask: askSpy,
+      recorded: recordedSpy,
+      settle: vi.fn(),
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    }
+    return { tools: new SettingsTools(deps), askSpy, recordedSpy, applySpy, readFile: () => file }
+  }
+
+  it('applies non-sensitive settings directly with inline Undo when fullAccess is true', async () => {
+    const h = makeBotSettingsTools({ fullAccess: true })
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
+    expect(res.isError).not.toBe(true)
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.applySpy).toHaveBeenCalledTimes(1)
+    expect(h.recordedSpy).toHaveBeenCalledTimes(1)
+    expect(h.readFile().general.sessionTitles).toBe(false)
+  })
+
+  it('still requires confirmation card for ask-level sensitive settings even in Full access', async () => {
+    const h = makeBotSettingsTools({ fullAccess: true, askDecision: 'keep' })
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.agent-passwords', value: true }],
+    })
+    expect(h.askSpy).toHaveBeenCalledTimes(1)
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(res.structuredContent).toMatchObject({ changed: false })
+  })
+
+  it('requires confirmation card for non-sensitive settings when fullAccess is false', async () => {
+    const h = makeBotSettingsTools({ fullAccess: false, askDecision: 'keep' })
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
+    expect(h.askSpy).toHaveBeenCalledTimes(1)
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(res.structuredContent).toMatchObject({ changed: false })
+  })
+
+  it('refuses change_settings from bot_work sessions without posting a settings card', async () => {
+    const h = makeBotSettingsTools({ fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
+    expect(res.isError).toBe(true)
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.applySpy).not.toHaveBeenCalled()
+    const first = res.content[0]
+    expect(first && 'text' in first ? first.text : '').toMatch(/main conversation/i)
+  })
+})

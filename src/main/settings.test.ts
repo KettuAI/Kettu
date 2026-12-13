@@ -4963,3 +4963,23 @@ describe('agents.pi.permissionModes setting', () => {
     expect(loaded.get().agents.codex?.permissionModes).toBeUndefined()
   })
 })
+
+describe('notifications.islandStyle setting', () => {
+  it('defaults to auto, validates auto/notch/pill, and persists across reloads', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.islandStyle).toBe('auto')
+
+    expect(validateSettingsPatch({ notifications: { islandStyle: 'pill' } })).toEqual({
+      notifications: { islandStyle: 'pill' },
+    })
+    expect(validateSettingsPatch({ notifications: { islandStyle: 'notch' } })).toEqual({
+      notifications: { islandStyle: 'notch' },
+    })
+    expect(() => validateSettingsPatch({ notifications: { islandStyle: 'circle' } })).toThrow()
+
+    store.update({ notifications: { islandStyle: 'pill' } })
+    await store.flush()
+    expect(store.get().notifications.islandStyle).toBe('pill')
+    expect((await SettingsStore.load(dir)).get().notifications.islandStyle).toBe('pill')
+  })
+})

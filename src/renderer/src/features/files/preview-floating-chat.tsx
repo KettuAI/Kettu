@@ -27,6 +27,8 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { UserContent } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
@@ -104,9 +106,11 @@ function hasBlockingInnerOverlay(target: EventTarget | null): boolean {
       return true
     }
   }
-  return Array.from(document.querySelectorAll<HTMLElement>(INNER_OVERLAY_SELECTOR)).some(
-    (el) => !el.closest('[inert]') && isElementVisible(el),
-  )
+  const candidates = [
+    ...document.querySelectorAll<HTMLElement>(INNER_OVERLAY_SELECTOR),
+    ...(queryProtectedOverlayLayers(INNER_OVERLAY_SELECTOR) as HTMLElement[]),
+  ]
+  return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
 }
 
 export interface PreviewFloatingChatProps {
@@ -270,7 +274,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
         isExplicitlyMaximized: useViewStore.getState().sidePaneMaximized,
         isComposing: event.isComposing || event.keyCode === 229,
         defaultPrevented: event.defaultPrevented,
-        hasInnerOverlay: hasBlockingInnerOverlay(event.target),
+        hasInnerOverlay: hasBlockingInnerOverlay(eventOriginTarget(event)),
       })
       if (action === 'ignore') return
       event.preventDefault()

@@ -7,6 +7,7 @@ import {
   botDefaultChat,
   botRequestChatSession,
   isBotRequestAwaitingApproval,
+  isBotWorkProjectVisible,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -539,6 +540,10 @@ export function activitySessions(
       botMainByWorkId,
     })
     if (!classified) continue
+    if (classified.bucket !== 'waiting') {
+      const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
+      if (!isBotWorkProjectVisible(entry.node.summary, bot)) continue
+    }
     items.push(buildItem(entry.node, entry.hostId, classified))
   }
 

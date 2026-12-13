@@ -15,17 +15,15 @@ import {
   type ShortcutKeyEventLike,
 } from '@shared/shortcuts'
 import { recordAction } from '@renderer/lib/action-log'
+import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
-import {
-  hiddenProjectBotIdsKey,
-  parseHiddenProjectBotIds,
-  useBotsStore,
-} from '@renderer/stores/bots'
+import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSideChatFocus } from '@renderer/stores/side-chat'
@@ -211,7 +209,10 @@ export function useKeyboardShortcuts(): void {
         if (keepHistoryKey(event, platform)) event.preventDefault()
         return
       }
-      const { focus, terminalHost } = collectFocusContext(event.target, document.activeElement)
+      const { focus, terminalHost } = collectFocusContext(
+        eventOriginTarget(event),
+        deepActiveElement(),
+      )
       // 快捷键录制态期间绝不触发任何应用快捷键。
       if (focus.recording) return
 
@@ -843,7 +844,11 @@ export function popupOpen(): boolean {
  * mounted while closed, inert and hidden, and a permission card is a dialog of the thread's own.
  */
 function shown(selector: string): boolean {
-  return [...document.querySelectorAll<HTMLElement>(selector)].some(
+  const candidates = [
+    ...document.querySelectorAll<HTMLElement>(selector),
+    ...(queryProtectedOverlayLayers(selector) as HTMLElement[]),
+  ]
+  return candidates.some(
     (el) =>
       !el.matches('.ui-prc__card') &&
       !el.closest('[inert]') &&
@@ -865,7 +870,7 @@ function stepSession(delta: -1 | 1): void {
       ...view,
       hosts: sidebarHosts(),
       away: awayHosts(),
-      hiddenBotIds: parseHiddenProjectBotIds(hiddenProjectBotIdsKey(useBotsStore.getState().byId)),
+      shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     },
     byId,
     projectsState.projects,

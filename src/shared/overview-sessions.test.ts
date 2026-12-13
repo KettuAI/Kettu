@@ -150,13 +150,46 @@ describe('overview status buckets and counts', () => {
 })
 
 describe('isRecentOverviewSessionEligible', () => {
-  it('accepts idle user, non-empty bot_main, and completed bot_work sessions', () => {
+  it('accepts idle user, non-empty bot_main, and project-visible completed bot_work sessions', () => {
     expect(isRecentOverviewSessionEligible(makeSession('u1'))).toBe(true)
     expect(isRecentOverviewSessionEligible(makeSession('u2', { scratch: true }))).toBe(true)
     expect(isRecentOverviewSessionEligible(makeSession('bm1', { origin: 'bot_main' }))).toBe(true)
+    // Default bot_work is bot_private and hidden from Overview.
     expect(
-      isRecentOverviewSessionEligible(makeSession('bw1', { origin: 'bot_work', status: 'closed' })),
+      isRecentOverviewSessionEligible(
+        makeSession('bw-priv', { origin: 'bot_work', status: 'closed' }),
+      ),
+    ).toBe(false)
+    // Project-visible bot_work (explicit or via Bot default) appears in Overview.
+    expect(
+      isRecentOverviewSessionEligible(
+        makeSession('bw1', {
+          origin: 'bot_work',
+          status: 'closed',
+          bot: { botId: 'b1', role: 'work', visibility: 'project' },
+        }),
+      ),
     ).toBe(true)
+    expect(
+      isRecentOverviewSessionEligible(
+        makeSession('bw2', {
+          origin: 'bot_work',
+          status: 'closed',
+          bot: { botId: 'b1', role: 'work' },
+        }),
+        { bot: { showWorkInProjects: true } },
+      ),
+    ).toBe(true)
+    expect(
+      isRecentOverviewSessionEligible(
+        makeSession('bw3', {
+          origin: 'bot_work',
+          status: 'closed',
+          bot: { botId: 'b1', role: 'work', visibility: 'bot_private' },
+        }),
+        { bot: { showWorkInProjects: true } },
+      ),
+    ).toBe(false)
   })
 
   it('rejects archived, prepared, empty bot chats, archived projects, and internal origins', () => {

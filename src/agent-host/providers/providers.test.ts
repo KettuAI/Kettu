@@ -539,7 +539,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(requests.every((r) => r.auth === 'Bearer local-proxy-secret')).toBe(true)
   })
 
-  it('short-circuits remaining protocols as skipped on 401/403/402 and classifies 429, 404, not_running, and partial ok', async () => {
+  it('short-circuits remaining protocols as skipped on 401/402, keeps probing on 403, and classifies 429, 404, not_running, and partial ok', async () => {
     const dir = await makeTempDir()
     const runWithStatus = async (
       responder: (url: string) => Promise<Response>,
@@ -577,13 +577,39 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     ).toBe(2)
     expect(r401.seenUrls.length).toBe(1)
 
-    // 403 -> auth_forbidden and remaining skipped.
+    // 403 -> auth_forbidden when every protocol denies access, without skipping remaining protocols.
     const r403 = await runWithStatus(async () => new Response('Forbidden', { status: 403 }))
     expect(r403.res.outcome).toBe('auth_error')
     expect(r403.res.errorKind).toBe('auth_forbidden')
     expect(
       Object.values(r403.res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
-    ).toBe(2)
+    ).toBe(0)
+
+    // Partial 403: Anthropic 403, OpenAI Chat 200 -> continues probing and succeeds overall.
+    const rPartial403 = await runWithStatus(
+      async (url) => {
+        if (url.includes('/anthropic/')) {
+          return new Response(
+            JSON.stringify({ error: { message: 'group does not allow claude' } }),
+            {
+              status: 403,
+            },
+          )
+        }
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+      {
+        anthropic: 'https://api.example.com/anthropic',
+        chat: 'https://api.example.com/v1',
+      },
+    )
+    expect(rPartial403.res.outcome).toBe('ok')
+    expect(rPartial403.res.errorKind).toBeNull()
+    expect(rPartial403.res.protocols?.anthropic?.httpStatus).toBe(403)
+    expect(rPartial403.res.protocols?.chat?.status).toBe('ok')
 
     // 402 -> insufficient_balance and remaining skipped.
     const r402 = await runWithStatus(async () => new Response('Payment Required', { status: 402 }))
@@ -702,5 +728,159 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       ]),
     )
     expect(gemini!.models.filter((m) => m.recommended).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('continues single-address detection after 403 on Anthropic or /v1/models and sends discovered models in zero-token probes', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Relay rejects `/v1/messages` with 403 (group restriction) while Chat & Responses work,
+    // and enforces a token model whitelist (rejecting empty `{}` with 403 unless a permitted model is sent).
+    const seenBodies: Record<string, unknown> = {}
+    const relayLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url === 'https://relay.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'text-embedding-3-small' },
+                { id: 'claude-sonnet-4-6' },
+                { id: 'gpt-5.4' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        const parsedBody = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {}
+        seenBodies[url] = parsedBody
+        if (url === 'https://relay.example.com/v1/messages') {
+          return new Response(
+            JSON.stringify({ error: { message: '当前分组不支持 /v1/messages' } }),
+            { status: 403 },
+          )
+        }
+        if (typeof parsedBody.model !== 'string' || parsedBody.model.length === 0) {
+          return new Response(JSON.stringify({ error: { message: '该令牌无权使用模型 ' } }), {
+            status: 403,
+          })
+        }
+        if (url === 'https://relay.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://relay.example.com/v1/responses') {
+          return new Response(JSON.stringify({ error: { message: 'missing input' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await relayLib.load()
+
+    const partialRes = await relayLib.test({
+      baseUrl: 'https://relay.example.com',
+      apiKey: 'sk-relay-group-key',
+      authKind: 'bearer',
+    })
+    expect(partialRes.outcome).toBe('ok')
+    expect(partialRes.errorKind).toBeNull()
+    expect(partialRes.models.map((m) => m.id)).toEqual([
+      'text-embedding-3-small',
+      'claude-sonnet-4-6',
+      'gpt-5.4',
+    ])
+    expect(seenBodies['https://relay.example.com/v1/messages']).toEqual({
+      model: 'claude-sonnet-4-6',
+    })
+    expect(seenBodies['https://relay.example.com/v1/chat/completions']).toEqual({
+      model: 'gpt-5.4',
+    })
+    expect(seenBodies['https://relay.example.com/v1/responses']).toEqual({
+      model: 'gpt-5.4',
+    })
+    expect(partialRes.protocols?.anthropic?.status).toBe('error')
+    expect(partialRes.protocols?.anthropic?.httpStatus).toBe(403)
+    expect(partialRes.protocols?.chat?.status).toBe('ok')
+    expect(partialRes.protocols?.responses?.status).toBe('ok')
+    expect(partialRes.detectedEndpoints).toEqual({
+      chat: 'https://relay.example.com/v1',
+      responses: 'https://relay.example.com/v1',
+    })
+
+    // Case 2: `GET /v1/models` returns 403, yet `POST /v1/chat/completions` succeeds — must not
+    // short-circuit or misattribute `/v1/models` 403 to Anthropic.
+    const models403Lib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://relay2.example.com/v1/models') {
+          return new Response('models listing disabled', { status: 403 })
+        }
+        if (url === 'https://relay2.example.com/v1/messages') {
+          return new Response('not allowed', { status: 403 })
+        }
+        if (url === 'https://relay2.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await models403Lib.load()
+
+    const models403Res = await models403Lib.test({
+      baseUrl: 'https://relay2.example.com',
+      apiKey: 'sk-relay2-key',
+      authKind: 'bearer',
+    })
+    expect(models403Res.outcome).toBe('ok')
+    expect(models403Res.detectedEndpoints).toEqual({
+      chat: 'https://relay2.example.com/v1',
+    })
+    expect(models403Res.protocols?.anthropic?.httpStatus).toBe(403)
+    expect(models403Res.protocols?.chat?.status).toBe('ok')
+    expect(models403Res.protocols?.responses?.status).toBe('unsupported')
+
+    // Case 3: `/v1/models` returns 200 but ALL 3 inference endpoints genuinely return 403 —
+    // must report auth_forbidden without falsely falling back to Chat ok or skipping any protocol.
+    const all403Lib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://relay3.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ error: { message: 'account suspended' } }), {
+          status: 403,
+        })
+      },
+    })
+    await all403Lib.load()
+
+    const all403Res = await all403Lib.test({
+      baseUrl: 'https://relay3.example.com',
+      apiKey: 'sk-suspended-key',
+      authKind: 'bearer',
+    })
+    expect(all403Res.outcome).toBe('auth_error')
+    expect(all403Res.errorKind).toBe('auth_forbidden')
+    expect(all403Res.httpStatus).toBe(403)
+    expect(all403Res.message).toContain('account suspended')
+    expect(
+      Object.values(all403Res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(0)
+    expect(all403Res.detectedEndpoints).toEqual({})
   })
 })

@@ -80,6 +80,7 @@ import { checkForUpdates, openUpdateDialog, setSettingsDot, useUpdatesStore } fr
 
 const RESTART_SESSIONS_KEY = 'fleetUpdates.restarts'
 const SSH_AUTO_ATTEMPTS_KEY = 'fleetUpdates.sshAutoAttempts'
+const DISMISSED_BANNER_KEY = 'fleetUpdates.dismissed'
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
 const SELF_KEY = '__self__'
@@ -172,6 +173,17 @@ function persistSshAutoAttempts(attempts: Record<string, SshAutoUpdateAttempt>):
   writeJson(SSH_AUTO_ATTEMPTS_KEY, attempts)
 }
 
+function readDismissedBanner(): string | null {
+  if (isWeb) return null
+  const raw = readJson<unknown>(DISMISSED_BANNER_KEY, null)
+  return typeof raw === 'string' && raw.length > 0 ? raw : null
+}
+
+function persistDismissedBanner(key: string | null): void {
+  if (isWeb) return
+  writeJson(DISMISSED_BANNER_KEY, key)
+}
+
 export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   strategy: 'whenIdle',
   checkingAll: false,
@@ -188,7 +200,7 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   pendingActions: {},
   pendingConfirmHarnesses: {},
   lastCheckedAt: null,
-  dismissedVersion: null,
+  dismissedVersion: readDismissedBanner(),
 }))
 
 // Track auto-confirmed request ids, consumed confirmations (to reject out-of-order stale RPC
@@ -1297,6 +1309,7 @@ export function initFleetUpdates(): () => void {
 }
 
 export function dismissFleetBanner(key: string | null, markDot = false): void {
+  persistDismissedBanner(key)
   useFleetUpdatesStore.setState({ dismissedVersion: key })
   if (markDot) setSettingsDot(true)
 }
@@ -1324,6 +1337,7 @@ export function resetFleetCompleted(): void {
 export async function checkAllFleetUpdates(): Promise<void> {
   if (isWeb) return
   if (useFleetUpdatesStore.getState().checkingAll) return
+  persistDismissedBanner(null)
   useFleetUpdatesStore.setState({ checkingAll: true, dismissedVersion: null })
   try {
     const hosts = useHostsStore.getState().status?.hosts ?? []
@@ -1505,6 +1519,7 @@ export async function startFleetUpdateAll(): Promise<void> {
   const members: Record<string, true> = { ...useFleetUpdatesStore.getState().batchMembers }
   for (const node of targets) members[hostKey(node.id)] = true
 
+  persistDismissedBanner(null)
   useFleetUpdatesStore.setState({
     batchActive: true,
     batchMembers: members,
@@ -1537,6 +1552,7 @@ export async function startFleetUpdateAllWithHarnesses(): Promise<void> {
     const confirmTargets = confirmHarnesses.map(({ hostId, agentId }) => ({ hostId, agentId }))
     const confirmed = await confirmCommands(programCommandsForTargets(confirmTargets))
     if (!confirmed) return
+    persistDismissedBanner(null)
     useFleetUpdatesStore.setState({ dismissedVersion: null, pendingConfirmHarnesses: {} })
     updateFleetHarnesses(confirmTargets)
     return
@@ -1545,6 +1561,7 @@ export async function startFleetUpdateAllWithHarnesses(): Promise<void> {
   const pendingConfirmHarnesses: Record<string, true> = {}
   for (const item of confirmHarnesses) pendingConfirmHarnesses[item.key] = true
 
+  persistDismissedBanner(null)
   useFleetUpdatesStore.setState((s) => ({
     dismissedVersion: null,
     pendingConfirmHarnesses,
@@ -2004,8 +2021,13 @@ export function useFleetCombinedView(): FleetSidebarState {
   const localStatus = useUpdatesStore((s) => s.status)
 
   const combined = useMemo(
-    () => deriveFleetCombinedView(summary, harnesses, { dismissedKey, batchActive }),
-    [summary, harnesses, dismissedKey, batchActive],
+    () =>
+      deriveFleetCombinedView(summary, harnesses, {
+        dismissedKey,
+        batchActive,
+        pendingConfirmKeys: Object.keys(pendingConfirmHarnesses),
+      }),
+    [summary, harnesses, dismissedKey, batchActive, pendingConfirmHarnesses],
   )
 
   const lastCheckedAt = useMemo(() => {

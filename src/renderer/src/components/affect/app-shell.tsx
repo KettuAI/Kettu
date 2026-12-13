@@ -62,7 +62,13 @@ import {
 import { FilterMenu, type FilterGroup, type FilterValue } from "./filter-menu";
 import { SetupGuide, type SetupGroup } from "./setup-guide";
 import { CommandMenu, defaultGroups, type CommandGroup } from "./command-menu";
-import { applyPopoverLayout, applySubmenuLayout } from "../../lib/affect-popover";
+import {
+  activeElementInRoot,
+  applyPopoverLayout,
+  applySubmenuLayout,
+  deepActiveElement,
+  eventTargetsContainer,
+} from "../../lib/affect-popover";
 import { useBackLayer } from "@renderer/stores/back-layers";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
@@ -1462,11 +1468,17 @@ export function Popover({
         update();
       });
     };
+    const rootNode = el.getRootNode();
+    const shadowRoot = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode : null;
     const onScroll = (event: Event) => {
       const target = event.target;
       // Ignore scroll events from inside the popover (e.g. scrolling `.ui-as-menu__list`)
       if (target instanceof Node && el.contains(target)) return;
-      if (target === window || target === document || (target instanceof Node && target.contains(el))) {
+      if (
+        target === window ||
+        target === document ||
+        (target instanceof Node && (target.contains(el) || (shadowRoot !== null && target.contains(shadowRoot.host))))
+      ) {
         schedule();
       }
     };
@@ -1477,6 +1489,7 @@ export function Popover({
     };
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", onScroll, true);
+    shadowRoot?.addEventListener("scroll", onScroll, true);
     el.addEventListener("animationend", onAnimationEnd);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
     mo?.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-open", "hidden"] });
@@ -1485,6 +1498,7 @@ export function Popover({
       if (frame) window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", onScroll, true);
+      shadowRoot?.removeEventListener("scroll", onScroll, true);
       el.removeEventListener("animationend", onAnimationEnd);
       mo?.disconnect();
     };
@@ -1497,7 +1511,7 @@ export function Popover({
     focusMenu(el.querySelector<HTMLElement>('[role="menu"]'));
     // However it closes (Escape, a pick, a form sent, the screen's own close): if the focus was inside, the trigger gets it back
     const anchor = el.parentElement;
-    let inside = el.contains(document.activeElement);
+    let inside = el.contains(activeElementInRoot(el));
     const into = () => (inside = true);
     const away = (e: FocusEvent) => (inside = !!e.relatedTarget && el.contains(e.relatedTarget as Node));
     el.addEventListener("focusin", into);
@@ -1515,14 +1529,14 @@ export function Popover({
     // The trigger: the anchor's first focusable element outside the popover
     const trigger = () => anchorTrigger(anchor ?? null);
     const down = (e: PointerEvent) => {
-      if (anchor && !anchor.contains(e.target as Node)) onClose();
+      if (anchor && !eventTargetsContainer(e, anchor)) onClose();
     };
     // Caught first (window, capture), so a screen's own Escape – e.g. closing a detail view – doesn't fire as well
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      const inside = anchor?.contains(document.activeElement);
+      const inside = anchor ? anchor.contains(activeElementInRoot(anchor)) : false;
       onClose();
       if (inside) trigger()?.focus({ preventScroll: true });
     };
@@ -1603,8 +1617,9 @@ function focusMenu(menu: HTMLElement | null) {
 function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   const menu = e.currentTarget;
   const items = menuItems(menu);
-  const at = items.indexOf(document.activeElement as HTMLElement);
-  const sub = (document.activeElement as HTMLElement | null)?.closest(".ui-as-menu__sub");
+  const active = activeElementInRoot(menu) as HTMLElement | null;
+  const at = active ? items.indexOf(active) : -1;
+  const sub = active?.closest(".ui-as-menu__sub");
   const parentSubpanel = menu.parentElement?.classList.contains("ui-as-menu__subpanel")
     ? menu.parentElement
     : null;
@@ -1738,7 +1753,7 @@ const firstFocusable = (root: Element) =>
 /** After a pick the menu is gone – its trigger takes the focus back, unless the pick moved it somewhere (e.g. a rename field) */
 const refocus = (trigger: HTMLElement | null | undefined) =>
   window.setTimeout(() => {
-    const at = document.activeElement;
+    const at = deepActiveElement();
     if (trigger?.isConnected && (!at || at === document.body)) trigger.focus({ preventScroll: true });
   });
 
@@ -2164,15 +2179,15 @@ function ChatList({
   useEffect(() => {
     if (!menu) return;
     const away = (e: PointerEvent) => {
-      const t = e.target as Element;
-      if (!panel.current?.contains(t) && !t.closest?.(`[data-chat-menu="${CSS.escape(menu.id)}"]`)) setMenu(null);
+      const origin = (typeof e.composedPath === "function" ? e.composedPath()[0] : e.target) as Element | null;
+      if (!eventTargetsContainer(e, panel.current) && !origin?.closest?.(`[data-chat-menu="${CSS.escape(menu.id)}"]`)) setMenu(null);
     };
     // First in line, so the drawer around it stays open
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      if (panel.current?.contains(document.activeElement)) menuButton(menu.id)?.focus({ preventScroll: true });
+      if (panel.current?.contains(activeElementInRoot(panel.current))) menuButton(menu.id)?.focus({ preventScroll: true });
       setMenu(null);
     };
     const scroll = () => setMenu(null);

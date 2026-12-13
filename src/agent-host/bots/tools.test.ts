@@ -1288,3 +1288,236 @@ describe('open_bot_chat', () => {
     expect(ok2.isError).toBeUndefined()
   })
 })
+
+describe('BotTools update_bot direct self-update fast-path vs confirmation cards (Module 3)', () => {
+  function makeSelfUpdateHarness(
+    options: {
+      canAutoApply?: boolean
+      callerBotId?: string | null
+      otherBot?: BotView
+    } = {},
+  ) {
+    let selfBot = makeBotView({
+      id: 'bot-self',
+      name: 'Self Bot',
+      handle: 'self',
+      limits: { maxConcurrent: 4, maxDaily: 40, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
+      showWorkInProjects: false,
+    })
+    let otherBot =
+      options.otherBot ??
+      makeBotView({
+        id: 'bot-other',
+        name: 'Other Bot',
+        handle: 'other',
+      })
+    const asks: BotAsk[] = []
+    const recorded: Array<{ sessionId: string; ask: BotAsk }> = []
+    let pendingResolve: ((answer: BotAnswer) => void) | null = null
+
+    const updateSpy = vi.fn(async (botId: string, changes: BotChanges): Promise<BotView> => {
+      const target = botId === selfBot.id ? selfBot : otherBot
+      const next: BotView = {
+        ...target,
+        ...(changes.name !== undefined ? { name: changes.name } : {}),
+        ...(changes.handle !== undefined ? { handle: changes.handle } : {}),
+        ...(changes.description !== undefined ? { description: changes.description } : {}),
+        ...(changes.avatar !== undefined ? { avatar: changes.avatar } : {}),
+        ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
+        ...(changes.model !== undefined ? { model: changes.model } : {}),
+        ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
+        ...(changes.grants !== undefined ? { grants: changes.grants } : {}),
+        ...(changes.limits !== undefined
+          ? { limits: { ...target.limits, ...changes.limits } }
+          : {}),
+        ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
+        ...(changes.showWorkInProjects !== undefined
+          ? { showWorkInProjects: changes.showWorkInProjects }
+          : {}),
+        updatedAt: target.updatedAt + 1000,
+      }
+      if (botId === selfBot.id) selfBot = next
+      else otherBot = next
+      return next
+    })
+    const createSpy = vi.fn(async (draft: BotDraft) =>
+      makeBotView({ id: 'bot-new', name: draft.name, handle: draft.handle ?? 'new' }),
+    )
+    const deleteSpy = vi.fn(async () => undefined)
+    const askSpy = vi.fn((_sessionId: string, ask: BotAsk) => {
+      asks.push(ask)
+      return {
+        entryId: `ask-${asks.length}`,
+        answer: new Promise<BotAnswer>((resolve) => {
+          pendingResolve = resolve
+        }),
+      }
+    })
+    const recordAppliedSpy = vi.fn((sessionId: string, ask: BotAsk) => {
+      recorded.push({ sessionId, ask })
+      return `applied-${recorded.length}`
+    })
+
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [selfBot, otherBot], requests: [], channels: [] }),
+      get: async (id) => {
+        if (id === selfBot.id) return selfBot
+        if (id === otherBot.id) return otherBot
+        throw new Error(`Bot ${id} not found`)
+      },
+      findByHandle: (handle) =>
+        handle === selfBot.handle ? selfBot : handle === otherBot.handle ? otherBot : null,
+      create: createSpy,
+      update: updateSpy,
+      delete: deleteSpy,
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => (options.callerBotId === undefined ? selfBot.id : options.callerBotId),
+      canAutoApplySelfUpdate: () => options.canAutoApply ?? true,
+      recordApplied: recordAppliedSpy,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code'), makeAgent('codex')],
+      ask: askSpy,
+      settle: vi.fn(),
+    }
+    return {
+      tools: new BotTools(deps),
+      asks,
+      recorded,
+      askSpy,
+      updateSpy,
+      recordAppliedSpy,
+      resolveAsk: (decision: 'confirm' | 'decline') => {
+        pendingResolve?.({ decision })
+        pendingResolve = null
+      },
+    }
+  }
+
+  const caller = { sessionId: 'bot-self-main', project: '/bot-space' }
+
+  it('applies non-privilege self updates directly with an inline receipt for owner-direct Full-access bot_main', async () => {
+    const h = makeSelfUpdateHarness({ canAutoApply: true })
+    const res = await h.tools.call(caller, UPDATE_BOT, {
+      bot: 'bot-self',
+      name: 'Self Renamed',
+      handle: 'self-v2',
+      description: 'Updated description',
+      roleMarkdown: '# Updated role\nStay focused.',
+      model: 'claude-opus-4-6',
+      effort: 'high',
+      showWorkInProjects: true,
+      maxConcurrent: 2,
+      maxDaily: 20,
+      timeLimitMinutes: 15,
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.updateSpy).toHaveBeenCalledTimes(1)
+    expect(h.recordAppliedSpy).toHaveBeenCalledTimes(1)
+    expect(h.recorded[0]?.ask.before?.showWorkInProjects).toBe(false)
+    expect(h.recorded[0]?.ask.bot.showWorkInProjects).toBe(true)
+    expect(res.structuredContent).toMatchObject({
+      appliedDirectly: true,
+      bot: {
+        id: 'bot-self',
+        name: 'Self Renamed',
+        handle: 'self-v2',
+        showWorkInProjects: true,
+      },
+    })
+  })
+
+  it('still requires a confirmation card for grants, loosening limits, agent switch, other Bots, create/delete, and non-full-access callers', async () => {
+    // 1. Modifying grants
+    {
+      const h = makeSelfUpdateHarness({ canAutoApply: true })
+      const pending = h.tools.call(caller, UPDATE_BOT, {
+        bot: 'bot-self',
+        grants: [{ kind: 'computer', hostId: null, level: 'write' }],
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      expect(h.updateSpy).not.toHaveBeenCalled()
+      h.resolveAsk('decline')
+      await pending
+    }
+
+    // 2. Loosening limits (increasing cap or setting null/unlimited)
+    for (const loose of [{ maxConcurrent: 6 }, { maxDaily: null }]) {
+      const h = makeSelfUpdateHarness({ canAutoApply: true })
+      const pending = h.tools.call(caller, UPDATE_BOT, {
+        bot: 'bot-self',
+        ...loose,
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      expect(h.updateSpy).not.toHaveBeenCalled()
+      h.resolveAsk('decline')
+      await pending
+    }
+
+    // 3. Switching agentId
+    {
+      const h = makeSelfUpdateHarness({ canAutoApply: true })
+      const pending = h.tools.call(caller, UPDATE_BOT, {
+        bot: 'bot-self',
+        agent: 'codex',
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      expect(h.updateSpy).not.toHaveBeenCalled()
+      h.resolveAsk('decline')
+      await pending
+    }
+
+    // 4. Updating a different Bot
+    {
+      const h = makeSelfUpdateHarness({ canAutoApply: true })
+      const pending = h.tools.call(caller, UPDATE_BOT, {
+        bot: 'bot-other',
+        name: 'Hijacked',
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      expect(h.updateSpy).not.toHaveBeenCalled()
+      h.resolveAsk('decline')
+      await pending
+    }
+
+    // 5. create_bot and delete_bot always ask
+    {
+      const h = makeSelfUpdateHarness({ canAutoApply: true })
+      const pendingCreate = h.tools.call(caller, CREATE_BOT, {
+        name: 'New Bot',
+        agent: 'claude-code',
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      h.resolveAsk('decline')
+      await pendingCreate
+
+      const pendingDelete = h.tools.call(caller, DELETE_BOT, { bot: 'bot-self' })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(2)
+      h.resolveAsk('decline')
+      await pendingDelete
+    }
+
+    // 6. Non-full-access or non-owner-direct caller
+    {
+      const h = makeSelfUpdateHarness({ canAutoApply: false })
+      const pending = h.tools.call(caller, UPDATE_BOT, {
+        bot: 'bot-self',
+        name: 'Self Renamed',
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(h.askSpy).toHaveBeenCalledTimes(1)
+      expect(h.updateSpy).not.toHaveBeenCalled()
+      h.resolveAsk('decline')
+      await pending
+    }
+  })
+})

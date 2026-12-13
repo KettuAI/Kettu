@@ -14,7 +14,7 @@ export declare const GITHUB_RELEASES_BASE_URL: string
 
 export interface BuildManifestOptions {
   version: string
-  islandBinaryPath: string
+  islandBinaryPath?: string
   privateKeyPem: string
   publicKeyRawBase64?: string
   islandProtocol?: number

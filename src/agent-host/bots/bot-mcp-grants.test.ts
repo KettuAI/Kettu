@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -561,9 +561,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
 
   it('requires explicit user confirmation for register_project even in Full access, blocks unsafe paths, and cleanly promotes folders (#4405)', async () => {
     const newRepoDir = path.join(fakeHome, 'workspace', 'cloned-repo')
+    const newRepoLinkDir = path.join(fakeHome, 'workspace', 'cloned-repo-link')
     const existingProjDir = path.join(fakeHome, 'workspace', 'existing-proj')
     const regularFile = path.join(fakeHome, 'workspace', 'readme.txt')
     await mkdir(newRepoDir, { recursive: true })
+    await symlink(newRepoDir, newRepoLinkDir, process.platform === 'win32' ? 'junction' : 'dir')
     await mkdir(existingProjDir, { recursive: true })
     await writeFile(regularFile, 'hello')
 
@@ -578,6 +580,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       grants: [
         { kind: 'computer', hostId: null, level: 'full' },
         { kind: 'folder', hostId: null, path: newRepoDir, level: 'read' },
+        { kind: 'folder', hostId: null, path: newRepoLinkDir, level: 'read' },
       ],
     })
     const limitedBot = await manager.create({

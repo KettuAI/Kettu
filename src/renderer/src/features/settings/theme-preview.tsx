@@ -13,11 +13,13 @@ export function ThemePreview({
   light,
   dark,
   mode: explicitMode,
+  compact = false,
   className,
 }: {
   light?: ThemeColors
   dark?: ThemeColors
   mode?: ThemeMode
+  compact?: boolean
   className?: string
 }) {
   const appDark = useDark()
@@ -49,19 +51,56 @@ export function ThemePreview({
       <span
         data-theme={mode}
         style={style}
-        className="flex size-full gap-1.5 overflow-hidden rounded-[inherit] bg-(--bg-sidebar) p-1.5"
+        className={cn(
+          'flex size-full overflow-hidden rounded-[inherit] bg-(--bg-sidebar)',
+          compact ? 'gap-0.75 p-1' : 'gap-1.5 p-1.5',
+        )}
       >
-        <span className="flex w-[26%] flex-col gap-1 pt-1.5">
-          <span className="h-1 rounded-full bg-(--primary-to) opacity-50" />
-          <span className="h-1 rounded-full bg-(--primary-to) opacity-30" />
-          <span className="h-2 rounded-sm bg-(--bg-app)" />
-          <span className="h-1 rounded-full bg-(--primary-to) opacity-30" />
+        <span
+          className={cn(
+            'flex flex-col',
+            compact ? 'w-[24%] gap-0.75 pt-0.75' : 'w-[26%] gap-1 pt-1.5',
+          )}
+        >
+          <span
+            className={cn('rounded-full bg-(--primary-to) opacity-50', compact ? 'h-0.5' : 'h-1')}
+          />
+          {!compact && <span className="h-1 rounded-full bg-(--primary-to) opacity-30" />}
+          <span className={cn('rounded-sm bg-(--bg-app)', compact ? 'h-1' : 'h-2')} />
+          <span
+            className={cn('rounded-full bg-(--primary-to) opacity-30', compact ? 'h-0.5' : 'h-1')}
+          />
         </span>
-        <span className="flex flex-1 flex-col gap-1.25 rounded-tile bg-(--bg-app) p-2">
-          <span className="h-1.25 w-1/2 rounded-sm bg-(--primary-to)" />
-          <span className="h-1 w-4/5 rounded-sm bg-(--primary-to) opacity-25" />
-          <span className="h-1 w-[64%] rounded-sm bg-(--primary-to) opacity-25" />
-          <span className="mt-auto h-2 w-[26%] self-end rounded-full bg-(--control-on)" />
+        <span
+          className={cn(
+            'flex flex-1 flex-col rounded-tile bg-(--bg-app)',
+            compact ? 'gap-0.75 p-1' : 'gap-1.25 p-2',
+          )}
+        >
+          <span
+            className={cn(
+              'rounded-sm bg-(--primary-to)',
+              compact ? 'h-0.75 w-3/4' : 'h-1.25 w-1/2',
+            )}
+          />
+          <span
+            className={cn(
+              'rounded-sm bg-(--primary-to) opacity-25',
+              compact ? 'h-0.5 w-full' : 'h-1 w-4/5',
+            )}
+          />
+          <span
+            className={cn(
+              'rounded-sm bg-(--primary-to) opacity-25',
+              compact ? 'h-0.5 w-2/3' : 'h-1 w-[64%]',
+            )}
+          />
+          <span
+            className={cn(
+              'mt-auto self-end rounded-full bg-(--control-on)',
+              compact ? 'h-1 w-[42%]' : 'h-2 w-[26%]',
+            )}
+          />
         </span>
       </span>
     </span>

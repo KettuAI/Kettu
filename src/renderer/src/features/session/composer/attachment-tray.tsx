@@ -187,7 +187,7 @@ export function AttachmentTray({
           aria-orientation="horizontal"
           onKeyDown={onKeyDown}
           className={cn(
-            '-mx-1.5 -mt-1.5 mb-1.5 flex max-h-[min(24svh,13.5rem)] shrink-0 flex-wrap gap-2 overflow-y-auto overscroll-contain px-1.5 pt-2 pb-1',
+            'kettu-attachment-tray -mx-1 -mt-0.5 mb-2 flex max-h-[min(24svh,13.5rem)] min-h-12 shrink flex-wrap gap-2 overflow-y-auto overscroll-contain px-1 pt-0.5 pb-1',
             className,
           )}
         >

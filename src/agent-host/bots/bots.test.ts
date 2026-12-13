@@ -8862,23 +8862,23 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('collab')
   })
 
-  it('persists showWorkInProjects only when disabled and defaults to shown', async () => {
+  it('persists showWorkInProjects only when enabled and defaults to bot_private', async () => {
     const bot = await make('Builder', 'builder')
     const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
     expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('showWorkInProjects')
     expect(bot.showWorkInProjects).toBeUndefined()
 
-    const hidden = await manager.update(bot.id, { showWorkInProjects: false })
-    expect(hidden.showWorkInProjects).toBe(false)
-    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ showWorkInProjects: false })
+    const shown = await manager.update(bot.id, { showWorkInProjects: true })
+    expect(shown.showWorkInProjects).toBe(true)
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ showWorkInProjects: true })
 
     await manager.dispose()
     manager = makeManager()
     await manager.load()
-    expect((await manager.get(bot.id)).showWorkInProjects).toBe(false)
+    expect((await manager.get(bot.id)).showWorkInProjects).toBe(true)
 
-    const shownAgain = await manager.update(bot.id, { showWorkInProjects: true })
-    expect(shownAgain.showWorkInProjects).toBeUndefined()
+    const privateAgain = await manager.update(bot.id, { showWorkInProjects: false })
+    expect(privateAgain.showWorkInProjects).toBeUndefined()
     expect(JSON.parse(await readFile(file, 'utf8'))).not.toHaveProperty('showWorkInProjects')
   })
 

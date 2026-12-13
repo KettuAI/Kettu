@@ -64,11 +64,7 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import {
-  hiddenProjectBotIdsKey,
-  parseHiddenProjectBotIds,
-  useBotsStore,
-} from '@renderer/stores/bots'
+import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -1103,13 +1099,13 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
-  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
-  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
+  const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
+  const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
-        const tree = groupSessionTree(summaries, project, hostId, allProjects, hiddenBotIds)
+        const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
         const tasks = listedTasks(tasksById, projectFolders(project))
         return folderStatusCounts(tree, { away: false, tasks })
       })

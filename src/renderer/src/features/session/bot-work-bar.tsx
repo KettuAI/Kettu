@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BubbleChatIcon, Copy01Icon, StopIcon } from '@hugeicons/core-free-icons'
+import { BubbleChatIcon, Copy01Icon, FolderOpenIcon, StopIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -10,6 +10,7 @@ import {
 } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
@@ -19,6 +20,7 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
@@ -35,8 +37,12 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
   const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
+  const canShowInProject = useProjectsStore((s) =>
+    Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
+  )
   const session = useSessionView(summary.id)
   const [stopping, setStopping] = useState(false)
+  const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
 
@@ -60,6 +66,22 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       setError(errorMessage(e))
     } finally {
       setStopping(false)
+    }
+  }
+
+  const showInProject = async () => {
+    setPromoting(true)
+    setError(null)
+    try {
+      await host('sessions.setBotWorkVisibility', {
+        sessionId: summary.id,
+        visibility: 'project',
+      })
+      toast(t('work.movedToProject'))
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setPromoting(false)
     }
   }
 
@@ -154,6 +176,23 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               />
             )}
             {t('work.stop')}
+          </Button>
+        )}
+        {canShowInProject && (
+          <Button
+            variant="outline"
+            className="ks-btn"
+            disabled={promoting}
+            onClick={() => void showInProject()}
+          >
+            <HugeiconsIcon
+              icon={FolderOpenIcon}
+              strokeWidth={1.9}
+              aria-hidden
+              data-icon="inline-start"
+              className="size-3.5"
+            />
+            {t('work.showInProject')}
           </Button>
         )}
         {botId && (

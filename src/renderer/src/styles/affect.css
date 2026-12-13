@@ -381,6 +381,12 @@
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
   }
+  /* Lift the isolated sidebar above the resizer (15) and main pane while a sidebar popover is open,
+     staying below the fixed corner controls (21) and command menu (60). */
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek])
+    > .ui-as-side:has(.ui-as-popover, .ui-as-chat-menu) {
+    z-index: 20;
+  }
   .kettu-frame.ui-as-app > .ui-as-resizer[data-edge='left'] {
     left: calc(var(--side-col) - 6px);
   }
@@ -2304,48 +2310,13 @@ button.kettu-host-sub__btn:hover {
 .kettu-plan-ring {
   display: contents;
 }
-.kettu-plan-ring__button {
-  --agent-dot-ring: var(--bg-sidebar);
-}
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
-}
-.kettu-plan-ring__wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.kettu-plan-ring__pool-dot {
-  position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--warning);
-  box-shadow: 0 0 0 1.5px var(--agent-dot-ring, var(--bg-sidebar));
 }
 /* An account that reports only a balance shows its amount in place of the rings. */
 .kettu-plan-ring__button--amount {
   width: auto;
   padding: 0 6px;
-}
-/* Multi-pool accounts pair the concentric ring with a concise pool label (e.g. Gemini). */
-.kettu-plan-ring__button--labeled {
-  width: auto;
-  gap: 5px;
-  padding: 0 6px 0 4px;
-}
-.kettu-plan-ring__pool-label {
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(11px * var(--type-scale-caption));
-  font-weight: var(--weight-medium);
-  line-height: 1;
-  color: var(--text-secondary);
 }
 /* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
 .ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {
@@ -10199,8 +10170,80 @@ body[data-composer-menu-open] .kettu-toasts {
   --prose-size: var(--thread-prose-size, 14px);
   --text-prose: var(--thread-prose-size, 14px);
 }
-.kettu-prompt > :not(.kettu-prompt__editor) {
+.kettu-prompt > :not(.kettu-prompt__editor, .kettu-attachment-tray) {
   flex-shrink: 0;
+}
+/* 保证正文编辑区在受限视口下仍保留至少一行高度且内部滚动，绝不溢出遮挡下方工具栏与发送按钮。 */
+.kettu-prompt > .kettu-prompt__editor {
+  min-height: calc(var(--thread-prose-size, 14px) * 1.55);
+  overflow: hidden;
+}
+/* 图片附件右上角关闭按钮：写在非分层样式中覆盖 ChatComposer 的 `:where(.ui-ccc__body) button` 重置，
+   与 rounded-2xl (16px) 同心内嵌（6px + 10px = 16px），在深色/浅色图片与双主题下均保持清晰克制的对比度。 */
+.kettu-attachment-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--viewer-scrim) 72%, transparent);
+  color: color-mix(in srgb, var(--on-fill) 92%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--on-fill) 18%, transparent),
+    0 1px 3px color-mix(in srgb, var(--viewer-scrim) 35%, transparent);
+  backdrop-filter: blur(var(--blur-subtle));
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-attachment-remove:hover,
+.kettu-attachment-remove:focus-visible {
+  background: color-mix(in srgb, var(--viewer-scrim) 90%, transparent);
+  color: var(--on-fill);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--on-fill) 28%, transparent),
+    0 2px 6px color-mix(in srgb, var(--viewer-scrim) 42%, transparent);
+  transform: scale(1.05);
+}
+.kettu-attachment-remove:active {
+  transform: scale(0.94);
+}
+.kettu-attachment-file-remove {
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+.kettu-attachment-file-remove:hover,
+.kettu-attachment-file-remove:focus-visible {
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-attachment-remove,
+  .kettu-attachment-file-remove {
+    transition: none;
+  }
+  .kettu-attachment-remove:hover,
+  .kettu-attachment-remove:focus-visible,
+  .kettu-attachment-remove:active {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-attachment-remove,
+:root[data-reduce-motion='always'] .kettu-attachment-file-remove {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .kettu-attachment-remove:hover,
+:root[data-reduce-motion='always'] .kettu-attachment-remove:focus-visible,
+:root[data-reduce-motion='always'] .kettu-attachment-remove:active {
+  transform: none;
 }
 .kettu-prompt .cm-editor {
   color: var(--ui-ccc-strong);
@@ -12624,8 +12667,12 @@ button.kettu-ctx__part-row:focus-visible {
 /* New session's start hangs from a fixed height instead of centering, so the heading and the
    composer stay put while what lies under them changes: Pick up, or the workflow card. */
 .ui-as-start.kettu-start {
+  flex-shrink: 0;
   justify-content: flex-start;
   padding-top: max(56px, calc(22vh - 8px));
+}
+.ui-as-start.kettu-start > .ui-as-start__composer {
+  flex-shrink: 0;
 }
 .ui-as-start.kettu-start .ui-as-start__title {
   font-size: calc(28px * var(--type-scale-display));

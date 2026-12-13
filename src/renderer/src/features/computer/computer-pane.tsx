@@ -9,7 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { computerControl, type ComputerAct } from '@shared/computer-use'
 import type { ComputerUseView } from '@shared/thread'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
@@ -212,7 +212,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const icon = useAppIcon(view?.appPath ?? null)
   const app = view?.app ?? null
   const paused = view?.control === 'you'
-  const readOnly = isBotWorkSession(summary)
+  const readOnly = useBotWorkReadOnly(summary)
   const controlAgent = useControlAgent(summary?.agentId ?? null, hostId)
   const { t: tc } = useTranslation('control')
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {

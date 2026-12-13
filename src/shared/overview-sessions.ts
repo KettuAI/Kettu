@@ -1,7 +1,7 @@
 // Shared Overview session scope, recent-session eligibility, and lightweight status filtering.
 
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
-import { botChatOfSession, type BotView } from './bots'
+import { botChatOfSession, isBotWorkProjectVisible, type BotView } from './bots'
 import { userWaitingCount } from './session-groups'
 import type { TaskSummary } from './workflow'
 
@@ -132,6 +132,7 @@ export function isRecentOverviewSessionEligible(
   options?: {
     archivedProject?: boolean
     archivedBotChat?: boolean
+    bot?: Pick<BotView, 'showWorkInProjects'> | null
   },
 ): boolean {
   if (summary.archivedAt !== null) return false
@@ -145,6 +146,7 @@ export function isRecentOverviewSessionEligible(
     return summary.empty !== true && !options?.archivedBotChat
   }
   if (summary.origin === 'bot_work') {
+    if (!isBotWorkProjectVisible(summary, options?.bot)) return false
     return summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null
   }
   return false
@@ -200,11 +202,15 @@ export function selectRecentOverviewItems(
     if (isArchivedWithAncestors(sessionsById, summary)) continue
 
     const bot =
-      summary.origin === 'bot_main' && summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
-    const archivedBotChat = Boolean(bot && botChatOfSession(bot, summary.id)?.archived)
+      (summary.origin === 'bot_main' || summary.origin === 'bot_work') && summary.bot?.botId
+        ? bots?.[summary.bot.botId]
+        : undefined
+    const archivedBotChat = Boolean(
+      summary.origin === 'bot_main' && bot && botChatOfSession(bot, summary.id)?.archived,
+    )
     const archivedProject = Boolean(isArchivedProject?.(summary))
 
-    if (!isRecentOverviewSessionEligible(summary, { archivedProject, archivedBotChat })) {
+    if (!isRecentOverviewSessionEligible(summary, { archivedProject, archivedBotChat, bot })) {
       continue
     }
 

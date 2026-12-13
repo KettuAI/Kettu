@@ -8,6 +8,8 @@
  * containers, editors, terminals, and interactive canvases/iframes are all ignored.
  */
 
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
+
 /** Minimum distance from the left/right viewport edges so browser edge-back gestures stay untouched. */
 export const EDGE_GUARD_PX = 24
 
@@ -391,6 +393,14 @@ export function hasBlockingOverlay(
   for (let i = 0; i < matches.length; i++) {
     const el = matches[i]
     if (el && isOverlayVisible(el, getComputedStyle)) return true
+  }
+  if (typeof document !== 'undefined' && root === (document as unknown as OverlayQueryRoot)) {
+    const protectedMatches = queryProtectedOverlayLayers(
+      BLOCKING_OVERLAY_SELECTOR,
+    ) as unknown as SwipeElementLike[]
+    for (const el of protectedMatches) {
+      if (el && isOverlayVisible(el, getComputedStyle)) return true
+    }
   }
   return false
 }

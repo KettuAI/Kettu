@@ -42,7 +42,7 @@ import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
-import { ThemeDiscoverCard } from './theme-cards'
+import { ThemeDiscoverCard, type ThemeCardVariant } from './theme-cards'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
 import {
@@ -134,7 +134,27 @@ export function MarketCardFrame({
   )
 }
 
-export function MarketCardSkeleton() {
+export function MarketCardSkeleton({ variant = 'compact' }: { variant?: ThemeCardVariant }) {
+  if (variant === 'rich') {
+    return (
+      <div className="mx-card mx-theme-card mx-card--skeleton" aria-hidden="true">
+        <Skeleton className="mx-theme-card__stage" />
+        <div className="mx-card__top">
+          <div className="mx-id mx-card--skeleton__lines">
+            <Skeleton className="k-mkt-skeleton__name" />
+            <Skeleton className="k-mkt-skeleton__line" />
+          </div>
+        </div>
+        <div className="mx-card--skeleton__lines">
+          <Skeleton className="k-mkt-skeleton__line" />
+        </div>
+        <div className="mx-theme-parts-row">
+          <Skeleton className="mx-theme-card--skeleton__pill" />
+          <Skeleton className="mx-theme-card--skeleton__pill" />
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="mx-card mx-card--skeleton" aria-hidden="true">
       <div className="mx-card__top">
@@ -156,10 +176,12 @@ export function DiscoverCard({
   entry,
   tab,
   hideKind = false,
+  themeCard = 'compact',
 }: {
   entry: DiscoverEntry
   tab: MarketplaceTab
   hideKind?: boolean
+  themeCard?: ThemeCardVariant
 }) {
   switch (entry.kind) {
     case 'mcp':
@@ -169,7 +191,14 @@ export function DiscoverCard({
     case 'workflow':
       return <WorkflowDiscoverCard entry={entry.workflow} tab={tab} hideKind={hideKind} />
     case 'community':
-      return <CommunityDiscoverCard item={entry.item} tab={tab} hideKind={hideKind} />
+      return (
+        <CommunityDiscoverCard
+          item={entry.item}
+          tab={tab}
+          hideKind={hideKind}
+          themeCard={themeCard}
+        />
+      )
     case 'native':
       return <NativePluginDiscoverCard plugin={entry.plugin} tab={tab} hideKind={hideKind} />
   }
@@ -367,13 +396,15 @@ export function CommunityDiscoverCard({
   item,
   tab,
   hideKind = false,
+  themeCard = 'compact',
 }: {
   item: CommunityItem
   tab: MarketplaceTab
   hideKind?: boolean
+  themeCard?: ThemeCardVariant
 }) {
   if (item.kind === 'theme') {
-    return <ThemeDiscoverCard item={item} tab={tab} hideKind={hideKind} />
+    return <ThemeDiscoverCard item={item} tab={tab} hideKind={hideKind} variant={themeCard} />
   }
   return <CommunityItemCard item={item} tab={tab} hideKind={hideKind} />
 }
