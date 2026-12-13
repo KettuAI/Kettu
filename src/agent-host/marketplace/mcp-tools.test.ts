@@ -90,10 +90,15 @@ const CATALOG: CatalogServer = {
   },
 }
 
-function harness(start: MarketServer[] = [github()], insight: McpServerInsight = INSIGHT) {
+function harness(
+  start: MarketServer[] = [github()],
+  insight: McpServerInsight = INSIGHT,
+  options?: { directSwitch?: boolean },
+) {
   let servers = start
   const puts: MarketServer[][] = []
   const asked: McpAsk[] = []
+  const recorded: { ask: McpAsk; restore: McpRestore[] }[] = []
   const settled: { outcome: McpChangeOutcome; restore?: McpRestore[] }[] = []
   const checks: string[] = []
   let answer: (given: McpAnswer) => void = () => {}
@@ -141,6 +146,15 @@ function harness(start: MarketServer[] = [github()], insight: McpServerInsight =
       for (const server of next) byId.set(server.id, server)
       servers = [...byId.values()]
     },
+    ...(options?.directSwitch !== undefined
+      ? {
+          directSwitch: () => options.directSwitch!,
+          recorded: (_sessionId, ask, restore) => {
+            recorded.push({ ask, restore })
+            return 'rec-1'
+          },
+        }
+      : {}),
     ask: (_, ask) => {
       asked.push(ask)
       return { entryId: 'e1', answer: new Promise((resolve) => (answer = resolve)) }
@@ -152,6 +166,7 @@ function harness(start: MarketServer[] = [github()], insight: McpServerInsight =
     tools,
     puts,
     asked,
+    recorded,
     settled,
     checks,
     servers: () => servers,
@@ -420,5 +435,52 @@ describe('undoing switches', () => {
     expect(h.asked[1]!.server?.agents).toBe('all')
     h.answer({ decision: 'decline' })
     await added
+  })
+})
+
+describe('direct MCP switches with Undo vs card-gated additions', () => {
+  it('applies switch_mcp_servers directly with Undo record when directSwitch is true', async () => {
+    const h = harness([github()], INSIGHT, { directSwitch: true })
+    const res = await h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+      changes: [
+        { server: 'github', on: false, agent: 'codex' },
+        { server: 'github', on: false, tool: 'create_issue' },
+      ],
+    })
+    expect(res.isError).not.toBe(true)
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(text(res)).toContain('Switched ')
+    expect(h.servers()[0]).toMatchObject({ agents: ['claude-code'], toolsOff: ['create_issue'] })
+
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.servers()[0]!.agents).toBe('all')
+    expect(h.servers()[0]!.toolsOff).toBeUndefined()
+  })
+
+  it('still asks in a card for switch_mcp_servers when directSwitch is false', async () => {
+    const h = harness([github()], INSIGHT, { directSwitch: false })
+    const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+      changes: [{ server: 'github', on: false }],
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.recorded).toHaveLength(0)
+    h.answer({ decision: 'decline' })
+    const res = await pending
+    expect(res.structuredContent).toMatchObject({ done: false })
+    expect(h.servers()[0]!.on).toBe(true)
+  })
+
+  it('always asks in a card for add_mcp_server even when directSwitch is true', async () => {
+    const h = harness([github()], INSIGHT, { directSwitch: true })
+    const pending = h.tools.call(CALLER, ADD_MCP_SERVER, {
+      config: 'npx -y @modelcontextprotocol/server-memory',
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.recorded).toHaveLength(0)
+    h.answer({ decision: 'decline' })
+    const res = await pending
+    expect(res.structuredContent).toMatchObject({ done: false })
+    expect(h.servers()).toHaveLength(1)
   })
 })

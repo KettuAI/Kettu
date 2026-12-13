@@ -1468,7 +1468,7 @@ export class AgentHost {
         await this.plugins.setSetting(pluginId, key, value)
       },
       local: () => this.settingsLocal(),
-      fullAccess: (sessionId) => this.sessions.settingsFullAccess(sessionId),
+      directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
@@ -1624,6 +1624,8 @@ export class AgentHost {
           patch: { marketplace: { mcpEdit: { put: servers } } },
         })
       },
+      directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
         this.sessions.mcpSettled(sessionId, entryId, outcome, restore),
@@ -2243,6 +2245,8 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
         requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
+        directGlobal: (caller) =>
+          !caller.external && this.sessions.directConfigAccess(caller.sessionId),
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {

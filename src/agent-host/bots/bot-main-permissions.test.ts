@@ -441,7 +441,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
   })
 
-  it('enables settingsFullAccess only for owner-direct Full-access bot_main, never for lower modes, external chats, or bot_work (Module 3)', async () => {
+  it('enables directConfigAccess for owner-direct non-read-only/non-plan sessions and blocks plan, read-only, external chats, derived sessions, and bot_work', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',
       name: 'Mode',
@@ -450,6 +450,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       value: 'default',
       choices: [
         { value: 'default', name: 'Ask' },
+        { value: 'plan', name: 'Plan' },
         { value: 'acceptEdits', name: 'Accept edits' },
         { value: 'auto', name: 'Auto' },
         { value: 'bypassPermissions', name: 'Full access' },
@@ -470,13 +471,41 @@ describe("A Bot main chat's permissions in its workspace", () => {
       level: 'commands',
     })
     expect(sessions.isOwnerDirectBotMain(ownerMain)).toBe(true)
-    expect(sessions.settingsFullAccess(ownerMain)).toBe(false)
+    // Ask/default, Accept edits, Auto, and Full access all allow direct non-sensitive config writes.
+    expect(sessions.directConfigAccess(ownerMain)).toBe(true)
 
-    await sessions.setConfigOption(ownerMain, 'mode', 'bypassPermissions')
-    expect(sessions.settingsFullAccess(ownerMain)).toBe(true)
+    await sessions.setConfigOption(ownerMain, 'mode', 'acceptEdits')
+    expect(sessions.directConfigAccess(ownerMain)).toBe(true)
 
     await sessions.setConfigOption(ownerMain, 'mode', 'auto')
-    expect(sessions.settingsFullAccess(ownerMain)).toBe(false)
+    expect(sessions.directConfigAccess(ownerMain)).toBe(true)
+
+    await sessions.setConfigOption(ownerMain, 'mode', 'bypassPermissions')
+    expect(sessions.directConfigAccess(ownerMain)).toBe(true)
+
+    // Plan mode still requires a confirmation card.
+    await sessions.setConfigOption(ownerMain, 'mode', 'plan')
+    expect(sessions.directConfigAccess(ownerMain)).toBe(false)
+
+    // Top-level user session follows the same non-read-only/non-plan rule.
+    await sessions.setConfigOption(ownerMain, 'mode', 'default')
+    const { id: userSession } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+    })
+    expect(sessions.directConfigAccess(userSession)).toBe(true)
+    await sessions.setConfigOption(userSession, 'mode', 'plan')
+    expect(sessions.directConfigAccess(userSession)).toBe(false)
+    await sessions.setConfigOption(userSession, 'mode', 'auto')
+    expect(sessions.directConfigAccess(userSession)).toBe(true)
+
+    // Derived child sub-sessions always require confirmation cards.
+    const { id: childSession } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      startedBy: userSession,
+    })
+    expect(sessions.directConfigAccess(childSession)).toBe(false)
 
     const { sessionId: channelMain } = await sessions.createBotMainSession({
       bot,
@@ -487,7 +516,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       outside: true,
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
-    expect(sessions.settingsFullAccess(channelMain)).toBe(false)
+    expect(sessions.directConfigAccess(channelMain)).toBe(false)
 
     const { sessionId: workId } = await sessions.createBotWorkSession({
       projectPath: workspaceDir,
@@ -506,7 +535,59 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
     })
     expect(sessions.isOwnerDirectBotMain(workId)).toBe(false)
-    expect(sessions.settingsFullAccess(workId)).toBe(false)
+    expect(sessions.directConfigAccess(workId)).toBe(false)
+
+    // Codex read-only mode also blocks direct config writes.
+    const codexMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'read-only',
+      choices: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace write' },
+        { value: 'agent', name: 'Agent' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    }
+    const { sessions: codexSessions } = createHarness({
+      agentId: 'codex',
+      initialConfig: [codexMode],
+    })
+    await codexSessions.load()
+    const { id: codexSession } = await codexSessions.create({
+      agentId: 'codex',
+      projectPath: workspaceDir,
+    })
+    expect(codexSessions.directConfigAccess(codexSession)).toBe(false)
+    await codexSessions.setConfigOption(codexSession, 'mode', 'workspace-write')
+    expect(codexSessions.directConfigAccess(codexSession)).toBe(true)
+
+    // Unranked agent (e.g. OpenCode) allows direct config writes outside plan mode.
+    const openCodeMode: ConfigOption = {
+      id: 'agent_mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'build',
+      choices: [
+        { value: 'build', name: 'Build' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    }
+    const { sessions: openCodeSessions } = createHarness({
+      agentId: 'opencode',
+      initialConfig: [openCodeMode],
+    })
+    await openCodeSessions.load()
+    const { id: openCodeSession } = await openCodeSessions.create({
+      agentId: 'opencode',
+      projectPath: workspaceDir,
+    })
+    expect(openCodeSessions.directConfigAccess(openCodeSession)).toBe(true)
+    await openCodeSessions.setConfigOption(openCodeSession, 'agent_mode', 'plan')
+    expect(openCodeSessions.directConfigAccess(openCodeSession)).toBe(false)
   })
 
   it('外部群聊 Bot 对话受入口权限上限强制约束，越权切换原生模式时被拒绝', async () => {

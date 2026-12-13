@@ -1,10 +1,12 @@
 // The MCP tools of Kettu's MCP service: an agent lists the servers of Kettu's MCP library on the
 // host its session runs on, reads one's tools and recent errors, checks one, and adds a server or
-// turns servers on or off for the user. Reading and checking never ask; adding and switching
-// always wait for the user's answer in a card, in Full access too, since a server runs with the
-// user's own permissions for every agent. A key never passes through here: an added server takes
-// its environment variables and headers only as references, or as ones the user fills in on the
-// server's page, and nothing read back shows a value.
+// turns servers on or off for the user. Reading and checking never ask; adding a server always
+// waits for the user's answer in a card, in every mode, since a new server runs with the user's
+// own permissions for every agent. Switching existing library servers or tools applies directly
+// with inline Undo in interactive user sessions outside read-only/plan mode, and asks in a card
+// otherwise. A key never passes through here: an added server takes its environment variables and
+// headers only as references, or as ones the user fills in on the server's page, and nothing read
+// back shows a value.
 
 import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -188,9 +190,12 @@ export const MCP_TOOLS: Tool[] = [
     name: SWITCH_MCP_SERVERS,
     title: 'Turn MCP servers on or off',
     description:
-      'Turns library servers on or off, only when the user asked: a whole server, or for one ' +
-      'agent, one project or one of its tools. One call makes all its switches or none, and the ' +
-      `user can undo them from the thread. ${WAITS}`,
+      'Turns existing library servers on or off, only when the user asked: a whole server, or for ' +
+      'one agent, one project or one of its tools. One call makes all its switches or none, and ' +
+      'the user can undo them from the thread. Applies directly with inline Undo in interactive ' +
+      'user sessions outside read-only or plan mode; in read-only/plan or delegated/background/' +
+      'external sessions it waits for the user to answer a card (up to 10 minutes; if a call ' +
+      'returns saying the user has not answered yet, call it again with the same arguments).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -274,6 +279,10 @@ export interface McpToolsDeps {
   catalogServer(id: string): Promise<CatalogServer | null>
   /** Puts the servers into the library, through the same checks as the Marketplace. */
   put(servers: MarketServer[]): Promise<void>
+  /** Whether this session may apply switches to existing library servers directly with Undo. */
+  directSwitch?(sessionId: string): boolean
+  /** Records an MCP switch applied without asking, returning its thread entry id. */
+  recorded?(sessionId: string, ask: McpAsk, restore: McpRestore[]): string | null
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
   ask(sessionId: string, ask: McpAsk): { entryId: string; answer: Promise<McpAnswer> } | null
   settle(
@@ -309,11 +318,13 @@ class Refusal extends Error {
   }
 }
 
-/** What applying an approved card does, and the words of its result. */
+/** What applying an MCP change does, and the words of its result. */
 interface Plan {
   ask: McpAsk
   what: string
-  apply(): Promise<{ text: string; data: Record<string, unknown>; restore?: McpRestore[] }>
+  apply(
+    asked?: boolean,
+  ): Promise<{ text: string; data: Record<string, unknown>; restore?: McpRestore[] }>
   /** After it is applied: the check of an added server, whose outcome the line shows. */
   afterApply?(settleCheck: (check: McpCheckSummary) => void): void
 }
@@ -478,6 +489,19 @@ export class McpTools {
       const plan =
         name === ADD_MCP_SERVER ? await this.planAdd(input) : await this.planSwitch(input)
       if ('result' in plan) return plan.result
+      if (
+        name === SWITCH_MCP_SERVERS &&
+        this.deps.directSwitch?.(caller.sessionId) &&
+        this.deps.recorded
+      ) {
+        try {
+          const done = await plan.apply(false)
+          this.deps.recorded(caller.sessionId, plan.ask, done.restore ?? [])
+          return reply(done.text, { done: true, ...done.data })
+        } catch (error) {
+          throw new Refusal(`Nothing was done: ${(error as Error).message}`)
+        }
+      }
       return await this.open(caller.sessionId, key, plan)
     } catch (error) {
       if (error instanceof Refusal) return failed(error.message)
@@ -970,7 +994,7 @@ export class McpTools {
     return {
       ask: { action: 'switch', server: null, items },
       what: `turn ${what}`,
-      apply: async () => {
+      apply: async (asked = true) => {
         // Applied to the library as it is now, so a change the user made meanwhile stays.
         const now = this.deps.servers()
         const next = new Map<string, MarketServer>()
@@ -995,9 +1019,12 @@ export class McpTools {
           return done ? [done] : []
         })
         if (restore.length > 0) await this.deps.put([...next.values()])
+        const prefix = asked
+          ? `The user pressed ${items.every((item) => item.to) ? 'Turn on' : 'Turn off'}: `
+          : 'Switched '
         return {
           text:
-            `The user pressed ${items.every((item) => item.to) ? 'Turn on' : 'Turn off'}: ${what}. ` +
+            `${prefix}${what}. ` +
             'Sessions started from now get it; the user can undo it from the thread.',
           data: { changed: items.length },
           restore,

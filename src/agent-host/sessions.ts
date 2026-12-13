@@ -222,6 +222,7 @@ import {
   type MemoryDecision,
   type MemoryDraft,
   type MemoryEntry,
+  type MemoryLayer,
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
@@ -1125,9 +1126,15 @@ export interface SessionMemoryDeps {
   undo(undoId: string): Promise<'undone' | 'changed' | 'gone'>
 }
 
-/** A project or bot memory write an agent made, as its thread records it. */
+/** Whether a raw permission mode value represents an explicit read-only mode. */
+function isReadOnlyModeValue(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'read-only' || normalized === 'read_only' || normalized === 'readonly'
+}
+
+/** A memory write an agent made directly, as its thread records it. */
 export interface MemoryWritten {
-  layer: 'project' | 'bot'
+  layer: MemoryLayer
   action: MemoryAction
   memoryId: string
   title: string
@@ -6215,7 +6222,7 @@ export class SessionManager {
     return { entryId: entry.id, answer }
   }
 
-  /** A change Full access made without asking: only the line it leaves, with its undo. */
+  /** A non-sensitive setting change made without asking: only the line it leaves, with its undo. */
   settingsRecorded(sessionId: string, items: SettingChangeItem[]): string | null {
     const live = this.live.get(sessionId)
     if (!live) return null
@@ -7396,6 +7403,27 @@ export class SessionManager {
       })
     })
     return { entryId: entry.id, answer }
+  }
+
+  /** An MCP library switch made without asking: only the line it leaves, with its undo. */
+  mcpRecorded(
+    sessionId: string,
+    ask: McpAsk,
+    restore: NonNullable<McpChangeEntry['restore']>,
+  ): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: McpChangeEntry = {
+      kind: 'mcp_change',
+      id: this.nextId(live),
+      ...ask,
+      restore: restore.length > 0 ? restore : null,
+      expiresAt: 0,
+      outcome: { kind: 'done' },
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    return entry.id
   }
 
   /** A window's or a device's answer to an MCP library card; the first one counts. */
@@ -33982,18 +34010,49 @@ export class SessionManager {
     return this.starterRankFromConfig(record.agentId, config)
   }
 
+  /** Whether the session's current effective permission mode is read-only or plan. */
+  private isReadOnlyOrPlanMode(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return true
+    if (live) {
+      const effective = effectiveModeOf(record.agentId, live.thread.session.config)
+      if (!effective) return false
+      return effective.planning || isReadOnlyModeValue(effective.value)
+    }
+    const saved = record.config
+    if (!saved) return false
+    const harness = harnessOf(record.agentId)
+    const knownId = modeOptionIdFor(record.agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
+      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
+      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+  }
+
   /**
-   * Whether the session's agent changes Kettu's non-sensitive settings without asking: a session the
-   * user started or an owner-direct `bot_main` chat, in Full access at this moment. Derived
-   * sessions, `bot_work`, external channels, workflow steps, routines, and unranked agents never do.
+   * Whether the session's agent may apply non-sensitive Kettu configuration directly (leaving an
+   * inline Undo record instead of a confirmation card): a top-level user session or an
+   * owner-direct `bot_main` chat whose current mode is not read-only or plan, and not running an
+   * external channel or inter-session turn. Derived sessions, `bot_work`, external channels,
+   * workflow steps, routines, and read-only/plan sessions always ask in a card.
    */
-  settingsFullAccess(sessionId: string): boolean {
-    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
+  directConfigAccess(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
     if (!record) return false
     const allowed =
       (record.origin === 'user' && !record.startedBy) || this.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
-    return this.starterRank(sessionId) === 4
+    if (live?.channelTurn || live?.turn?.interSession) return false
+    return !this.isReadOnlyOrPlanMode(sessionId)
   }
 
   /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
