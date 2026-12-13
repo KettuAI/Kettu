@@ -1,58 +1,53 @@
-import { useCallback, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft02Icon, ArrowUp02Icon, GitForkIcon, StopIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useMemo } from 'react'
+import {
+  ArrowDataTransferHorizontalIcon,
+  ArrowDown01Icon,
+  ArrowLeft02Icon,
+} from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { SwarmMemberInfo } from '@shared/swarm'
+import {
+  assignSwarmMemberColors,
+  swarmMemberColorOf,
+  type SwarmMemberColorKey,
+  type SwarmMemberInfo,
+} from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
-import { Spinner } from '@renderer/components/ui/spinner'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
-import { SubagentBar } from '@renderer/features/session/subagent-bar'
-import { errorMessage, host } from '@renderer/lib/host'
+import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
+import { ContextButton } from '@renderer/features/session/composer/usage'
+import { useSessionView } from '@renderer/features/session/use-thread'
+import { AgentWorktreeLine } from '@renderer/features/session/worktree/worktree-tag'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
-import { resolveSwarmWorkerBarMode } from './swarm-model'
+import { SwarmMemberAvatar } from './swarm-avatar'
+import { resolveSwarmModelLabel, type ResolvedSwarmModelLabel } from './swarm-model'
 import { useSwarmContext } from './use-swarm'
 import './swarm.css'
 
-/**
- * D3 · Swarm Worker 子会话底栏：
- * - `killed` 成员：只读移除横条 + 返回 Coordinator 主会话按钮；
- * - 未移除且支持直连（`directPromptable && !killed && !archived && !away`）：轻量私信输入框 + 身份与安全操作栏；
- * - 其他只读降级态（已归档、远端离线或不支持直连）：回退原有 `SubagentBar`。
- */
-export function SwarmWorkerBar({
-  summary,
-  session,
-  swarmMember,
-  archived,
-  away,
-}: {
-  summary: SessionSummary
-  session: SessionView | undefined
-  swarmMember: SwarmMemberInfo
-  archived: boolean
-  away: boolean
-}) {
-  const { t, i18n } = useTranslation('session')
-  const ctx = useSwarmContext(summary.id)
-  const coordinator = useSessionsStore((s) => s.byId[swarmMember.coordinatorSessionId])
-  const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-
-  const running = summary.status === 'running' || summary.status === 'awaiting_permission'
-  const canStop = running && !!session?.subagent?.canCancel
-
+/** Navigates back to the Swarm's Coordinator session while preserving an open Swarm side pane. */
+function useGoCoordinator(sessionId: string, coordinatorSessionId: string) {
+  const coordinator = useSessionsStore((s) => s.byId[coordinatorSessionId])
   const goCoordinator = useCallback(() => {
     if (!coordinator) return
-    const keepSwarmOpen = useViewStore.getState().sidePane[summary.id] === 'swarm'
+    const keepSwarmOpen = useViewStore.getState().sidePane[sessionId] === 'swarm'
     const botId =
       coordinator.origin === 'bot_main' && !coordinator.archivedAt
         ? (coordinator.bot?.botId ?? null)
@@ -67,49 +62,189 @@ export function SwarmWorkerBar({
       openSession(coordinator.id, coordinator.projectPath),
     )
     if (keepSwarmOpen) toggleSidePane(coordinator.id, 'swarm', true)
-  }, [coordinator, summary.id])
+  }, [coordinator, sessionId])
+  return { coordinator, goCoordinator }
+}
 
-  const sendDirectMessage = useCallback(async () => {
-    const trimmed = text.trim()
-    if (!trimmed || sending) return
-    setSending(true)
-    setError(null)
-    setText('')
-    try {
-      await host('sessions.queue', {
-        sessionId: summary.id,
-        content: [{ type: 'text', text: trimmed }],
-        ...(i18n.language ? { language: i18n.language } : {}),
-      })
-    } catch (caught: unknown) {
-      setText(trimmed)
-      setError(errorMessage(caught))
-    } finally {
-      setSending(false)
-      requestAnimationFrame(() => textareaRef.current?.focus())
-    }
-  }, [text, sending, summary.id, i18n.language])
+/** Resolves a member's consistent Swarm palette key from the Coordinator's snapshot. */
+function useSwarmMemberColorKey(sessionId: string, memberName: string): SwarmMemberColorKey {
+  const { snapshot } = useSwarmContext(sessionId)
+  return useMemo(() => {
+    const members = snapshot?.members
+    if (!members || members.length === 0) return 'purple'
+    const colors = assignSwarmMemberColors(members)
+    return swarmMemberColorOf(colors, memberName)
+  }, [snapshot?.members, memberName])
+}
 
-  const stopWorker = useCallback(async () => {
-    setStopping(true)
-    setError(null)
-    try {
-      await host('sessions.cancel', { sessionId: summary.id })
-    } catch (caught: unknown) {
-      setError(errorMessage(caught))
-    } finally {
-      setStopping(false)
-    }
-  }, [summary.id])
+/**
+ * Single-line tray row mounted inside `ComposerTray` above a direct-promptable Swarm worker's
+ * native Session `Composer`, identifying the recipient and reminding that DMs stay private.
+ */
+export function SwarmWorkerTrayRow({
+  sessionId,
+  swarmMember,
+}: {
+  sessionId: string
+  swarmMember: SwarmMemberInfo
+}) {
+  const { t } = useTranslation('session')
+  const { coordinator, goCoordinator } = useGoCoordinator(
+    sessionId,
+    swarmMember.coordinatorSessionId,
+  )
+  const colorKey = useSwarmMemberColorKey(sessionId, swarmMember.name)
+  const badgeLabel = t('swarm.workerBar.dmBadge', { name: swarmMember.name })
+  const roleLabel = t(`swarm.role.${swarmMember.role}`)
+  const privateHint = t('swarm.workerBar.privateHint')
+  const subText = `${roleLabel} · ${privateHint}`
 
-  const mode = resolveSwarmWorkerBarMode({ swarmMember, archived, away })
+  return (
+    <div
+      className="ks-tray__section"
+      data-section="swarm-worker"
+      data-swarm-worker-dm={swarmMember.name}
+    >
+      <div className="ks-row">
+        <span className="ks-row__mark" aria-hidden>
+          <SwarmMemberAvatar name={swarmMember.name} colorKey={colorKey} size={16} />
+        </span>
+        <span className="ks-row__text" title={`${badgeLabel} · ${subText}`}>
+          <b>{badgeLabel}</b>
+          <i aria-hidden>·</i>
+          <span className="ks-row__sub">{subText}</span>
+        </span>
+        {coordinator && (
+          <div className="ks-row__end">
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              onClick={goCoordinator}
+            >
+              {t('swarm.workerBar.backToCoordinator')}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
-  // 已移除成员：严格只读，不可再发私信。
-  if (mode === 'killed') {
-    return (
-      <div className="ksw-worker-readonly" data-swarm-worker-killed="">
-        <span className="ksw-dot ksw-dot--muted" />
-        <p className="ksw-worker-readonly__text">
+/**
+ * Model control in the Swarm worker's `Composer` tools row, matching `.ui-ccc__model`.
+ * Because Swarm worker models are governed by the Coordinator via `swarm(action="model")`,
+ * opening the menu explains this and offers a one-click prefill into the Coordinator composer.
+ */
+export function SwarmWorkerModelControl({
+  session,
+  swarmMember,
+  hostId,
+  model,
+}: {
+  session: SessionView
+  swarmMember: SwarmMemberInfo
+  hostId: string | null
+  model: ResolvedSwarmModelLabel | null
+}) {
+  const { t } = useTranslation('session')
+  const ctx = useSwarmContext(session.id)
+  const agentDot = useAgentDot(session.agentId, hostId)
+  const rawModel = swarmMember.model ?? session.subagent?.model ?? null
+  const displayName = model?.name ?? rawModel ?? t('swarm.workerBar.defaultModel')
+  const displayDetail = model?.detail ?? null
+  const fullLabel = displayDetail ? `${displayName} · ${displayDetail}` : displayName
+
+  return (
+    <div data-composer-own className="contents">
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <button
+              type="button"
+              className="ui-ccc__model ksw-model-trigger"
+              aria-label={t('swarm.workerBar.modelMenuLabel', {
+                name: swarmMember.name,
+                model: fullLabel,
+              })}
+              title={rawModel ?? fullLabel}
+            />
+          }
+        >
+          <span className="ui-ccc__model-face">
+            <span className="ui-ccc__model-logo" aria-hidden="true">
+              <AgentDotWrap color={agentDot} size={14}>
+                <AgentMark agent={session.agentId} size={14} hostId={hostId} />
+              </AgentDotWrap>
+            </span>
+            <span className="ui-ccc__model-name" dir="auto">
+              {displayName}
+            </span>
+            {displayDetail && <span className="ui-ccc__model-detail">{displayDetail}</span>}
+          </span>
+          <span className="ui-ccc__chevron" aria-hidden="true">
+            <Glyph icon={ArrowDown01Icon} size={14} />
+          </span>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-72">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="truncate">{fullLabel}</DropdownMenuLabel>
+            <p className="px-2 pb-1.5 text-[11.5px] leading-4 text-tertiary">
+              {t('swarm.workerBar.modelManagedHint', { name: swarmMember.name })}
+            </p>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onClick={() =>
+              ctx.prefillCoordinatorAction('switch-model', {
+                name: swarmMember.name,
+                model: swarmMember.model,
+              })
+            }
+          >
+            <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} />
+            <span>{t('swarm.workerBar.askSwitchModel')}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
+
+/**
+ * Read-only footer bar for a permanently removed (`killed`) Swarm worker, matching `SubagentBar`
+ * and `ArchivedComposer` on `.ks-bar` with the same quiet bottom metadata tray.
+ */
+export function SwarmWorkerKilledBar({
+  summary,
+  session,
+  swarmMember,
+}: {
+  summary: SessionSummary
+  session: SessionView | undefined
+  swarmMember: SwarmMemberInfo
+}) {
+  const { t } = useTranslation('session')
+  const { coordinator, goCoordinator } = useGoCoordinator(
+    summary.id,
+    swarmMember.coordinatorSessionId,
+  )
+  const colorKey = useSwarmMemberColorKey(summary.id, swarmMember.name)
+  const parentConfig = useSessionView(swarmMember.coordinatorSessionId)?.config
+  const ownModel = swarmMember.model ?? session?.subagent?.model ?? null
+  const resolved = resolveSwarmModelLabel(parentConfig, ownModel)
+  const modelLabel = resolved
+    ? resolved.detail
+      ? `${resolved.name} · ${resolved.detail}`
+      : resolved.name
+    : null
+  const usage = session?.usage && session.usage.size > 0 ? session.usage : null
+  const hostId = hostOfSession(summary)
+
+  return (
+    <div className="flex flex-col" data-swarm-worker-killed="">
+      <div className="ks-bar">
+        <SwarmMemberAvatar name={swarmMember.name} colorKey={colorKey} size={16} />
+        <p className="min-w-0 flex-1 truncate">
           <Trans
             t={t}
             i18nKey="swarm.workerBar.killedNotice"
@@ -118,7 +253,7 @@ export function SwarmWorkerBar({
           />
         </p>
         {coordinator && (
-          <Button variant="outline" size="compact" onClick={goCoordinator}>
+          <Button variant="outline" className="ks-btn" onClick={goCoordinator}>
             <HugeiconsIcon
               icon={ArrowLeft02Icon}
               strokeWidth={1.9}
@@ -129,137 +264,41 @@ export function SwarmWorkerBar({
           </Button>
         )}
       </div>
-    )
-  }
-
-  // 不支持直连或会话不可写时回退原生只读 SubagentBar。
-  if (mode === 'readonly') {
-    return <SubagentBar summary={summary} session={session} />
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (
-      event.key === 'Enter' &&
-      !event.shiftKey &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey
-    ) {
-      event.preventDefault()
-      void sendDirectMessage()
-    }
-  }
-
-  const workspaceLabel = t(`swarm.workspace.${swarmMember.workspaceMode}`)
-  const roleLabel = t(`swarm.role.${swarmMember.role}`)
-
-  return (
-    <div className="ksw-worker-dm" data-swarm-worker-dm={swarmMember.name}>
-      <div className="ksw-worker-banner">
-        <div className="ksw-worker-banner__meta">
-          <span className="ksw-badge ksw-badge--accent">
-            {t('swarm.workerBar.dmBadge', { name: swarmMember.name })}
-          </span>
-          <span className="ksw-badge ksw-badge--sm ksw-badge--muted">{roleLabel}</span>
-          <span className="inline-flex items-center gap-1">
-            <HugeiconsIcon icon={GitForkIcon} strokeWidth={1.9} className="size-3" aria-hidden />
-            {workspaceLabel}
-          </span>
-          <span aria-hidden>·</span>
-          <span>{t('swarm.workerBar.privateHint')}</span>
+      <div className="flex min-h-9 items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {summary.agentWorktree && <AgentWorktreeLine worktree={summary.agentWorktree} />}
         </div>
-        <div className="ksw-worker-banner__acts">
-          <button
-            type="button"
-            className="ksw-btn"
-            onClick={() =>
-              ctx.prefillCoordinatorAction('switch-model', {
-                name: swarmMember.name,
-                model: swarmMember.model,
-              })
-            }
-          >
-            {t('swarm.workerBar.askSwitchModel')}
-          </button>
-          {coordinator && (
-            <button type="button" className="ksw-btn" onClick={goCoordinator}>
-              {t('swarm.workerBar.backToCoordinator')}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="ksw-worker-box">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          disabled={sending}
-          className="ksw-worker-box__input"
-          placeholder={t('swarm.workerBar.placeholder', { name: swarmMember.name })}
-          aria-label={t('swarm.workerBar.inputLabel', { name: swarmMember.name })}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <div className="ksw-worker-box__bar">
-          <div className="ksw-worker-box__left">
-            <span className="inline-flex items-center gap-1.5">
-              <AgentMark agent={summary.agentId} size={13} hostId={hostOfSession(summary)} />
-              <span>{swarmMember.model || t('swarm.workerBar.defaultModel')}</span>
-            </span>
-            <span aria-hidden>·</span>
-            <span>{t('swarm.workerBar.acpDirect')}</span>
-          </div>
-          <div className="ksw-worker-box__actions">
-            {canStop && (
-              <Button
-                variant="destructive-tint"
-                size="compact"
-                disabled={stopping}
-                onClick={() => void stopWorker()}
-              >
-                {stopping ? (
-                  <Spinner data-icon="inline-start" className="size-3" />
-                ) : (
-                  <HugeiconsIcon
-                    icon={StopIcon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    data-icon="inline-start"
-                    className="size-3"
-                  />
-                )}
-                {t('subagentBar.stop')}
-              </Button>
+        {(usage || modelLabel) && (
+          <span className="kettu-tray__group kettu-tray__group--end pt-1">
+            <TrayStyles />
+            {modelLabel && (
+              <span className="ui-as-tray-link" data-static="" title={ownModel ?? modelLabel}>
+                <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
+                <span className="kettu-tray-link__text">{modelLabel}</span>
+              </span>
             )}
-            <button
-              type="button"
-              className="ksw-worker-send"
-              disabled={sending || text.trim() === ''}
-              onClick={() => void sendDirectMessage()}
-            >
-              {sending ? (
-                <Spinner className="size-3" />
-              ) : (
-                <HugeiconsIcon
-                  icon={ArrowUp02Icon}
-                  strokeWidth={2}
-                  className="size-3.5"
-                  aria-hidden
+            {usage && (
+              <AgentMarkHost.Provider value={hostId}>
+                <ContextButton
+                  sessionId={summary.id}
+                  agentId={summary.agentId}
+                  idle
+                  closed={summary.status === 'closed'}
+                  reports={false}
+                  direct={false}
+                  live={false}
+                  usage={usage}
+                  limits={[]}
+                  holding={[]}
+                  account={null}
+                  model={modelLabel}
+                  subagent
                 />
-              )}
-              <span>{t('swarm.workerBar.send')}</span>
-            </button>
-          </div>
-        </div>
+              </AgentMarkHost.Provider>
+            )}
+          </span>
+        )}
       </div>
-
-      {error && (
-        <p role="alert" className="truncate px-2 text-xs text-danger">
-          {error}
-        </p>
-      )}
     </div>
   )
 }

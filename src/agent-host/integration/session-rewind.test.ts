@@ -2075,6 +2075,70 @@ it('resets cancelRequested when connection.cancel rejects so a second Stop attem
   expect(interruptAttempts).toBe(2)
 })
 
+it('unblocks a pending Claude canUseTool request immediately on sessions.cancel even when interrupt waits on it', async () => {
+  let permissionDecision: Awaited<
+    ReturnType<NonNullable<FakeClaudeSdk['last']['options']['canUseTool']>>
+  > | null = null
+  let releaseInterrupt: (() => void) | null = null
+  const claude = await scriptedClaude({
+    onPrompt: (query) => {
+      query.running()
+      void query.options.canUseTool!(
+        'Bash',
+        { command: 'echo hi' },
+        { signal: new AbortController().signal, toolUseID: 'tu_cancel_perm' },
+      ).then((decision) => {
+        permissionDecision = decision
+        releaseInterrupt?.()
+        query.finish({ terminal_reason: 'aborted_tools', usage: {} })
+      })
+    },
+  })
+  claude.sdk.onInterrupt = () =>
+    new Promise<void>((resolve) => {
+      if (permissionDecision) resolve()
+      else releaseInterrupt = resolve
+    })
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { cancelFallbackMs: 5_000, checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'run gated bash' }],
+  })
+  await window.untilStatus(id, 'awaiting_permission')
+
+  await window.request('sessions.cancel', { sessionId: id })
+  await window.until(
+    () =>
+      window.summary(id)?.status === 'ready' &&
+      window
+        .entries(id)
+        .some((entry) => entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
+  )
+
+  expect(permissionDecision).toEqual({
+    behavior: 'deny',
+    message: 'The user cancelled this prompt.',
+    interrupt: true,
+    toolUseID: 'tu_cancel_perm',
+  })
+  expect(window.entries(id).some((entry) => entry.kind === 'notice')).toBe(false)
+  expect(claude.sdk.last.closed).toBe(false)
+})
+
 it('recovers a multi-turn Claude session with carried context and preserved model when its transcript vanishes', async () => {
   dir = await tempFolder('kettu-claude-lost-history-')
   const received: { sessionId: string; text: string }[] = []

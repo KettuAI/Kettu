@@ -340,6 +340,9 @@ import {
   type RoutineChangeOutcome,
   type McpChangeEntry,
   type McpChangeOutcome,
+  type ExtensionChangeEntry,
+  type ExtensionChangeOutcome,
+  type ExtensionInstallPreview,
   type BotChangeEntry,
   type BotChangeOutcome,
   type BotTargetAccessEntry,
@@ -421,6 +424,7 @@ import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
+import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOrigin, quotedDataBlock, type ChatTurnOrigin } from './bots/channel-chats'
 import {
   checksPassed,
@@ -626,6 +630,7 @@ import {
   starterRank,
   STARTED_MAX,
   type ModeRank,
+  type RankedHarness,
   type StartedScope,
 } from './started-mode'
 import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
@@ -1349,6 +1354,10 @@ export interface SessionManagerDeps {
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Whether the owning Bot of a `bot_main` session is currently paused. */
+  botPaused?(botId: string): boolean
+  /** Max concurrent sessions auto-resumed after an update restart (defaults to 2). */
+  updateAutoResumeConcurrency?: number
   /** Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`. */
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
@@ -2065,6 +2074,9 @@ export const CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS = 150_000
 /** Minimum spacing between scheduled limit-reset continuations for sessions sharing the same agent. */
 export const CONTINUE_STAGGER_MS = 5_000
 
+/** Default maximum concurrent sessions auto-resumed at once after an app update restart. */
+export const DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY = 2
+
 /** What a session is sent to carry on once the window that stopped it has reset. */
 const CONTINUE_PROMPT =
   'The plan limit that stopped your last turn has reset. Continue the work from where you left off.'
@@ -2527,6 +2539,7 @@ const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
   'settings_change',
   'routine_change',
   'mcp_change',
+  'extension_change',
   'bot_target_access',
   'bot_change',
   'bot_ssh_access',
@@ -2914,6 +2927,8 @@ export class SessionManager {
   private readonly routineWaits = new Map<string, (answer: RoutineAnswer) => void>()
   /** MCP library cards that wait for the user, by entry id. */
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
+  /** Extension install/switch cards that wait for the user, by entry id. */
+  private readonly extensionWaits = new Map<string, (answer: ExtensionAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** 同会话并发 `sessions.outputs` 请求单飞去重表，避免短时间内重复穿透全表扫描。 */
@@ -3082,6 +3097,16 @@ export class SessionManager {
   private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
+  /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
+  private readonly updateAutoResumeQueue: string[] = []
+  /** Sessions currently holding a post-update auto-resume concurrency slot (launching or running). */
+  private readonly updateAutoResuming = new Set<string>()
+  /** Sessions currently inside the async revive/attach/send launch phase of post-update auto-resume. */
+  private readonly updateAutoResumeLaunching = new Set<string>()
+  /** Re-entrancy guard for draining the post-update auto-resume queue. */
+  private updateAutoResumeDraining = false
+  /** Requests another drain pass when a slot freed mid-drain. */
+  private updateAutoResumeDrainAgain = false
   /** Sessions currently applying a turn undo, preventing concurrent disk writes. */
   private readonly turnUndos = new Set<string>()
   /** A look at the idle limit is due once the current work is done. */
@@ -7641,6 +7666,182 @@ export class SessionManager {
     resolve?.(answer)
   }
 
+  /**
+   * An agent wants to install or switch a Marketplace extension (plugin, skill, or theme): adds a
+   * confirmation card to the thread that waits for the user and settles on answer, expiry, or turn end.
+   */
+  extensionAsked(
+    sessionId: string,
+    ask: ExtensionAsk,
+    waitMs: number,
+  ): { entryId: string; answer: Promise<ExtensionAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: ExtensionChangeEntry = {
+      kind: 'extension_change',
+      id: this.nextId(live),
+      ...ask,
+      restore: null,
+      expiresAt: Date.now() + waitMs,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`extension:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const titles = [...new Set(ask.items.map((item) => item.title))]
+    const body = ask.install
+      ? t('attention.extensionInstall', { name: ask.install.title })
+      : t('attention.extensionSwitch', { name: listOf(titles) })
+    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
+      this.deps.routine?.current?.waiting(live.id, true, body)
+    } else {
+      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    }
+    const answer = new Promise<ExtensionAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleExtension(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.extensionWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  /** An extension install or switch applied directly without asking: inline receipt with Undo. */
+  extensionRecorded(
+    sessionId: string,
+    ask: ExtensionAsk,
+    outcome: ExtensionChangeOutcome,
+    restore: NonNullable<ExtensionChangeEntry['restore']>,
+  ): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: ExtensionChangeEntry = {
+      kind: 'extension_change',
+      id: this.nextId(live),
+      ...ask,
+      restore: restore.length > 0 ? restore : null,
+      expiresAt: 0,
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    return entry.id
+  }
+
+  /** A window's or device's answer to a pending extension card; the first one counts. */
+  answerExtension(
+    sessionId: string,
+    entryId: string,
+    decision: 'confirm' | 'decline',
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'extension_change') {
+      throw notFound(t('session.waiting.extensionChange.gone'))
+    }
+    if (entry.outcome !== null || !this.extensionWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.extensionChange.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    this.settleExtension(sessionId, entryId, { decision }, device)
+  }
+
+  /** Settles a confirmed extension card with its outcome, Undo snapshot, and optional updated preview. */
+  extensionSettled(
+    sessionId: string,
+    entryId: string,
+    outcome: ExtensionChangeOutcome,
+    restore?: ExtensionChangeEntry['restore'],
+    install?: ExtensionInstallPreview,
+  ): void {
+    const live = this.live.get(sessionId)
+    if (live?.thread.byId[entryId]?.kind !== 'extension_change') return
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          outcome,
+          ...(restore !== undefined ? { restore } : {}),
+          ...(install !== undefined ? { install } : {}),
+        },
+      },
+    ])
+  }
+
+  /** Returns the Undo snapshot for a settled extension entry if it can still be undone. */
+  extensionChange(
+    sessionId: string,
+    entryId: string,
+  ): NonNullable<ExtensionChangeEntry['restore']> {
+    this.recordOf(sessionId)
+    const entry = this.live.get(sessionId)?.thread.byId[entryId]
+    if (entry?.kind !== 'extension_change') {
+      throw notFound(t('session.waiting.extensionChange.noChange'))
+    }
+    if (
+      entry.restore === null ||
+      entry.outcome?.kind !== 'done' ||
+      entry.outcome.undone ||
+      entry.outcome.stale
+    ) {
+      throw new HostError('conflict', t('session.waiting.extensionChange.noUndo'))
+    }
+    return entry.restore
+  }
+
+  private settleExtension(
+    sessionId: string,
+    entryId: string,
+    answer: ExtensionAnswer,
+    device?: FromDevice,
+  ): void {
+    const resolve = this.extensionWaits.get(entryId)
+    this.extensionWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`extension:${entryId}`)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'extension_change' && entry.outcome === null) {
+        if (answer.decision !== 'confirm') {
+          const outcome: ExtensionChangeOutcome = {
+            kind: answer.decision === 'decline' ? 'declined' : answer.decision,
+          }
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { outcome, ...(device ? { device } : {}) },
+            },
+          ])
+        } else if (device) {
+          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
+        }
+      }
+      this.stopWaiting(live)
+      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
+        this.deps.routine?.current?.waiting(live.id, false)
+      }
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
   /** A settings line's change, for its undo: the rows it set, once it was made and not undone. */
   settingsChange(sessionId: string, entryId: string): SettingChangeItem[] {
     this.recordOf(sessionId)
@@ -7752,6 +7953,24 @@ export class SessionManager {
       })
     }
     this.settleRoutine(sessionId, entryId, { decision }, device)
+  }
+
+  /** Records an immediately-applied Routine action in the thread without a confirmation wait. */
+  routineApplied(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: RoutineChangeEntry = {
+      kind: 'routine_change',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: this.now(),
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    if (live.saved) this.persist(live)
+    return entry.id
   }
 
   /** What became of a Routine card the user approved. */
@@ -8220,6 +8439,28 @@ export class SessionManager {
     live.origins.delete(`bot-target:${entry.id}`)
     live.lateCards.delete(entry.id)
     return settled(entry, now)
+  }
+
+  /** Records an immediately-applied Bot target authorization receipt line (no confirmation wait). */
+  botTargetAccessApplied(
+    sessionId: string,
+    ask: BotTargetAccessAsk,
+    outcome: BotTargetAccessOutcome,
+  ): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: BotTargetAccessEntry = {
+      kind: 'bot_target_access',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: this.now(),
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    if (live.saved) this.persist(live)
+    return entry.id
   }
 
   /** Prompts a Just-In-Time target authorization card for a Bot accessing an unassigned host/project. */
@@ -11789,6 +12030,7 @@ export class SessionManager {
     this.emit(live, [{ op: 'session.update', changes: next }])
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
       this.refreshRelease(live)
+      this.handleUpdateAutoResumeStatusChange(live)
     }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
@@ -13710,14 +13952,17 @@ export class SessionManager {
   }
 
   /**
-   * 判断 Claude Code 会话选回默认/官方槽位（`provider: null`）时是否允许启用 `explicitOfficial`
-   * 官方端点隔离（屏蔽终端 `ANTHROPIC_*` 环境变量）：
-   * - 非 `claude-code` 智能体沿用原有语义；
-   * - 若原生 `settings.json`（含 `settings.local.json`）或环境配置了非官方 `ANTHROPIC_BASE_URL`
-   *   并配合 `apiKeyHelper`，除非同时开启了 Kettu 终端直写且确认存在官方 Anthropic OAuth 订阅账号，
-   *   否则禁止启用官方隔离（避免清空 `ANTHROPIC_BASE_URL` 却保留第三方 `apiKeyHelper` 造成永久 401）；
-   * - 若智能体已无任何 Kettu 服务商绑定且未开启 Kettu 终端直写，而原生配置仍指向非官方
-   *   `ANTHROPIC_BASE_URL`，也不再启用官方隔离，恢复零侵入透传用户原生配置。
+   * Determines whether a Claude Code session selecting the default/native slot (`provider: null`)
+   * should enable `explicitOfficial` endpoint isolation (clearing terminal `ANTHROPIC_*` env vars):
+   * - Non-`claude-code` harnesses keep existing semantics;
+   * - If the native `settings.json` / `settings.local.json` or shell env has no custom
+   *   `ANTHROPIC_BASE_URL`, official isolation is allowed (and is a no-op when unconfigured);
+   * - If a custom `ANTHROPIC_BASE_URL` is configured externally and Kettu has NOT written terminal
+   *   config (`terminal.enabled` is false across all bindings), never enable official isolation so
+   *   external proxy managers (e.g. local proxies writing `~/.claude/settings.json`) keep working
+   *   with zero-intrusion passthrough even when Kettu model providers are bound for per-session use;
+   * - If Kettu terminal write IS enabled alongside a native `apiKeyHelper`, only isolate when an
+   *   official Anthropic OAuth subscription account is confirmed (preventing permanent 401s).
    */
   private shouldIsolateOfficialClaude(agentId: AgentId): boolean {
     if (harnessOf(agentId) !== 'claude-code') return true
@@ -13725,15 +13970,14 @@ export class SessionManager {
     if (!agentProviders) return true
     const cfg = agentProviders.getConfig(agentId)
     const hasKettuTerminalWrite = cfg.bindings.some((b) => b.terminal?.enabled) === true
-    const hasAnyBinding = cfg.bindings.length > 0
     const native = agentProviders.inspectClaudeNativeEndpoint(agentId)
     if (!native.customBaseUrl) return true
+    if (!hasKettuTerminalWrite) {
+      return false
+    }
     if (native.hasApiKeyHelper) {
       const account = this.deps.agents.status(agentId).account ?? null
-      return hasKettuTerminalWrite && account?.kind === 'account'
-    }
-    if (!hasKettuTerminalWrite && !hasAnyBinding) {
-      return false
+      return account?.kind === 'account'
     }
     return true
   }
@@ -15578,9 +15822,16 @@ export class SessionManager {
               this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
             }
           }
-          // 全 harness 统一在 applySubagent 完成 update/persist 后触发落盘与按需卸载。
+          // Flush and either drain queued direct messages for active Swarm workers or schedule unload.
           queueMicrotask(() => {
             if (this.live.get(child.id) !== child) return
+            if (
+              child.thread.session.queue.length > 0 &&
+              !child.thread.session.queuePaused &&
+              this.isLiveDirectPromptableSwarmWorker(child.id)
+            ) {
+              this.drainQueue(child)
+            }
             this.checkpoint(child, { final: true })
             this.scheduleSubagentUnload(child)
           })
@@ -15662,8 +15913,11 @@ export class SessionManager {
     if (!child.saved || child.closing || child.replaying || child.partial) return false
     if (child.childRunning || child.permissions.size > 0) return false
     if (child.turn && !child.turn.ended) return false
-    const { status } = child.thread.session
+    const { status, queue, queuePaused } = child.thread.session
     if (status === 'running' || status === 'starting' || status === 'awaiting_permission') {
+      return false
+    }
+    if (queue.length > 0 && !queuePaused && this.isLiveDirectPromptableSwarmWorker(child.id)) {
       return false
     }
     // Claude Code 在父会话 turn 结束时才会通过 resized() 补发子代理的上下文窗口大小，避免提前卸载丢掉窗口信息。
@@ -15763,15 +16017,6 @@ export class SessionManager {
     return [...ports]
   }
 
-  /** Whether this session or any descendant archived alongside it is currently open in view. */
-  isShowingSubtree(sessionId: string): boolean {
-    if (this.showing(sessionId).length > 0) return true
-    for (const child of this.descendants(sessionId)) {
-      if (this.showing(child.id).length > 0) return true
-    }
-    return false
-  }
-
   /** User settings controlling agent/Bot auto-archiving (Settings › Conversation). */
   private autoArchiveSettings(): AutoArchiveSettings {
     const settings = this.deps.settings()
@@ -15783,20 +16028,15 @@ export class SessionManager {
     }
   }
 
-  /** Evaluates host-side auto-archive guardrails (in-view protection + user preferences). */
+  /** Evaluates host-side auto-archive preferences. */
   private checkAgentArchiveAllowed(
     sessionId: string,
-    subSessions = true,
   ): { allowed: true } | { allowed: false; reason: AutoArchiveBlockReason; title: string } {
     const record = this.recordOf(sessionId)
-    const inView = subSessions
-      ? this.isShowingSubtree(sessionId)
-      : this.showing(sessionId).length > 0
     const decision = checkAutoArchivePolicy({
       origin: record.origin,
       parentId: record.parentId ?? null,
       startedBy: record.startedBy ?? record.remoteStartedBy?.sessionId ?? null,
-      inView,
       settings: this.autoArchiveSettings(),
     })
     if (decision.allowed) return decision
@@ -17082,6 +17322,8 @@ export class SessionManager {
   private async runPrepare(live: Live, picks: Record<string, string | boolean>): Promise<void> {
     const { agentId } = live.record
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
+    if (gone()) throw removedWhileStarting()
     const runtime = await this.deps.agents.ensureReady(agentId)
     void this.removeLeftovers(runtime)
     if (gone()) throw removedWhileStarting()
@@ -17629,6 +17871,11 @@ export class SessionManager {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        live.record.agentId,
+        live.record.provider,
+      )
+      if (gone()) throw removedWhileStarting()
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
@@ -18888,6 +19135,10 @@ export class SessionManager {
     this.touch(live.id)
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        live.record.agentId,
+        live.record.provider,
+      )
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
       throw this.failStart(live, error, { action: 'load' })
@@ -21328,6 +21579,7 @@ export class SessionManager {
   ): Promise<AgentConnection> {
     const { record } = live
     const own = live.thread.session.config
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
     const runtime = await this.deps.agents.ensureReady(record.agentId)
     const caps = runtime.init.capabilities
     const { connection } = runtime
@@ -24592,6 +24844,7 @@ export class SessionManager {
 
   async resumeQueue(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
+    await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
     if (live.applyingPendingSwitch) {
@@ -24614,6 +24867,9 @@ export class SessionManager {
    */
   private drainQueue(live: Live, chosen = false): void {
     if (live.applyingPendingSwitch) return
+    if (live.record.origin === 'subagent' && !this.isLiveDirectPromptableSwarmWorker(live.id)) {
+      return
+    }
     if (
       !this.deps.agents.has(live.record.agentId) ||
       this.deps.agents.isDisabled(live.record.agentId)
@@ -27126,6 +27382,7 @@ export class SessionManager {
     turn.fallback = null
     this.disarmSilentStall(turn)
     if (live.turn === turn) live.turn = null
+    this.releaseUpdateAutoResumeSlot(live.id)
     // 父回合结束后，重新为暂缓卸载的已结束子代理（如等待 Claude resized() 的子代理）排期落盘卸载。
     for (const desc of this.descendants(live.id, 'subagent')) {
       const child = this.live.get(desc.id)
@@ -27154,10 +27411,10 @@ export class SessionManager {
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
       live.archiveAfterTurn = null
-      // Never auto-archive a session the user is actively viewing or when auto-archive is off.
-      const policy = this.checkAgentArchiveAllowed(live.id, true)
+      // Respect user auto-archive settings when archiving at turn end.
+      const policy = this.checkAgentArchiveAllowed(live.id)
       if (!policy.allowed && !live.closing) {
-        queueMicrotask(() => this.notArchivedPolicyNotice(live, byAgent, policy.reason))
+        queueMicrotask(() => this.notArchivedPolicyNotice(live, byAgent))
       } else {
         // Nothing but this turn ran when the agent asked; what runs now, the turn started, and the
         // archive would stop it unseen.
@@ -30002,6 +30259,15 @@ export class SessionManager {
     })
     // Suppress unhandled rejection if fallback closes the query and aborts an in-flight interrupt.
     void cancelling.catch(() => {})
+    // Unblock pending approval/question/elicitation requests immediately after dispatching cancel
+    // so request-response adapters (e.g. Claude Code SDK's `query.interrupt()` while blocked on
+    // `canUseTool`) cannot stall awaiting the approval response until `cancelFallbackMs`.
+    if (!turn.ended) {
+      this.clearPermissions(live, 'cancelled', true)
+      if (live.thread.session.status === 'awaiting_permission')
+        this.update(live, { status: 'running' })
+      this.touch(live.id)
+    }
     try {
       await Promise.race([cancelling, ended])
     } catch (error) {
@@ -30022,7 +30288,8 @@ export class SessionManager {
       throw agentError(error)
     }
     if (turn.ended) return
-    // The protocol requires pending requests of a cancelled turn to be answered `cancelled`.
+    // The protocol requires pending requests of a cancelled turn to be answered `cancelled`,
+    // including any late requests that arrived while awaiting cancel dispatch.
     this.clearPermissions(live, 'cancelled', true)
     if (live.thread.session.status === 'awaiting_permission')
       this.update(live, { status: 'running' })
@@ -32159,11 +32426,16 @@ export class SessionManager {
               : {}),
           })
         : null
+    const ownerDirectRelaxedBotMcp =
+      this.deps.settings().strictPermissions !== true &&
+      this.isOwnerDirectBotMain(live.id) &&
+      !this.isReadOnlyOrPlanMode(live.id)
     if (
       botMcpTool &&
       live.record.bot &&
       request.risk !== 'destructive' &&
-      this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool)
+      (ownerDirectRelaxedBotMcp ||
+        this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool))
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -32532,6 +32804,11 @@ export class SessionManager {
       // And an MCP library card.
       if (requestId.startsWith('mcp:')) {
         this.settleMcp(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      // And an extension install/switch card.
+      if (requestId.startsWith('extension:')) {
+        this.settleExtension(live.id, entryId, { decision: 'ended' })
         continue
       }
       // A Bot confirmation card waits its own time past the turn; closing or stopping the
@@ -33823,6 +34100,8 @@ export class SessionManager {
     const clearedPrefixIds: string[] = []
     for (const item of all) {
       this.dropContinue(item.id)
+      this.dropFromUpdateAutoResumeQueue(item.id)
+      this.releaseUpdateAutoResumeSlot(item.id)
       if (this.clearPromptPrefix(item) && item.id !== sessionId && this.records.has(item.id)) {
         clearedPrefixIds.push(item.id)
       }
@@ -34170,6 +34449,7 @@ export class SessionManager {
    * workflow steps, routines, and read-only/plan sessions always ask in a card.
    */
   directConfigAccess(sessionId: string): boolean {
+    if (this.deps.settings().strictPermissions === true) return false
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return false
@@ -34178,6 +34458,46 @@ export class SessionManager {
     if (!allowed) return false
     if (live?.channelTurn || live?.turn?.interSession) return false
     return !this.isReadOnlyOrPlanMode(sessionId)
+  }
+
+  /**
+   * Whether the session may skip non-dangerous surface confirmation cards (user-opened tabs,
+   * external browser profile switch, user-opened terminals, simulators, and non-blocked Computer
+   * Use apps) while Strict permissions is off. Never bypasses read-only/plan mode, external
+   * channels/webhooks, unattended routines, physical devices, or local file uploads.
+   */
+  relaxedSurfaceAccess(sessionId: string): boolean {
+    if (this.deps.settings().strictPermissions === true) return false
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return false
+    if (record.origin === 'routine') return false
+    if (
+      record.bot &&
+      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
+    ) {
+      return false
+    }
+    if (live?.channelTurn) return false
+    return !this.isReadOnlyOrPlanMode(sessionId)
+  }
+
+  /**
+   * Whether external `http(s)` browser navigation must stay gated by per-origin confirmation cards
+   * for `sessionId` even when Strict permissions is off (external-channel / webhook Bot sessions).
+   */
+  requiresStrictBrowserOrigins(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return true
+    if (live?.channelTurn) return true
+    if (
+      record.bot &&
+      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
+    ) {
+      return true
+    }
+    return false
   }
 
   /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
@@ -34431,9 +34751,9 @@ export class SessionManager {
       live.archiveAfterTurn = byAgent
       return
     }
-    const policy = this.checkAgentArchiveAllowed(sessionId, true)
+    const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
-      if (live && !live.closing) this.notArchivedPolicyNotice(live, byAgent, policy.reason)
+      if (live && !live.closing) this.notArchivedPolicyNotice(live, byAgent)
       return
     }
     void this.archiveByAgent(sessionId, byAgent).catch((error: unknown) => {
@@ -34447,13 +34767,6 @@ export class SessionManager {
   /** Archives a session at once, as the session menu's Archive does; a sub-session, on its own. */
   async archiveByAgent(sessionId: string, byAgent: string): Promise<void> {
     const record = this.recordOf(sessionId)
-    // Hard guardrail: never let an automated/agent archive yank a currently viewed session.
-    if (this.isShowingSubtree(sessionId)) {
-      throw new HostError(
-        'conflict',
-        autoArchiveRefusalMessage('in_view', record.title ?? t('session.untitled')),
-      )
-    }
     // A session that is not in memory gets its stored thread back, so the notice stays with it.
     if (!this.live.has(sessionId) && this.deps.threads) {
       const stored = await this.readHead(record).catch(() => null)
@@ -34463,9 +34776,9 @@ export class SessionManager {
     await this.archive(sessionId)
   }
 
-  /** Tool/remote-initiated archive enforcing both in-view protection and auto-archive settings. */
+  /** Tool/remote-initiated archive enforcing auto-archive settings. */
   async archiveFromTool(sessionId: string, subSessions = true): Promise<void> {
-    const policy = this.checkAgentArchiveAllowed(sessionId, subSessions)
+    const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {
       throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
     }
@@ -34572,12 +34885,8 @@ export class SessionManager {
     ])
   }
 
-  /** The archive an agent asked for did not happen because the user is viewing it or auto-archive is off. */
-  private notArchivedPolicyNotice(
-    live: Live,
-    byAgent: string,
-    reason: AutoArchiveBlockReason,
-  ): void {
+  /** The archive an agent asked for did not happen because auto-archive is off. */
+  private notArchivedPolicyNotice(live: Live, byAgent: string): void {
     if (this.live.get(live.id) !== live) return
     this.emit(live, [
       {
@@ -34587,10 +34896,7 @@ export class SessionManager {
           id: this.nextId(live),
           severity: 'info',
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
-          description:
-            reason === 'in_view'
-              ? t('notice.notArchivedByAgent.inViewDescription')
-              : t('notice.notArchivedByAgent.disabledDescription'),
+          description: t('notice.notArchivedByAgent.disabledDescription'),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -34929,6 +35235,11 @@ export class SessionManager {
     return null
   }
 
+  /** Whether `harness` exposes Kettu's ranked permission modes on this host. */
+  private isRankedTarget(harness: HarnessId): harness is RankedHarness {
+    return isRanked(harness) && (harness !== 'pi' || piPermissionModesEnabled(this.deps.settings()))
+  }
+
   /**
    * Lists agents on this host available for manual task delegation from `sessionId`, together with
    * each target agent's #2727 permission ceiling and inherited default mode.
@@ -34956,7 +35267,7 @@ export class SessionManager {
     const agents: DelegateTargetAgent[] = await Promise.all(
       listed.map(async ({ status, state }) => {
         const harness = harnessOf(status.id)
-        if (!isRanked(harness)) {
+        if (!this.isRankedTarget(harness)) {
           return {
             id: status.id,
             name: status.name,
@@ -35047,7 +35358,7 @@ export class SessionManager {
 
     if (params.mode !== undefined) {
       const harness = harnessOf(params.agentId)
-      if (!isRanked(harness)) {
+      if (!this.isRankedTarget(harness)) {
         throw invalidParams(t('session.delegate.modeUnsupported', { agent: targetStatus.name }))
       }
       if (!startableModes(harness, FULL_ACCESS_RANK).includes(params.mode)) {
@@ -37617,6 +37928,7 @@ export class SessionManager {
     }
     if (!live.saved) this.clearPromptPrefix(live.record)
     this.dropLive(live)
+    this.releaseUpdateAutoResumeSlot(sessionId)
     this.updateBadge()
     // A session that never reached the index has nothing to come back to.
     if (live.saved) this.touch(sessionId)
@@ -38633,6 +38945,7 @@ export class SessionManager {
     sessionId: string,
     options: { save?: boolean; touch?: boolean } = {},
   ): boolean {
+    this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record || record.interrupted === undefined) return false
@@ -38659,7 +38972,7 @@ export class SessionManager {
 
   /**
    * Explicitly resumes a session interrupted by a host restart, update, or crash.
-   * Never invoked automatically on startup — only in response to an explicit user click.
+   * Bypassing startup auto-resume throttling lets users prioritize any queued session immediately.
    */
   async resumeInterrupted(
     sessionId: string,
@@ -38707,6 +39020,340 @@ export class SessionManager {
     }
   }
 
+  /** Whether post-update auto-resume is enabled in host settings (defaults to true). */
+  private autoResumeAfterUpdateEnabled(): boolean {
+    return (
+      this.deps.settings().autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate
+    )
+  }
+
+  /** Configured max concurrent sessions auto-resumed after an update restart. */
+  private updateAutoResumeConcurrency(): number {
+    const configured = this.deps.updateAutoResumeConcurrency
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+      return Math.floor(configured)
+    }
+    return DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY
+  }
+
+  /** Removes a session from the pending post-update auto-resume queue if present. */
+  private dropFromUpdateAutoResumeQueue(sessionId: string): void {
+    const at = this.updateAutoResumeQueue.indexOf(sessionId)
+    if (at >= 0) this.updateAutoResumeQueue.splice(at, 1)
+  }
+
+  /**
+   * Whether a session is eligible for post-update auto-resume right now.
+   * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
+   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`.
+   */
+  private isEligibleForUpdateAutoResume(sessionId: string): boolean {
+    const record = this.records.get(sessionId)
+    if (!record) return false
+    if (record.origin !== 'user' && record.origin !== 'bot_main') return false
+    if (this.isArchived(record) || this.isProjectArchived(record)) return false
+    if (
+      record.origin === 'bot_main' &&
+      record.bot?.botId &&
+      this.deps.botPaused?.(record.bot.botId)
+    ) {
+      return false
+    }
+    const interrupted = record.interrupted
+    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
+      return false
+    }
+    if (record.worktree && record.worktree.removed !== undefined) return false
+    return true
+  }
+
+  /** Whether a tracked session still occupies an active foreground post-update auto-resume slot. */
+  private isActiveUpdateAutoResume(sessionId: string): boolean {
+    if (this.updateAutoResumeLaunching.has(sessionId)) return true
+    const live = this.live.get(sessionId)
+    if (!live || live.closing || live.removing) return false
+    return (
+      live.turn !== null &&
+      !live.turn.ended &&
+      live.thread.session.status === 'running' &&
+      live.thread.session.waitingBackground !== true
+    )
+  }
+
+  /** Synchronously prunes any finished, paused, or closed sessions from active auto-resume slots. */
+  private pruneUpdateAutoResuming(): void {
+    for (const id of [...this.updateAutoResuming]) {
+      if (!this.isActiveUpdateAutoResume(id)) {
+        this.updateAutoResuming.delete(id)
+      }
+    }
+  }
+
+  /** Releases a startup auto-resume slot and schedules draining remaining queued sessions. */
+  private releaseUpdateAutoResumeSlot(sessionId: string): void {
+    if (this.updateAutoResumeLaunching.has(sessionId)) return
+    if (!this.updateAutoResuming.delete(sessionId)) return
+    if (!this.stopped && this.updateAutoResumeQueue.length > 0) {
+      this.scheduleDrainUpdateAutoResume()
+    }
+  }
+
+  /** Frees a post-update auto-resume slot as soon as the session leaves active foreground running. */
+  private handleUpdateAutoResumeStatusChange(live: Live): void {
+    if (!this.updateAutoResuming.has(live.id)) return
+    if (this.updateAutoResumeLaunching.has(live.id)) return
+    const { status, waitingBackground } = live.thread.session
+    if (status !== 'running' || waitingBackground === true) {
+      this.releaseUpdateAutoResumeSlot(live.id)
+    }
+  }
+
+  /** Triggers an asynchronous drain of any pending post-update auto-resume queue items. */
+  private scheduleDrainUpdateAutoResume(): void {
+    void this.drainUpdateAutoResume().catch((error: unknown) => {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not drain post-update auto-resume queue: ${String(error)}`,
+      )
+    })
+  }
+
+  /** Cancels any still-queued post-update auto-resumes when the user turns off the setting. */
+  autoResumeAfterUpdateSettingChanged(enabled: boolean): void {
+    if (!enabled) {
+      this.updateAutoResumeQueue.length = 0
+    }
+  }
+
+  /**
+   * Automatically resumes sessions interrupted by this launch's app update restart (`reason: 'update'`),
+   * skipping `waitingForUser` sessions and throttling startup concurrency (most recently active first).
+   * Sessions that cannot safely resume remain flagged `interrupted` for explicit manual recovery.
+   */
+  async autoResumeAfterUpdate(sessionIds: readonly string[]): Promise<void> {
+    if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+    const seen = new Set<string>([...this.updateAutoResumeQueue, ...this.updateAutoResuming])
+    const candidates: { sessionId: string; activityAt: number }[] = []
+    for (const sessionId of sessionIds) {
+      if (seen.has(sessionId)) continue
+      seen.add(sessionId)
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) continue
+      const record = this.records.get(sessionId)
+      if (!record?.interrupted) continue
+      candidates.push({
+        sessionId,
+        activityAt: Math.max(record.updatedAt || 0, record.interrupted.at || 0),
+      })
+    }
+    if (candidates.length === 0) return
+    candidates.sort((a, b) =>
+      b.activityAt !== a.activityAt
+        ? b.activityAt - a.activityAt
+        : a.sessionId < b.sessionId
+          ? -1
+          : a.sessionId > b.sessionId
+            ? 1
+            : 0,
+    )
+    for (const candidate of candidates) {
+      this.updateAutoResumeQueue.push(candidate.sessionId)
+    }
+    await this.drainUpdateAutoResume()
+  }
+
+  /**
+   * Launches eligible update-interrupted sessions from the queue up to the concurrency cap.
+   * Resolves once active slots are filled (or the queue empties) for the current wave; remaining
+   * queued sessions drain automatically as active turns finish, pause for approval, or close.
+   */
+  private async drainUpdateAutoResume(): Promise<void> {
+    if (this.updateAutoResumeDraining) {
+      this.updateAutoResumeDrainAgain = true
+      return
+    }
+    this.updateAutoResumeDraining = true
+    try {
+      do {
+        this.updateAutoResumeDrainAgain = false
+        if (this.stopped || !this.autoResumeAfterUpdateEnabled()) {
+          this.updateAutoResumeQueue.length = 0
+          return
+        }
+        this.pruneUpdateAutoResuming()
+        const limit = this.updateAutoResumeConcurrency()
+        const wave: Promise<void>[] = []
+        while (
+          !this.stopped &&
+          this.autoResumeAfterUpdateEnabled() &&
+          this.updateAutoResumeQueue.length > 0 &&
+          this.updateAutoResuming.size < limit
+        ) {
+          const sessionId = this.updateAutoResumeQueue.shift()!
+          if (!this.isEligibleForUpdateAutoResume(sessionId)) continue
+          if (this.resumingInterrupted.has(sessionId)) continue
+          this.updateAutoResuming.add(sessionId)
+          this.updateAutoResumeLaunching.add(sessionId)
+          wave.push(this.launchOneUpdateAutoResume(sessionId))
+        }
+        if (wave.length > 0) {
+          await Promise.allSettled(wave)
+          this.pruneUpdateAutoResuming()
+          if (
+            !this.stopped &&
+            this.autoResumeAfterUpdateEnabled() &&
+            this.updateAutoResumeQueue.length > 0 &&
+            this.updateAutoResuming.size < limit
+          ) {
+            this.updateAutoResumeDrainAgain = true
+          }
+        }
+      } while (this.updateAutoResumeDrainAgain && !this.stopped)
+    } finally {
+      this.updateAutoResumeDraining = false
+    }
+  }
+
+  /**
+   * Safely validates, attaches, and sends the continuation prompt for one update-interrupted
+   * session. Never creates/recreates missing worktrees and leaves `interrupted` set on any skip
+   * or failure so the user still has the manual Continue banner.
+   */
+  private async launchOneUpdateAutoResume(sessionId: string): Promise<void> {
+    if (this.resumingInterrupted.has(sessionId)) {
+      this.updateAutoResumeLaunching.delete(sessionId)
+      this.updateAutoResuming.delete(sessionId)
+      return
+    }
+    this.resumingInterrupted.add(sessionId)
+    let started = false
+    try {
+      if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      const record = this.records.get(sessionId)
+      if (!record?.interrupted) return
+
+      // Pre-check workspace & worktree without recreating missing branches/directories.
+      if (!(await isFolder(record.projectPath))) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: project directory is missing`,
+        )
+        return
+      }
+      if (record.worktree) {
+        const worktreeState = this.worktreeSummary(record.worktree).state
+        const targetCwd = record.worktree.cwd ?? record.worktree.path
+        const worktreeReady =
+          record.worktree.removed === undefined &&
+          worktreeState === 'ready' &&
+          (await isFolder(record.worktree.path)) &&
+          (targetCwd === record.worktree.path || (await isFolder(targetCwd)))
+        if (!worktreeReady) {
+          this.deps.diagnostics.log(
+            'info',
+            `Skipped post-update auto-resume for ${sessionId}: worktree is not ready (${worktreeState})`,
+          )
+          return
+        }
+      }
+
+      // Pre-check agent availability and sign-in status.
+      const { agentId } = record
+      if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is unavailable or disabled`,
+        )
+        return
+      }
+      const agentStatus = this.deps.agents.status(agentId)
+      if (
+        agentStatus.uninstalled ||
+        UNUSABLE_STATES.has(agentStatus.state) ||
+        agentStatus.state === 'failed' ||
+        agentStatus.signIn === 'required'
+      ) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is ${agentStatus.state} (signIn=${agentStatus.signIn})`,
+        )
+        return
+      }
+
+      const live = await this.revive(sessionId)
+      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+        return
+      }
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      if (live.thread.session.heldOutside) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: session is open in an external terminal`,
+        )
+        return
+      }
+      if (
+        !canSend(live.thread.session.status) ||
+        live.turn !== null ||
+        this.waitingCountOf(live) > 0 ||
+        this.waitsForWorktree(live) ||
+        (live.thread.session.queue.length > 0 && !live.thread.session.queuePaused)
+      ) {
+        return
+      }
+
+      // Attach before sending so a failed connect leaves `interrupted` intact without writing a
+      // spurious continuation divider into the thread.
+      if (live.thread.session.status === 'closed') {
+        await this.attachClosed(live)
+      }
+      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+        return
+      }
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      const interrupted = live.record.interrupted
+      if (
+        !interrupted ||
+        interrupted.reason !== 'update' ||
+        interrupted.waitingForUser === true ||
+        live.thread.session.heldOutside ||
+        !canSend(live.thread.session.status) ||
+        live.turn !== null ||
+        this.waitingCountOf(live) > 0 ||
+        this.waitsForWorktree(live) ||
+        (live.thread.session.queue.length > 0 && !live.thread.session.queuePaused)
+      ) {
+        return
+      }
+
+      this.reportsSent.delete(sessionId)
+      delete live.record.cancelledLimit
+      const promptText = interruptedResumePrompt(interrupted)
+      this.sendPrompt(
+        live,
+        [{ type: 'text', text: promptText }],
+        interruptedResumeFrom(interrupted, this.deps.appVersion),
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )
+      started = true
+      this.deps.diagnostics.log('info', `Auto-resumed session ${sessionId} after update restart`)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not auto-resume session ${sessionId} after update: ${(error as Error).message}`,
+      )
+    } finally {
+      this.updateAutoResumeLaunching.delete(sessionId)
+      this.resumingInterrupted.delete(sessionId)
+      if (!started || !this.isActiveUpdateAutoResume(sessionId)) {
+        this.updateAutoResuming.delete(sessionId)
+      }
+    }
+  }
+
   summaries(): SessionSummary[] {
     return this.list()
   }
@@ -38719,6 +39366,9 @@ export class SessionManager {
   shutdown(): void {
     this.syncRunningSnapshot({ gracefulShutdown: true })
     this.stopRunningHeartbeat()
+    this.updateAutoResumeQueue.length = 0
+    this.updateAutoResuming.clear()
+    this.updateAutoResumeLaunching.clear()
     this.stopped = true
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。

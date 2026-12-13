@@ -114,19 +114,21 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
     const connection = claudeSdkDriver(async () => sdk).connect(context)
     await connection.initialize('1.0.0')
 
-    // 1) 带 providerLaunch 启动：应跳过 reportAccount，并注入服务商环境变量。
+    // 1) 带 providerLaunch 启动：应跳过 reportAccount，注入服务商环境变量，并屏蔽原生 apiKeyHelper / 顶层 model。
     await connection.newSession(dir, {
       providerLaunch: {
         env: {
           ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
           ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-secret',
           ANTHROPIC_API_KEY: '',
+          ANTHROPIC_CUSTOM_HEADERS: '',
           ANTHROPIC_MODEL: 'deepseek-chat',
         },
         claudeFlagEnv: {
           ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
           ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-secret',
           ANTHROPIC_API_KEY: '',
+          ANTHROPIC_CUSTOM_HEADERS: '',
           ANTHROPIC_MODEL: 'deepseek-chat',
         },
       },
@@ -136,7 +138,19 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
       ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-secret',
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
       ANTHROPIC_MODEL: 'deepseek-chat',
+    })
+    expect(sdk.queries[0].flagSettings).toMatchObject({
+      apiKeyHelper: '',
+      model: 'deepseek-chat',
+      env: {
+        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-secret',
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_CUSTOM_HEADERS: '',
+        ANTHROPIC_MODEL: 'deepseek-chat',
+      },
     })
 
     // 2) 未带 providerLaunch 且未设 officialProviderIsolation：零侵入保留用户原 Magpie 环境并正常上报账号。
@@ -657,19 +671,95 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     expect(saved.sessions.find((s) => s.id === customSession.id)?.explicitOfficial).toBeUndefined()
   })
 
-  it('断开最后一个模型服务商时自动清理既有会话的过期 explicitOfficial 并回收隔离连接，恢复正常续聊', async () => {
+  it('原生存在外部自定义端点且未开启 Kettu 终端直写时，即使绑定了 Kettu 服务商也保持默认槽位零侵入透传', async () => {
+    const legacyId = 'legacy-explicit-official-with-binding'
+    const { sessions, repoDir, store, receivedOptions, resumedOptions } = await createHarness({
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+          ANTHROPIC_CUSTOM_HEADERS: 'X-Magpie: 1',
+        },
+      },
+      agentProvidersConfig: {
+        'claude-code': {
+          // Bound for per-session use only (terminal.enabled is off).
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        },
+      },
+      seedSessions: (dir) => [
+        {
+          id: legacyId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-legacy-1',
+          projectPath: dir,
+          title: 'Legacy explicit official session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          explicitOfficial: true,
+        },
+      ],
+    })
+
+    // 1) Explicit provider: null must NOT strip external ANTHROPIC_* env vars.
+    const nativeSession = await sessions.create(
+      { agentId: 'claude-code', projectPath: repoDir, provider: null },
+      'win-1',
+    )
+    expect(receivedOptions[0].providerLaunch).toBeUndefined()
+    expect(receivedOptions[0].officialProviderIsolation).toBeUndefined()
+
+    // 2) Switching back from a Kettu provider session to provider: null stays passthrough too.
+    const kettuSession = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    expect(receivedOptions[1].providerLaunch?.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+    })
+    await sessions.setProvider(kettuSession.id, null)
+
+    // 3) Resuming a legacy explicitOfficial: true session heals and drops isolation.
+    await sessions.prompt(legacyId, [{ type: 'text', text: 'resume passthrough' }])
+    expect(resumedOptions).toHaveLength(1)
+    expect(resumedOptions[0].officialProviderIsolation).toBeUndefined()
+
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === nativeSession.id)?.explicitOfficial).toBeUndefined()
+    expect(saved.sessions.find((s) => s.id === kettuSession.id)?.explicitOfficial).toBeUndefined()
+    expect(saved.sessions.find((s) => s.id === legacyId)?.explicitOfficial).toBeUndefined()
+  })
+
+  it('开启 Kettu 终端直写后断开最后一个模型服务商时自动清理过期 explicitOfficial 并回收隔离连接', async () => {
     const staleId = 'stale-explicit-official-session'
     const { sessions, agentProviders, store, resumedOptions, closedSessions } = await createHarness(
       {
         claudeSettings: {
           env: {
-            ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
-            ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+            ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'kettu-terminal-token',
           },
         },
         agentProvidersConfig: {
           'claude-code': {
-            bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+            bindings: [
+              {
+                providerId: 'deepseek',
+                mainModel: 'deepseek-chat',
+                terminal: { enabled: true },
+              },
+            ],
           },
         },
         seedSessions: (repoDir) => [
@@ -692,7 +782,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       },
     )
 
-    // 断开前：因为仍有绑定服务商且无 apiKeyHelper，恢复会话会带 officialProviderIsolation: true
+    // 断开前：因为开启了 Kettu 终端直写且无 apiKeyHelper，恢复会话会带 officialProviderIsolation: true
     await sessions.prompt(staleId, [{ type: 'text', text: 'before disconnect' }])
     await vi.waitFor(() => {
       expect(sessions.summary(staleId)?.status).toBe('ready')

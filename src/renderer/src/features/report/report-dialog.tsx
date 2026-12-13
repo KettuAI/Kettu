@@ -27,7 +27,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { recordAction } from '@renderer/lib/action-log'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorLogSummary, errorMessage, hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { signIn, useAccountStore } from '@renderer/stores/account'
@@ -115,7 +115,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         })
       },
       (e: unknown) => {
-        console.warn('No draft of the report', e)
+        console.warn(`No draft of the report: ${errorLogSummary(e)}`)
         if (!live || settled.current) return
         // With nothing filled in there is nothing to explain: the box is as it always was.
         setDraft(prefill === '' ? null : { state: 'unavailable' })

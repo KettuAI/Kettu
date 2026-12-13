@@ -736,7 +736,11 @@
     "onlineCount": "Online hosts ({{count}})",
     "thisComputer": "This computer",
     "unknown": "Another host",
-    "empty": "No sessions on this host yet."
+    "empty": "No sessions on this host yet.",
+    "new": "New",
+    "newOn": "On {{name}}",
+    "foldAll": "Collapse all projects",
+    "settings": "Host settings…"
   },
   "account": {
     "menuLabel": "Account and hosts",

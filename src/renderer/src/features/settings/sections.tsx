@@ -231,6 +231,7 @@ export function GeneralSwitch({
 }: {
   field:
     | 'restoreLastSession'
+    | 'autoResumeAfterUpdate'
     | 'confirmQuitWhileRunning'
     | 'sessionTitles'
     | 'localizeUpstreamTitles'
@@ -239,6 +240,7 @@ export function GeneralSwitch({
     | 'autoArchiveFinishedSessions'
     | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'
+    | 'strictPermissions'
     | 'agentPasswords'
     | 'documentProjectFiles'
     | 'background'

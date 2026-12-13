@@ -1,6 +1,6 @@
 // Sticky live preview beside the Tweak Editor plus amber contrast warning & "Darken overlay" action.
 
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Alert02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { resolveThemeFileIcon } from '@shared/theme-icons'
@@ -121,6 +121,9 @@ export function ThemeTweakPreview({
   otherModeIssueCount,
   darkenFixes,
   onDarkenOverlay,
+  headerExtra,
+  quietOk = false,
+  className,
 }: {
   themeId: string
   effectiveTheme: Theme | null
@@ -131,6 +134,10 @@ export function ThemeTweakPreview({
   otherModeIssueCount: number
   darkenFixes: DarkenOverlayFix[]
   onDarkenOverlay: () => void
+  headerExtra?: ReactNode
+  /** When true, hide the passing-contrast banner so clean themes stay quiet. */
+  quietOk?: boolean
+  className?: string
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
   const [screen, setScreen] = useState<PreviewScreen>('session')
@@ -200,29 +207,35 @@ export function ThemeTweakPreview({
   )
 
   return (
-    <aside className="mx-tweak-preview" aria-label={t('marketplace:themes.tweaks.livePreview')}>
+    <aside
+      className={className ? `mx-tweak-preview ${className}` : 'mx-tweak-preview'}
+      aria-label={t('marketplace:themes.tweaks.livePreview')}
+    >
       <div className="mx-tweak-preview__head">
         <span className="mx-tweak-preview__title">
           {t('marketplace:themes.tweaks.livePreview')}
         </span>
-        <div
-          className="mx-tweak-seg"
-          role="tablist"
-          aria-label={t('marketplace:themes.preview.screenLabel')}
-        >
-          {(['session', 'files', 'settings'] as const).map((item) => (
-            <button
-              key={item}
-              type="button"
-              role="tab"
-              aria-selected={screen === item}
-              className="mx-tweak-seg__btn"
-              data-active={screen === item || undefined}
-              onClick={() => setScreen(item)}
-            >
-              {t(`marketplace:themes.preview.screens.${item}`)}
-            </button>
-          ))}
+        <div className="mx-tweak-preview__controls">
+          <div
+            className="mx-tweak-seg"
+            role="tablist"
+            aria-label={t('marketplace:themes.preview.screenLabel')}
+          >
+            {(['session', 'files', 'settings'] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                role="tab"
+                aria-selected={screen === item}
+                className="mx-tweak-seg__btn"
+                data-active={screen === item || undefined}
+                onClick={() => setScreen(item)}
+              >
+                {t(`marketplace:themes.preview.screens.${item}`)}
+              </button>
+            ))}
+          </div>
+          {headerExtra}
         </div>
       </div>
 
@@ -449,7 +462,7 @@ export function ThemeTweakPreview({
             </p>
           )}
         </div>
-      ) : (
+      ) : !quietOk || (otherMode && otherModeIssueCount > 0) ? (
         <div className="mx-tweak-contrast mx-tweak-contrast--ok">
           <span className="mx-tweak-contrast__title">
             <Icon icon={Tick02Icon} size={14} />
@@ -464,7 +477,7 @@ export function ThemeTweakPreview({
             </p>
           )}
         </div>
-      )}
+      ) : null}
     </aside>
   )
 }

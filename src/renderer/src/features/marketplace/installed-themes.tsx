@@ -1,10 +1,11 @@
-// Marketplace > Installed > Themes: built-in Kettu, Marketplace, plugin-provided, and
-// file-installed themes; protected recovery/failure alerts; file/folder install; and Mix section.
+// Marketplace > Installed > Themes: clean list for built-in Kettu, Marketplace, plugin-provided,
+// and file-installed themes; protected recovery/failure alerts; file/folder install; and on-demand Mix.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
   CodeIcon,
   Copy01Icon,
   Delete02Icon,
@@ -77,7 +78,6 @@ import { formatPublisherLabel } from './discover-model'
 import { itemKey, matchesText, updateFor } from './model'
 import { openPluginPage } from './plugin-landing'
 import { themePartsOf } from './theme-hooks'
-import { ThemeTweakEditor } from './theme-tweak-editor'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
 
@@ -269,16 +269,23 @@ export function InstalledThemesSection({
             size="sm"
             variant="secondary"
             icon={<Icon icon={Upload01Icon} size={14} />}
+            iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
             aria-expanded={open}
             aria-haspopup="menu"
             onClick={toggle}
           >
             {t('marketplace:themes.installFromFile')}
-            <Icon icon={ArrowDown01Icon} size={13} />
           </Button>
         )}
       />
     )
+
+  const openThemeHome = (id: string) =>
+    openMarketplace({
+      item: itemKey({ kind: 'theme', id }),
+      tab: 'installed',
+      subtab: compact ? 'overview' : 'themes',
+    })
 
   return (
     <div className="mx-themes-installed">
@@ -351,6 +358,7 @@ export function InstalledThemesSection({
               active={chosen === BUILTIN_THEME_ID && !failed}
               tweaked={hasThemeTweaks(themesState, BUILTIN_THEME_ID)}
               effectiveTheme={resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)}
+              onOpen={() => openThemeHome(BUILTIN_THEME_ID)}
               onUse={() => void applyColorTheme(BUILTIN_THEME_ID)}
               onExport={() => exportTheme(resolveEffectiveTheme(themesState, BUILTIN_THEME_ID))}
             />
@@ -371,6 +379,7 @@ export function InstalledThemesSection({
                 active={chosen === item.id && !failed}
                 updateVersion={updateVer}
                 updating={busyId === item.id}
+                onOpen={() => openThemeHome(item.id)}
                 onUse={() => void applyColorTheme(item.id)}
                 onUpdate={() => updateMarketplaceTheme(item)}
                 onExport={() => exportTheme(effectiveItemTheme)}
@@ -391,8 +400,6 @@ export function InstalledThemesSection({
           })}
         </div>
       </section>
-
-      {!compact && !failed && <ThemeTweakEditor />}
 
       {!compact && <ThemeMixSection installed={installed} />}
 
@@ -441,12 +448,14 @@ function BuiltInThemeRow({
   active,
   tweaked,
   effectiveTheme,
+  onOpen,
   onUse,
   onExport,
 }: {
   active: boolean
   tweaked: boolean
   effectiveTheme: Theme | null
+  onOpen: () => void
   onUse: () => void
   onExport: () => void
 }) {
@@ -458,8 +467,22 @@ function BuiltInThemeRow({
   const items: MenuItem[] = [
     { label: t('settings:appearance.theme.export'), icon: FileExportIcon, onSelect: onExport },
   ]
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen()
+    }
+  }
   return (
-    <div className="mx-row mx-theme-row" data-active={active || undefined}>
+    <div
+      className="mx-row mx-theme-row mx-theme-row--clickable"
+      data-active={active || undefined}
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+    >
       <ThemePreview
         light={effectiveTheme ? themeVariant(effectiveTheme, 'light')?.colors : undefined}
         dark={effectiveTheme ? themeVariant(effectiveTheme, 'dark')?.colors : undefined}
@@ -469,7 +492,7 @@ function BuiltInThemeRow({
         <b className="mx-theme-row__title">
           <span>Kettu</span>
           {tweaked && (
-            <span className="mx-tweak-badge">{t('marketplace:themes.tweaks.tweakedBadge')}</span>
+            <span className="mx-tweak-badge">{t('marketplace:themes.configuredBadge')}</span>
           )}
           {issues.length > 0 && <ContrastWarning issues={issues} className="mx-theme-warn" />}
         </b>
@@ -478,7 +501,11 @@ function BuiltInThemeRow({
           <span>{t('marketplace:themes.modesBoth')}</span>
         </small>
       </div>
-      <div className="mx-row__end">
+      <div
+        className="mx-row__end"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
         {active ? (
           <span className="mx-done">
             <Icon icon={Tick02Icon} size={14} />
@@ -489,6 +516,9 @@ function BuiltInThemeRow({
             {t('marketplace:themes.use')}
           </Button>
         )}
+        <Button size="sm" variant="ghost" onClick={onOpen}>
+          {t('marketplace:themes.configure')}
+        </Button>
         <Dropdown
           align="end"
           items={items}
@@ -504,6 +534,9 @@ function BuiltInThemeRow({
             />
           )}
         />
+        <span className="mx-row__chev" aria-hidden onClick={onOpen}>
+          <Icon icon={ArrowRight01Icon} size={15} />
+        </span>
       </div>
     </div>
   )
@@ -516,6 +549,7 @@ function InstalledThemeRow({
   active,
   updateVersion,
   updating,
+  onOpen,
   onUse,
   onUpdate,
   onExport,
@@ -528,6 +562,7 @@ function InstalledThemeRow({
   active: boolean
   updateVersion: string | null
   updating: boolean
+  onOpen: () => void
   onUse: () => void
   onUpdate: () => void
   onExport: () => void
@@ -540,13 +575,14 @@ function InstalledThemeRow({
     () => themePartsOf(effectiveTheme, item.hasCss),
     [effectiveTheme, item.hasCss],
   )
+  const optionsCount = item.theme.options?.length ?? 0
   const [more, setMore] = useState<HTMLButtonElement | null>(null)
 
   const openListing = item.marketplace
     ? () =>
         openMarketplace({
           item: itemKey({ kind: 'community', id: item.marketplace!.listingId }),
-          tab: 'installed',
+          tab: 'all',
         })
     : undefined
   const openPlugin = item.plugin ? () => openPluginPage(item.plugin!.id) : undefined
@@ -590,8 +626,23 @@ function InstalledThemeRow({
     })
   }
 
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen()
+    }
+  }
+
   return (
-    <div className="mx-row mx-theme-row" data-active={active || undefined}>
+    <div
+      className="mx-row mx-theme-row mx-theme-row--clickable"
+      data-active={active || undefined}
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+    >
       <ThemePreview
         light={themeVariant(effectiveTheme, 'light')?.colors}
         dark={themeVariant(effectiveTheme, 'dark')?.colors}
@@ -599,25 +650,17 @@ function InstalledThemeRow({
       />
       <div className="mx-row__text">
         <b className="mx-theme-row__title">
-          {openListing ? (
-            <button type="button" className="mx-theme-row__link" onClick={openListing}>
-              {item.theme.name}
-            </button>
-          ) : (
-            <span>{item.theme.name}</span>
-          )}
+          <span>{item.theme.name}</span>
           {tweaked && (
-            <span className="mx-tweak-badge">{t('marketplace:themes.tweaks.tweakedBadge')}</span>
+            <span className="mx-tweak-badge">{t('marketplace:themes.configuredBadge')}</span>
           )}
           {issues.length > 0 && <ContrastWarning issues={issues} className="mx-theme-warn" />}
         </b>
         <small className="mx-theme-row__meta">
           {item.plugin ? (
-            <button type="button" className="mx-theme-row__source-link" onClick={openPlugin}>
-              {t('settings:appearance.theme.plugin', { plugin: item.plugin.title })}
-            </button>
+            <span>{t('settings:appearance.theme.plugin', { plugin: item.plugin.title })}</span>
           ) : item.marketplace ? (
-            <button type="button" className="mx-theme-row__source-link" onClick={openListing}>
+            <span>
               {item.marketplace.handle
                 ? t('marketplace:themes.fromMarketplaceBy', {
                     publisher: formatPublisherLabel(
@@ -627,7 +670,7 @@ function InstalledThemeRow({
                   })
                 : t('marketplace:themes.fromMarketplace')}
               {` \u00b7 v${item.marketplace.version}`}
-            </button>
+            </span>
           ) : (
             <span>
               {t('settings:appearance.theme.file')}
@@ -642,9 +685,18 @@ function InstalledThemeRow({
                 .join(' \u00b7 ')}
             </span>
           )}
+          {optionsCount > 0 && (
+            <span className="mx-theme-row__parts">
+              {t('marketplace:themes.optionsCount', { count: optionsCount })}
+            </span>
+          )}
         </small>
       </div>
-      <div className="mx-row__end">
+      <div
+        className="mx-row__end"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
         {updateVersion && (
           <Button size="sm" variant="secondary" loading={updating} onClick={onUpdate}>
             {t('marketplace:themes.update')}
@@ -660,6 +712,9 @@ function InstalledThemeRow({
             {t('marketplace:themes.use')}
           </Button>
         )}
+        <Button size="sm" variant="ghost" onClick={onOpen}>
+          {t('marketplace:themes.configure')}
+        </Button>
         <Dropdown
           align="end"
           items={menuItems}
@@ -677,17 +732,35 @@ function InstalledThemeRow({
             </button>
           )}
         />
+        <span className="mx-row__chev" aria-hidden onClick={onOpen}>
+          <Icon icon={ArrowRight01Icon} size={15} />
+        </span>
       </div>
     </div>
   )
 }
 
-/** Mix section: let each optional part follow the active theme or come from another installed theme. */
+/**
+ * On-demand Mix section: shown only for parts where at least one installed theme provides that
+ * part (or a Mix override is already active). Hidden completely for plain color/font collections.
+ */
 function ThemeMixSection({ installed }: { installed: InstalledTheme[] }) {
   const { t } = useTranslation('marketplace')
   const appearance = useSettingsStore((s) => s.settings.appearance)
   const themeMix = appearance.themeMix
   const resolvedMix = useMemo(() => readThemeMix(appearance), [appearance])
+
+  const visibleParts = useMemo(
+    () =>
+      THEME_MIX_PARTS.map((part) => ({
+        part,
+        current: resolvedMix[part],
+        providers: installed.filter((item) => themeHasMixPart(item.theme, part)),
+      })).filter(({ current, providers }) => providers.length > 0 || current !== 'theme'),
+    [installed, resolvedMix],
+  )
+
+  if (visibleParts.length === 0) return null
 
   const setPart = (part: ThemeMixPart, nextValue: string) => {
     const next: ThemeMix = { ...themeMix }
@@ -709,9 +782,7 @@ function ThemeMixSection({ installed }: { installed: InstalledTheme[] }) {
         <p>{t('themes.mix.description')}</p>
       </div>
       <div className="mx-list">
-        {THEME_MIX_PARTS.map((part) => {
-          const current = resolvedMix[part]
-          const providers = installed.filter((item) => themeHasMixPart(item.theme, part))
+        {visibleParts.map(({ part, current, providers }) => {
           const options: { value: string; label: string }[] = [
             { value: 'theme', label: t('themes.mix.followTheme') },
             { value: 'builtin', label: 'Kettu' },

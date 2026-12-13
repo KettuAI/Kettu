@@ -227,13 +227,16 @@ export interface SettingsFile {
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
+    /** Automatically resume interrupted sessions after an app update restart (on by default). */
+    autoResumeAfterUpdate: boolean
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
-    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档；正处于打开视野内的会话永不归档）。 */
+    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
+    strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
@@ -289,6 +292,7 @@ export interface SettingsFile {
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
+    thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
@@ -642,6 +646,10 @@ export function isCodeSize(value: unknown): value is CodeSize {
 }
 
 /** The default width presets for the conversation column (thread and composer). */
+/** How this computer is labeled when it has no custom name. */
+export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
+export type ThisComputerName = (typeof THIS_COMPUTER_NAMES)[number]
+
 export const CONVERSATION_WIDTHS = ['standard', 'wide'] as const
 export type ConversationWidth = (typeof CONVERSATION_WIDTHS)[number]
 
@@ -900,10 +908,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
+    autoResumeAfterUpdate: true,
     autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     agentPasswords: false,
+    strictPermissions: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
     localizeUpstreamTitles: true,
@@ -957,6 +967,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
+    thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
@@ -1195,6 +1206,8 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
+  autoResumeAfterUpdate?: boolean
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
   /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
@@ -1202,6 +1215,8 @@ export interface HostSettings {
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
+  /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
+  strictPermissions?: boolean
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI

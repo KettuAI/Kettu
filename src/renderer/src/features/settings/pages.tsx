@@ -291,7 +291,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           id: 'startup',
           label: t('general.groups.startup'),
         },
-        take(general, ['open-at-login', 'restore', 'background', 'confirm-quit']),
+        take(general, [
+          'open-at-login',
+          'restore',
+          'auto-resume-after-update',
+          'background',
+          'confirm-quit',
+        ]),
       ),
     ],
   }
@@ -411,6 +417,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     (r) =>
       !r.id.startsWith('workflow-') &&
       !r.id.startsWith('bots-') &&
+      r.id !== 'strict-permissions' &&
       r.id !== 'agent-passwords' &&
       r.id !== 'continue-after-limit',
   )
@@ -489,6 +496,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       icon: SquareLock02Icon,
     },
     [
+      ...under(
+        group('strict-permissions', t('general.strictPermissions.name'), { unlabeled: true }),
+        take(agents, ['strict-permissions']),
+      ),
       ...(systemPermissions
         ? part(systemPermissions, headed(systemPermissions.rows, 'system', systemPermissions.title))
         : []),

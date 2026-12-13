@@ -856,10 +856,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         {showProfileArea && floating && floatMountedNow && (
           <>
             {columnOpen && (
-              <div className="kbp-float-backdrop" aria-hidden="true" onClick={handleCloseColumn} />
+              <div
+                className="kbp-float-backdrop app-region-no-drag"
+                aria-hidden="true"
+                onClick={handleCloseColumn}
+              />
             )}
             <div
-              className="kbp-float-wrap"
+              className={cn('kbp-float-wrap', columnOpen && 'app-region-no-drag')}
               data-closing={floatGlide === 'close' ? '' : undefined}
               style={{ '--kbp-w': `${floatWidth}px` } as CSSProperties}
               aria-hidden={!columnOpen}

@@ -7,7 +7,6 @@ import {
   computeSessionRevealPlan,
   hostGroupKey,
   noProjectGroupKey,
-  projectsSubgroupKey,
   SIDEBAR_PINNED_GROUP,
   SIDEBAR_ROWS_SHOWN,
 } from './sidebar-reveal'
@@ -149,7 +148,7 @@ describe('computeSessionRevealPlan', () => {
     }
   })
 
-  it('expands host heading and nested Projects subsection in multi-host view only', () => {
+  it('expands the host heading in multi-host view only', () => {
     const remotePath = onRemoteHost('/srv/repo')
     const group: ProjectGroup = { id: 'grp-remote', name: 'Backend', order: 0 }
     const remoteProject = makeProject({ path: remotePath, groupId: 'grp-remote' })
@@ -170,7 +169,6 @@ describe('computeSessionRevealPlan', () => {
       hostId: REMOTE_HOST_ID,
       expandCollapsedKeys: [
         hostGroupKey(REMOTE_HOST_ID),
-        projectsSubgroupKey(REMOTE_HOST_ID),
         projectGroupCollapseKey(REMOTE_HOST_ID, 'grp-remote'),
         remotePath,
       ],
@@ -391,10 +389,18 @@ describe('computeSessionRevealPlan', () => {
       targetSessionId: 'gp1-child',
       resolvedViaParent: false,
       hostId: null,
-      expandCollapsedKeys: [SIDEBAR_PINNED_GROUP],
+      expandCollapsedKeys: [hostGroupKey(null)],
       expandParentIds: ['gp1'],
       showAllRowsKey: null,
     })
+    const singleHostGlobalPlan = computeSessionRevealPlan({
+      sessionId: 'gp1-child',
+      sessionsById: scratchSessions,
+      projects: [pinnedProject],
+    })
+    expect(singleHostGlobalPlan.ok && singleHostGlobalPlan.expandCollapsedKeys).toEqual([
+      SIDEBAR_PINNED_GROUP,
+    ])
 
     const pinnedProjSession = makeSession({ id: 'pp1', projectPath: '/workspace/pinned-proj' })
     const pinnedProjPlan = computeSessionRevealPlan({
@@ -405,7 +411,7 @@ describe('computeSessionRevealPlan', () => {
       hosts: [null, REMOTE_HOST_ID],
     })
     expect(pinnedProjPlan.ok && pinnedProjPlan.expandCollapsedKeys).toEqual([
-      SIDEBAR_PINNED_GROUP,
+      hostGroupKey(null),
       '/workspace/pinned-proj',
     ])
 

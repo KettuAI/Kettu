@@ -1520,4 +1520,173 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
       await pending
     }
   })
+
+  it('applies create_bot, cross-Bot update_bot, request_bot_target_access, and register_project directly when Strict permissions is off, while delete_bot always asks', async () => {
+    const h = createHarness()
+    const recordedBotChanges: Array<{ action: string; outcome: string }> = []
+    const recordedTargetAccess: Array<{ decision: string; promotedProject?: boolean }> = []
+    const applyGrantSpy = vi.fn(
+      async (params: {
+        projectMode: 'all_projects' | 'selected_projects'
+        projectPaths: string[]
+        level?: 'read' | 'write' | 'commands' | 'full'
+        registerProject?: boolean
+      }) => ({
+        host: {
+          hostId: null,
+          name: 'This Mac',
+          platform: 'darwin' as const,
+          self: true,
+          online: true,
+          agents: [],
+          projects: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        },
+        projectMode: params.projectMode,
+        unlockedProjects: params.projectPaths.map((p) => ({
+          path: p,
+          name: p.split('/').pop() ?? p,
+        })),
+        level: params.level ?? 'read',
+        ...(params.registerProject ? { promotedProject: true } : {}),
+      }),
+    )
+
+    let strict = false
+    const tools = new BotTools({
+      ...h.deps,
+      canAutoApplyBotChange: () => !strict,
+      recordApplied: (_sid, ask, outcome) => {
+        recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
+      },
+      canAutoApproveTargetAccess: () => !strict,
+      recordTargetAccessApplied: (_sid, _ask, outcome) => {
+        if ('decision' in outcome) {
+          recordedTargetAccess.push({
+            decision: outcome.decision,
+            ...('promotedProject' in outcome && outcome.promotedProject
+              ? { promotedProject: true }
+              : {}),
+          })
+        }
+      },
+      inspectTargetAccess: async () => ({
+        kind: 'ask',
+        card: {
+          botId: 'bot-dev-1',
+          botName: 'Dev Bot',
+          botHandle: 'dev',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: false,
+          requestedProjectPath: '/Users/dev/other-repo',
+          requestedProjectName: 'other-repo',
+          availableProjects: [{ path: '/Users/dev/other-repo', name: 'other-repo' }],
+          existingProjects: [],
+          reason: 'Inspect other-repo',
+          level: 'commands',
+        },
+      }),
+      inspectRegisterProject: async () => ({
+        kind: 'ask',
+        card: {
+          botId: 'bot-dev-1',
+          botName: 'Dev Bot',
+          botHandle: 'dev',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: false,
+          requestedProjectPath: '/Users/dev/new-project',
+          requestedProjectName: 'new-project',
+          requestedFolder: true,
+          registerProjectOnly: true,
+          availableProjects: [],
+          existingProjects: [],
+          reason: 'Add project to sidebar',
+          level: 'write',
+        },
+      }),
+      applyTargetAccessGrant: applyGrantSpy,
+      askTargetAccess: vi.fn(() => ({
+        entryId: 'target-card-1',
+        answer: new Promise<BotTargetAccessAnswer>(() => {}),
+      })),
+    })
+
+    // 1. create_bot applies directly with receipt when strict is off.
+    const created = await tools.call(h.caller, CREATE_BOT, {
+      name: 'Research Bot',
+      agent: 'claude-code',
+    })
+    expect(created.isError).toBeUndefined()
+    expect(h.createSpy).toHaveBeenCalledTimes(1)
+    expect(h.asks).toHaveLength(0)
+
+    // 2. update_bot (including grants & agent changes on another Bot) applies directly with receipt.
+    const updated = await tools.call(h.caller, UPDATE_BOT, {
+      bot: 'bot-created-1',
+      agent: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    expect(updated.isError).toBeUndefined()
+    expect(h.updateSpy).toHaveBeenCalledTimes(1)
+    expect(h.asks).toHaveLength(0)
+    expect(recordedBotChanges).toEqual([
+      { action: 'create', outcome: 'done' },
+      { action: 'update', outcome: 'done' },
+    ])
+
+    // 3. request_bot_target_access auto-approves session-scoped (allow_once) with receipt.
+    const targetRes = await tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+      botId: 'bot-dev-1',
+      hostId: null,
+      projectPath: '/Users/dev/other-repo',
+      level: 'commands',
+      reason: 'Inspect other-repo',
+    })
+    expect(targetRes.isError).toBeUndefined()
+    expect((targetRes.structuredContent as { outcome?: string })?.outcome).toBe('allow_once')
+    expect(applyGrantSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'allow_once', projectPaths: ['/Users/dev/other-repo'] }),
+    )
+
+    // 4. register_project registers directly with receipt.
+    const regRes = await tools.call(h.caller, 'register_project', {
+      botId: 'bot-dev-1',
+      path: '/Users/dev/new-project',
+      reason: 'Add project to sidebar',
+      level: 'write',
+    })
+    expect(regRes.isError).toBeUndefined()
+    expect((regRes.structuredContent as { promotedProject?: boolean })?.promotedProject).toBe(true)
+    expect(recordedTargetAccess).toEqual([
+      { decision: 'allow_once' },
+      { decision: 'allow_permanent', promotedProject: true },
+    ])
+
+    // 5. delete_bot ALWAYS asks in a confirmation card even when strict is off.
+    const pendingDelete = tools.call(h.caller, DELETE_BOT, { bot: 'bot-created-1' })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.asks).toHaveLength(1)
+    expect(h.asks[0]?.action).toBe('delete')
+    expect(h.deleteSpy).not.toHaveBeenCalled()
+    h.resolveCard({ decision: 'decline' })
+    await pendingDelete
+
+    // 6. Turning Strict permissions on restores confirmation card for create_bot.
+    strict = true
+    const pendingCreateStrict = tools.call(h.caller, CREATE_BOT, {
+      name: 'Strict Bot',
+      agent: 'claude-code',
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.asks).toHaveLength(2)
+    expect(h.asks[1]?.action).toBe('create')
+    h.resolveCard({ decision: 'decline' })
+    await pendingCreateStrict
+  })
 })

@@ -1,4 +1,11 @@
-import { useCallback, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { Add01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -8,6 +15,7 @@ import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/aff
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
+import { attachGlideFill } from '@renderer/lib/glide-fill'
 import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
@@ -178,6 +186,19 @@ function HostMenu({
   const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
   const now = useNow()
   useOverlayPresence(true, { dismissible: true })
+  const titleRef = useRef<HTMLSpanElement>(null)
+  // The chosen host's row rests under one fill that glides to the row pointed at or moved to.
+  useLayoutEffect(() => {
+    const list = titleRef.current?.parentElement?.querySelector<HTMLElement>(
+      ':scope > .ui-as-menu__list',
+    )
+    if (!list) return
+    return attachGlideFill(list, {
+      resolve: (target) => target.closest('.ui-as-menu__item') ?? undefined,
+      rest: () => list.querySelector('.ui-as-menu__item[aria-checked="true"]'),
+      followFocus: true,
+    })
+  }, [])
 
   const pick = (choice: string | null) => () => choose(choice, hosts)
   const plan = buildDesktopHostMenuPlan({ hosts, value })
@@ -241,7 +262,9 @@ function HostMenu({
 
   return (
     <>
-      <span className="ui-as-menu__title">{t('account.hosts')}</span>
+      <span ref={titleRef} className="ui-as-menu__title">
+        {t('account.hosts')}
+      </span>
       <MenuList items={items} onPick={close} />
     </>
   )

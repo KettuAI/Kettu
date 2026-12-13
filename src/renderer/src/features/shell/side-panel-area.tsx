@@ -963,7 +963,11 @@ export function SidePanelArea({
                           )
                         ) : held === 'swarm' ? (
                           panelSession(renderPanel) ? (
-                            <SwarmPane panel={renderPanel} maximized={maximized} />
+                            <SwarmPane
+                              key={renderPanel}
+                              panel={renderPanel}
+                              maximized={maximized}
+                            />
                           ) : (
                             <UnavailablePane kind="swarm" reason="firstMessage" />
                           )

@@ -16,7 +16,6 @@ import {
   isBotBoundToChannel,
   type BotChannelGraceMap,
 } from '@renderer/stores/bots'
-import { botsGroupKey } from '@renderer/stores/view'
 
 export interface BotSidebarSubtitle {
   text: string
@@ -153,61 +152,6 @@ export function botSidebarSubtitle(
 }
 
 export { shouldShowBotsSectionRunningBadge }
-
-/** Display state for a host's nested Bots subsection in the multi-host "All computers" view. */
-export interface HostBotsSectionState {
-  /** Always visible under an open host so empty remote hosts keep a quiet single-line entry. */
-  visible: boolean
-  /** Number of Bots living on this host. */
-  count: number
-  /** Whether this host currently has zero Bots. */
-  empty: boolean
-  /** Whether the section header can fold/unfold (only when at least one Bot exists). */
-  collapsible: boolean
-  /** Per-host collapse key stored in `collapsedProjects`. */
-  foldKey: string
-  /** Whether the subsection is currently expanded. */
-  open: boolean
-  /** Plain section heading text without parenthesized counts (e.g. `Bot` / `Bots`). */
-  title: string
-  /** Whether to render the Bot rows below the header. */
-  showList: boolean
-  /** Whether to show the collapsed running-count summary badge in the section header. */
-  showRunningBadge: boolean
-}
-
-/**
- * Resolves the display state of a host's nested Bots subsection in multi-host view:
- * renders a compact single-line empty row when `botCount === 0`, or a collapsible heading
- * with a plain count when at least one Bot exists.
- */
-export function resolveHostBotsSection(params: {
-  hostId: string | null
-  botCount: number
-  open: boolean
-  runningCount?: number
-  title: string
-}): HostBotsSectionState {
-  const count = Math.max(0, params.botCount)
-  const empty = count === 0
-  const collapsible = !empty
-  return {
-    visible: true,
-    count,
-    empty,
-    collapsible,
-    foldKey: botsGroupKey(params.hostId),
-    open: params.open,
-    title: params.title,
-    showList: collapsible && params.open,
-    showRunningBadge:
-      collapsible &&
-      shouldShowBotsSectionRunningBadge({
-        open: params.open,
-        runningCount: params.runningCount ?? 0,
-      }),
-  }
-}
 
 /** 单个主机下 Bot 分区的实时运行统计结果。 */
 export interface HostBotsRunningSummary {

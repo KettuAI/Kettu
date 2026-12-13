@@ -34,6 +34,7 @@ import {
   resultResponse,
   SERVER_UNAVAILABLE,
   sharedMethod,
+  stripModernMeta,
   type Era,
   type Id,
   type Message,
@@ -184,6 +185,34 @@ export function legacyInit(
   }
 }
 
+/**
+ * Whether an upstream server advertised support for MCP 2026-07-28 `subscriptions/*` requests.
+ * Legacy upstreams and stateless servers without subscription/change-notification capabilities
+ * reject `subscriptions/listen` with `-32601`, so the router answers those locally instead.
+ */
+function supportsSubscriptions(era: Era, init: Record<string, unknown>): boolean {
+  if (era !== 'modern') return false
+  const caps = isRecord(init.capabilities) ? init.capabilities : null
+  if (!caps) return false
+  if (caps.subscriptions === false) return false
+  if (caps.subscriptions === true || isRecord(caps.subscriptions)) return true
+  if (isRecord(caps.tools) && caps.tools.listChanged === true) return true
+  if (isRecord(caps.prompts) && caps.prompts.listChanged === true) return true
+  if (
+    isRecord(caps.resources) &&
+    (caps.resources.listChanged === true || caps.resources.subscribe === true)
+  ) {
+    return true
+  }
+  return false
+}
+
+function isMethodNotFoundError(error: Response['error'] | undefined, reason?: string): boolean {
+  if (error?.code === METHOD_NOT_FOUND) return true
+  const textToCheck = reason ?? error?.message ?? ''
+  return /method not found|-32601/i.test(textToCheck)
+}
+
 /** What a new client's `server/discover` is answered with. */
 export function modernDiscover(era: Era, init: Record<string, unknown>): Record<string, unknown> {
   if (era === 'modern') {
@@ -219,6 +248,10 @@ export class Instance {
   lastCallAt: number | null = null
   /** Why the last start failed, while nothing has started since. */
   error: string | null = null
+  /** Set once an upstream rejects `subscriptions/*` with `-32601`, avoiding repeated retries. */
+  subscriptionsUnsupported = false
+  /** Transport errors already logged via `onerror`, so `send().catch()` does not log them twice. */
+  private readonly reportedErrors = new WeakSet<object>()
 
   constructor(readonly options: InstanceOptions) {}
 
@@ -292,9 +325,13 @@ export class Instance {
       throw error
     }
     this.upstream = upstream
+    this.subscriptionsUnsupported = false
     const transport = upstream.transport
     transport.onmessage = (message) => this.received(message)
-    transport.onerror = (error) => this.options.log('warn', `${serverName}: ${text(error)}`)
+    transport.onerror = (error) => {
+      if (typeof error === 'object' && error !== null) this.reportedErrors.add(error)
+      this.options.log('warn', `${serverName}: ${text(error)}`)
+    }
     transport.onclose = () => {
       if (this.upstream === upstream) this.closed(upstream)
     }
@@ -307,7 +344,10 @@ export class Instance {
     })
     try {
       await transport.start()
-      await Promise.race([this.open(link), timeout])
+      const opening = this.open(link, upstream)
+      // Avoid an unhandled rejection if `timeout` settles the race before `open` unwinds.
+      opening.catch(() => undefined)
+      await Promise.race([opening, timeout])
       this.error = null
       this.startedAt = Date.now()
       this.options.status?.(null)
@@ -317,6 +357,7 @@ export class Instance {
       this.error = reason
       this.options.status?.(reason)
       this.upstream = null
+      this.endAll(reason)
       void transport.close().catch(() => undefined)
       throw new Error(reason, { cause: error })
     } finally {
@@ -332,75 +373,156 @@ export class Instance {
   }
 
   /** The opening exchange, in the era the link speaks first and then the other. */
-  private async open(link: Link | null): Promise<void> {
+  private async open(link: Link | null, upstream: Upstream): Promise<void> {
     const shared = this.sharing === 'folder' || this.sharing === 'all'
     const client = shared || !link ? this.options.client : (link.client() ?? this.options.client)
     const capabilities = shared || !link ? {} : link.capabilities()
     const version = !shared && link?.era === 'legacy' ? link.askedVersion() : LEGACY_VERSION
-    const legacy = async (): Promise<Response> =>
-      this.ask('initialize', { protocolVersion: version, capabilities, clientInfo: client })
-    const modern = async (probe: boolean): Promise<Response> => {
-      this.upstream?.transport.setProtocolVersion?.(MODERN_VERSION)
-      // An old server may never answer a method it does not know, which only means it is old.
-      const wait = probe ? Math.min(PROBE_MS, this.options.startMs / 2) : undefined
-      return this.ask(
-        'server/discover',
-        {
-          _meta: {
-            [META_VERSION]: MODERN_VERSION,
-            [META_CLIENT]: client,
-            [META_CAPABILITIES]: capabilities,
-          },
+    const active = (): boolean => this.upstream === upstream
+    const askLegacy = (): { id: Id; promise: Promise<Response> } => {
+      // Clear any modern version previously placed on an HTTP transport before `initialize`.
+      upstream.transport.setProtocolVersion?.('')
+      return this.ask('initialize', { protocolVersion: version, capabilities, clientInfo: client })
+    }
+    const askModern = (): { id: Id; promise: Promise<Response> } => {
+      upstream.transport.setProtocolVersion?.(MODERN_VERSION)
+      return this.ask('server/discover', {
+        _meta: {
+          [META_VERSION]: MODERN_VERSION,
+          [META_CLIENT]: client,
+          [META_CAPABILITIES]: capabilities,
         },
-        wait,
-      )
+      })
     }
     const accept = (era: Era, result: Record<string, unknown>): void => {
+      if (!active()) throw new Error('The server exited')
       this.era = era
       this.init = result
       this.options.answers.opened(this.options.serverId, this.options.spec, era, result)
-      if (era === 'legacy') {
-        const negotiated =
-          typeof result.protocolVersion === 'string' ? result.protocolVersion : null
-        if (negotiated) this.upstream?.transport.setProtocolVersion?.(negotiated)
-        this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      if (era === 'modern') {
+        upstream.transport.setProtocolVersion?.(MODERN_VERSION)
+        return
       }
+      const negotiated = typeof result.protocolVersion === 'string' ? result.protocolVersion : null
+      if (negotiated) upstream.transport.setProtocolVersion?.(negotiated)
+      this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     }
     if (link?.era === 'modern' && !shared) {
-      const answer = await modern(true)
+      const kept = this.options.answers.get(this.options.serverId, this.options.spec)
+      // A server already known to speak 2026-07-28 gets half the start budget before fallback so
+      // slow cold starts do not send a stray `initialize`; unknown servers fall back after PROBE_MS.
+      const wait =
+        kept?.era === 'modern'
+          ? this.options.startMs / 2
+          : Math.min(PROBE_MS, this.options.startMs / 2)
+      const discover = askModern()
+      let probeTimer: ReturnType<typeof setTimeout> | null = null
+      let answer: Response | 'timeout'
+      try {
+        answer = await Promise.race([
+          discover.promise,
+          new Promise<'timeout'>((resolve) => {
+            probeTimer = setTimeout(() => resolve('timeout'), wait)
+          }),
+        ])
+      } finally {
+        if (probeTimer) clearTimeout(probeTimer)
+      }
+      if (!active()) {
+        throw new Error(
+          answer !== 'timeout'
+            ? (answer.error?.message ?? 'The server exited')
+            : 'The server exited',
+        )
+      }
+      if (answer === 'timeout') {
+        // Keep `server/discover` tracked while trying `initialize`: a slow dual-era stdio server
+        // locks modern on the queued `server/discover` and rejects the pipelined `initialize` with
+        // -32022, so accepting the first valid result lets either era succeed without dropping it.
+        const init = askLegacy()
+        const race = await this.openFirst(
+          { id: discover.id, era: 'modern', promise: discover.promise },
+          { id: init.id, era: 'legacy', promise: init.promise },
+        )
+        if ('era' in race) return accept(race.era, race.result)
+        if (refusesLegacy(race.second.error) && active()) {
+          const discovered = await askModern().promise
+          if (discovered.result) return accept('modern', discovered.result)
+          throw new Error(
+            discovered.error?.message ?? race.first.error?.message ?? 'The server refused to open',
+          )
+        }
+        throw new Error(
+          race.second.error?.message ?? race.first.error?.message ?? 'The server refused to open',
+        )
+      }
       if (answer.result) return accept('modern', answer.result)
-      const fallback = await legacy()
+      const fallback = await askLegacy().promise
       if (fallback.result) return accept('legacy', fallback.result)
+      if (refusesLegacy(fallback.error) && active()) {
+        const discovered = await askModern().promise
+        if (discovered.result) return accept('modern', discovered.result)
+        throw new Error(
+          discovered.error?.message ?? answer.error?.message ?? 'The server refused to open',
+        )
+      }
       throw new Error(fallback.error?.message ?? 'The server refused to open')
     }
-    const answer = await legacy()
+    const answer = await askLegacy().promise
     if (answer.result) return accept('legacy', answer.result)
-    if (refusesLegacy(answer.error)) {
-      const discovered = await modern(false)
+    if (refusesLegacy(answer.error) && active()) {
+      const discovered = await askModern().promise
       if (discovered.result) return accept('modern', discovered.result)
       throw new Error(discovered.error?.message ?? 'The server refused to open')
     }
     throw new Error(answer.error?.message ?? 'The server refused to open')
   }
 
-  /** A request of Kettu's own to the server, answered as an error after `waitMs` if given. */
-  private ask(method: string, params: Record<string, unknown>, waitMs?: number): Promise<Response> {
-    const id = `kettu-${this.nextId++}`
+  /** Resolves with the first opening probe that returns a result, or with both errors once settled. */
+  private openFirst(
+    first: { id: Id; era: Era; promise: Promise<Response> },
+    second: { id: Id; era: Era; promise: Promise<Response> },
+  ): Promise<
+    { era: Era; result: Record<string, unknown> } | { first: Response; second: Response }
+  > {
     return new Promise((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | null = null
-      this.opening.set(id, {
-        resolve: (response) => {
-          if (timer) clearTimeout(timer)
-          resolve(response)
-        },
-      })
-      if (waitMs !== undefined) {
-        timer = setTimeout(() => {
-          if (this.opening.delete(id)) resolve(errorResponse(id, SERVER_UNAVAILABLE, 'No answer'))
-        }, waitMs)
+      let done = false
+      let firstRes: Response | null = null
+      let secondRes: Response | null = null
+      const finish = (
+        outcome:
+          { era: Era; result: Record<string, unknown> } | { first: Response; second: Response },
+      ): void => {
+        if (done) return
+        done = true
+        this.opening.delete(first.id)
+        this.opening.delete(second.id)
+        resolve(outcome)
       }
+      void first.promise.then((res) => {
+        firstRes = res
+        if (res.result) return finish({ era: first.era, result: res.result })
+        if (secondRes) finish({ first: firstRes, second: secondRes })
+      })
+      void second.promise.then((res) => {
+        secondRes = res
+        if (res.result) return finish({ era: second.era, result: res.result })
+        if (firstRes) finish({ first: firstRes, second: secondRes })
+      })
+    })
+  }
+
+  /** A request of Kettu's own to the server. */
+  private ask(
+    method: string,
+    params: Record<string, unknown>,
+  ): { id: Id; promise: Promise<Response> } {
+    const id = `kettu-${this.nextId++}`
+    const promise = new Promise<Response>((resolve) => {
+      this.opening.set(id, { resolve })
       this.send({ jsonrpc: '2.0', id, method, params })
     })
+    return { id, promise }
   }
 
   /** A link's request, sent on with an id of the instance's own. */
@@ -429,6 +551,8 @@ export class Instance {
     params = this.ownTokens(forwarded.link, params)
     if (this.era === 'modern' && forwarded.link.era !== 'modern') {
       params = { ...params, _meta: { ...metaOf(params), ...forwarded.link.modernMeta() } }
+    } else if (this.era === 'legacy') {
+      params = stripModernMeta(params)
     }
     this.send({
       jsonrpc: '2.0',
@@ -477,7 +601,11 @@ export class Instance {
     if (!upstream) return
     this.touch()
     upstream.transport.send(message as JSONRPCMessage).catch((error: unknown) => {
-      this.options.log('warn', `${this.options.serverName}: could not send: ${text(error)}`)
+      const alreadyReported =
+        typeof error === 'object' && error !== null && this.reportedErrors.has(error)
+      if (!alreadyReported) {
+        this.options.log('warn', `${this.options.serverName}: could not send: ${text(error)}`)
+      }
       if (isRequest(message)) this.failed(message.id, text(error))
     })
   }
@@ -492,6 +620,11 @@ export class Instance {
     const forwarded = this.forwarded.get(id)
     if (!forwarded) return
     this.forwarded.delete(id)
+    if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(undefined, reason)) {
+      this.subscriptionsUnsupported = true
+      forwarded.link.reply(errorResponse(forwarded.id, METHOD_NOT_FOUND, reason))
+      return
+    }
     forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, reason))
   }
 
@@ -515,6 +648,9 @@ export class Instance {
     const forwarded = this.forwarded.get(response.id)
     if (!forwarded) return
     this.forwarded.delete(response.id)
+    if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(response.error)) {
+      this.subscriptionsUnsupported = true
+    }
     const { link } = forwarded
     const result = response.result
     if (result?.resultType === 'input_required' && link.era !== 'modern') {
@@ -930,6 +1066,21 @@ export class Link {
       case 'logging/setLevel':
         if (shared || !instance.running) return this.reply(resultResponse(request.id, {}))
         break
+    }
+    if (request.method.startsWith('subscriptions/')) {
+      const known = await this.opened()
+      if ('error' in known) {
+        return this.reply(errorResponse(request.id, SERVER_UNAVAILABLE, known.error))
+      }
+      if (instance.subscriptionsUnsupported || !supportsSubscriptions(known.era, known.init)) {
+        return this.reply(
+          errorResponse(
+            request.id,
+            METHOD_NOT_FOUND,
+            `${request.method} is not supported by ${name}`,
+          ),
+        )
+      }
     }
     const refusal = this.refusal(request)
     if (refusal !== null) {

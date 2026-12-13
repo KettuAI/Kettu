@@ -1,18 +1,41 @@
-// 识别 Markdown 表格中需要右对齐的数值列，以及需要折行并按内容保底最小宽度的文本/代码列。
+// Whole-table weighted column allocation, long-note sub-row selection, and HAST extraction
+// for chat Markdown tables.
 
-export type ProseColumnKind = 'compact' | 'wide'
+export type ColumnKind = 'numeric' | 'short' | 'prose'
 
-/** 单列布局标记：用于为表头和正文单元格统一设置折行模式与内容感知最小宽度。 */
-export interface TableColumnLayout {
-  /** 正文折行档位；为 null 表示该列正文保持紧凑单行。 */
-  prose: ProseColumnKind | null
-  /** 内容感知最小宽度（单位 em，仅在 prose 非空时提供）。 */
-  minWidthEm: number | null
-  /** 正文保持单行但表头本身较长时，仅允许表头换行而不拉宽正文列。 */
+export type TableLayoutMode =
+  'fit-natural' | 'balanced-fit' | 'comfortable-scroll' | 'relaxed-scroll'
+
+export interface WeightedColumn {
+  /** Original column index in the source table. */
+  index: number
+  kind: ColumnKind
+  isNumeric: boolean
+  /** Allows a long header over a compact numeric/short column to wrap cleanly. */
   wrapHeader: boolean
+  naturalPx: number
+  minPx: number
+  typicalPx: number
+  widthPx: number
 }
 
-interface HastNode {
+export interface WeightedTableLayout {
+  cols: WeightedColumn[]
+  tableWidthPx: number
+  mode: TableLayoutMode
+}
+
+export interface SubrowSplit {
+  mainIndices: number[]
+  demotedIndices: number[]
+}
+
+export interface ExtractedTableData {
+  headers: string[]
+  rows: string[][]
+}
+
+export interface HastNode {
   type: string
   tagName?: string
   value?: string
@@ -20,10 +43,25 @@ interface HastNode {
   children?: HastNode[]
 }
 
-// 匹配计数、金额或度量值：可选正负号/近似号或货币符号、带分隔符数字、小数部分及短单位（%、ms、KB、× 等）。
-const NUMBER = /^[+\-−±~≈]?\s?[$€£¥]?\d[\d,_\u2009 ]*(?:\.\d+)?\s?(?:%|[a-zA-Zµ]{1,3}|×)?$/
+// Matches counts, amounts, and metrics: optional sign/currency, separated digits, decimals, and short units.
+const NUMBER_RE =
+  /^[+\-\u2212\u00b1~\u2248]?\s?[$\u20ac\u00a3\u00a5]?\d[\d,_\u2009 ]*(?:\.\d+)?\s?(?:%|[a-zA-Z\u00b5]{1,3}|\u00d7)?$/
 
-function textOf(node: HastNode): string {
+const WIDE_CHAR_SINGLE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u
+const WIDE_CHAR_GLOBAL =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/gu
+
+const INLINE_ATOM_TAGS = new Set(['code', 'a'])
+const BOLD_TAGS = new Set(['strong', 'b'])
+
+// Pixel padding reserved between adjacent columns; the last visible column drops right padding.
+const COLUMN_GAP_PX = 18
+const NUMERIC_LEFT_PAD_PX = 16
+const INLINE_CHIP_OVERHEAD_PX = 10
+
+function textOf(node: HastNode | undefined): string {
+  if (!node) return ''
   if (node.type === 'text') return node.value ?? ''
   if (node.tagName === 'br') return '\n'
   return (node.children ?? []).map(textOf).join('')
@@ -33,362 +71,596 @@ function elements(node: HastNode | undefined, tag: string): HastNode[] {
   return (node?.children ?? []).filter((child) => child.tagName === tag)
 }
 
-function alignOf(cell: HastNode): unknown {
+function explicitAlignOf(cell: HastNode | undefined): string | null {
+  if (!cell) return null
   const props = cell.properties ?? {}
-  if (props.align) return props.align
+  if (typeof props.align === 'string' && props.align.trim() !== '') {
+    return props.align.trim().toLowerCase()
+  }
   const style = typeof props.style === 'string' ? props.style : ''
-  return /text-align\s*:/.test(style) ? style : null
+  const match = /text-align\s*:\s*([a-z-]+)/i.exec(style)
+  return match ? match[1]!.toLowerCase() : null
 }
 
-/** 统计表格的正文行数与最大列数。 */
+function spanValue(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string') {
+    const parsed = Number.parseInt(raw, 10)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 1
+}
+
+function headerAndBodyRows(table: HastNode | undefined): {
+  headerCells: HastNode[]
+  bodyRows: HastNode[][]
+  columns: number
+} {
+  const headerRow = elements(table, 'thead').flatMap((head) => elements(head, 'tr'))[0]
+  const headerCells = elements(headerRow, 'th')
+  const bodyRows = elements(table, 'tbody')
+    .flatMap((body) => elements(body, 'tr'))
+    .map((row) => elements(row, 'td'))
+  const columns = Math.max(headerCells.length, ...bodyRows.map((row) => row.length), 0)
+  return { headerCells, bodyRows, columns }
+}
+
+/** Counts body rows and maximum columns of a HAST table node. */
 export function tableSize(table: HastNode | undefined): { rows: number; columns: number } {
-  const rows = elements(table, 'tbody').flatMap((body) => elements(body, 'tr'))
-  const header = elements(table, 'thead').flatMap((head) => elements(head, 'tr'))[0]
-  const columns = Math.max(
-    elements(header, 'th').length,
-    ...rows.map((row) => elements(row, 'td').length),
-  )
-  return { rows: rows.length, columns }
+  const { bodyRows, columns } = headerAndBodyRows(table)
+  return { rows: bodyRows.length, columns }
 }
 
-/**
- * 返回正文全为数值（忽略空单元格）的列下标，跳过 Markdown 已显式指定对齐方式的列。
- */
+/** Returns true when any cell uses colSpan or rowSpan > 1 so sub-row splitting stays off. */
+export function tableHasSpans(table: HastNode | undefined): boolean {
+  const { headerCells, bodyRows } = headerAndBodyRows(table)
+  for (const cell of headerCells) {
+    if (spanValue(cell.properties?.colSpan) > 1 || spanValue(cell.properties?.rowSpan) > 1) {
+      return true
+    }
+  }
+  for (const row of bodyRows) {
+    for (const cell of row) {
+      if (spanValue(cell.properties?.colSpan) > 1 || spanValue(cell.properties?.rowSpan) > 1) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Extracts clean flat headers and body rows directly from the HAST table node. */
+export function extractTableDataFromNode(table: HastNode | undefined): ExtractedTableData | null {
+  const { headerCells, bodyRows, columns } = headerAndBodyRows(table)
+  if (columns === 0) return null
+  const cleanCell = (cell: HastNode | undefined) =>
+    textOf(cell)
+      .replace(/\s*\n\s*/g, ' ')
+      .trim()
+  const headers = Array.from({ length: columns }, (_, i) => cleanCell(headerCells[i]))
+  const rows = bodyRows.map((row) => Array.from({ length: columns }, (_, i) => cleanCell(row[i])))
+  return { headers, rows }
+}
+
+/** Returns lowercase searchable text for each body row (indexed in tbody order). */
+export function tableRowSearchIndex(table: HastNode | undefined): string[] {
+  const { bodyRows } = headerAndBodyRows(table)
+  return bodyRows.map((row) =>
+    row
+      .map((cell) => textOf(cell).trim())
+      .join(' ')
+      .toLowerCase(),
+  )
+}
+
+/** Returns indices of columns whose non-empty body values are all numeric and lack explicit alignment. */
 export function numericColumns(table: HastNode | undefined): number[] {
-  const rows = elements(table, 'tbody').flatMap((body) => elements(body, 'tr'))
-  const width = tableSize(table).columns
+  const { bodyRows, columns } = headerAndBodyRows(table)
   const numeric: number[] = []
-  for (let column = 0; column < width; column++) {
-    const cells = rows.map((row) => elements(row, 'td')[column]).filter(Boolean)
-    if (cells.some((cell) => alignOf(cell))) continue
+  for (let column = 0; column < columns; column++) {
+    const cells = bodyRows.map((row) => row[column]).filter(Boolean)
+    if (cells.some((cell) => explicitAlignOf(cell) !== null)) continue
     const values = cells.map((cell) => textOf(cell).trim()).filter((value) => value !== '')
-    if (values.length > 0 && values.every((value) => NUMBER.test(value))) numeric.push(column)
+    if (values.length > 0 && values.every((value) => NUMBER_RE.test(value))) numeric.push(column)
   }
   return numeric
 }
 
-// 超过 PROSE_WIDTH 视觉宽度的可断行单元格进入折行模式（CJK 与全角标点按双宽计）；
-// 超过 UNBROKEN_WRAP_WIDTH 的超长连续串（如长路径或 URL）同样允许折行，避免挤垮相邻列；
-// 超过 WIDE_PROSE_WIDTH 的长段落或多行内代码列升级为 wide 档位。
-const PROSE_WIDTH = 24
-const UNBROKEN_WRAP_WIDTH = 36
-const WIDE_PROSE_WIDTH = 52
-const HEADER_WRAP_WIDTH = 18
-
-// prose 列内容感知最小宽度的下限与封顶值（单位 em，相对表格单元格字号）。
-const COMPACT_MIN_EM = 12
-const WIDE_MIN_EM = 18
-const MAX_PROSE_MIN_EM = 21
-
-// 单个行内代码/文件芯片/链接因等宽字形、内边距或前置图标引入的额外视觉宽（以半角字符计）。
-const INLINE_ATOM_OVERHEAD = 2.5
-// 将逻辑段半角视觉宽换算为 border-box em 宽的系数及列右内边距余量（兼容 Windows 字体略宽特性）。
-const EM_PER_VISUAL_UNIT = 0.62
-const CELL_PADDING_EM = 1.6
-// 逻辑段尾部分隔符（如 `/`、`；`）留在行尾时预留的视觉宽。
-const SEGMENT_SEPARATOR_VISUAL = 1.5
-
-const WIDE_CHARS =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/gu
-const INLINE_ATOM_TAGS = new Set(['code', 'a'])
-// 顶层文本中用于切分并列条目组的常见分隔符（不含普通英文句点或连字符，避免误切词内符号）。
-const GROUP_SEPARATOR_RE = /\s*[/|;；、·]\s*/
-
-type CellToken =
-  | { kind: 'break' }
-  | { kind: 'atom'; text: string; visual: number; wide: number }
-  | { kind: 'text'; text: string }
-
-function visualWidth(text: string): { width: number; wide: number } {
-  const wide = text.match(WIDE_CHARS)?.length ?? 0
-  return { width: text.length + wide, wide }
+interface CellMeasure {
+  maxLinePx: number
+  totalPx: number
+  longestUnbrokenPx: number
+  hasBreak: boolean
 }
 
-/** 将单元格 HAST 子树拍平为换行符、行内原子（code/a）与普通文本序列。 */
-function tokenizeCell(node: HastNode, out: CellToken[]): void {
+function measureRunPx(
+  text: string,
+  fontSize: number,
+  mono: boolean,
+  bold: boolean,
+): {
+  px: number
+  hasBreak: boolean
+} {
+  let px = 0
+  let hasBreak = false
+  const scale = bold ? 1.05 : 1
+  for (const ch of text) {
+    if (WIDE_CHAR_SINGLE.test(ch)) {
+      px += fontSize * (mono ? 0.98 : 1.02) * scale
+      hasBreak = true
+    } else if (/\s/.test(ch)) {
+      px += fontSize * 0.34
+      hasBreak = true
+    } else if (mono) {
+      px += Math.max(9.5, fontSize - 1.5) * 0.6
+    } else if (/[MWQO]/.test(ch)) {
+      px += fontSize * 0.82 * scale
+    } else if (/[A-Z0-9]/.test(ch)) {
+      px += fontSize * 0.66 * scale
+    } else if (/[mw]/.test(ch)) {
+      px += fontSize * 0.78 * scale
+    } else if (/[ilI.,:;'`!|()[\]]/.test(ch)) {
+      px += fontSize * 0.34 * scale
+    } else {
+      px += fontSize * 0.58 * scale
+    }
+  }
+  return { px, hasBreak }
+}
+
+interface MeasureState {
+  currentLinePx: number
+  maxLinePx: number
+  totalPx: number
+  longestUnbrokenPx: number
+  atomCount: number
+  hasBreak: boolean
+  lineCount: number
+}
+
+function flushLine(state: MeasureState): void {
+  if (state.currentLinePx > state.maxLinePx) state.maxLinePx = state.currentLinePx
+  state.currentLinePx = 0
+  state.lineCount++
+}
+
+function walkCellMeasure(
+  node: HastNode,
+  fontSize: number,
+  bold: boolean,
+  state: MeasureState,
+): void {
   if (node.type === 'text') {
     const raw = node.value ?? ''
     if (!raw) return
     const parts = raw.split(/\r?\n/)
     for (let i = 0; i < parts.length; i++) {
-      if (i > 0) out.push({ kind: 'break' })
-      if (parts[i] !== '') out.push({ kind: 'text', text: parts[i]! })
+      if (i > 0) {
+        flushLine(state)
+        state.hasBreak = true
+      }
+      const part = parts[i]!
+      if (!part) continue
+      const { px, hasBreak } = measureRunPx(part, fontSize, false, bold)
+      state.currentLinePx += px
+      state.totalPx += px
+      if (hasBreak) state.hasBreak = true
+      for (const word of part.replace(WIDE_CHAR_GLOBAL, ' ').split(/\s+/)) {
+        if (!word) continue
+        const wordPx = measureRunPx(word, fontSize, false, bold).px
+        if (wordPx > state.longestUnbrokenPx) state.longestUnbrokenPx = wordPx
+      }
     }
     return
   }
+
   if (node.tagName === 'br') {
-    out.push({ kind: 'break' })
+    flushLine(state)
+    state.hasBreak = true
     return
   }
+
   if (node.tagName && INLINE_ATOM_TAGS.has(node.tagName)) {
     const text = textOf(node).trim()
     if (!text) return
-    const { width, wide } = visualWidth(text)
-    out.push({ kind: 'atom', text, visual: width + INLINE_ATOM_OVERHEAD, wide })
+    const mono = node.tagName === 'code'
+    state.atomCount++
+    const { px, hasBreak } = measureRunPx(text, fontSize, mono, bold)
+    const atomPx = px + INLINE_CHIP_OVERHEAD_PX
+    state.currentLinePx += atomPx
+    state.totalPx += atomPx
+    if (hasBreak) state.hasBreak = true
+    if (!/\s/.test(text)) {
+      if (atomPx > state.longestUnbrokenPx) state.longestUnbrokenPx = atomPx
+    } else {
+      for (const word of text.replace(WIDE_CHAR_GLOBAL, ' ').split(/\s+/)) {
+        if (!word) continue
+        const partPx = measureRunPx(word, fontSize, mono, bold).px + INLINE_CHIP_OVERHEAD_PX
+        if (partPx > state.longestUnbrokenPx) state.longestUnbrokenPx = partPx
+      }
+    }
     return
   }
+
+  const nextBold = bold || (node.tagName !== undefined && BOLD_TAGS.has(node.tagName))
   for (const child of node.children ?? []) {
-    tokenizeCell(child, out)
+    walkCellMeasure(child, fontSize, nextBold, state)
   }
 }
 
-/** 按换行 token 切分行，并去除每行首尾的空白字符，保留行中空格与行内原子。 */
-function splitLines(tokens: readonly CellToken[]): CellToken[][] {
-  const lines: CellToken[][] = []
-  let current: CellToken[] = []
-  const flush = () => {
-    while (current.length > 0 && current[0]!.kind === 'text') {
-      const trimmed = current[0]!.text.trimStart()
-      if (trimmed === '') current.shift()
-      else {
-        current[0] = { kind: 'text', text: trimmed }
-        break
-      }
-    }
-    while (current.length > 0 && current[current.length - 1]!.kind === 'text') {
-      const last = current[current.length - 1]!
-      if (last.kind !== 'text') break
-      const trimmed = last.text.trimEnd()
-      if (trimmed === '') current.pop()
-      else {
-        current[current.length - 1] = { kind: 'text', text: trimmed }
-        break
-      }
-    }
-    if (current.length > 0) lines.push(current)
-    current = []
+function measureCell(cell: HastNode | undefined, fontSize: number): CellMeasure {
+  if (!cell) return { maxLinePx: 0, totalPx: 0, longestUnbrokenPx: 0, hasBreak: false }
+  const state: MeasureState = {
+    currentLinePx: 0,
+    maxLinePx: 0,
+    totalPx: 0,
+    longestUnbrokenPx: 0,
+    atomCount: 0,
+    hasBreak: false,
+    lineCount: 0,
   }
-  for (const token of tokens) {
-    if (token.kind === 'break') flush()
-    else current.push(token)
+  walkCellMeasure(cell, fontSize, false, state)
+  flushLine(state)
+  if (state.atomCount >= 2 || state.lineCount > 1) state.hasBreak = true
+  return {
+    maxLinePx: state.maxLinePx,
+    totalPx: state.totalPx,
+    longestUnbrokenPx: state.longestUnbrokenPx,
+    hasBreak: state.hasBreak,
   }
-  flush()
-  return lines
 }
 
-/** 提取普通文本中最长的非 CJK 连续词宽（CJK 字符可按字断行，不构成不可断宽）。 */
-function maxAsciiWordWidth(text: string): number {
-  let max = 0
-  const chunks = text.replace(WIDE_CHARS, ' ').split(/\s+/)
-  for (const chunk of chunks) {
-    if (chunk.length > max) max = chunk.length
+function percentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0
+  const idx = (sorted.length - 1) * p
+  const lo = Math.floor(idx)
+  const hi = Math.ceil(idx)
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (idx - lo)
+}
+
+interface ColumnProfile {
+  index: number
+  isNumeric: boolean
+  explicitAlign: string | null
+  isShort: boolean
+  maxCellPx: number
+  maxLinePx: number
+  maxUnbrokenPx: number
+  anyBreak: boolean
+  typicalPx: number
+  headerNaturalPx: number
+  bodyNaturalPx: number
+  naturalPx: number
+  pad: number
+}
+
+function buildProfiles(
+  table: HastNode | undefined,
+  columnIndices: readonly number[],
+  fontSizePx: number,
+): ColumnProfile[] {
+  const { headerCells, bodyRows } = headerAndBodyRows(table)
+  const numericSet = new Set(numericColumns(table))
+  const visibleCount = columnIndices.length
+  const profiles: ColumnProfile[] = []
+
+  for (let pos = 0; pos < visibleCount; pos++) {
+    const colIndex = columnIndices[pos]!
+    const isNumeric = numericSet.has(colIndex)
+    const padRight = pos === visibleCount - 1 ? 0 : COLUMN_GAP_PX
+    const padLeft = isNumeric && pos > 0 ? NUMERIC_LEFT_PAD_PX : 0
+    const pad = padRight + padLeft
+
+    const headerMeasure = measureCell(headerCells[colIndex], Math.max(10.5, fontSizePx - 1))
+    const headerNaturalPx = Math.ceil(headerMeasure.maxLinePx + pad + 4)
+
+    let explicitAlign: string | null = explicitAlignOf(headerCells[colIndex])
+    const cellTotals: number[] = []
+    let maxCellPx = 0
+    let maxLinePx = 0
+    let maxUnbrokenPx = 0
+    let anyBreak = false
+
+    for (const row of bodyRows) {
+      const cell = row[colIndex]
+      if (!explicitAlign) explicitAlign = explicitAlignOf(cell)
+      const m = measureCell(cell, fontSizePx)
+      if (m.totalPx > 0) cellTotals.push(m.totalPx)
+      if (m.totalPx > maxCellPx) maxCellPx = m.totalPx
+      if (m.maxLinePx > maxLinePx) maxLinePx = m.maxLinePx
+      if (m.longestUnbrokenPx > maxUnbrokenPx) maxUnbrokenPx = m.longestUnbrokenPx
+      if (m.hasBreak) anyBreak = true
+    }
+
+    cellTotals.sort((a, b) => a - b)
+    const p75 = percentile(cellTotals, 0.75)
+    const mean =
+      cellTotals.length > 0 ? cellTotals.reduce((a, b) => a + b, 0) / cellTotals.length : 0
+
+    // Blend P75 and max so one outlier row never hijacks a whole column into an empty canyon.
+    const typicalPx = Math.min(
+      maxCellPx,
+      Math.max(p75 * 1.08, mean * 1.15, p75 * 0.65 + maxCellPx * 0.35),
+    )
+
+    // Reserve a cushion against proportional font variance so short cells never mis-wrap.
+    const bodyNaturalPx = Math.ceil(maxLinePx + pad + 10)
+    const naturalPx = Math.max(bodyNaturalPx, headerNaturalPx)
+    const isShort = !isNumeric && maxCellPx <= 118 && (bodyNaturalPx <= 148 || !anyBreak)
+
+    profiles.push({
+      index: colIndex,
+      isNumeric,
+      explicitAlign,
+      isShort,
+      maxCellPx,
+      maxLinePx,
+      maxUnbrokenPx,
+      anyBreak,
+      typicalPx,
+      headerNaturalPx,
+      bodyNaturalPx,
+      naturalPx,
+      pad,
+    })
   }
-  return max
+
+  return profiles
 }
 
 /**
- * 估算单行内「适合单行完整呈现的最宽单元」视觉宽度：
- * - 取最宽不可断行内原子（如单个 hash、文件名 chip 或短代码片段）与普通词宽；
- * - 若该行包含 >= 2 个行内原子且存在顶层分隔符（如 `/`、`|`、`；`、`、`），
- *   按分隔符切分为并列逻辑段（如 `` `38224` B `e3f94494cdc80bef` ``），以最宽逻辑段作为目标单行宽。
+ * Picks oversized prose/notes columns to demote into full-width sub-rows on crowded wide tables.
+ * Small or comfortably fitting tables return an empty `demotedIndices` list and stay flat.
  */
-function desiredLineUnitVisual(line: readonly CellToken[]): number {
-  let maxAtomic = 0
-  let atomCount = 0
-  for (const token of line) {
-    if (token.kind === 'atom') {
-      atomCount++
-      if (/\s/.test(token.text)) {
-        // 含空格的行内代码可在空格处折行，仅以其最长词宽作为不可断下限。
-        const word = maxAsciiWordWidth(token.text)
-        const atomUnit = word > 0 ? word + INLINE_ATOM_OVERHEAD : token.visual
-        if (atomUnit > maxAtomic) maxAtomic = atomUnit
-      } else if (token.visual > maxAtomic) {
-        maxAtomic = token.visual
-      }
-    } else if (token.kind === 'text') {
-      const word = maxAsciiWordWidth(token.text)
-      if (word > maxAtomic) maxAtomic = word
-    }
+export function pickSubrowColumns(
+  table: HastNode | undefined,
+  containerWidth: number,
+  fontSizePx = 12.5,
+): SubrowSplit {
+  const { columns, rows } = tableSize(table)
+  const all = Array.from({ length: columns }, (_, i) => i)
+  if (columns < 4 || rows === 0 || containerWidth <= 0 || tableHasSpans(table)) {
+    return { mainIndices: all, demotedIndices: [] }
   }
 
-  if (atomCount < 2) return maxAtomic
-
-  // 沿顶层普通文本中的分隔符拆出并列逻辑段，避免多组 `数值 + hash` 或 `文件A/文件B` 被压碎成单片段竖条。
-  const segments: { visual: number; atoms: number }[] = []
-  let segVisual = 0
-  let segAtoms = 0
-  const pushSegment = () => {
-    if (segVisual > 0) segments.push({ visual: segVisual, atoms: segAtoms })
-    segVisual = 0
-    segAtoms = 0
+  const profiles = buildProfiles(table, all, fontSizePx)
+  const sumNatural = profiles.reduce((sum, p) => sum + p.naturalPx, 0)
+  if (sumNatural <= containerWidth + 16) {
+    return { mainIndices: all, demotedIndices: [] }
   }
 
-  for (const token of line) {
-    if (token.kind === 'atom') {
-      segVisual += token.visual
-      segAtoms++
-    } else if (token.kind === 'text') {
-      if (!GROUP_SEPARATOR_RE.test(token.text)) {
-        segVisual += visualWidth(token.text).width
-        continue
-      }
-      const parts = token.text.split(GROUP_SEPARATOR_RE)
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i]!.trim()
-        if (part !== '') segVisual += visualWidth(part).width
-        if (i < parts.length - 1) pushSegment()
-      }
-    }
-  }
-  pushSegment()
+  const candidates = profiles
+    .slice(1)
+    .filter(
+      (p) =>
+        !p.isNumeric &&
+        p.explicitAlign !== 'right' &&
+        p.explicitAlign !== 'center' &&
+        p.typicalPx >= 175 &&
+        p.anyBreak,
+    )
+    .map((p) => ({
+      profile: p,
+      // Prefer trailing notes/remarks columns when multiple prose columns compete closely.
+      score: p.typicalPx * (p.index === columns - 1 ? 1.15 : 1),
+    }))
+    .sort((a, b) => b.score - a.score)
 
-  if (segments.length < 2) return maxAtomic
-
-  let maxSegment = maxAtomic
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!
-    if (seg.atoms === 0) continue
-    // 非末段通常会将分隔符留在当前行尾（例如 `38224 B e3f94494cdc80bef /`）。
-    const withSep = i < segments.length - 1 ? seg.visual + SEGMENT_SEPARATOR_VISUAL : seg.visual
-    if (withSep > maxSegment) maxSegment = withSep
+  if (candidates.length === 0) {
+    return { mainIndices: all, demotedIndices: [] }
   }
-  return maxSegment
+
+  const demoted = [candidates[0]!.profile.index]
+
+  // Only demote a second heavy prose column if the remaining table is still strongly crowded
+  // and at least 3 main columns stay aligned on the primary row.
+  const remainingWidth = profiles
+    .filter((p) => !demoted.includes(p.index))
+    .reduce((sum, p) => sum + Math.min(p.naturalPx, 175), 0)
+
+  if (
+    candidates.length >= 2 &&
+    columns - demoted.length >= 4 &&
+    remainingWidth > containerWidth * 1.12 &&
+    candidates[1]!.profile.typicalPx >= 210
+  ) {
+    demoted.push(candidates[1]!.profile.index)
+  }
+
+  demoted.sort((a, b) => a - b)
+  const demotedSet = new Set(demoted)
+  return {
+    mainIndices: all.filter((i) => !demotedSet.has(i)),
+    demotedIndices: demoted,
+  }
 }
 
-interface CellAnalysis {
-  kind: ProseColumnKind
-  minWidthEm: number
-}
-
-function classifyCell(cell: HastNode | undefined): CellAnalysis | null {
-  if (!cell) return null
-  const tokens: CellToken[] = []
-  tokenizeCell(cell, tokens)
-  const lines = splitLines(tokens)
-  if (lines.length === 0) return null
-
-  let totalVisual = 0
-  let maxLineVisual = 0
-  let atomCount = 0
-  let hasBreak = lines.length > 1
-  let desiredUnit = 0
-
-  for (const line of lines) {
-    let lineVisual = 0
-    for (const token of line) {
-      if (token.kind === 'atom') {
-        atomCount++
-        lineVisual += token.visual
-        if (token.wide > 0 || /\s/.test(token.text)) hasBreak = true
-      } else if (token.kind === 'text') {
-        const { width, wide } = visualWidth(token.text)
-        lineVisual += width
-        if (wide > 0 || /\s/.test(token.text)) hasBreak = true
-      }
-    }
-    totalVisual += lineVisual
-    if (lineVisual > maxLineVisual) maxLineVisual = lineVisual
-    const unit = desiredLineUnitVisual(line)
-    if (unit > desiredUnit) desiredUnit = unit
-  }
-
-  // 包含 2 个及以上行内代码/文件引用/链接时，即使元素间无空格（如 `` `a.dwg`/`b.dwg` ``）也视为可在元素间断行。
-  if (atomCount >= 2) hasBreak = true
-
-  const wraps = (totalVisual > PROSE_WIDTH && hasBreak) || maxLineVisual > UNBROKEN_WRAP_WIDTH
-  if (!wraps) return null
-
-  const kind: ProseColumnKind =
-    totalVisual > WIDE_PROSE_WIDTH || maxLineVisual > WIDE_PROSE_WIDTH ? 'wide' : 'compact'
-  const baseFloor = kind === 'wide' ? WIDE_MIN_EM : COMPACT_MIN_EM
-  const contentMin = Math.ceil(desiredUnit * EM_PER_VISUAL_UNIT + CELL_PADDING_EM)
-  const minWidthEm = Math.min(MAX_PROSE_MIN_EM, Math.max(baseFloor, contentMin))
-  return { kind, minWidthEm }
-}
-
-/** 判断非 prose 列的表头自身是否过长且可断行，避免长表头硬撑宽紧凑数字/标签列。 */
-function shouldWrapHeader(cell: HastNode | undefined): boolean {
-  if (!cell) return false
-  const tokens: CellToken[] = []
-  tokenizeCell(cell, tokens)
-  const lines = splitLines(tokens)
-  if (lines.length === 0) return false
-
-  let totalVisual = 0
-  let atomCount = 0
-  let hasBreak = lines.length > 1
-  for (const line of lines) {
-    for (const token of line) {
-      if (token.kind === 'atom') {
-        atomCount++
-        totalVisual += token.visual
-        if (token.wide > 0 || /\s/.test(token.text)) hasBreak = true
-      } else if (token.kind === 'text') {
-        const { width, wide } = visualWidth(token.text)
-        totalVisual += width
-        if (wide > 0 || /\s/.test(token.text)) hasBreak = true
-      }
-    }
-  }
-  if (atomCount >= 2) hasBreak = true
-  return totalVisual > HEADER_WRAP_WIDTH && hasBreak
+export interface WeightedLayoutOptions {
+  /** Subset of original column indices to lay out (defaults to all columns). */
+  columnIndices?: readonly number[]
+  /** Uses generous scrollable column widths instead of fitting inside containerWidth. */
+  relaxed?: boolean
+  /** Table body cell font size in CSS pixels (scales with Settings > Appearance text size). */
+  fontSizePx?: number
+  /** Stretches a naturally narrow main header to containerWidth when paired with full-width sub-rows. */
+  stretchToContainer?: boolean
 }
 
 /**
- * 综合正文与表头内容计算各列布局：
- * - 正文触发折行时，返回 `compact` / `wide` 档位与内容感知最小宽度 `minWidthEm`；
- * - 正文保持单行但表头偏长时，标记 `wrapHeader: true` 仅允许表头换行。
+ * Computes balanced column pixel widths using square-root weighted water-filling:
+ * - Narrow tables hug their natural content width instead of stretching across empty space.
+ * - Medium tables fill containerWidth with zero horizontal scroll and balanced wrap heights.
+ * - Genuinely wide tables hold readable column floors and scroll smoothly.
  */
-export function tableColumnLayouts(table: HastNode | undefined): Map<number, TableColumnLayout> {
-  const headerRow = elements(table, 'thead').flatMap((head) => elements(head, 'tr'))[0]
-  const headerCells = elements(headerRow, 'th')
-  const rows = elements(table, 'tbody').flatMap((body) => elements(body, 'tr'))
-  const width = tableSize(table).columns
-  const layouts = new Map<number, TableColumnLayout>()
+export function computeWeightedTableLayout(
+  table: HastNode | undefined,
+  containerWidth: number,
+  options: WeightedLayoutOptions = {},
+): WeightedTableLayout {
+  const { relaxed = false, fontSizePx = 12.5, stretchToContainer = false } = options
+  const totalColumns = tableSize(table).columns
+  const indices = options.columnIndices ?? Array.from({ length: totalColumns }, (_, i) => i)
+  if (indices.length === 0) {
+    return { cols: [], tableWidthPx: 0, mode: 'fit-natural' }
+  }
 
-  for (let column = 0; column < width; column++) {
-    let kind: ProseColumnKind | null = null
-    let minWidthEm: number | null = null
-    for (const row of rows) {
-      const analysis = classifyCell(elements(row, 'td')[column])
-      if (!analysis) continue
-      if (analysis.kind === 'wide') kind = 'wide'
-      else if (kind === null) kind = 'compact'
-      if (minWidthEm === null || analysis.minWidthEm > minWidthEm) {
-        minWidthEm = analysis.minWidthEm
+  const safeContainer = Math.max(240, Math.floor(containerWidth))
+  const profiles = buildProfiles(table, indices, fontSizePx)
+
+  const cols: (WeightedColumn & { weight: number })[] = profiles.map((p) => {
+    const kind: ColumnKind = p.isNumeric ? 'numeric' : p.isShort ? 'short' : 'prose'
+    let minPx: number
+    let wrapHeader = false
+
+    if (p.isNumeric) {
+      minPx = Math.min(
+        p.naturalPx,
+        Math.max(p.bodyNaturalPx, Math.min(p.headerNaturalPx, 86 + p.pad)),
+      )
+      if (p.headerNaturalPx > minPx + 6) wrapHeader = true
+    } else if (p.isShort) {
+      minPx = Math.min(
+        p.naturalPx,
+        Math.max(p.bodyNaturalPx, Math.min(p.headerNaturalPx, 108 + p.pad)),
+      )
+      if (p.headerNaturalPx > minPx + 6) wrapHeader = true
+    } else {
+      const atomFloor = Math.min(p.maxUnbrokenPx, 152) + p.pad + 4
+      const densityFloor =
+        p.typicalPx > 260 ? 144 + p.pad : p.typicalPx > 170 ? 120 + p.pad : 98 + p.pad
+      const desiredFloor = Math.max(
+        atomFloor,
+        densityFloor,
+        Math.min(p.headerNaturalPx, 92 + p.pad),
+      )
+      minPx = Math.min(p.naturalPx, Math.round(desiredFloor))
+    }
+
+    // Square-root weighting yields roughly balanced line counts across prose columns of different lengths.
+    const weight =
+      kind === 'numeric' ? 0.08 : kind === 'short' ? 0.22 : Math.sqrt(Math.max(40, p.typicalPx))
+
+    return {
+      index: p.index,
+      kind,
+      isNumeric: p.isNumeric,
+      wrapHeader,
+      naturalPx: p.naturalPx,
+      minPx,
+      typicalPx: p.typicalPx,
+      widthPx: minPx,
+      weight,
+    }
+  })
+
+  const sumNatural = cols.reduce((sum, c) => sum + c.naturalPx, 0)
+  const sumMin = cols.reduce((sum, c) => sum + c.minPx, 0)
+
+  let mode: TableLayoutMode
+  let tableWidthPx: number
+
+  if (!relaxed && sumNatural <= safeContainer) {
+    for (const c of cols) c.widthPx = c.naturalPx
+    tableWidthPx = sumNatural
+    mode = 'fit-natural'
+  } else if (!relaxed && sumMin <= safeContainer) {
+    mode = 'balanced-fit'
+    for (const c of cols) c.widthPx = c.minPx
+    let rem = safeContainer - sumMin
+
+    // Satisfy compact/numeric columns up to their natural single-line width first.
+    const shortCols = cols.filter((c) => c.kind !== 'prose' && c.widthPx < c.naturalPx)
+    const shortNeed = shortCols.reduce((sum, c) => sum + (c.naturalPx - c.widthPx), 0)
+    if (shortNeed > 0 && rem > 0) {
+      const ratio = Math.min(1, rem / shortNeed)
+      for (const c of shortCols) {
+        const add = Math.floor((c.naturalPx - c.widthPx) * ratio)
+        c.widthPx += add
+        rem -= add
       }
     }
-    if (kind !== null) {
-      const floor = kind === 'wide' ? WIDE_MIN_EM : COMPACT_MIN_EM
-      layouts.set(column, {
-        prose: kind,
-        minWidthEm: Math.max(floor, minWidthEm ?? floor),
-        wrapHeader: false,
-      })
-    } else if (shouldWrapHeader(headerCells[column])) {
-      layouts.set(column, { prose: null, minWidthEm: null, wrapHeader: true })
+
+    const softCap = Math.max(240, Math.round(safeContainer * (cols.length <= 3 ? 0.62 : 0.44)))
+    const waterFill = (useSoftCap: boolean) => {
+      for (let iter = 0; iter < cols.length + 2 && rem > 1; iter++) {
+        const active = cols.filter((c) => {
+          const cap = useSoftCap ? Math.min(c.naturalPx, Math.max(c.minPx, softCap)) : c.naturalPx
+          return c.widthPx < cap - 0.5
+        })
+        if (active.length === 0) break
+        const wSum = active.reduce((sum, c) => sum + c.weight, 0)
+        if (wSum <= 0) break
+        let distributed = 0
+        for (const c of active) {
+          const cap = useSoftCap ? Math.min(c.naturalPx, Math.max(c.minPx, softCap)) : c.naturalPx
+          const add = Math.min(cap - c.widthPx, (rem * c.weight) / wSum)
+          c.widthPx += add
+          distributed += add
+        }
+        rem -= distributed
+        if (distributed < 0.5) break
+      }
     }
+
+    waterFill(true)
+    if (rem > 1) waterFill(false)
+
+    let roundedSum = 0
+    for (const c of cols) {
+      c.widthPx = Math.floor(c.widthPx)
+      roundedSum += c.widthPx
+    }
+    const diff = safeContainer - roundedSum
+    const widestProse = [...cols].sort((a, b) => b.typicalPx - a.typicalPx)[0]
+    if (widestProse && diff > 0) widestProse.widthPx += diff
+    tableWidthPx = cols.reduce((sum, c) => sum + c.widthPx, 0)
+  } else {
+    mode = relaxed ? 'relaxed-scroll' : 'comfortable-scroll'
+    for (const c of cols) {
+      if (c.kind === 'numeric' || c.kind === 'short') {
+        c.widthPx = Math.min(c.naturalPx, relaxed ? 220 : 165)
+      } else {
+        const maxC = relaxed ? 340 : 250
+        const scaled = Math.round(
+          c.minPx + Math.sqrt(Math.max(0, c.typicalPx - 80)) * (relaxed ? 8.5 : 5),
+        )
+        c.widthPx = Math.min(c.naturalPx, Math.max(c.minPx, Math.min(maxC, scaled)))
+      }
+    }
+    tableWidthPx = cols.reduce((sum, c) => sum + c.widthPx, 0)
   }
 
-  return layouts
-}
-
-/**
- * 返回需要折行的列及其档位：`compact` 适用于短语与中等路径，`wide` 适用于长段落、多行备注或长行内代码列。
- */
-export function proseColumnKinds(table: HastNode | undefined): Map<number, ProseColumnKind> {
-  const kinds = new Map<number, ProseColumnKind>()
-  for (const [column, layout] of tableColumnLayouts(table)) {
-    if (layout.prose !== null) kinds.set(column, layout.prose)
+  // When sub-rows span containerWidth underneath a narrower main header, stretch main columns
+  // evenly to align edges cleanly.
+  if (stretchToContainer && tableWidthPx < safeContainer) {
+    const extra = safeContainer - tableWidthPx
+    const proseTargets = cols.filter((c) => c.kind === 'prose')
+    const targets = proseTargets.length > 0 ? proseTargets : cols
+    const each = Math.floor(extra / targets.length)
+    for (const c of targets) c.widthPx += each
+    targets[targets.length - 1]!.widthPx += extra - each * targets.length
+    tableWidthPx = safeContainer
   }
-  return kinds
-}
 
-/** 返回需要折行的列下标列表。 */
-export function proseColumns(table: HastNode | undefined): number[] {
-  return [...proseColumnKinds(table).keys()]
-}
-
-interface TableCellStyleLike {
-  getPropertyValue?(name: string): string
-  setProperty(name: string, value: string): void
-  removeProperty(name: string): string
+  return {
+    cols: cols.map((col) => ({
+      index: col.index,
+      kind: col.kind,
+      isNumeric: col.isNumeric,
+      wrapHeader: col.wrapHeader,
+      naturalPx: col.naturalPx,
+      minPx: col.minPx,
+      typicalPx: col.typicalPx,
+      widthPx: col.widthPx,
+    })),
+    tableWidthPx,
+    mode,
+  }
 }
 
 interface TableCellLike {
   tagName?: string
-  style?: TableCellStyleLike
   hasAttribute(name: string): boolean
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
@@ -396,61 +668,35 @@ interface TableCellLike {
   toggleAttribute(name: string, force?: boolean): boolean
 }
 
+interface TableRowLike {
+  hasAttribute?(name: string): boolean
+  cells: ArrayLike<TableCellLike>
+}
+
 interface TableLike {
-  rows: ArrayLike<{ cells: ArrayLike<TableCellLike> }>
+  rows: ArrayLike<TableRowLike>
 }
 
-function normalizeLayout(
-  entry: ProseColumnKind | TableColumnLayout | undefined,
-): TableColumnLayout | null {
-  if (!entry) return null
-  if (typeof entry === 'string') {
-    return { prose: entry, minWidthEm: null, wrapHeader: false }
-  }
-  return entry
-}
-
-/** 将数值对齐、prose 折行、内容感知最小宽度与长表头换行属性幂等地写入表格的所有单元格。 */
-export function applyTableColumnMarks(
-  table: TableLike,
-  numeric: readonly number[],
-  columns: ReadonlyMap<number, ProseColumnKind | TableColumnLayout>,
-): void {
-  const numericSet = new Set(numeric)
+/** Applies column kind, numeric alignment, and header-wrap attributes idempotently across cells. */
+export function applyTableColumnMarks(table: TableLike, cols: readonly WeightedColumn[]): void {
   for (let r = 0; r < table.rows.length; r++) {
-    const cells = table.rows[r]!.cells
+    const row = table.rows[r]!
+    if (row.hasAttribute?.('data-subrow-detail')) continue
+    const cells = row.cells
     for (let i = 0; i < cells.length; i++) {
+      const col = cols[i]
+      if (!col) continue
       const cell = cells[i]!
       const isHeader = cell.tagName ? cell.tagName.toUpperCase() === 'TH' : r === 0
-      const isNum = numericSet.has(i)
-      if (cell.hasAttribute('data-numeric') !== isNum) cell.toggleAttribute('data-numeric', isNum)
-
-      const layout = normalizeLayout(columns.get(i))
-      const proseKind = layout?.prose ?? null
-      if (proseKind !== null) {
-        if (cell.getAttribute('data-prose') !== proseKind) {
-          cell.setAttribute('data-prose', proseKind)
-        }
-      } else if (cell.hasAttribute('data-prose')) {
-        cell.removeAttribute('data-prose')
+      if (cell.hasAttribute('data-numeric') !== col.isNumeric) {
+        cell.toggleAttribute('data-numeric', col.isNumeric)
       }
-
-      const headerWrap = isHeader && proseKind === null && layout?.wrapHeader === true
+      if (cell.getAttribute('data-col-kind') !== col.kind) {
+        cell.setAttribute('data-col-kind', col.kind)
+      }
+      const headerWrap = isHeader && col.wrapHeader
       if (cell.hasAttribute('data-header-wrap') !== headerWrap) {
         cell.toggleAttribute('data-header-wrap', headerWrap)
-      }
-
-      if (cell.style) {
-        const nextMin =
-          proseKind !== null && layout?.minWidthEm !== null && layout?.minWidthEm !== undefined
-            ? `${layout.minWidthEm}em`
-            : ''
-        const currentMin = cell.style.getPropertyValue?.('--table-col-min')?.trim()
-        if (nextMin !== '') {
-          if (currentMin !== nextMin) cell.style.setProperty('--table-col-min', nextMin)
-        } else if (currentMin !== '') {
-          cell.style.removeProperty('--table-col-min')
-        }
       }
     }
   }

@@ -1,0 +1,1519 @@
+// Unified Theme Home page for built-in Kettu, Marketplace, file-installed, and plugin themes:
+// compact live preview, declarative theme options, minimal personal overrides (background, reading
+// font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Alert02Icon,
+  ArrowRight01Icon,
+  Copy01Icon,
+  Delete02Icon,
+  FileExportIcon,
+  FolderOpenIcon,
+  InformationCircleIcon,
+  LockIcon,
+  MoreHorizontalIcon,
+  PaintBoardIcon,
+  PuzzleIcon,
+  SparklesIcon,
+  Tick02Icon,
+  Upload01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { bundledThemesInfo } from 'shiki/themes'
+import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
+import { readThemeMix } from '@shared/theme-mix'
+import { classifyThemeAsset } from '@shared/theme-package'
+import {
+  computeDarkenOverlayFixes,
+  countLegacyThemeTweaks,
+  emptyThemeTweak,
+  hasThemeTweaks,
+  mergeThemeWithTweak,
+  pruneEmptyThemeTweak,
+  resolveThemeOptionValues,
+  stripLegacyThemeTweaks,
+  type ThemeBackgroundPatch,
+  type ThemeTweak,
+  type ThemeTweakAssetCategory,
+  type ThemeVariantTweak,
+} from '@shared/theme-tweaks'
+import {
+  BUILTIN_THEME_ID,
+  parseColor,
+  resolveThemeBackgrounds,
+  resolveThemeIcons,
+  resolveThemeLocalizedText,
+  resolveThemeWindow,
+  THEME_BACKGROUND_FITS,
+  THEME_BACKGROUND_REGIONS,
+  THEME_FONTS,
+  themePinnedMode,
+  themeVariant,
+  type InstalledTheme,
+  type Theme,
+  type ThemeBackgroundFit,
+  type ThemeBackgroundRegion,
+  type ThemeMode,
+  type ThemeOption,
+  type ThemeOptionSwatch,
+  type ThemeOptionValue,
+} from '@shared/themes'
+import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
+import { Textarea } from '@renderer/components/ui/textarea'
+import { toast } from '@renderer/components/ui/toast'
+import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { CONFIRM, SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
+import {
+  BUILTIN_COLORS,
+  themeColors,
+  themeContrast,
+} from '@renderer/features/settings/theme-colors'
+import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { useReason } from '@renderer/features/settings/theme-reason'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useDark } from '@renderer/hooks/use-dark'
+import { errorMessage } from '@renderer/lib/host'
+import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { formatPublisherLabel } from './discover-model'
+import { itemKey, updateFor } from './model'
+import { ListingFrame, Missing } from './parts'
+import { openPluginPage } from './plugin-landing'
+import { askAgent } from './published-model'
+import { SaveThemeDialog } from './save-theme-dialog'
+import { ThemeTweakPreview } from './theme-tweak-preview'
+
+function cloneTweak(tweak: ThemeTweak): ThemeTweak {
+  return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
+}
+
+function ensureVariant(tweak: ThemeTweak, mode: ThemeMode): ThemeVariantTweak {
+  const existing = tweak[mode]
+  if (existing) return existing
+  const created: ThemeVariantTweak = {}
+  tweak[mode] = created
+  return created
+}
+
+function assetShortName(assetPath: string): string {
+  const slash = assetPath.lastIndexOf('/')
+  return slash >= 0 ? assetPath.slice(slash + 1) : assetPath
+}
+
+function resolveSwatchColor(swatch: ThemeOptionSwatch, mode: ThemeMode): string {
+  return typeof swatch === 'string' ? swatch : swatch[mode]
+}
+
+function formatRangeValue(value: number, max: number, unit: string | undefined): string {
+  if (unit === '%' && max <= 1) return `${Math.round(value * 100)}%`
+  const rounded = Number(value.toFixed(2))
+  return `${rounded}${unit ?? ''}`
+}
+
+function rangeStep(min: number, max: number, step: number | undefined): number {
+  if (step && step > 0) return step
+  return max - min <= 2 ? 0.05 : 1
+}
+
+export function ThemeHome({
+  id,
+  tab,
+  back,
+}: {
+  id: string
+  tab: MarketplaceTab
+  back: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const themesState = useThemesStore((s) => s.state)
+  const revision = useThemesStore((s) => s.revision)
+  const appDark = useDark()
+  const [loadedOnce, setLoadedOnce] = useState(() => themesState.installed.length > 0)
+
+  useEffect(() => {
+    let active = true
+    void window.kettu.themes
+      .get()
+      .then((next) => {
+        receiveThemes(next)
+        if (active) setLoadedOnce(true)
+      })
+      .catch(() => {
+        if (active) setLoadedOnce(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [id])
+
+  const isBuiltIn = id === BUILTIN_THEME_ID
+  const baseInstalled: InstalledTheme | null = useMemo(
+    () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
+    [id, isBuiltIn, themesState.installed],
+  )
+  const backLabel = tab === 'installed' ? t('themes.home.backToThemes') : undefined
+
+  if (!isBuiltIn && !baseInstalled) {
+    return (
+      <ListingFrame back={back} label={backLabel}>
+        {loadedOnce ? <Missing back={back} /> : null}
+      </ListingFrame>
+    )
+  }
+
+  return (
+    <ListingFrame back={back} label={backLabel} rise>
+      <ThemeHomeInner
+        key={id}
+        id={id}
+        isBuiltIn={isBuiltIn}
+        baseInstalled={baseInstalled}
+        revision={revision}
+        appDark={appDark}
+        back={back}
+      />
+    </ListingFrame>
+  )
+}
+
+interface PendingSave {
+  id: string
+  tweak: ThemeTweak
+  cssText?: string | null
+  seq: number
+}
+
+function ThemeHomeInner({
+  id,
+  isBuiltIn,
+  baseInstalled,
+  revision,
+  appDark,
+  back,
+}: {
+  id: string
+  isBuiltIn: boolean
+  baseInstalled: InstalledTheme | null
+  revision: number
+  appDark: boolean
+  back: () => void
+}) {
+  const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const locale = i18n.language
+  const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
+  const reason = useReason()
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const themesState = useThemesStore((s) => s.state)
+  const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
+
+  const baseTheme: Theme | null = baseInstalled?.theme ?? null
+  const themeName = baseTheme?.name ?? 'Kettu'
+  const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
+  const storedRecord = themesState.tweaks?.[id] ?? null
+  const isTweaked = hasThemeTweaks(themesState, id)
+  const isActive = themesState.chosen === id && !themesState.failed
+  const safeModeActive = themesState.safeMode?.active === true
+
+  const storedTweak = useMemo(() => storedRecord?.tweak ?? emptyThemeTweak(), [storedRecord])
+  const storedTweakKey = useMemo(() => JSON.stringify(storedTweak), [storedTweak])
+
+  const [selectedMode, setSelectedMode] = useState<ThemeMode>(
+    () => pinnedMode ?? (appDark ? 'dark' : 'light'),
+  )
+  const editMode: ThemeMode = pinnedMode ?? selectedMode
+  const otherMode: ThemeMode | null = pinnedMode ? null : editMode === 'light' ? 'dark' : 'light'
+
+  const [localDraft, setLocalDraft] = useState<{
+    baseKey: string
+    seq: number
+    tweak: ThemeTweak
+  } | null>(null)
+  const draftTweak =
+    localDraft && localDraft.baseKey === storedTweakKey ? localDraft.tweak : storedTweak
+
+  const [draftCss, setDraftCss] = useState('')
+  const [cssLoaded, setCssLoaded] = useState(false)
+  const [cssExpanded, setCssExpanded] = useState(() => storedRecord?.hasCss === true)
+  const [bgRegion, setBgRegion] = useState<ThemeBackgroundRegion>('window')
+
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
+  const [removeOpen, setRemoveOpen] = useState(false)
+
+  // Single-flight coalesced save queue so rapid slider drags never flood IPC or replay old frames.
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingRef = useRef<PendingSave | null>(null)
+  const inFlightRef = useRef(false)
+  const seqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  const runQueue = useCallback(async (): Promise<boolean> => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (inFlightRef.current) return true
+    if (!pendingRef.current) return true
+
+    inFlightRef.current = true
+    if (mountedRef.current) setSaving(true)
+    let allOk = true
+
+    try {
+      while (pendingRef.current) {
+        const next = pendingRef.current
+        pendingRef.current = null
+        try {
+          const result = await window.kettu.themes.setTweak(next.id, {
+            tweak: pruneEmptyThemeTweak(next.tweak),
+            ...(next.cssText !== undefined ? { cssText: next.cssText } : {}),
+          })
+          if (!result.ok) {
+            allOk = false
+            if (mountedRef.current) setSaveError(reason(result.error))
+            continue
+          }
+          if (mountedRef.current) setSaveError(null)
+          const savedTweak = result.state.tweaks?.[next.id]?.tweak ?? emptyThemeTweak()
+          const savedKey = JSON.stringify(savedTweak)
+          if (mountedRef.current) {
+            setLocalDraft((prev) => {
+              if (!prev) return null
+              if (prev.seq <= next.seq && pendingRef.current === null) return null
+              return { ...prev, baseKey: savedKey }
+            })
+          }
+          receiveThemes(result.state, { forceCssResync: next.cssText !== undefined })
+        } catch (error) {
+          allOk = false
+          if (mountedRef.current) setSaveError(errorMessage(error))
+        }
+      }
+    } finally {
+      inFlightRef.current = false
+      if (mountedRef.current) setSaving(false)
+    }
+
+    return allOk
+  }, [reason])
+
+  const flushRef = useRef(runQueue)
+  useEffect(() => {
+    flushRef.current = runQueue
+  }, [runQueue])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      void flushRef.current()
+    }
+  }, [])
+
+  // Load user's tweak theme.css when mounted or when external sync changes hasCss.
+  useEffect(() => {
+    let cancelled = false
+    void window.kettu.themes
+      .readTweakCss(id)
+      .then((css) => {
+        if (!cancelled) {
+          setDraftCss(css)
+          setCssLoaded(true)
+          if (css.trim().length > 0) setCssExpanded(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDraftCss('')
+          setCssLoaded(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [id, storedRecord?.hasCss])
+
+  const commitTweak = useCallback(
+    (updater: (next: ThemeTweak) => void, immediate = false) => {
+      const base = pendingRef.current?.id === id ? pendingRef.current.tweak : draftTweak
+      const next = cloneTweak(base)
+      updater(next)
+      const pruned = pruneEmptyThemeTweak(next)
+      const seq = ++seqRef.current
+      setLocalDraft({ baseKey: storedTweakKey, seq, tweak: pruned })
+      pendingRef.current = {
+        id,
+        tweak: pruned,
+        seq,
+        ...(pendingRef.current?.id === id && pendingRef.current.cssText !== undefined
+          ? { cssText: pendingRef.current.cssText }
+          : {}),
+      }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      if (immediate) {
+        void runQueue()
+      } else {
+        saveTimerRef.current = setTimeout(() => {
+          saveTimerRef.current = null
+          void runQueue()
+        }, 160)
+      }
+    },
+    [draftTweak, id, runQueue, storedTweakKey],
+  )
+
+  const availableAssetsMap = useMemo(() => {
+    const map = new Map<string, ThemeAssetKind>()
+    for (const asset of baseInstalled?.assets ?? []) {
+      const classified = classifyThemeAsset(asset)
+      if (classified.ok) map.set(asset, classified.kind)
+    }
+    for (const asset of storedRecord?.assets ?? []) {
+      const classified = classifyThemeAsset(asset)
+      if (classified.ok) map.set(asset, classified.kind)
+    }
+    return map
+  }, [baseInstalled, storedRecord])
+
+  const cssValidation = useMemo(() => {
+    if (draftCss.trim().length === 0) return { ok: true as const, assets: [] as string[] }
+    return validateThemeCss(draftCss, availableAssetsMap, { file: 'theme.css' })
+  }, [draftCss, availableAssetsMap])
+
+  const commitCss = useCallback(
+    (nextCss: string, immediate = false) => {
+      setDraftCss(nextCss)
+      if (nextCss.trim().length > 0) {
+        const checked = validateThemeCss(nextCss, availableAssetsMap, { file: 'theme.css' })
+        if (!checked.ok) return
+      }
+      const seq = ++seqRef.current
+      pendingRef.current = {
+        id,
+        tweak: pendingRef.current?.id === id ? pendingRef.current.tweak : draftTweak,
+        cssText: nextCss,
+        seq,
+      }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      if (immediate) {
+        void runQueue().then((ok) => {
+          if (ok && nextCss.trim().length > 0) {
+            toast(t('marketplace:themes.home.css.appliedToast'), undefined, { tone: 'success' })
+          }
+        })
+      } else {
+        saveTimerRef.current = setTimeout(() => {
+          saveTimerRef.current = null
+          void runQueue()
+        }, 350)
+      }
+    },
+    [availableAssetsMap, draftTweak, id, runQueue, t],
+  )
+
+  const effectiveTheme = useMemo(
+    () => mergeThemeWithTweak(baseTheme, draftTweak),
+    [baseTheme, draftTweak],
+  )
+  const resolvedOptionValues = useMemo(
+    () => resolveThemeOptionValues(baseTheme, draftTweak.options),
+    [baseTheme, draftTweak.options],
+  )
+  const legacyCount = useMemo(() => countLegacyThemeTweaks(draftTweak), [draftTweak])
+
+  const allContrastIssues = useMemo(() => themeContrast(effectiveTheme), [effectiveTheme])
+  const modeContrastIssues = useMemo(
+    () => allContrastIssues.filter((issue) => issue.mode === editMode),
+    [allContrastIssues, editMode],
+  )
+  const otherModeContrastCount = useMemo(
+    () => (otherMode ? allContrastIssues.filter((issue) => issue.mode === otherMode).length : 0),
+    [allContrastIssues, otherMode],
+  )
+
+  const effectiveResolvedColors = useMemo(
+    () => ({
+      light: themeColors(effectiveTheme, 'light'),
+      dark: themeColors(effectiveTheme, 'dark'),
+    }),
+    [effectiveTheme],
+  )
+  const effectiveModeColors = effectiveResolvedColors[editMode]
+  const effectiveModeBackgrounds = useMemo(
+    () => resolveThemeBackgrounds(effectiveTheme, editMode),
+    [effectiveTheme, editMode],
+  )
+  const effectiveModeWindow = useMemo(
+    () => resolveThemeWindow(effectiveTheme, editMode),
+    [effectiveTheme, editMode],
+  )
+  const effectiveCode = effectiveTheme ? themeVariant(effectiveTheme, editMode)?.code : undefined
+  const ignoreSyntaxContrast = Boolean(
+    effectiveCode && (isCodeTheme(effectiveCode) || isPackageCodeThemeAsset(effectiveCode)),
+  )
+
+  const darkenFixes = useMemo(
+    () =>
+      computeDarkenOverlayFixes(
+        effectiveResolvedColors,
+        editMode,
+        effectiveModeBackgrounds,
+        effectiveModeWindow,
+        undefined,
+        { ignoreSyntax: ignoreSyntaxContrast },
+      ),
+    [
+      effectiveResolvedColors,
+      editMode,
+      effectiveModeBackgrounds,
+      effectiveModeWindow,
+      ignoreSyntaxContrast,
+    ],
+  )
+
+  const regionDarkenFixes = useMemo(
+    () => darkenFixes.filter((fix) => fix.region === bgRegion),
+    [darkenFixes, bgRegion],
+  )
+
+  const applyDarkenOverlay = useCallback(
+    (onlyRegion?: ThemeBackgroundRegion) => {
+      const targets = onlyRegion
+        ? darkenFixes.filter((fix) => fix.region === onlyRegion)
+        : darkenFixes
+      if (targets.length === 0) return
+      commitTweak((next) => {
+        const variant = ensureVariant(next, editMode)
+        variant.backgrounds ??= {}
+        for (const fix of targets) {
+          const prevPatch = variant.backgrounds[fix.region]
+          const baseSpec = effectiveModeBackgrounds?.[fix.region]
+          variant.backgrounds[fix.region] = {
+            ...(prevPatch && prevPatch !== null ? prevPatch : {}),
+            ...(baseSpec && (!prevPatch || !prevPatch.src) ? { src: baseSpec.src } : {}),
+            overlay: fix.overlay,
+            overlayOpacity: fix.overlayOpacity,
+          }
+        }
+      }, true)
+      toast(t('marketplace:themes.tweaks.darkenApplied'), undefined, { tone: 'success' })
+    },
+    [commitTweak, darkenFixes, editMode, effectiveModeBackgrounds, t],
+  )
+
+  const applyTheme = async () => {
+    try {
+      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    }
+  }
+
+  const handleResetAll = async () => {
+    if (clearing) return
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    pendingRef.current = null
+    setClearing(true)
+    setSaveError(null)
+    try {
+      const nextState = await window.kettu.themes.clearTweak(id)
+      setLocalDraft(null)
+      setDraftCss('')
+      setCssExpanded(false)
+      receiveThemes(nextState, { forceCssResync: true })
+      toast(t('marketplace:themes.home.resetToast', { name: themeName }), undefined, {
+        tone: 'success',
+      })
+    } catch (error) {
+      setSaveError(errorMessage(error))
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  const handleClearLegacy = () => {
+    commitTweak((next) => {
+      const cleaned = stripLegacyThemeTweaks(next)
+      for (const key of Object.keys(next) as (keyof ThemeTweak)[]) {
+        if (key !== 'version') delete next[key]
+      }
+      Object.assign(next, cleaned)
+    }, true)
+    toast(t('marketplace:themes.home.legacyClearedToast', { name: themeName }), undefined, {
+      tone: 'success',
+    })
+  }
+
+  const pickAsset = async (category: ThemeTweakAssetCategory): Promise<string | null> => {
+    setSaveError(null)
+    try {
+      const res = await window.kettu.themes.pickTweakAsset(id, category)
+      if (res.status === 'cancelled') return null
+      if (res.status === 'failed') {
+        setSaveError(reason(res.error))
+        return null
+      }
+      receiveThemes(res.state)
+      return res.asset
+    } catch (error) {
+      setSaveError(errorMessage(error))
+      return null
+    }
+  }
+
+  const setOptionValue = (option: ThemeOption, value: ThemeOptionValue, immediate = true) => {
+    commitTweak((next) => {
+      next.options ??= {}
+      if (value === option.default) {
+        delete next.options[option.id]
+      } else {
+        next.options[option.id] = value
+      }
+    }, immediate)
+  }
+
+  // Personal background override state: keep compact 1-row state until user picks a custom image.
+  const userModeBgPatch = draftTweak[editMode]?.backgrounds?.[bgRegion]
+  const userSharedBgPatch = draftTweak.backgrounds?.[bgRegion]
+  const userHasBgOverride =
+    (userModeBgPatch !== undefined && userModeBgPatch !== null && Boolean(userModeBgPatch.src)) ||
+    (userSharedBgPatch !== undefined &&
+      userSharedBgPatch !== null &&
+      Boolean(userSharedBgPatch.src)) ||
+    THEME_BACKGROUND_REGIONS.some((region) => {
+      const m = draftTweak[editMode]?.backgrounds?.[region]
+      const s = draftTweak.backgrounds?.[region]
+      return Boolean((m && m.src) || (s && s.src))
+    })
+  const activeRegionBg = effectiveModeBackgrounds?.[bgRegion]
+
+  const updateRegionBg = (patch: Partial<ThemeBackgroundPatch>, immediate = false) => {
+    commitTweak((next) => {
+      const variant = ensureVariant(next, editMode)
+      variant.backgrounds ??= {}
+      const prev = variant.backgrounds[bgRegion]
+      const currentObj: ThemeBackgroundPatch = prev && prev !== null ? { ...prev } : {}
+      const baseSrc = activeRegionBg?.src
+      if (!currentObj.src && !patch.src && baseSrc) {
+        currentObj.src = baseSrc
+      }
+      variant.backgrounds[bgRegion] = { ...currentObj, ...patch }
+    }, immediate)
+  }
+
+  const removeUserBg = () => {
+    commitTweak((next) => {
+      if (next[editMode]?.backgrounds) delete next[editMode]!.backgrounds![bgRegion]
+      if (next.backgrounds) delete next.backgrounds[bgRegion]
+    }, true)
+  }
+
+  const customFontFamilies = useMemo(() => {
+    const faces = [...(baseTheme?.fonts?.faces ?? []), ...(draftTweak.fonts?.faces ?? [])]
+    return [...new Set(faces.map((face) => face.family))]
+  }, [baseTheme, draftTweak.fonts?.faces])
+
+  const proseFontOptions = useMemo(
+    () => [
+      { value: '__inherit__', label: t('marketplace:themes.tweaks.type.followTheme') },
+      ...THEME_FONTS.prose.map((face) => ({
+        value: face,
+        label: t(`marketplace:themes.tweaks.type.fontNames.${face}`, { defaultValue: face }),
+      })),
+      ...customFontFamilies.map((family) => ({ value: family, label: family })),
+    ],
+    [customFontFamilies, t],
+  )
+  const currentProseFont = draftTweak.fonts?.prose ?? '__inherit__'
+
+  const shikiOptions = useMemo(() => {
+    const sorted = [...bundledThemesInfo].sort((a, b) => a.displayName.localeCompare(b.displayName))
+    return [
+      { value: '__inherit__', label: t('marketplace:themes.tweaks.type.followTheme') },
+      ...sorted.map((item) => ({
+        value: item.id,
+        label: `${item.displayName} (${item.type})`,
+      })),
+    ]
+  }, [t])
+  const currentCodeOverride =
+    typeof draftTweak[editMode]?.code === 'string' &&
+    !draftTweak[editMode]!.code!.startsWith('assets/')
+      ? draftTweak[editMode]!.code!
+      : '__inherit__'
+
+  // Conditional theme app/tray icons opt-in: shown ONLY when the theme actually bundles icon files.
+  const baseIcons = useMemo(
+    () => (baseTheme ? resolveThemeIcons(baseTheme, editMode) : undefined),
+    [baseTheme, editMode],
+  )
+  const themeHasDesktopIcons = Boolean(
+    !isWeb &&
+    baseTheme &&
+    (baseIcons?.app ||
+      baseIcons?.tray ||
+      baseTheme.icons?.app ||
+      baseTheme.icons?.tray ||
+      baseTheme.light?.icons?.app ||
+      baseTheme.light?.icons?.tray ||
+      baseTheme.dark?.icons?.app ||
+      baseTheme.dark?.icons?.tray),
+  )
+  const mix = readThemeMix(appearance)
+  const themeIconsAllowed = mix.appIcon || mix.trayIcon
+  const toggleThemeIcons = (checked: boolean) => {
+    const nextMix = { ...appearance.themeMix, appIcon: checked, trayIcon: checked }
+    void useSettingsStore
+      .getState()
+      .update({ appearance: { themeMix: nextMix } })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
+
+  // Marketplace update check
+  const standings = communityInstalled?.standings
+  const updateVer =
+    baseInstalled?.marketplace && !cloudOff
+      ? updateFor(
+          standings?.[baseInstalled.marketplace.listingId],
+          baseInstalled.marketplace.version,
+        )
+      : null
+
+  const updateMarketplaceTheme = () => {
+    const listingId = baseInstalled?.marketplace?.listingId
+    if (!listingId || updating) return
+    setUpdating(true)
+    void window.kettu.themes
+      .installMarketplace(listingId, { update: true })
+      .then(async (result) => {
+        if (result.status === 'installed') {
+          receiveThemes(await window.kettu.themes.get())
+          void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+          toast(t('marketplace:themes.toast.updated', { name: themeName }), undefined, {
+            tone: 'success',
+          })
+        } else if (result.status === 'failed') {
+          setSaveError(reason(result.error))
+        }
+      })
+      .catch((error: unknown) => setSaveError(errorMessage(error)))
+      .finally(() => setUpdating(false))
+  }
+
+  const revealInFiles = () => {
+    if (isBuiltIn || baseInstalled?.plugin) return
+    void window.kettu.themes
+      .reveal(id)
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
+
+  const openListing = baseInstalled?.marketplace
+    ? () =>
+        openMarketplace({
+          item: itemKey({ kind: 'community', id: baseInstalled.marketplace!.listingId }),
+          tab: 'all',
+        })
+    : undefined
+  const openPlugin = baseInstalled?.plugin
+    ? () => openPluginPage(baseInstalled.plugin!.id)
+    : undefined
+
+  const sourceLine = useMemo(() => {
+    if (isBuiltIn) {
+      return `${t('settings:appearance.theme.builtIn')} · ${t('marketplace:themes.modesBoth')}`
+    }
+    if (baseInstalled?.plugin) {
+      return t('settings:appearance.theme.plugin', { plugin: baseInstalled.plugin.title })
+    }
+    if (baseInstalled?.marketplace) {
+      const base = baseInstalled.marketplace.handle
+        ? t('marketplace:themes.fromMarketplaceBy', {
+            publisher: formatPublisherLabel(
+              baseInstalled.marketplace.handle,
+              baseInstalled.marketplace.official === true,
+            ),
+          })
+        : t('marketplace:themes.fromMarketplace')
+      return `${base} · v${baseInstalled.marketplace.version}`
+    }
+    return baseTheme?.version
+      ? `${t('settings:appearance.theme.file')} · v${baseTheme.version}`
+      : t('settings:appearance.theme.file')
+  }, [baseInstalled, baseTheme, isBuiltIn, t])
+
+  const descriptionLine = isBuiltIn
+    ? t('marketplace:themes.builtInDescription')
+    : baseTheme?.description
+
+  const overflowItems: MenuItem[] = []
+  if (openListing) {
+    overflowItems.push({
+      label: t('marketplace:themes.viewListing'),
+      icon: PaintBoardIcon,
+      onSelect: openListing,
+    })
+  }
+  if (openPlugin) {
+    overflowItems.push({
+      label: t('marketplace:themes.openPlugin'),
+      icon: PuzzleIcon,
+      onSelect: openPlugin,
+    })
+  }
+  overflowItems.push({
+    label: t('marketplace:themes.home.export.savePackage'),
+    icon: FileExportIcon,
+    onSelect: () => setSaveDialogOpen(true),
+  })
+  if (!isBuiltIn && !baseInstalled?.plugin) {
+    overflowItems.push({
+      label: isWeb
+        ? t('files:preview.copyPath')
+        : t('settings:agents.showIn', { name: fileManagerName() }),
+      icon: isWeb ? Copy01Icon : FolderOpenIcon,
+      onSelect: revealInFiles,
+    })
+    overflowItems.push({
+      label: t('settings:appearance.theme.remove'),
+      icon: Delete02Icon,
+      danger: true,
+      divider: true,
+      onSelect: () => setRemoveOpen(true),
+    })
+  }
+
+  const modeSwitcher = pinnedMode ? (
+    <span
+      className="mx-tweak-mode-lock"
+      title={t('marketplace:themes.tweaks.modeLockedHint', {
+        mode: t(`settings:appearance.colorMode.${pinnedMode}`),
+      })}
+    >
+      <Icon icon={LockIcon} size={13} />
+      <span>{t(`marketplace:themes.modeOnly.${pinnedMode}`)}</span>
+    </span>
+  ) : (
+    <div
+      className="mx-tweak-seg"
+      role="radiogroup"
+      aria-label={t('marketplace:themes.tweaks.editModeLabel')}
+    >
+      {(['light', 'dark'] as const).map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          role="radio"
+          aria-checked={editMode === mode}
+          className="mx-tweak-seg__btn"
+          data-active={editMode === mode || undefined}
+          onClick={() => setSelectedMode(mode)}
+        >
+          {t(`settings:appearance.colorMode.${mode}`)}
+        </button>
+      ))}
+    </div>
+  )
+
+  const declaredOptions = baseTheme?.options ?? []
+
+  return (
+    <div className="mx-theme-home">
+      <header className="mx-theme-home__hero">
+        <div className="mx-theme-home__hero-left">
+          <ThemePreview
+            light={effectiveTheme ? themeVariant(effectiveTheme, 'light')?.colors : undefined}
+            dark={effectiveTheme ? themeVariant(effectiveTheme, 'dark')?.colors : undefined}
+            mode={editMode}
+            className="mx-theme-home__swatch"
+          />
+          <div className="mx-theme-home__hero-text">
+            <h1 className="mx-theme-home__title">
+              <span>{themeName}</span>
+              {isTweaked && (
+                <span className="mx-tweak-badge">{t('marketplace:themes.configuredBadge')}</span>
+              )}
+              {saving && (
+                <span className="mx-tweak-saving">{t('marketplace:themes.tweaks.saving')}</span>
+              )}
+            </h1>
+            <p className="mx-theme-home__sub">
+              <span>{sourceLine}</span>
+              {descriptionLine ? ` · ${descriptionLine}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="mx-theme-home__hero-acts">
+          {updateVer && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={updating}
+              onClick={updateMarketplaceTheme}
+            >
+              {t('marketplace:themes.update')}
+            </Button>
+          )}
+          {isActive ? (
+            <span className="mx-done mx-done--hero">
+              <Icon icon={Tick02Icon} size={14} />
+              {t('marketplace:themes.inUse')}
+            </span>
+          ) : (
+            <Button size="sm" variant="primary" onClick={() => void applyTheme()}>
+              {t('marketplace:themes.home.useTheme')}
+            </Button>
+          )}
+          {isTweaked && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={clearing || safeModeActive}
+              loading={clearing}
+              onClick={() => void handleResetAll()}
+            >
+              {t('marketplace:themes.home.resetDefaults')}
+            </Button>
+          )}
+          {overflowItems.length > 0 && (
+            <Dropdown
+              align="end"
+              items={overflowItems}
+              trigger={({ open, toggle }) => (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Icon icon={MoreHorizontalIcon} size={15} />}
+                  aria-label={t('settings:appearance.theme.more', { name: themeName })}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  onClick={toggle}
+                />
+              )}
+            />
+          )}
+        </div>
+      </header>
+
+      {safeModeActive && (
+        <div className="mx-note" role="status">
+          <Icon icon={InformationCircleIcon} size={15} />
+          <span className="mx-note__text">{t('marketplace:themes.tweaks.safeModePaused')}</span>
+        </div>
+      )}
+
+      {legacyCount > 0 && (
+        <div className="mx-theme-home__banner" role="status">
+          <span className="mx-theme-home__banner-text">
+            <Icon icon={InformationCircleIcon} size={15} />
+            <span>{t('marketplace:themes.home.legacyNotice', { count: legacyCount })}</span>
+          </span>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={safeModeActive}
+            onClick={handleClearLegacy}
+          >
+            {t('marketplace:themes.home.clearLegacy')}
+          </Button>
+        </div>
+      )}
+
+      {saveError && (
+        <div className="mx-tweak-error" role="alert">
+          <span>{saveError}</span>
+          <button
+            type="button"
+            className="mx-tweak-error__close"
+            onClick={() => setSaveError(null)}
+          >
+            {t('common:actions.dismiss')}
+          </button>
+        </div>
+      )}
+
+      <ThemeTweakPreview
+        themeId={id}
+        effectiveTheme={effectiveTheme}
+        editMode={editMode}
+        revision={revision}
+        contrastIssues={modeContrastIssues}
+        otherMode={otherMode}
+        otherModeIssueCount={otherModeContrastCount}
+        darkenFixes={darkenFixes}
+        onDarkenOverlay={() => applyDarkenOverlay()}
+        headerExtra={modeSwitcher}
+        quietOk
+        className="mx-theme-home__preview"
+      />
+
+      {declaredOptions.length > 0 && (
+        <section className="mx-group">
+          <div className="mx-themes-head">
+            <h3>
+              {t('marketplace:themes.home.optionsTitle')}
+              <small>{declaredOptions.length}</small>
+            </h3>
+          </div>
+          <div className="mx-list">
+            {declaredOptions.map((option) => {
+              const value = resolvedOptionValues[option.id] ?? option.default
+              const label = resolveThemeLocalizedText(option.label, locale)
+              const description = resolveThemeLocalizedText(option.description, locale)
+
+              if (option.type === 'toggle') {
+                const checked = value === true
+                return (
+                  <div key={option.id} className="mx-theme-set-row">
+                    <div className="mx-theme-set-row__text">
+                      <b>{label}</b>
+                      {description && <small>{description}</small>}
+                    </div>
+                    <div className="mx-theme-set-row__ctrl">
+                      <SettingSwitch
+                        label={label}
+                        checked={checked}
+                        disabled={safeModeActive}
+                        onChange={(nextChecked) => setOptionValue(option, nextChecked, true)}
+                      />
+                    </div>
+                  </div>
+                )
+              }
+
+              if (option.type === 'range') {
+                const numValue = typeof value === 'number' ? value : option.default
+                const step = rangeStep(option.min, option.max, option.step)
+                return (
+                  <div key={option.id} className="mx-theme-set-row">
+                    <div className="mx-theme-set-row__text">
+                      <b>{label}</b>
+                      {description && <small>{description}</small>}
+                    </div>
+                    <div className="mx-theme-set-row__ctrl mx-theme-range-wrap">
+                      <input
+                        type="range"
+                        aria-label={label}
+                        className="mx-theme-range"
+                        min={option.min}
+                        max={option.max}
+                        step={step}
+                        value={numValue}
+                        disabled={safeModeActive}
+                        onChange={(event) =>
+                          setOptionValue(option, Number(event.target.value), false)
+                        }
+                      />
+                      <span className="mx-theme-range-val">
+                        {formatRangeValue(numValue, option.max, option.unit)}
+                      </span>
+                    </div>
+                  </div>
+                )
+              }
+
+              // choice
+              const currentChoice = typeof value === 'string' ? value : option.default
+              const usePills =
+                option.choices.some((c) => c.swatch !== undefined) || option.choices.length <= 4
+              if (usePills) {
+                return (
+                  <div key={option.id} className="mx-theme-set-row mx-theme-set-row--col">
+                    <div className="mx-theme-set-row__text">
+                      <b>{label}</b>
+                      {description && <small>{description}</small>}
+                    </div>
+                    <div className="mx-theme-choice-pills" role="radiogroup" aria-label={label}>
+                      {option.choices.map((choice) => {
+                        const cLabel = resolveThemeLocalizedText(choice.label, locale)
+                        const selected = currentChoice === choice.value
+                        return (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            disabled={safeModeActive}
+                            className="mx-theme-choice-pill"
+                            data-active={selected || undefined}
+                            onClick={() => setOptionValue(option, choice.value, true)}
+                          >
+                            {choice.swatch && (
+                              <span
+                                className="mx-theme-swatch-dot"
+                                style={{
+                                  backgroundColor: resolveSwatchColor(choice.swatch, editMode),
+                                }}
+                                aria-hidden
+                              />
+                            )}
+                            <span>{cLabel}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              }
+
+              return (
+                <div key={option.id} className="mx-theme-set-row">
+                  <div className="mx-theme-set-row__text">
+                    <b>{label}</b>
+                    {description && <small>{description}</small>}
+                  </div>
+                  <div className="mx-theme-set-row__ctrl">
+                    <SettingSelect
+                      label={label}
+                      value={currentChoice}
+                      options={option.choices.map((choice) => ({
+                        value: choice.value,
+                        label: resolveThemeLocalizedText(choice.label, locale),
+                      }))}
+                      onChange={(nextVal) => setOptionValue(option, nextVal, true)}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      <section className="mx-group">
+        <div className="mx-themes-head">
+          <h3>{t('marketplace:themes.home.overridesTitle')}</h3>
+        </div>
+        <div className="mx-list">
+          {/* 1. Background image */}
+          <div
+            className={
+              userHasBgOverride ? 'mx-theme-set-row mx-theme-set-row--col' : 'mx-theme-set-row'
+            }
+          >
+            <div className="mx-theme-set-row__head">
+              <div className="mx-theme-set-row__text">
+                <b>{t('marketplace:themes.home.background.title')}</b>
+                <small>
+                  {userHasBgOverride
+                    ? t('marketplace:themes.home.background.activeDesc')
+                    : t('marketplace:themes.home.background.emptyDesc')}
+                </small>
+              </div>
+              <div className="mx-theme-set-row__ctrl">
+                {userHasBgOverride && activeRegionBg?.src && (
+                  <span className="mx-theme-bg-name">{assetShortName(activeRegionBg.src)}</span>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={safeModeActive}
+                  icon={<Icon icon={Upload01Icon} size={14} />}
+                  onClick={() =>
+                    void pickAsset('background').then((asset) => {
+                      if (!asset) return
+                      updateRegionBg(
+                        {
+                          src: asset,
+                          fit: activeRegionBg?.fit ?? 'cover',
+                          position: activeRegionBg?.position ?? 'center',
+                          overlay:
+                            activeRegionBg?.overlay ??
+                            effectiveModeColors['bg-app'] ??
+                            BUILTIN_COLORS[editMode]['bg-app'],
+                          overlayOpacity: activeRegionBg?.overlayOpacity ?? 0.72,
+                        },
+                        true,
+                      )
+                    })
+                  }
+                >
+                  {userHasBgOverride
+                    ? t('marketplace:themes.home.background.replace')
+                    : t('marketplace:themes.home.background.choose')}
+                </Button>
+                {userHasBgOverride && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={safeModeActive}
+                    onClick={removeUserBg}
+                  >
+                    {t('marketplace:themes.tweaks.remove')}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {userHasBgOverride && (
+              <div className="mx-theme-bg-sub">
+                <div className="mx-theme-bg-sub__item">
+                  <span>{t('marketplace:themes.home.background.region')}</span>
+                  <SettingSelect
+                    label={t('marketplace:themes.home.background.region')}
+                    value={bgRegion}
+                    options={THEME_BACKGROUND_REGIONS.map((region) => ({
+                      value: region,
+                      label: t(`marketplace:themes.tweaks.background.regions.${region}`),
+                    }))}
+                    onChange={(val) => setBgRegion(val as ThemeBackgroundRegion)}
+                  />
+                </div>
+
+                {activeRegionBg && (
+                  <>
+                    <div className="mx-theme-bg-sub__item">
+                      <span>{t('marketplace:themes.tweaks.background.fit')}</span>
+                      <SettingSelect
+                        label={t('marketplace:themes.tweaks.background.fit')}
+                        value={activeRegionBg.fit ?? 'cover'}
+                        options={THEME_BACKGROUND_FITS.map((fit) => ({
+                          value: fit,
+                          label: t(`marketplace:themes.tweaks.background.fits.${fit}`),
+                        }))}
+                        onChange={(val) => updateRegionBg({ fit: val as ThemeBackgroundFit }, true)}
+                      />
+                    </div>
+
+                    <div className="mx-theme-bg-sub__item">
+                      <span>{t('marketplace:themes.home.background.blur')}</span>
+                      <div className="mx-theme-range-wrap">
+                        <input
+                          type="range"
+                          aria-label={t('marketplace:themes.home.background.blur')}
+                          className="mx-theme-range mx-theme-range--sm"
+                          min={0}
+                          max={64}
+                          step={1}
+                          value={activeRegionBg.blur ?? 0}
+                          onChange={(event) => updateRegionBg({ blur: Number(event.target.value) })}
+                        />
+                        <span className="mx-theme-range-val">
+                          {Math.round(activeRegionBg.blur ?? 0)}px
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mx-theme-bg-sub__item">
+                      <span>{t('marketplace:themes.home.background.overlayOpacity')}</span>
+                      <div className="mx-theme-range-wrap">
+                        <input
+                          type="range"
+                          aria-label={t('marketplace:themes.home.background.overlayOpacity')}
+                          className="mx-theme-range mx-theme-range--sm"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={
+                            activeRegionBg.overlay ? (activeRegionBg.overlayOpacity ?? 0.5) : 0
+                          }
+                          onChange={(event) => {
+                            const val = Number(event.target.value)
+                            const fallbackOverlay =
+                              activeRegionBg.overlay && parseColor(activeRegionBg.overlay)
+                                ? activeRegionBg.overlay
+                                : (effectiveModeColors['bg-app'] ??
+                                  BUILTIN_COLORS[editMode]['bg-app'])
+                            updateRegionBg({ overlay: fallbackOverlay, overlayOpacity: val })
+                          }}
+                        />
+                        <span className="mx-theme-range-val">
+                          {Math.round(
+                            (activeRegionBg.overlay ? (activeRegionBg.overlayOpacity ?? 0.5) : 0) *
+                              100,
+                          )}
+                          %
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {regionDarkenFixes.length > 0 && (
+                  <div className="mx-tweak-inline-warn mx-theme-bg-sub__full" role="status">
+                    <span className="mx-tweak-inline-warn__text">
+                      <Icon icon={Alert02Icon} size={14} />
+                      <span>{t('marketplace:themes.tweaks.background.contrastShortfall')}</span>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => applyDarkenOverlay(bgRegion)}
+                    >
+                      {t('marketplace:themes.tweaks.darkenOverlay')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Reading font */}
+          <div className="mx-theme-set-row">
+            <div className="mx-theme-set-row__text">
+              <b>{t('marketplace:themes.home.readingFont.title')}</b>
+              <small>{t('marketplace:themes.home.readingFont.desc')}</small>
+            </div>
+            <div className="mx-theme-set-row__ctrl">
+              <SettingSelect
+                label={t('marketplace:themes.home.readingFont.title')}
+                value={currentProseFont}
+                options={proseFontOptions}
+                onChange={(val) =>
+                  commitTweak((next) => {
+                    if (val === '__inherit__') {
+                      if (next.fonts) delete next.fonts.prose
+                    } else {
+                      next.fonts ??= {}
+                      next.fonts.prose = val
+                    }
+                  }, true)
+                }
+              />
+            </div>
+          </div>
+
+          {/* 3. Code theme */}
+          <div className="mx-theme-set-row">
+            <div className="mx-theme-set-row__text">
+              <b>{t('marketplace:themes.home.codeTheme.title')}</b>
+              <small>
+                {t('marketplace:themes.home.codeTheme.desc', {
+                  mode: t(`settings:appearance.colorMode.${editMode}`),
+                })}
+              </small>
+            </div>
+            <div className="mx-theme-set-row__ctrl">
+              <SettingSelect
+                label={t('marketplace:themes.home.codeTheme.title')}
+                value={currentCodeOverride}
+                options={shikiOptions}
+                onChange={(val) =>
+                  commitTweak((next) => {
+                    if (val === '__inherit__') {
+                      if (next[editMode]) delete next[editMode]!.code
+                    } else {
+                      const variant = ensureVariant(next, editMode)
+                      variant.code = val
+                    }
+                  }, true)
+                }
+              />
+            </div>
+          </div>
+
+          {/* 4. Conditional theme icons opt-in (only if theme bundles app/tray icons) */}
+          {themeHasDesktopIcons && (
+            <div className="mx-theme-set-row">
+              <div className="mx-theme-set-row__text">
+                <b>{t('marketplace:themes.home.themeIcons.title')}</b>
+                <small>{t('marketplace:themes.home.themeIcons.desc')}</small>
+              </div>
+              <div className="mx-theme-set-row__ctrl">
+                <SettingSwitch
+                  label={t('marketplace:themes.home.themeIcons.title')}
+                  checked={themeIconsAllowed}
+                  onChange={toggleThemeIcons}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="mx-group">
+        <div className="mx-themes-head">
+          <h3>{t('marketplace:themes.home.customizeTitle')}</h3>
+        </div>
+        <div className="mx-list">
+          <div className="mx-theme-set-row">
+            <div className="mx-theme-set-row__text">
+              <b>{t('marketplace:themes.home.agent.title')}</b>
+              <small>{t('marketplace:themes.home.agent.desc')}</small>
+            </div>
+            <div className="mx-theme-set-row__ctrl">
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Icon icon={SparklesIcon} size={14} />}
+                onClick={() =>
+                  askAgent(t('marketplace:themes.home.agent.prompt', { name: themeName, id }), null)
+                }
+              >
+                {t('marketplace:themes.home.agent.action')}
+              </Button>
+            </div>
+          </div>
+
+          <div className="mx-theme-set-row">
+            <div className="mx-theme-set-row__text">
+              <b>{t('marketplace:themes.home.export.title')}</b>
+              <small>{t('marketplace:themes.home.export.desc')}</small>
+            </div>
+            <div className="mx-theme-set-row__ctrl">
+              {!isBuiltIn && !baseInstalled?.plugin && (
+                <Button size="sm" variant="ghost" onClick={revealInFiles}>
+                  {isWeb
+                    ? t('files:preview.copyPath')
+                    : t('settings:agents.showIn', { name: fileManagerName() })}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Icon icon={FileExportIcon} size={14} />}
+                onClick={() => setSaveDialogOpen(true)}
+              >
+                {t('marketplace:themes.home.export.savePackage')}
+              </Button>
+            </div>
+          </div>
+
+          {/* Collapsible Custom CSS disclosure */}
+          <div className="mx-theme-css-disclosure">
+            <button
+              type="button"
+              className="mx-theme-css-disclosure__trigger"
+              aria-expanded={cssExpanded}
+              onClick={() => setCssExpanded((open) => !open)}
+            >
+              <div className="mx-theme-set-row__text">
+                <b>
+                  {t('marketplace:themes.home.css.title')}
+                  <span className="mx-theme-css-tag">
+                    {draftCss.trim().length > 0
+                      ? t('marketplace:themes.home.css.filled')
+                      : t('marketplace:themes.home.css.optional')}
+                  </span>
+                </b>
+                <small>{t('marketplace:themes.home.css.desc')}</small>
+              </div>
+              <span className="mx-theme-css-chev" data-open={cssExpanded || undefined}>
+                <Icon icon={ArrowRight01Icon} size={15} />
+              </span>
+            </button>
+
+            {cssExpanded && (
+              <div className="mx-theme-css-disclosure__body">
+                <Textarea
+                  className="mx-tweak-css-editor"
+                  rows={8}
+                  spellCheck={false}
+                  disabled={safeModeActive}
+                  placeholder={t('marketplace:themes.tweaks.css.placeholder')}
+                  value={cssLoaded ? draftCss : ''}
+                  aria-invalid={!cssValidation.ok || undefined}
+                  onChange={(event) => commitCss(event.target.value)}
+                />
+                <div className="mx-tweak-css-status">
+                  {cssValidation.ok ? (
+                    <span className="mx-theme-css-hint">
+                      {draftCss.trim().length > 0 ? (
+                        <span className="mx-tweak-css-ok">
+                          <Icon icon={Tick02Icon} size={14} />
+                          <span>{t('marketplace:themes.tweaks.css.valid')}</span>
+                        </span>
+                      ) : (
+                        t('marketplace:themes.home.css.hint')
+                      )}
+                    </span>
+                  ) : (
+                    <span className="mx-tweak-css-err" role="alert">
+                      <Icon icon={Alert02Icon} size={14} />
+                      <span>{reason(cssValidation.error)}</span>
+                    </span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!cssValidation.ok || safeModeActive}
+                    onClick={() => commitCss(draftCss, true)}
+                  >
+                    {t('marketplace:themes.tweaks.css.apply')}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <SaveThemeDialog
+        open={saveDialogOpen}
+        onOpenChange={setSaveDialogOpen}
+        themeId={id}
+        baseTheme={baseTheme}
+        onBeforeExport={runQueue}
+      />
+
+      {!isBuiltIn && !baseInstalled?.plugin && (
+        <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
+          <AlertDialogContent className={CONFIRM}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t('settings:appearance.theme.removeTitle', { name: themeName })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t('settings:appearance.theme.removeDescription')}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  setRemoveOpen(false)
+                  void window.kettu.themes
+                    .remove(id)
+                    .then(async () => {
+                      receiveThemes(await window.kettu.themes.get())
+                      toast(t('settings:appearance.theme.removed', { name: themeName }))
+                      back()
+                    })
+                    .catch((error: unknown) =>
+                      toast(errorMessage(error), undefined, { tone: 'warning' }),
+                    )
+                }}
+              >
+                {t('settings:appearance.theme.removeConfirm')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </div>
+  )
+}

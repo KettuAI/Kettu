@@ -148,6 +148,7 @@ import {
 } from '@renderer/stores/agent-options'
 import {
   recordRecentMenuModel,
+  refreshHostProviderModels,
   rememberAgentModelSelection,
   useAgentProviderConfig,
   useRecentMenuModels,
@@ -919,6 +920,18 @@ export function AgentModelPicker({
   }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
 
   const shownActiveProvider: SessionProviderView | null = viewingCurrent ? activeProvider : null
+  const shownActiveProviderId = shownActiveProvider?.providerId ?? null
+
+  const refreshProviderIdsKey = useMemo(() => {
+    const ids = new Set<string>(boundProviders.map((b) => b.provider.id))
+    if (shownActiveProviderId) ids.add(shownActiveProviderId)
+    return [...ids].join(',')
+  }, [boundProviders, shownActiveProviderId])
+
+  useEffect(() => {
+    if (!isOpen || !refreshProviderIdsKey) return
+    void refreshHostProviderModels(hostId, refreshProviderIdsKey.split(','))
+  }, [isOpen, hostId, refreshProviderIdsKey])
   const shownBaseProvider: SessionProviderView | null = viewingCurrent
     ? sessionProvider !== undefined
       ? sessionProvider
@@ -1059,7 +1072,11 @@ export function AgentModelPicker({
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
     const turnsApply = viewingCurrent && hasTurns
-    const officialAll = [...basePicker.models, ...basePicker.more]
+    // Exclude Kettu-managed `kettu_*` providers (including stale persisted option caches) from
+    // the native/official group so they never duplicate the Kettu Model Providers section below.
+    const officialAll = [...basePicker.models, ...basePicker.more].filter(
+      (m) => !m.id.startsWith('kettu_'),
+    )
 
     if (officialAll.length > 0) {
       const officialGroup = t('providers.officialGroup')
@@ -1101,7 +1118,7 @@ export function AgentModelPicker({
       const isUnreachable = isProviderUnreachable(provider)
       const isAuthBad = provider.status.state === 'auth_error'
       const isDown = isUnreachable || isAuthBad
-      const balance = formatProviderBalance(provider.balance)
+      const balance = formatProviderBalance(provider.balance, t('providers.balanceUnlimited'))
       const providerSource: RowSource = {
         key: provider.id,
         title: provider.name,
@@ -1114,8 +1131,9 @@ export function AgentModelPicker({
               : null,
         warn: isDown,
       }
-      const enabled = provider.models.filter((m) => m.enabled)
-      const candidateModels = enabled.length > 0 ? [...enabled] : [...provider.models]
+      const available = provider.models.filter((m) => !m.missingUpstream)
+      const enabled = available.filter((m) => m.enabled)
+      const candidateModels = enabled.length > 0 ? [...enabled] : [...available]
       const ensureIds = [
         shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : '',
         candidateModels.length === 0 ? mainModel : '',

@@ -1,9 +1,12 @@
 // Pure presentation, catalog search, family grouping, and error-mapping helpers for Model Providers.
 
 import {
+  PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_PROTOCOLS,
+  parseBalanceJsonPath,
   providerProtocols,
   type ModelProvider,
+  type ProviderBalanceSpec,
   type ProviderCatalogGroup,
   type ProviderEndpoints,
   type ProviderErrorKind,
@@ -645,4 +648,77 @@ export function filterProviderModels(
 export function openExternalUrl(url: string): void {
   if (!url) return
   window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+export interface BalanceSpecDraft {
+  reader: string
+  url: string
+  jsonPath: string
+  currency: string
+  scale: string
+}
+
+export function emptyBalanceSpecDraft(): BalanceSpecDraft {
+  return { reader: '', url: '', jsonPath: '', currency: '', scale: '' }
+}
+
+export function balanceSpecToDraft(spec: ProviderBalanceSpec | null | undefined): BalanceSpecDraft {
+  if (!spec) return emptyBalanceSpecDraft()
+  return {
+    reader: spec.reader,
+    url: spec.url ?? '',
+    jsonPath: spec.jsonPath ?? '',
+    currency: spec.currency ?? '',
+    scale: spec.scale !== undefined ? String(spec.scale) : '',
+  }
+}
+
+export function isValidBalanceHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return Boolean(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+export function isBalanceSpecDraftValid(draft: BalanceSpecDraft): boolean {
+  if (!draft.reader) return true
+  const url = draft.url.trim()
+  if (url && !isValidBalanceHttpUrl(url)) return false
+  const scaleRaw = draft.scale.trim()
+  if (scaleRaw) {
+    const scale = Number(scaleRaw)
+    if (!Number.isFinite(scale) || scale <= 0 || scale > PROVIDER_MAX_BALANCE_SCALE) return false
+  }
+  if (draft.reader === 'custom') {
+    if (!url) return false
+    if (!parseBalanceJsonPath(draft.jsonPath)) return false
+  }
+  return true
+}
+
+export function draftToBalanceSpec(draft: BalanceSpecDraft): ProviderBalanceSpec | null {
+  if (!draft.reader) return null
+  const url = draft.url.trim()
+  const jsonPath = draft.jsonPath.trim()
+  const currency = draft.currency.trim().toUpperCase()
+  const scaleRaw = draft.scale.trim()
+  const scale = scaleRaw ? Number(scaleRaw) : undefined
+
+  const spec: ProviderBalanceSpec = { reader: draft.reader }
+  if (url) spec.url = url
+  if (draft.reader === 'custom' && jsonPath) spec.jsonPath = jsonPath
+  if (currency) spec.currency = currency
+  if (
+    scale !== undefined &&
+    Number.isFinite(scale) &&
+    scale > 0 &&
+    scale <= PROVIDER_MAX_BALANCE_SCALE
+  ) {
+    spec.scale = scale
+  }
+  return spec
 }

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import {
   MODEL_REASONING_LEVELS,
   PROVIDER_PROTOCOLS,
+  isLocalEndpoints,
   rewritePresetEndpointsBaseUrl,
   sharedEndpointsBaseAddress,
   type ModelProvider,
@@ -50,13 +51,18 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '../settings-dialog'
+import { BalanceSpecFields } from './balance-fields'
 import {
   CONTEXT_WINDOW_PRESETS,
+  balanceSpecToDraft,
+  draftToBalanceSpec,
   endpointsProtocols,
   formatContextWindow,
   formatNameList,
   headersToRecord,
+  isBalanceSpecDraftValid,
   recordToHeaders,
+  type BalanceSpecDraft,
 } from './helpers'
 
 export function SyncModelsDialog({
@@ -119,7 +125,7 @@ export function SyncModelsDialog({
           reasoningLevels: item.reasoningLevels,
           protocols: item.protocols,
           price: null,
-          enabled: false,
+          enabled: true,
           isNew: true,
           source: 'synced',
         }))
@@ -657,11 +663,13 @@ function rowsToEndpoints(rows: { protocol: ProviderProtocol; url: string }[]): P
 export function EditEndpointsDialog({
   open,
   provider,
+  presetBalanceReader,
   onOpenChange,
   onSave,
 }: {
   open: boolean
   provider: ModelProvider
+  presetBalanceReader?: string | null
   onOpenChange: (open: boolean) => void
   onSave: (patch: ProviderUpdatePatch) => Promise<void>
 }) {
@@ -686,6 +694,9 @@ export function EditEndpointsDialog({
   const [headers, setHeaders] = useState<{ name: string; value: string }[]>(() =>
     recordToHeaders(provider.headers),
   )
+  const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
+    balanceSpecToDraft(provider.balanceSpec),
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -706,6 +717,7 @@ export function EditEndpointsDialog({
       setBaseTemplate(shared ? { ...provider.endpoints } : null)
       setAuthKind(provider.authKind)
       setHeaders(recordToHeaders(provider.headers))
+      setBalanceDraft(balanceSpecToDraft(provider.balanceSpec))
       setError(null)
     }
   }
@@ -713,7 +725,11 @@ export function EditEndpointsDialog({
   const used = new Set(rows.map((r) => r.protocol))
   const nextProto = PROVIDER_PROTOCOLS.find((p) => !used.has(p))
   const showBaseAddress = rows.length > 1 && baseTemplate !== null
-  const canSubmit = name.trim().length > 0 && rows.some((row) => row.url.trim().length > 0)
+  const currentEndpoints = useMemo(() => rowsToEndpoints(rows), [rows])
+  const isLocalTarget = isLocalEndpoints(currentEndpoints)
+  const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
+  const canSubmit =
+    name.trim().length > 0 && rows.some((row) => row.url.trim().length > 0) && balanceValid
 
   const syncBaseFromRows = (nextRows: { protocol: ProviderProtocol; url: string }[]) => {
     const nextEndpoints = rowsToEndpoints(nextRows)
@@ -757,6 +773,7 @@ export function EditEndpointsDialog({
         endpoints,
         authKind,
         headers: headersToRecord(headers),
+        balanceSpec: isLocalEndpoints(endpoints) ? null : draftToBalanceSpec(balanceDraft),
       })
       onOpenChange(false)
     } catch (e) {
@@ -932,6 +949,15 @@ export function EditEndpointsDialog({
                   </div>
                 ))}
               </div>
+            )}
+
+            {!isLocalTarget && (
+              <BalanceSpecFields
+                draft={balanceDraft}
+                endpoints={currentEndpoints}
+                presetReader={presetBalanceReader ?? null}
+                onChange={setBalanceDraft}
+              />
             )}
 
             <ControlError error={error} wrap />

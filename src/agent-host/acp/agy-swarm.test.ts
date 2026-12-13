@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SwarmSnapshot } from '@shared/swarm'
+import { deriveSwarmLanes, type SwarmSnapshot } from '@shared/swarm'
 import {
   AgySwarm,
   agySwarmDir,
@@ -198,6 +198,10 @@ describe('agy-swarm 只读观测与降级引擎', () => {
       expect(snapshot!.title).toBe('Smoke Test')
       expect(snapshot!.status).toBe('active')
       expect(snapshot!.createdAt).toBe('2026-12-08T19:57:34Z')
+      expect(snapshot!.posts.map((p) => p.time)).toEqual([
+        '2026-12-08T19:57:36.000Z',
+        '2026-12-08T19:57:38.000Z',
+      ])
       expect(snapshot!.channels).toEqual(['general', 'ui'])
       expect(snapshot!.overview).toMatchObject({
         goal: 'Verify swarm core — Read disk state safely.',
@@ -229,6 +233,235 @@ describe('agy-swarm 只读观测与降级引擎', () => {
       expect(byName.get('old_worker')).toMatchObject({
         state: 'killed',
       })
+    })
+  })
+
+  describe('board.jsonl naive timestamp UTC normalization', () => {
+    it('normalizes UTC+8 naive board timestamps against UTC created_at and produces exact lane epochs', async () => {
+      const coordId = 'coord-tz-utc8'
+      const dir = await setupSwarmDir(coordId)
+
+      await writeFile(
+        path.join(dir, 'swarm.json'),
+        JSON.stringify({
+          version: 1,
+          swarm_id: coordId,
+          created_at: '2026-12-13T18:49:52Z',
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'members.json'),
+        JSON.stringify({
+          title: 'Timezone Repro',
+          members: {
+            coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'WAITING' },
+            worker: { conversation_id: 'w-tz-1', role: 'worker', phase: 'WAITING' },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: '@worker Start calibration task',
+            time: '2026-12-14 02:49:52',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'worker',
+            text: '@coordinator [done] Finished calibration',
+            time: '2026-12-14 02:57:50',
+          }),
+        ].join('\n'),
+      )
+
+      const snapshot = await readAgySwarmFromDisk(coordId, { home: tempHome })
+      expect(snapshot).not.toBeNull()
+      expect(snapshot!.posts.map((p) => p.time)).toEqual([
+        '2026-12-13T18:49:52.000Z',
+        '2026-12-13T18:57:50.000Z',
+      ])
+
+      const now = Date.parse('2026-12-13T18:59:49Z')
+      const lanes = deriveSwarmLanes(snapshot!, [], now)
+      expect(lanes.tasks.find((t) => t.id === 'p-2')).toMatchObject({
+        start: Date.UTC(2026, 11, 13, 18, 49, 52),
+        end: Date.UTC(2026, 11, 13, 18, 57, 50),
+      })
+      expect(lanes.latestActivityAt).toBe(Date.UTC(2026, 11, 13, 18, 57, 50))
+    })
+
+    it('normalizes naive timestamps across UTC-8, UTC+5:30, and UTC+0 writers', async () => {
+      const cases = [
+        {
+          id: 'coord-tz-minus8',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-13 10:49:54',
+          post2: '2026-12-13 10:57:50',
+          expected1: '2026-12-13T18:49:54.000Z',
+          expected2: '2026-12-13T18:57:50.000Z',
+        },
+        {
+          id: 'coord-tz-plus530',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-14 00:19:52',
+          post2: '2026-12-14 00:27:50',
+          expected1: '2026-12-13T18:49:52.000Z',
+          expected2: '2026-12-13T18:57:50.000Z',
+        },
+        {
+          id: 'coord-tz-utc0',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-13 18:49:52',
+          post2: '2026-12-13 18:57:50',
+          expected1: '2026-12-13T18:49:52.000Z',
+          expected2: '2026-12-13T18:57:50.000Z',
+        },
+      ]
+
+      for (const tc of cases) {
+        const dir = await setupSwarmDir(tc.id)
+        await writeFile(
+          path.join(dir, 'swarm.json'),
+          JSON.stringify({ version: 1, swarm_id: tc.id, created_at: tc.createdAt }),
+        )
+        await writeFile(
+          path.join(dir, 'board.jsonl'),
+          [
+            JSON.stringify({ seq: 1, agent: 'coordinator', text: '@w go', time: tc.post1 }),
+            JSON.stringify({ seq: 2, agent: 'w', text: '[done] ok', time: tc.post2 }),
+          ].join('\n'),
+        )
+
+        const snapshot = await readAgySwarmFromDisk(tc.id, { home: tempHome })
+        expect(snapshot!.posts.map((p) => p.time)).toEqual([tc.expected1, tc.expected2])
+      }
+    })
+
+    it('falls back to board.jsonl mtime when created_at is missing or out of window', async () => {
+      // Missing swarm.json / created_at: infer UTC+8 from board.jsonl mtime.
+      const missingId = 'coord-tz-missing-created'
+      const missingDir = await setupSwarmDir(missingId)
+      const missingBoard = path.join(missingDir, 'board.jsonl')
+      await writeFile(
+        missingBoard,
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: '@worker start',
+            time: '2026-12-14 02:49:52',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'worker',
+            text: '@coordinator [done] ok',
+            time: '2026-12-14 02:57:50',
+          }),
+        ].join('\n'),
+      )
+      const mtimeUtc8 = new Date('2026-12-13T18:57:52Z')
+      await utimes(missingBoard, mtimeUtc8, mtimeUtc8)
+
+      const missingSnap = await readAgySwarmFromDisk(missingId, { home: tempHome })
+      expect(missingSnap!.createdAt).toBeNull()
+      expect(missingSnap!.posts.map((p) => p.time)).toEqual([
+        '2026-12-13T18:49:52.000Z',
+        '2026-12-13T18:57:50.000Z',
+      ])
+
+      // Stale created_at outside [-12h, +14h]: fall back to board.jsonl mtime (UTC-8 writer).
+      const staleId = 'coord-tz-stale-created'
+      const staleDir = await setupSwarmDir(staleId)
+      await writeFile(
+        path.join(staleDir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: staleId, created_at: '2026-12-10T00:00:00Z' }),
+      )
+      const staleBoard = path.join(staleDir, 'board.jsonl')
+      await writeFile(
+        staleBoard,
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: '@worker start',
+            time: '2026-12-13 10:49:52',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'worker',
+            text: '[done] ok',
+            time: '2026-12-13 10:57:50',
+          }),
+        ].join('\n'),
+      )
+      const mtimeMinus8 = new Date('2026-12-13T18:57:55Z')
+      await utimes(staleBoard, mtimeMinus8, mtimeMinus8)
+
+      const staleSnap = await readAgySwarmFromDisk(staleId, { home: tempHome })
+      expect(staleSnap!.posts.map((p) => p.time)).toEqual([
+        '2026-12-13T18:49:52.000Z',
+        '2026-12-13T18:57:50.000Z',
+      ])
+    })
+
+    it('falls back to host local time when both anchors are out of range and leaves explicit/short times untouched', async () => {
+      // Both anchors unavailable/out-of-range -> host local time fallback.
+      const fallbackId = 'coord-tz-local-fallback'
+      const fallbackDir = await setupSwarmDir(fallbackId)
+      const fallbackBoard = path.join(fallbackDir, 'board.jsonl')
+      const rawNaive = '2026-12-14 02:49:52'
+      await writeFile(
+        fallbackBoard,
+        JSON.stringify({ seq: 1, agent: 'coordinator', text: 'note', time: rawNaive }),
+      )
+      const farFutureMtime = new Date('2026-12-20T00:00:00Z')
+      await utimes(fallbackBoard, farFutureMtime, farFutureMtime)
+
+      const fallbackSnap = await readAgySwarmFromDisk(fallbackId, { home: tempHome })
+      expect(fallbackSnap!.posts[0]!.time).toBe(new Date(rawNaive.replace(' ', 'T')).toISOString())
+
+      // Explicit UTC/offset ISO timestamps and short HH:MM clocks stay verbatim.
+      const untouchedId = 'coord-tz-untouched'
+      const untouchedDir = await setupSwarmDir(untouchedId)
+      await writeFile(
+        path.join(untouchedDir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: untouchedId, created_at: '2026-12-13T18:49:52Z' }),
+      )
+      await writeFile(
+        path.join(untouchedDir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: 'utc post',
+            time: '2026-12-13T18:49:52Z',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'worker',
+            text: 'offset post',
+            time: '2026-12-14T02:51:00+08:00',
+          }),
+          JSON.stringify({
+            seq: 3,
+            agent: 'worker',
+            text: 'short clock',
+            time: '12:34',
+          }),
+        ].join('\n'),
+      )
+
+      const untouchedSnap = await readAgySwarmFromDisk(untouchedId, { home: tempHome })
+      expect(untouchedSnap!.posts.map((p) => p.time)).toEqual([
+        '2026-12-13T18:49:52Z',
+        '2026-12-14T02:51:00+08:00',
+        '12:34',
+      ])
     })
   })
 

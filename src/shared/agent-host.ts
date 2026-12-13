@@ -45,6 +45,8 @@ import type {
   ProviderImportInput,
   ProviderImportResult,
   ProviderPresetsState,
+  ProviderRefreshModelsInput,
+  ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
   ProviderSyncModelsResult,
   ProviderTestInput,
@@ -2023,6 +2025,13 @@ export interface HostContract {
   }
   // Undo on the line of an agent's switches: puts back what they did, unless one changed since.
   'market.undoMcpChange': { params: { sessionId: string; entryId: string }; result: void }
+  // Any window's or device's answer to an extension install or switch card; the first counts.
+  'market.answerExtensionChange': {
+    params: { sessionId: string; entryId: string; decision: 'confirm' | 'decline' }
+    result: void
+  }
+  // Undo on an extension install or switch line: restores prior state unless modified since.
+  'market.undoExtensionChange': { params: { sessionId: string; entryId: string }; result: void }
   // How each library server's tools differ from those the user accepted, for those that do.
   'market.mcpToolChanges': { params: void; result: McpToolChanges[] }
   // One server's changed tools as accepted and as listed now.
@@ -4110,6 +4119,10 @@ export interface HostContract {
   }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.refreshModels': {
+    params: ProviderRefreshModelsInput | undefined
+    result: ProviderRefreshModelsResult
+  }
   'providers.discover': {
     params: ProviderDiscoverInput | undefined
     result: DiscoveredConfigProvider[]
@@ -4263,6 +4276,8 @@ export const HOST_METHODS = [
   'market.mcpStop',
   'market.answerMcpChange',
   'market.undoMcpChange',
+  'market.answerExtensionChange',
+  'market.undoExtensionChange',
   'market.mcpToolChanges',
   'market.mcpToolDiff',
   'market.acceptMcpTools',
@@ -4772,6 +4787,7 @@ export const HOST_METHODS = [
   'providers.refreshBalance',
   'providers.syncModels',
   'providers.applyModelSync',
+  'providers.refreshModels',
   'providers.discover',
   'providers.import',
   'agentProviders.listAll',

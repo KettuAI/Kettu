@@ -77,6 +77,7 @@ import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../main/system-na
 import type { RemoteIdentity } from '../main/remote-identity'
 import { SettingsStore } from '../main/settings'
 import { answerSettingsCall } from '../main/settings-call'
+import { answerThemeCall } from '../main/theme-call'
 import { SettingsError } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
 import { startDaemonAdmin } from './admin'
@@ -828,6 +829,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       allowAnonymous: () => settings.get().cloud.enabled,
     })
   }
+  let themesRef: ThemeStore | null = null
   const running = new Hosts({
     bundleDir: options.bundleDir,
     dataPath: options.dataPath,
@@ -903,6 +905,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           'advanced.data-folder': options.dataPath,
         }),
       }),
+    themeCall: (call) =>
+      themesRef
+        ? answerThemeCall(call, {
+            themes: themesRef,
+            chosenId: () => settings.get().appearance.colorTheme,
+            selectTheme: (id) => {
+              settings.update({ appearance: { colorTheme: id } })
+              themesRef?.choose(id)
+            },
+          })
+        : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
     marketCall: daemonMarketCall,
     hostName: os.hostname(),
     env: hostEnv,
@@ -989,7 +1002,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     daemonThemeFolder,
     daemonThemeSources,
     daemonPluginThemes,
-    BUILTIN_THEME_ID,
+    settings.get().appearance.colorTheme || BUILTIN_THEME_ID,
     {
       dir: themesDir,
       tweaksDir: themeTweaksDir,
@@ -1002,6 +1015,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => admin?.themesChanged(themes.hostThemes()),
     },
   )
+  themesRef = themes
   const sharingStore = await SharingStore.load(options.dataPath, {
     encrypt: async (text) => text,
     decrypt: async (encoded) => encoded,

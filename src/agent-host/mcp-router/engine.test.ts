@@ -4,8 +4,10 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { Answers } from './answers'
 import { Instance, Link, type Sharing } from './engine'
 import {
+  LEGACY_VERSION,
   META_CAPABILITIES,
   META_CLIENT,
+  META_LOG_LEVEL,
   META_VERSION,
   MODERN_VERSION,
   type Message,
@@ -20,9 +22,13 @@ class FakeServer implements Transport {
   onerror?: (error: Error) => void
   onmessage?: (message: JSONRPCMessage) => void
   readonly seen: Message[] = []
+  readonly protocolVersions: string[] = []
   closed = false
   constructor(private readonly handler: Handler) {}
   async start(): Promise<void> {}
+  setProtocolVersion(version: string): void {
+    this.protocolVersions.push(version)
+  }
   async send(message: JSONRPCMessage): Promise<void> {
     this.seen.push(message as Message)
     queueMicrotask(() => this.handler(message as Message, this))
@@ -102,7 +108,9 @@ function setup(options: {
   sharing?: Sharing
   answers?: Answers
   idleMs?: number | null
+  startMs?: number
   stderr?: string
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }) {
   const answers = options.answers ?? new Answers(null)
   const opened: FakeServer[] = []
@@ -113,7 +121,7 @@ function setup(options: {
     sharing: options.sharing ?? 'session',
     lazy: true,
     idleMs: options.idleMs ?? null,
-    startMs: 2000,
+    startMs: options.startMs ?? 2000,
     open: async () => {
       const server = new FakeServer(options.handler)
       opened.push(server)
@@ -121,7 +129,7 @@ function setup(options: {
     },
     answers,
     client: { name: 'kettu', version: '0.0.0' },
-    log: () => {},
+    log: options.log ?? (() => {}),
     ended: () => {},
   })
   instances.push(instance)
@@ -463,6 +471,298 @@ describe('the two eras of the protocol', () => {
         _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'fake' } },
       },
     })
+    // Modern per-request envelope keys must be stripped before forwarding to a legacy upstream.
+    expect(opened[0]!.requests('tools/call')[0]!.params?._meta).toBeUndefined()
+  })
+
+  /**
+   * Simulates a dual-era stdio server whose first request permanently locks the connection era:
+   * a modern-enveloped request locks 2026-07-28 and rejects later `initialize` with -32022; an
+   * `initialize` locks the legacy handshake era and rejects later modern-enveloped requests.
+   */
+  function dualEraServer(
+    options: {
+      delayMs?: number
+      failFirstDiscover?: boolean
+      onQueued?: (server: FakeServer, flush: () => void) => void
+    } = {},
+  ): { handler: Handler; flush: () => void; era: () => 'legacy' | 'modern' | null } {
+    let locked: 'legacy' | 'modern' | null = null
+    let failedDiscover = false
+    let ready = options.delayMs === undefined && options.onQueued === undefined
+    const queue: Array<{ message: Message; server: FakeServer }> = []
+    const processOne = (message: Message, server: FakeServer): void => {
+      if (!('id' in message) || !('method' in message)) return
+      const meta = (message.params?._meta ?? {}) as Record<string, unknown>
+      const hasEnvelope = META_VERSION in meta
+      if (locked === null) {
+        locked = message.method !== 'initialize' && hasEnvelope ? 'modern' : 'legacy'
+      }
+      const reply = (result: Record<string, unknown>) =>
+        server.emit({ jsonrpc: '2.0', id: message.id, result })
+      if (locked === 'modern') {
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32022,
+              message:
+                'connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted',
+              data: { supported: [MODERN_VERSION], requested: message.params?.protocolVersion },
+            },
+          })
+          return
+        }
+        if (message.method === 'server/discover') {
+          if (options.failFirstDiscover && !failedDiscover) {
+            failedDiscover = true
+            server.emit({
+              jsonrpc: '2.0',
+              id: message.id,
+              error: { code: -32000, message: 'Temporary discover failure' },
+            })
+            return
+          }
+          return reply({
+            resultType: 'complete',
+            supportedVersions: [MODERN_VERSION],
+            capabilities: { tools: {} },
+            _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'dual', version: '2.3' } },
+          })
+        }
+        if (message.method === 'tools/call') {
+          return reply({
+            resultType: 'complete',
+            content: [{ type: 'text', text: `modern ${String(message.params?.name)}` }],
+          })
+        }
+      } else {
+        if (message.method !== 'initialize' && hasEnvelope) {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32600,
+              message:
+                'this connection serves the handshake protocol era; requests carrying the 2026-07-28 envelope are not accepted on it',
+            },
+          })
+          return
+        }
+        if (message.method === 'initialize') {
+          return reply({
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'dual', version: '2.3' },
+          })
+        }
+        if (message.method === 'tools/call') {
+          return reply({
+            content: [{ type: 'text', text: `legacy ${String(message.params?.name)}` }],
+          })
+        }
+      }
+      server.emit({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32601, message: 'Method not found' },
+      })
+    }
+    const flush = (): void => {
+      if (ready) return
+      ready = true
+      for (const item of queue.splice(0)) processOne(item.message, item.server)
+    }
+    let scheduled = false
+    const handler: Handler = (message, server) => {
+      if (!ready) {
+        queue.push({ message, server })
+        if (options.delayMs !== undefined && !scheduled) {
+          scheduled = true
+          setTimeout(flush, options.delayMs)
+        }
+        options.onQueued?.(server, flush)
+        return
+      }
+      processOne(message, server)
+    }
+    return { handler, flush, era: () => locked }
+  }
+
+  it('keeps slow dual-era servers in 2026-07-28 mode when initialize is pipelined after probe wait', async () => {
+    vi.useFakeTimers()
+    const answers = new Answers(null)
+    // Simulate cached tools from a previous legacy session so tools/call triggers cold start.
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-11-25',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'dual', version: '2.3' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', {
+      tools: [{ name: 'search_notes', inputSchema: { type: 'object' } }],
+    })
+    const dual = dualEraServer({
+      onQueued: (server, flush) => {
+        // Boot completes only after Kettu has sent both server/discover and fallback initialize.
+        if (server.requests('initialize').length === 1) flush()
+      },
+    })
+    const { opened, link } = setup({ handler: dual.handler, answers, startMs: 30_000 })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c1', 'search_notes', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(opened).toHaveLength(1)
+    expect(dual.era()).toBe('modern')
+    expect(opened[0]!.requests('server/discover')).toHaveLength(1)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    // HTTP protocol version was cleared for fallback initialize, then restored on modern accept.
+    expect(opened[0]!.protocolVersions).toEqual([MODERN_VERSION, '', MODERN_VERSION])
+    expect(client.answer('c1')).toMatchObject({
+      result: { content: [{ text: 'modern search_notes' }] },
+    })
+    expect(answers.get('srv', SPEC)?.era).toBe('modern')
+  })
+
+  it('recovers into 2026-07-28 mode when fallback initialize receives -32022 after a failed discover', async () => {
+    const dual = dualEraServer({ failFirstDiscover: true })
+    const { opened, link } = setup({ handler: dual.handler })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c2', 'read_note', { _meta: meta }))
+    await settle()
+    expect(dual.era()).toBe('modern')
+    expect(opened[0]!.requests('server/discover')).toHaveLength(2)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    expect(client.answer('c2')).toMatchObject({
+      result: { content: [{ text: 'modern read_note' }] },
+    })
+  })
+
+  it('falls back to legacy and strips modern _meta when a slow legacy server ignores server/discover', async () => {
+    vi.useFakeTimers()
+    const { opened, link } = setup({
+      startMs: 30_000,
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        // Silently ignore server/discover, as an older server may do before initialize.
+        if (message.method === 'server/discover') return
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: '2025-11-25',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'silent-old', version: '1' },
+            },
+          })
+          return
+        }
+        if (message.method === 'tools/call') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { content: [{ text: 'ok', type: 'text' }] },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+      [META_LOG_LEVEL]: 'info',
+      progressToken: 'tok-1',
+    }
+    client.deliver(call('c3', 'live', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(opened[0]!.requests('server/discover')).toHaveLength(1)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    expect(opened[0]!.protocolVersions).toEqual([MODERN_VERSION, '', '2025-11-25'])
+    const forwarded = opened[0]!.requests('tools/call')[0]!
+    expect(forwarded.params?._meta).toEqual({ progressToken: 'p1' })
+    expect(client.answer('c3')).toMatchObject({ result: { content: [{ text: 'ok' }] } })
+  })
+
+  it('strips 2026-07-28 _meta when a modern link calls a shared dual-era server opened in legacy mode', async () => {
+    const dual = dualEraServer()
+    const { opened, link } = setup({ handler: dual.handler, sharing: 'folder' })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c4', 'recent_notes', { _meta: meta }))
+    await settle()
+    expect(dual.era()).toBe('legacy')
+    expect(opened[0]!.requests('tools/call')[0]!.params?._meta).toBeUndefined()
+    expect(client.answer('c4')).toMatchObject({
+      result: { content: [{ text: 'legacy recent_notes' }] },
+    })
+  })
+
+  it('waits past PROBE_MS without sending initialize when answers already cached modern era', async () => {
+    vi.useFakeTimers()
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'modern', {
+      resultType: 'complete',
+      supportedVersions: [MODERN_VERSION],
+      capabilities: { tools: {} },
+    })
+    const dual = dualEraServer({ delayMs: 8_000 })
+    const { opened, link } = setup({ handler: dual.handler, answers, startMs: 30_000 })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c5', 'ask_knowledge_base', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(6_000)
+    // Past 5s PROBE_MS, still waiting for the known-modern server without sending initialize.
+    expect(opened[0]!.requests('initialize')).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(opened[0]!.requests('initialize')).toHaveLength(0)
+    expect(client.answer('c5')).toMatchObject({
+      result: { content: [{ text: 'modern ask_knowledge_base' }] },
+    })
+  })
+
+  it('fails open when the server exits during the modern probe', async () => {
+    const { link } = setup({
+      stderr: 'Traceback\nModuleNotFoundError: No module named mcp\n',
+      handler: (message, server) => {
+        if ('method' in message && message.method === 'server/discover') {
+          void server.close()
+        }
+      },
+    })
+    const { client } = link()
+    client.deliver(
+      call('c6', 'search_notes', {
+        _meta: {
+          [META_VERSION]: MODERN_VERSION,
+          [META_CAPABILITIES]: {},
+          [META_CLIENT]: { name: 'modern-agent', version: '1' },
+        },
+      }),
+    )
+    await settle()
+    expect(client.answer('c6')).toMatchObject({
+      error: { message: expect.stringContaining('ModuleNotFoundError: No module named mcp') },
+    })
   })
 })
 
@@ -584,5 +884,153 @@ describe('dynamic tool list changes', () => {
     expect(answers.get('srv', SPEC)?.lists['tools/list']).toMatchObject({
       tools: [{ name: 'load_tools' }, { name: 'extra_tool' }],
     })
+  })
+})
+
+describe('subscriptions capability gating and error deduplication (#5552)', () => {
+  it('answers subscriptions/listen locally with -32601 when upstream lacks subscription capabilities', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: {} },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    // Upstream never received the unsupported subscriptions/listen request.
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('answers subscriptions/listen locally with -32601 for legacy upstreams even if they advertise listChanged', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: LEGACY_VERSION,
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: 'legacy-srv', version: '1.0' },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('caches subscriptionsUnsupported after an upstream -32601 and does not double-log onerror + send rejection', async () => {
+    const logs: string[] = []
+    const { opened, link } = setup({
+      log: (_level, message) => logs.push(message),
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: { listChanged: true } },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+
+    // Simulate StreamableHTTPClientTransport reporting the same Error via onerror and send() rejection.
+    const server = opened[0]!
+    const origSend = server.send.bind(server)
+    server.send = async (message: JSONRPCMessage) => {
+      if ('method' in message && message.method === 'subscriptions/listen') {
+        server.seen.push(message as Message)
+        const err = new Error(
+          'Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: \\"subscriptions/listen\\""}}',
+        )
+        server.onerror?.(err)
+        throw err
+      }
+      return origSend(message)
+    }
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub1')).toMatchObject({ error: { code: -32601 } })
+    // Error was logged once (via onerror), NOT duplicated by send().catch().
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('Streamable HTTP error')
+
+    // A second retry is answered locally without hitting upstream or logging again.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub2',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub2')).toMatchObject({ error: { code: -32601 } })
+    expect(logs).toHaveLength(1)
   })
 })

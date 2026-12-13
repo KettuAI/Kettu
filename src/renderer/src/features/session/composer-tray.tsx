@@ -8,11 +8,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
+import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { QueueStack } from './queue-stack'
@@ -41,6 +43,8 @@ type TrayProps = {
       computerView: ComputerUseView | null
       /** Whether active background work may show in the live dock. */
       showBackground: boolean
+      /** Active Swarm worker metadata for direct-message sub-sessions. */
+      swarmWorker?: SwarmMemberInfo
     }
 )
 
@@ -206,6 +210,9 @@ export function ComposerTray(props: TrayProps) {
             error={liveError}
             onError={setLiveError}
           />
+        )}
+        {!props.alone && props.swarmWorker && (
+          <SwarmWorkerTrayRow sessionId={props.session.id} swarmMember={props.swarmWorker} />
         )}
         {session && hasInterSessionQueue && (
           <InterSessionQueueStack

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { setLocale } from '../i18n'
 import {
   alwaysAllowName,
+  CANCELLED,
   KEEP_PLANNING,
   OPTION,
   permissionOptions,
@@ -283,10 +284,16 @@ describe('permissionOptions', () => {
     ])
   })
 
-  it('tells Claude Code to wait for the user after a denial', () => {
+  it('tells Claude Code to wait for the user after a denial, and interrupts when cancelled', () => {
     expect(permissionResult(OPTION.reject, {}, { toolUseID: 'u1' })).toEqual({
       behavior: 'deny',
       message: REJECTED,
+      toolUseID: 'u1',
+    })
+    expect(permissionResult(null, {}, { toolUseID: 'u1' })).toEqual({
+      behavior: 'deny',
+      message: CANCELLED,
+      interrupt: true,
       toolUseID: 'u1',
     })
   })
@@ -376,6 +383,11 @@ describe("a plan's approval", () => {
       message: KEEP_PLANNING,
       toolUseID: 'u1',
     })
-    expect(planResult(null, {}, { toolUseID: 'u1' })).toMatchObject({ behavior: 'deny' })
+    expect(planResult(null, {}, { toolUseID: 'u1' })).toEqual({
+      behavior: 'deny',
+      message: CANCELLED,
+      interrupt: true,
+      toolUseID: 'u1',
+    })
   })
 })

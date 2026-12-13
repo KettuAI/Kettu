@@ -225,7 +225,9 @@ export class OpenCodeClient {
   }
 
   async providers(): Promise<AgentProvider[]> {
-    const integrations = await this.listIntegrations()
+    const integrations = (await this.listIntegrations()).filter(
+      (integration) => !integration.id.startsWith('kettu_'),
+    )
     const now = this.now()
     const { usage, credentials } = await this.readUsage(integrations, now)
     return integrations.map((integration) =>

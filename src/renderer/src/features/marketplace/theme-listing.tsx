@@ -61,6 +61,7 @@ import { receiveThemes } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
+import { itemKey } from './model'
 import type { NeedItem } from './item-page-model'
 import {
   BeforeYouInstallBox,
@@ -346,6 +347,19 @@ export function ThemeListingPage({
                     {t('marketplace:themes.use')}
                   </Button>
                 )}
+                <Button
+                  size="md"
+                  variant="secondary"
+                  onClick={() =>
+                    openMarketplace({
+                      item: itemKey({ kind: 'theme', id: installed.id }),
+                      tab: 'installed',
+                      subtab: 'themes',
+                    })
+                  }
+                >
+                  {t('marketplace:themes.configure')}
+                </Button>
               </>
             ) : (
               <>

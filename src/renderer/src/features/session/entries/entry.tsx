@@ -46,6 +46,9 @@ const RoutineChangeEntry = lazy(() =>
 const McpChangeEntry = lazy(() =>
   import('./mcp-change-entry').then((m) => ({ default: m.McpChangeEntry })),
 )
+const ExtensionChangeEntry = lazy(() =>
+  import('./extension-change-entry').then((m) => ({ default: m.ExtensionChangeEntry })),
+)
 const BotChangeEntry = lazy(() =>
   import('./bot-change-entry').then((m) => ({ default: m.BotChangeEntry })),
 )
@@ -210,6 +213,9 @@ export const Entry = memo(function Entry({
       break
     case 'mcp_change':
       lazyEntry = <McpChangeEntry {...props} agentName={agentName} />
+      break
+    case 'extension_change':
+      lazyEntry = <ExtensionChangeEntry {...props} agentName={agentName} />
       break
     case 'bot_change':
       lazyEntry = <BotChangeEntry {...props} agentName={agentName} />

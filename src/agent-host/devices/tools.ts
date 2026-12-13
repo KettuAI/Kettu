@@ -574,7 +574,7 @@ export class DeviceTools {
       if (opening && device.kind !== 'physical' && device.sessionId !== sessionId) {
         return this.allow(sessionId, deviceId)
       }
-      if (this.deps.fullAccess?.(sessionId)) {
+      if (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId)) {
         this.deps.used?.(sessionId, device.name)
         return this.allow(sessionId, deviceId)
       }

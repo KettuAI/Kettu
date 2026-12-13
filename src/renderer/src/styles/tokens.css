@@ -66,6 +66,8 @@
   --thread-add: var(--ansi-green);
   --thread-del: #dc2626;
   --thread-done: #22a06b;
+  /* The plan popover's Agent Trail blue, which the plan chip's ring shares. */
+  --thread-trail: #0190fe;
   --thread-card-shadow:
     0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px 0 rgb(0 0 0 / 5%);
   --thread-float-shadow: 0 0 0 0.5px rgb(0 0 0 / 10%), 0 6px 16px -6px rgb(0 0 0 / 20%);
@@ -686,8 +688,13 @@
   --pane-agent-ink: #b33f0e;
   --pane-asks: #a855f7;
   --pane-asks-ink: #7e22ce;
+  --pane-asks-on: #ffffff;
   --pane-you: #0ea5e9;
   --pane-you-ink: #0369a1;
+  /* How strongly a control row in the composer tray tints its surface and hairline. */
+  --pane-row-tint: 7%;
+  --pane-row-tint-hover: 12%;
+  --pane-row-edge: 22%;
   /* The side panel's and the bottom dock's tabs: bare on the row, the selected one a card. */
   --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: var(--text-secondary);
@@ -954,8 +961,8 @@
     0 0 0 var(--hairline) color-mix(in srgb, var(--fill-ink) 22%, transparent),
     0 8px 18px -6px rgb(0 0 0 / 20%), 0 2px 5px -1px rgb(0 0 0 / 7%);
   --control-pill-shadow-asks:
-    0 0 0 var(--hairline) var(--tone-amber-edge), 0 6px 16px -6px rgb(0 0 0 / 16%),
-    0 2px 4px -1px rgb(0 0 0 / 6%);
+    0 0 0 var(--hairline) color-mix(in srgb, var(--pane-asks) 35%, transparent),
+    0 6px 16px -6px rgb(0 0 0 / 16%), 0 2px 4px -1px rgb(0 0 0 / 6%);
   --control-bubble-shadow:
     0 0 0 var(--hairline) var(--border-strong), 0 10px 26px -8px rgb(0 0 0 / 18%),
     0 2px 6px -1px rgb(0 0 0 / 6%);
@@ -1041,6 +1048,7 @@
     --thread-add: var(--ansi-green);
     --thread-del: #f87171;
     --thread-done: #3fbf86;
+    --thread-trail: #4fb0fe;
     --thread-card-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px rgb(0 0 0 / 40%);
     --thread-float-shadow: 0 0 0 0.5px rgb(255 255 255 / 14%), 0 6px 16px -6px rgb(0 0 0 / 60%);
     --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
@@ -1374,8 +1382,12 @@
     --pane-agent-ink: #ffa47a;
     --pane-asks: #c084fc;
     --pane-asks-ink: #e4c8ff;
+    --pane-asks-on: #1a0d28;
     --pane-you: #38bdf8;
     --pane-you-ink: #a5e0fb;
+    --pane-row-tint: 11%;
+    --pane-row-tint-hover: 16%;
+    --pane-row-edge: 30%;
     --pane-tab-hover: var(--bg-hover);
     --pane-tab-ink: #9898a1;
     --pane-tab-ink-active: #f2f2f5;
@@ -1595,7 +1607,8 @@
       0 0 0 var(--hairline) rgb(255 255 255 / 24%), 0 10px 20px -6px rgb(0 0 0 / 64%),
       0 2px 5px rgb(0 0 0 / 38%);
     --control-pill-shadow-asks:
-      inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--tone-amber-edge),
+      inset 0 var(--hairline) 0 rgb(255 255 255 / 7%),
+      0 0 0 var(--hairline) color-mix(in srgb, var(--pane-asks) 35%, transparent),
       0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
     --control-bubble-shadow:
       inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),
@@ -1680,6 +1693,7 @@
   --thread-add: var(--ansi-green);
   --thread-del: #f87171;
   --thread-done: #3fbf86;
+  --thread-trail: #4fb0fe;
   --thread-card-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px rgb(0 0 0 / 40%);
   --thread-float-shadow: 0 0 0 0.5px rgb(255 255 255 / 14%), 0 6px 16px -6px rgb(0 0 0 / 60%);
   --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 60%);
@@ -2012,8 +2026,12 @@
   --pane-agent-ink: #ffa47a;
   --pane-asks: #c084fc;
   --pane-asks-ink: #e4c8ff;
+  --pane-asks-on: #1a0d28;
   --pane-you: #38bdf8;
   --pane-you-ink: #a5e0fb;
+  --pane-row-tint: 11%;
+  --pane-row-tint-hover: 16%;
+  --pane-row-edge: 30%;
   --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: #9898a1;
   --pane-tab-ink-active: #f2f2f5;
@@ -2231,7 +2249,8 @@
     inset 0 var(--hairline) 0 rgb(255 255 255 / 10%), 0 0 0 var(--hairline) rgb(255 255 255 / 24%),
     0 10px 20px -6px rgb(0 0 0 / 64%), 0 2px 5px rgb(0 0 0 / 38%);
   --control-pill-shadow-asks:
-    inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--tone-amber-edge),
+    inset 0 var(--hairline) 0 rgb(255 255 255 / 7%),
+    0 0 0 var(--hairline) color-mix(in srgb, var(--pane-asks) 35%, transparent),
     0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
   --control-bubble-shadow:
     inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),

@@ -348,9 +348,9 @@ export function NewSessionView({
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
-          are. A sub-session still leads with its parent. The scroller below pads its end by the
-          bar's height, so the start centers in the whole main area as in App Shell while menus
-          opened in it stay clear of the bar. */}
+          are. A sub-session still leads with its parent. The start section pins from a fixed top
+          offset inside the scroller so menus stay clear of the bar and typing does not create
+          phantom bottom overflow. */}
       <TopBar className="shadow-none" cornered={cornered}>
         {parent && (
           <NoDrag className="min-w-0 gap-0.5">
@@ -363,7 +363,7 @@ export function NewSessionView({
         <span className="flex-1" />
         <HeaderTools projectPath={toolsPath} panel={panel} />
       </TopBar>
-      <ColumnScroller className="flex flex-col pb-(--top-bar)">
+      <ColumnScroller className="flex flex-col">
         <section className="ui-as-start kettu-start" data-phase="start">
           <StartStyles />
           <WelcomeHeading />
@@ -1914,31 +1914,33 @@ function PickUp({ hidden }: { hidden: boolean }) {
       className="kettu-pickup"
       data-hidden={hidden || undefined}
     >
-      <h2 id="new-session-pickup" className="kettu-pickup__label">
-        {t('newSession.pickup.title')}
-      </h2>
-      {sessions.map((session) => (
-        <button
-          key={session.id}
-          type="button"
-          onClick={() => openSession(session.id, session.projectPath)}
-          className="kettu-pickup__row"
-        >
-          <AgentMark
-            agent={session.agentId}
-            size={16}
-            className="shrink-0"
-            hostId={hostOfSession(session)}
-          />
-          <span className="kettu-pickup__title">{sessionTitle(session)}</span>
-          <PickupStatus session={session} now={now} />
-          <span className="kettu-pickup__project">
-            {session.scratch
-              ? t('newSession.noProject')
-              : (findProjectForSession(projects, session)?.name ?? basename(session.projectPath))}
-          </span>
-        </button>
-      ))}
+      <div className="kettu-pickup__body">
+        <h2 id="new-session-pickup" className="kettu-pickup__label">
+          {t('newSession.pickup.title')}
+        </h2>
+        {sessions.map((session) => (
+          <button
+            key={session.id}
+            type="button"
+            onClick={() => openSession(session.id, session.projectPath)}
+            className="kettu-pickup__row"
+          >
+            <AgentMark
+              agent={session.agentId}
+              size={16}
+              className="shrink-0"
+              hostId={hostOfSession(session)}
+            />
+            <span className="kettu-pickup__title">{sessionTitle(session)}</span>
+            <PickupStatus session={session} now={now} />
+            <span className="kettu-pickup__project">
+              {session.scratch
+                ? t('newSession.noProject')
+                : (findProjectForSession(projects, session)?.name ?? basename(session.projectPath))}
+            </span>
+          </button>
+        ))}
+      </div>
     </section>
   )
 }

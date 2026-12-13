@@ -44,8 +44,11 @@ import {
   THEME_FORMAT,
   THEME_MAX_BYTES,
   THEME_MODES,
+  THEME_OPTION_ID,
+  THEME_OPTION_VALUE,
   THEME_WINDOW_MATERIALS,
   themeField,
+  themeOptionRangeBounds,
   themePinnedMode,
   themeSlug,
   toHex,
@@ -62,6 +65,8 @@ import {
   type ThemeFonts,
   type ThemeIcons,
   type ThemeMode,
+  type ThemeOptionPatch,
+  type ThemeOptionValues,
   type ThemeSounds,
   type ThemesState,
   type ThemeValueTokens,
@@ -111,6 +116,8 @@ export interface ThemeVariantTweak {
 
 export interface ThemeTweak {
   version: 1
+  /** Selected values for declarative `theme.json` options, keyed by option id. */
+  options?: ThemeOptionValues
   fonts?: ThemeFonts
   tokens?: ThemeValueTokens
   backgrounds?: ThemeBackgroundsTweak
@@ -195,8 +202,10 @@ const POSITION_KEYWORDS = new Set([
 ])
 const POSITION_PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/
 
+const MAX_TWEAK_OPTIONS = 32
 const TOP_KEYS = new Set([
   'version',
+  'options',
   'fonts',
   'tokens',
   'backgrounds',
@@ -382,6 +391,19 @@ function pruneVariantTweak(variant: ThemeVariantTweak | undefined): ThemeVariant
 /** Strips empty sub-objects so an untweaked theme compares as cleanly empty. */
 export function pruneEmptyThemeTweak(tweak: ThemeTweak): ThemeTweak {
   const out: ThemeTweak = { version: THEME_TWEAK_VERSION }
+  if (tweak.options) {
+    const cleanOptions: ThemeOptionValues = {}
+    for (const [key, val] of Object.entries(tweak.options)) {
+      if (
+        typeof val === 'string' ||
+        typeof val === 'boolean' ||
+        (typeof val === 'number' && Number.isFinite(val))
+      ) {
+        cleanOptions[key] = val
+      }
+    }
+    if (Object.keys(cleanOptions).length > 0) out.options = cleanOptions
+  }
   if (tweak.fonts) {
     const fonts: ThemeFonts = {}
     if (tweak.fonts.ui) fonts.ui = tweak.fonts.ui
@@ -899,6 +921,34 @@ export function validateThemeTweak(
     }
     if (Object.keys(sounds).length > 0) tweak.sounds = sounds
   }
+  if (raw['options'] !== undefined) {
+    const rawOptions = raw['options']
+    if (!isRecord(rawOptions)) {
+      return fail({ code: 'invalid-field', path: 'options' }, ['options'])
+    }
+    const entries = Object.entries(rawOptions)
+    if (entries.length > MAX_TWEAK_OPTIONS) {
+      return fail({ code: 'invalid-field', path: 'options' }, ['options'])
+    }
+    const parsedOptions: ThemeOptionValues = {}
+    for (const [optId, value] of entries) {
+      const optPath = `options.${optId}`
+      const optJson: JSONPath = ['options', optId]
+      if (!THEME_OPTION_ID.test(optId)) {
+        return fail({ code: 'invalid-field', path: optPath }, optJson)
+      }
+      if (typeof value === 'boolean') {
+        parsedOptions[optId] = value
+      } else if (typeof value === 'number' && Number.isFinite(value)) {
+        parsedOptions[optId] = value
+      } else if (typeof value === 'string' && THEME_OPTION_VALUE.test(value)) {
+        parsedOptions[optId] = value
+      } else {
+        return fail({ code: 'invalid-field', path: optPath }, optJson)
+      }
+    }
+    if (Object.keys(parsedOptions).length > 0) tweak.options = parsedOptions
+  }
 
   for (const mode of THEME_MODES) {
     const rawVariant = raw[mode]
@@ -1290,12 +1340,40 @@ function mergeVariant(
 }
 
 /**
- * Merges a base theme (or `null` for built-in Kettu) with its per-theme tweak layer without
- * mutating either input. Preserves single-mode themes and keeps dual-mode themes dual-mode.
+ * Resolves effective option values for every option declared on `theme`, falling back silently to
+ * each option's `default` when a stored value is missing, mismatched, or removed in a newer version.
  */
-export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null): Theme | null {
-  if (!tweak || isEmptyThemeTweak(tweak)) return base
+export function resolveThemeOptionValues(
+  theme: Theme | null,
+  stored?: ThemeOptionValues | null,
+): ThemeOptionValues {
+  const out: ThemeOptionValues = {}
+  if (!theme?.options || theme.options.length === 0) return out
+  for (const option of theme.options) {
+    const candidate = stored?.[option.id]
+    if (option.type === 'choice') {
+      if (
+        typeof candidate === 'string' &&
+        option.choices.some((choice) => choice.value === candidate)
+      ) {
+        out[option.id] = candidate
+      } else {
+        out[option.id] = option.default
+      }
+    } else if (option.type === 'toggle') {
+      out[option.id] = typeof candidate === 'boolean' ? candidate : option.default
+    } else {
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        out[option.id] = clampRange(candidate, option.min, option.max)
+      } else {
+        out[option.id] = option.default
+      }
+    }
+  }
+  return out
+}
 
+function applyThemePatchLayer(base: Theme | null, patch: ThemeTweak): Theme {
   const pinned = themePinnedMode(base)
   const merged: Theme = {
     format: THEME_FORMAT,
@@ -1305,19 +1383,20 @@ export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null
     ...(base?.license ? { license: base.license } : {}),
     ...(base?.description ? { description: base.description } : {}),
     ...(base?.preview ? { preview: base.preview } : {}),
+    ...(base?.options && base.options.length > 0 ? { options: base.options } : {}),
   }
 
-  const fonts = mergeFonts(base?.fonts, tweak.fonts)
+  const fonts = mergeFonts(base?.fonts, patch.fonts)
   if (fonts) merged.fonts = fonts
   const tokens =
-    base?.tokens || tweak.tokens ? { ...(base?.tokens ?? {}), ...(tweak.tokens ?? {}) } : undefined
+    base?.tokens || patch.tokens ? { ...(base?.tokens ?? {}), ...(patch.tokens ?? {}) } : undefined
   if (tokens && Object.keys(tokens).length > 0) merged.tokens = tokens
 
   // When a mode explicitly removes a region background (`null`), avoid leaking base's shared region.
   const baseSharedBgs = base?.backgrounds
   const hasModeBgClear = (region: ThemeBackgroundRegion): boolean =>
-    tweak.light?.backgrounds?.[region] === null || tweak.dark?.backgrounds?.[region] === null
-  let sharedBgs = mergeBackgrounds(baseSharedBgs, tweak.backgrounds)
+    patch.light?.backgrounds?.[region] === null || patch.dark?.backgrounds?.[region] === null
+  let sharedBgs = mergeBackgrounds(baseSharedBgs, patch.backgrounds)
   if (sharedBgs) {
     const kept: ThemeBackgrounds = {}
     for (const region of THEME_BACKGROUND_REGIONS) {
@@ -1329,15 +1408,15 @@ export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null
   }
   if (sharedBgs) merged.backgrounds = sharedBgs
 
-  const hasModeWinClear = tweak.light?.window === null || tweak.dark?.window === null
-  const sharedWin = hasModeWinClear ? undefined : mergeWindow(base?.window, tweak.window)
+  const hasModeWinClear = patch.light?.window === null || patch.dark?.window === null
+  const sharedWin = hasModeWinClear ? undefined : mergeWindow(base?.window, patch.window)
   if (sharedWin) merged.window = sharedWin
 
-  const hasModeIconOverride = Boolean(tweak.light?.icons || tweak.dark?.icons)
-  const sharedIcons = hasModeIconOverride ? undefined : mergeIcons(base?.icons, tweak.icons)
+  const hasModeIconOverride = Boolean(patch.light?.icons || patch.dark?.icons)
+  const sharedIcons = hasModeIconOverride ? undefined : mergeIcons(base?.icons, patch.icons)
   if (sharedIcons) merged.icons = sharedIcons
 
-  const sounds = mergeSounds(base?.sounds, tweak.sounds)
+  const sounds = mergeSounds(base?.sounds, patch.sounds)
   if (sounds) merged.sounds = sounds
 
   const modesToEmit: readonly ThemeMode[] = pinned ? [pinned] : THEME_MODES
@@ -1351,8 +1430,8 @@ export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null
           }),
         )
       : undefined
-    const modeBaseWin = hasModeWinClear ? mergeWindow(base?.window, tweak.window) : undefined
-    const modeBaseIcons = hasModeIconOverride ? mergeIcons(base?.icons, tweak.icons) : undefined
+    const modeBaseWin = hasModeWinClear ? mergeWindow(base?.window, patch.window) : undefined
+    const modeBaseIcons = hasModeIconOverride ? mergeIcons(base?.icons, patch.icons) : undefined
 
     const variantBase: ThemeVariant | undefined = base?.[mode]
       ? {
@@ -1367,7 +1446,7 @@ export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null
 
     merged[mode] = mergeVariant(
       variantBase,
-      tweak[mode],
+      patch[mode],
       baseSharedBgs,
       modeBaseWin ?? base?.window,
       modeBaseIcons ?? base?.icons,
@@ -1377,9 +1456,201 @@ export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null
   return merged
 }
 
+function optionPatchToTweak(patch: ThemeOptionPatch): ThemeTweak {
+  return {
+    version: THEME_TWEAK_VERSION,
+    ...(patch.fonts ? { fonts: patch.fonts } : {}),
+    ...(patch.tokens ? { tokens: patch.tokens } : {}),
+    ...(patch.backgrounds ? { backgrounds: patch.backgrounds } : {}),
+    ...(patch.window !== undefined ? { window: patch.window } : {}),
+    ...(patch.light ? { light: patch.light } : {}),
+    ...(patch.dark ? { dark: patch.dark } : {}),
+  }
+}
+
+function applyRangeOptionValue(theme: Theme, target: string, value: number): Theme {
+  const bounds = themeOptionRangeBounds(target)
+  if (!bounds) return theme
+  const clamped = clampRange(value, bounds.min, bounds.max)
+  const next: Theme = {
+    ...theme,
+    ...(theme.tokens ? { tokens: { ...theme.tokens } } : {}),
+    ...(theme.backgrounds ? { backgrounds: { ...theme.backgrounds } } : {}),
+    ...(theme.window ? { window: { ...theme.window } } : {}),
+    ...(theme.light ? { light: { ...theme.light } } : {}),
+    ...(theme.dark ? { dark: { ...theme.dark } } : {}),
+  }
+
+  if (target.startsWith('tokens.')) {
+    const token = target.slice('tokens.'.length)
+    next.tokens = { ...(next.tokens ?? {}), [token]: clamped }
+    for (const mode of THEME_MODES) {
+      if (next[mode]?.tokens && next[mode]!.tokens![token] !== undefined) {
+        next[mode] = {
+          ...next[mode]!,
+          tokens: { ...next[mode]!.tokens, [token]: clamped },
+        }
+      }
+    }
+    return next
+  }
+
+  if (target === 'window.opacity') {
+    let updatedAny = false
+    if (next.window) {
+      next.window = { ...next.window, opacity: clamped }
+      updatedAny = true
+    }
+    for (const mode of THEME_MODES) {
+      if (next[mode]?.window) {
+        next[mode] = {
+          ...next[mode]!,
+          window: { ...next[mode]!.window, opacity: clamped },
+        }
+        updatedAny = true
+      }
+    }
+    if (!updatedAny) {
+      next.window = { opacity: clamped }
+    }
+    return next
+  }
+
+  if (target.startsWith('backgrounds.')) {
+    const [, region, prop] = target.split('.') as [
+      string,
+      ThemeBackgroundRegion,
+      'overlayOpacity' | 'opacity' | 'blur',
+    ]
+    if (next.backgrounds?.[region]) {
+      next.backgrounds = {
+        ...next.backgrounds,
+        [region]: { ...next.backgrounds[region]!, [prop]: clamped },
+      }
+    }
+    for (const mode of THEME_MODES) {
+      if (next[mode]?.backgrounds?.[region]) {
+        next[mode] = {
+          ...next[mode]!,
+          backgrounds: {
+            ...next[mode]!.backgrounds,
+            [region]: { ...next[mode]!.backgrounds![region]!, [prop]: clamped },
+          },
+        }
+      }
+    }
+  }
+  return next
+}
+
+/**
+ * Applies a theme's declarative `options` in declaration order using `stored` values (falling back
+ * to each option's `default`). Returns `base` unchanged when the theme declares no options.
+ */
+export function applyThemeOptions(
+  base: Theme | null,
+  stored?: ThemeOptionValues | null,
+): Theme | null {
+  if (!base?.options || base.options.length === 0) return base
+  const resolved = resolveThemeOptionValues(base, stored)
+  let current: Theme = base
+  for (const option of base.options) {
+    const val = resolved[option.id]
+    if (option.type === 'choice') {
+      const match = option.choices.find((choice) => choice.value === val)
+      if (match?.patch) {
+        current = applyThemePatchLayer(current, optionPatchToTweak(match.patch))
+      }
+    } else if (option.type === 'toggle') {
+      const patch = val === true ? option.whenTrue : option.whenFalse
+      if (patch) {
+        current = applyThemePatchLayer(current, optionPatchToTweak(patch))
+      }
+    } else if (typeof val === 'number') {
+      current = applyRangeOptionValue(current, option.target, val)
+    }
+  }
+  return current
+}
+
+function hasNonOptionTweaks(tweak: ThemeTweak): boolean {
+  const withoutOptions: ThemeTweak = { ...tweak }
+  delete withoutOptions.options
+  return !isEmptyThemeTweak(withoutOptions)
+}
+
+/**
+ * Merges a base theme (or `null` for built-in Kettu) with its declarative options and per-theme
+ * personal overrides without mutating either input. Preserves single-mode themes and keeps
+ * dual-mode themes dual-mode.
+ */
+export function mergeThemeWithTweak(base: Theme | null, tweak: ThemeTweak | null): Theme | null {
+  const withOptions = applyThemeOptions(base, tweak?.options)
+  if (!tweak || !hasNonOptionTweaks(tweak)) return withOptions
+  return applyThemePatchLayer(withOptions, tweak)
+}
+
+/**
+ * Counts legacy fine-grained tweak entries (raw color/value tokens, window, icons, sounds) that
+ * remain active for backward compatibility but are no longer edited via the streamlined Theme Home.
+ */
+export function countLegacyThemeTweaks(tweak: ThemeTweak | null | undefined): number {
+  if (!tweak) return 0
+  let count = 0
+  const countIcons = (icons: ThemeIconsTweak | undefined): number => {
+    if (!icons) return 0
+    return (
+      (icons.app !== undefined ? 1 : 0) +
+      (icons.tray !== undefined ? 1 : 0) +
+      Object.keys(icons.ui ?? {}).length +
+      Object.keys(icons.files ?? {}).length +
+      Object.keys(icons.folders ?? {}).length
+    )
+  }
+  count += Object.keys(tweak.tokens ?? {}).length
+  if (tweak.window !== undefined) count += 1
+  count += countIcons(tweak.icons)
+  count += Object.keys(tweak.sounds ?? {}).length
+  for (const mode of THEME_MODES) {
+    const variant = tweak[mode]
+    if (!variant) continue
+    count += Object.keys(variant.colors ?? {}).length
+    count += Object.keys(variant.tokens ?? {}).length
+    if (variant.window !== undefined) count += 1
+    count += countIcons(variant.icons)
+  }
+  return count
+}
+
+/** Whether `tweak` holds any legacy fine-grained token/window/icon/sound overrides. */
+export function hasLegacyThemeTweaks(tweak: ThemeTweak | null | undefined): boolean {
+  return countLegacyThemeTweaks(tweak) > 0
+}
+
+/**
+ * Returns a pruned copy of `tweak` with legacy fine-grained overrides removed while preserving
+ * theme `options`, fonts, backgrounds, and per-mode code theme overrides.
+ */
+export function stripLegacyThemeTweaks(tweak: ThemeTweak): ThemeTweak {
+  const next: ThemeTweak = { version: THEME_TWEAK_VERSION }
+  if (tweak.options) next.options = { ...tweak.options }
+  if (tweak.fonts) next.fonts = { ...tweak.fonts }
+  if (tweak.backgrounds) next.backgrounds = { ...tweak.backgrounds }
+  for (const mode of THEME_MODES) {
+    const variant = tweak[mode]
+    if (!variant) continue
+    const kept: ThemeVariantTweak = {}
+    if (variant.code !== undefined) kept.code = variant.code
+    if (variant.backgrounds) kept.backgrounds = { ...variant.backgrounds }
+    if (Object.keys(kept).length > 0) next[mode] = kept
+  }
+  return pruneEmptyThemeTweak(next)
+}
+
 /**
  * Resolves the effective Theme for `id` (including built-in `kettu`) from `ThemesState`, merging
- * any active per-theme tweak unless safe mode or `includeTweaks: false` disables it.
+ * declarative theme options and any active per-theme tweak unless safe mode or
+ * `includeTweaks: false` disables it.
  */
 export function resolveEffectiveTheme(
   state: ThemesState,
@@ -1395,13 +1666,13 @@ export function resolveEffectiveTheme(
       : (state.installed.find((entry) => entry.id === id)?.theme ?? null)
   if (id !== BUILTIN_THEME_ID && !base) return null
   const record = includeTweaks ? state.tweaks?.[id] : undefined
-  if (!record) return base
+  if (!record) return applyThemeOptions(base, undefined)
   const hasTweakData = !isEmptyThemeTweak(record.tweak)
   if (hasTweakData) return mergeThemeWithTweak(base, record.tweak)
   if (id === BUILTIN_THEME_ID && record.hasCss) {
     return { format: THEME_FORMAT, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
   }
-  return base
+  return applyThemeOptions(base, undefined)
 }
 
 /** Whether `state` has any active tweak (manifest override or custom CSS) stored for `id`. */
@@ -1491,6 +1762,9 @@ export function buildMergedThemePackage(input: BuildMergedThemePackageInput): Th
     format: THEME_FORMAT,
     name,
   }
+  // Active option patches are baked into the exported manifest, so strip `options` to avoid
+  // double-applying them on re-import.
+  delete exportedTheme.options
   if (author) exportedTheme.author = author
   else delete exportedTheme.author
   if (version) exportedTheme.version = version

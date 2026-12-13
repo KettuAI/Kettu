@@ -610,7 +610,7 @@
   },
   "place": {
     "thisComputer": "本机",
-    "thisComputer_mac": "这台 Mac",
+    "thisComputer_mac": "本机",
     "unknownHost": "另一台电脑",
     "noProject": "无项目"
   },
@@ -720,6 +720,7 @@
     "localGroupName": "{{name}} · 本机反代",
     "notRunning": "未运行",
     "balanceShort": "余额 {{amount}}",
+    "balanceUnlimited": "无限额",
     "authErrorShort": "key 异常",
     "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型 API」里更换 key。",
     "downCaptionLocal": "{{name}} 未在 {{host}} 运行。先启动它，或先选另一个模型。",

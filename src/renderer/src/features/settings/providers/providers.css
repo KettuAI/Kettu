@@ -533,14 +533,17 @@
   color: var(--success);
 }
 
+/* Same columns as .kmp-cat-grid so partner cards line up with the common tiles below. */
 .kmp-cat-ads {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 var(--space-1);
   margin: 0 -8px;
 }
-.kmp-cat-ads > :only-child {
-  grid-column: 1 / -1;
+@media (max-width: 600px) {
+  .kmp-cat-ads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .kmp-cat-ad {
   display: flex;
@@ -879,19 +882,19 @@
 .kmp-m5-models .kmp-fam:hover {
   background: none;
 }
+/* No scroller of its own: the dialog body scrolls, and the filter bar sticks to its top. */
 .kmp-m5-models--big {
-  max-height: 248px;
-  overflow-y: auto;
   border-top: calc(var(--border-width) * 0.5) solid var(--shell-line-soft);
   border-bottom: calc(var(--border-width) * 0.5) solid var(--shell-line-soft);
 }
 .kmp-m5-models--big .kmp-m3-bar {
   position: sticky;
-  top: 0;
+  /* Cancels the dialog body's 14px top padding so the bar sits flush under the header. */
+  top: -14px;
   z-index: 1;
   padding-left: 0;
   padding-right: 0;
-  background: var(--shell-card);
+  background: var(--panel);
 }
 .kmp-m5-models--big .kmp-vendor__h {
   padding-left: 0;
@@ -907,7 +910,6 @@
 .kmp-m5-adv-wrap {
   display: flex;
   flex-direction: column;
-  gap: calc(10px * var(--spacing-scale));
 }
 .kmp-m5-adv {
   display: flex;
@@ -928,11 +930,25 @@
 .kmp-m5-adv:hover {
   color: var(--shell-ink);
 }
+.kmp-m5-adv > svg {
+  flex: none;
+  rotate: -90deg;
+  transition: rotate var(--duration-frame-rise) var(--ease);
+}
+.kmp-m5-adv[data-panel-open] > svg {
+  rotate: 0deg;
+}
+/* The panel clips while it animates: give the fields' focus rings room on every side. */
+.kmp-m5-adv-wrap > [data-slot='collapsible-content'] {
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+}
+/* Spacing lives inside the animated panel so opening it never jumps. */
 .kmp-m5-adv-body {
   display: flex;
   flex-direction: column;
   gap: calc(10px * var(--spacing-scale));
-  padding-left: 16px;
+  padding: 10px 0 var(--space-1) 16px;
 }
 .kmp-m5-addr {
   display: grid;

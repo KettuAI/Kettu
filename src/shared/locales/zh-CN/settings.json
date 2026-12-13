@@ -86,6 +86,11 @@
       "name": "启动时恢复上次的会话",
       "description": "分屏会连同其中的窗格一起恢复。"
     },
+    "autoResumeAfterUpdate": {
+      "name": "应用更新重启后自动继续会话",
+      "description": "默认开启。更新重启后自动续跑被打断的运行中会话，跳过重启前等待你确认或输入的会话；关闭后改为仅标记中断，由你手动点击继续。",
+      "keywords": "更新 重启 中断 自动续跑 自动继续 恢复 会话 update restart interrupt auto resume continue"
+    },
     "confirmQuit": {
       "name": "退出前先询问",
       "keywords": "退出 确认 quit confirm",
@@ -105,6 +110,11 @@
       "name": "建议下一条消息",
       "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存。",
       "keywords": "建议 预测 下一条 消息 补全 输入框 suggestion predict next prompt tab autocomplete"
+    },
+    "strictPermissions": {
+      "name": "收紧权限",
+      "description": "开启后，智能体或 Bot 创建或修改 Bot、访问未授权项目、打开新网址、修改设置，或使用标签页、终端与定时任务前，都会先弹出确认卡片。关闭时仅拦截特别危险或不可逆的操作。",
+      "keywords": "收紧 权限 严格 确认 卡片 围栏 拦截 放行 bot 网址 浏览器 strict permissions guardrail confirm card"
     },
     "agentPasswords": {
       "name": "允许智能体输入密码",
@@ -322,12 +332,12 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "自动归档已完成的 Bot 工作会话",
-      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成；正处于打开视野内的会话永不自动归档。",
+      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成。",
       "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
     },
     "autoArchiveFinishedSessions": {
       "name": "允许智能体归档会话",
-      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话，即使开启也不会归档正处于打开视野内的会话。",
+      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话。",
       "keywords": "归档 权限 智能体 会话 侧栏 保留 手动 自动归档 archive agent session permission"
     }
   },
@@ -2755,6 +2765,14 @@
         "standby": "备用"
       }
     },
+    "naming": {
+      "group": "名称",
+      "name": "本机显示为",
+      "description": "侧边栏、新建会话和各处菜单里这台电脑的名字。在上面的列表里给它改过名字时，显示改的名字。",
+      "keywords": "本机 电脑名 机器名 主机名 名称 显示 这台电脑",
+      "thisComputer": "本机",
+      "systemName": "电脑名"
+    },
     "sshUpdates": {
       "group": "SSH 守护进程",
       "autoUpdate": {
@@ -4088,6 +4106,7 @@
       "cloud": "Kettu 的账号、中继、推送、分享到 Kettu 和问题报告会跟着开或关。",
       "computer": "智能体将能读取并操作这台电脑上的应用。",
       "passwords": "智能体将可以在终端、网页和设备里输入密码和验证码。",
+      "strictPermissions": "会改变 Kettu 是否对非危险操作放行或弹出确认卡片。",
       "agentOff": "停用的智能体会停下正在运行的对话，也不再开始新会话。",
       "startMode": "这个智能体的新会话会直接以这个模式开始。",
       "piPermissionModes": "会改变 Kettu 是否为 Pi 的交互会话注入权限模式与工具拦截。",
@@ -4741,6 +4760,9 @@
         "recharge": "充值余额",
         "bonus": "赠送余额",
         "total": "可用余额",
+        "unlimited": "无限额",
+        "notConfigured": "未配置余额查询",
+        "configure": "配置",
         "noBalanceApi": "{{name}} 不提供余额查询接口。",
         "openDashboard": "打开 {{name}}"
       },
@@ -4805,8 +4827,20 @@
       "localPresetAddressHint": "修改主机或端口会同步更新下方各协议端点，也可在「高级」中逐项调整。",
       "customNamePlaceholder": "Magpie / 公司网关",
       "advancedToggle": "高级",
-      "advancedHintPreset": "改接口地址、认证方式或请求头",
-      "advancedHintCustom": "手动指定各接口地址、认证方式或请求头",
+      "advancedHintPreset": "改接口地址、认证方式、请求头或余额查询",
+      "advancedHintCustom": "手动指定各接口地址、认证方式、请求头或余额查询",
+      "balanceLabel": "余额查询",
+      "balanceReaderNone": "不查询",
+      "balanceReaderAuto": "自动探测（Sub2API / New-API）",
+      "balanceReaderPreset": "预设默认",
+      "balanceReaderCustom": "自定义 JSON",
+      "balanceCurrencyAuto": "自动",
+      "balanceUrlLabel": "余额接口地址",
+      "balanceUrlPlaceholder": "https://api.example.com/v1/usage",
+      "balanceUrlAutoHint": "留空则按服务商地址自动推导",
+      "balancePathLabel": "余额字段路径",
+      "balancePathPlaceholder": "data.balance",
+      "balanceScaleLabel": "换算除数（可选）",
       "optionalEndpointPlaceholder": "可选 — 留空则自动探测",
       "nextFromAgent": "添加后会直接在 {{agent}} 里打开 {{provider}}。",
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
@@ -4900,7 +4934,7 @@
       "clearKey": "清除 key",
       "save": "保存",
       "editEndpointsTitle": "编辑 {{name}} 的连接设置",
-      "editEndpointsDesc": "修改各协议地址、认证方式与额外请求头。",
+      "editEndpointsDesc": "修改各协议地址、认证方式、额外请求头与余额查询。",
       "baseAddressLabel": "统一地址",
       "baseAddressHint": "修改主机或端口会同步更新下方所有协议端点。",
       "modelMetaAddTitle": "添加模型",

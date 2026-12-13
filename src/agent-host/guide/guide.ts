@@ -95,7 +95,7 @@ export function isGuideGroupEnabled(group: KettuBuiltinGroup, flags: GuideFlags)
     case 'devices':
       return flags.devices !== false
     case 'marketplace':
-      return flags.market
+      return Boolean(flags.market || flags.extensions)
     case 'workflows':
       return flags.workflows !== false
     case 'memory':
@@ -239,6 +239,9 @@ export function guidePrompt(
   }
   if (topicVisible('mcp')) {
     uses.push(['add, check or turn on or off an MCP server', ['mcp']])
+  }
+  if (flags.extensions && topicVisible('marketplace')) {
+    uses.push(['search, install or toggle Marketplace extensions', ['marketplace']])
   }
   if (topicVisible('bots')) {
     uses.push(['work with or manage Kettu Bots across computers', ['bots']])
@@ -436,34 +439,41 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('marketplace', flags)
       ? [
-          "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
-            'Marketplace only when asked, always waiting for a card. Topic marketplace.',
+          flags.extensions && flags.market
+            ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+              'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+              'always ask); marketplace_* publishes only when asked. Topic marketplace.'
+            : flags.extensions
+              ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+                'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+                'always ask). Topic marketplace.'
+              : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
+                'Marketplace only when asked, always waiting for a card. Topic marketplace.',
         ]
       : []),
     ...(isGuideGroupEnabled('settings', flags)
       ? [
           "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-            'only when asked (changes wait for a card outside Full access). Topic settings.',
+            'only when asked (sensitive rows or Strict permissions ask in a card). Topic settings.',
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
-            'delete_routine and run_routine act only when asked, always waiting for a card. Topic routines.',
+            'delete_routine and run_routine act only when asked (delete or Strict permissions asks). Topic routines.',
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-            'add_mcp_server and switch_mcp_servers act only when asked, always waiting for a card. Topic mcp.',
+            'add_mcp_server always asks and switch_mcp_servers acts only when asked. Topic mcp.',
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
-            'cross-computer Bots (their main chat dispatches work via session tools); create_bot, ' +
-            'update_bot and delete_bot act only when asked and wait for a card (except non-privilege ' +
-            'self-updates in owner-direct Full-access Bot chats). Topic bots.',
+            'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
+            '(delete or Strict permissions asks in a card). Topic bots.',
         ]
       : []),
     ...reach,
@@ -492,7 +502,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['devices', 'devices'],
   ['terminals', 'terminals'],
   ['computer', 'computer (the user’s desktop apps)'],
-  ['marketplace', 'marketplace (publishing)'],
+  ['marketplace', 'marketplace (extensions and publishing)'],
   ['settings', "settings (Kettu's settings)"],
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],

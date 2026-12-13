@@ -1020,3 +1020,45 @@ export function errorMessage(error: unknown): string {
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
   return raw
 }
+
+const SAFE_LOG_ERROR_CODE = /^[A-Za-z0-9_.:-]{1,64}$/
+const MAX_LOG_ERROR_REASON_CHARS = 200
+const TRANSLATED_PORT_ERROR_CODES = new Set([
+  'window_revoked',
+  'host_restarted',
+  'host_offline',
+  'timeout',
+  'terminal_not_allowed',
+])
+
+/**
+ * Formats a host, port, or thrown error into a single-line diagnostic summary with a safe error
+ * code and concise reason. Never serializes the whole error object, `data`, or request parameters.
+ */
+export function errorLogSummary(error: unknown): string {
+  const rawCode = errorCode(error)?.trim() ?? null
+  const code = rawCode !== null && SAFE_LOG_ERROR_CODE.test(rawCode) ? rawCode : null
+  const hasDisplayableMessage =
+    typeof error === 'string' ||
+    (error instanceof Error && typeof error.message === 'string') ||
+    (typeof error === 'object' &&
+      error !== null &&
+      'message' in error &&
+      typeof (error as { message: unknown }).message === 'string') ||
+    (code !== null && TRANSLATED_PORT_ERROR_CODES.has(code))
+
+  const compact = hasDisplayableMessage ? errorMessage(error).replace(/\s+/g, ' ').trim() : ''
+  let reason: string | null = null
+  if (compact !== '' && compact !== '[object Object]') {
+    const chars = Array.from(compact)
+    reason =
+      chars.length <= MAX_LOG_ERROR_REASON_CHARS
+        ? compact
+        : `${chars.slice(0, MAX_LOG_ERROR_REASON_CHARS).join('')}…`
+  }
+
+  if (code && reason && reason !== code) return `${code}: ${reason}`
+  if (code) return code
+  if (reason) return reason
+  return 'unknown_error'
+}

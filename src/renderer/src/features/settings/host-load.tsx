@@ -122,29 +122,72 @@ export function LoadColumns({ load }: { load: HostLoad }) {
 }
 
 /**
- * The end of a host's row in New session's host menu: its CPU and memory now, and its battery
- * while it runs on one. Mounted only while the menu is open, which is when it is read.
+ * One of New session's host menu figures in its fixed column: a placeholder until the first
+ * reading, whose figure then fades in, or a dash for a host too old to report its load.
  */
-export function HostMenuLoad({ hostId }: { hostId: string | null }) {
+function MenuFigure({
+  value,
+  level,
+  unsupported,
+  label,
+}: {
+  value: number | null
+  level?: LimitLevel
+  unsupported: boolean
+  label: string
+}) {
+  if (value === null) {
+    return (
+      <span
+        key="wait"
+        className="k-load-menu__value"
+        data-wait={unsupported ? undefined : ''}
+        aria-hidden
+      >
+        {unsupported ? '\u2013' : null}
+      </span>
+    )
+  }
+  const whole = value > 0 && value < 1 ? '<1' : String(Math.round(value))
+  return (
+    <span
+      key="figure"
+      role="img"
+      aria-label={`${label} ${whole}%`}
+      className="k-load-menu__value k-load-menu__figure"
+      data-level={level}
+    >
+      {whole}
+      <span className="k-load-menu__unit">%</span>
+    </span>
+  )
+}
+
+/**
+ * The end of a host's row in New session's host menu: its battery while it runs on one, then its
+ * CPU and memory in fixed columns under the menu's header, so a reading never widens the menu.
+ * Mounted only while the menu is open, which is when it is read; `watch` is false while the host
+ * is not yet online.
+ */
+export function HostMenuLoad({ hostId, watch = true }: { hostId: string | null; watch?: boolean }) {
   const { t } = useTranslation('settings')
-  useLoadWatch(hostId)
-  const live = useLiveLoad(hostId)
-  const slot = useBatterySlot()
-  if (!live) return null
-  const { load } = live
+  useLoadWatch(hostId, watch)
+  const load = useLiveLoad(hostId)?.load ?? null
+  const unsupported = useLoadUnsupported(hostId)
   return (
     <span className="k-load-menu k-num">
-      <span className="k-load-menu__label">{t('hosts.load.cpu')}</span>
-      <span className="k-load-menu__value">{wholePercent(load.cpu.percent)}</span>
-      <span className="k-load-menu__label">{t('hosts.load.mem')}</span>
-      <span className="k-load-menu__value" data-level={memoryLevel(load)}>
-        {wholePercent(memoryShare(load))}
-      </span>
-      {slot && (
-        <span className="k-load-battery-slot">
-          <OnBattery load={load} />
-        </span>
-      )}
+      {load && <OnBattery load={load} />}
+      <MenuFigure
+        value={load ? load.cpu.percent : null}
+        unsupported={unsupported}
+        label={t('hosts.load.cpuLabel')}
+      />
+      <MenuFigure
+        value={load ? memoryShare(load) : null}
+        level={load ? memoryLevel(load) : undefined}
+        unsupported={unsupported}
+        label={t('hosts.load.memoryLabel')}
+      />
     </span>
   )
 }

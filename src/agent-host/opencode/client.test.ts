@@ -551,6 +551,39 @@ describe('OpenCodeClient.providers', () => {
       }),
     ])
   })
+
+  it('hides Kettu-managed kettu_* integrations injected via OPENCODE_CONFIG_CONTENT', async () => {
+    const payload = JSON.stringify({
+      location: { directory: '/work' },
+      data: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          methods: [KEY],
+          connections: [{ type: 'credential', id: 'cred_ant', label: 'API', method: 'key' }],
+        },
+        {
+          id: 'kettu_deepseek',
+          name: 'DeepSeek',
+          methods: [KEY],
+          connections: [],
+        },
+      ],
+    })
+    const client = new OpenCodeClient({
+      program: '/usr/local/bin/opencode',
+      env: {},
+      platform: 'darwin',
+      runProgram: async (options) => {
+        const [, , route] = options.args
+        if (route === '/api/integration') return run(payload)
+        if (route === '/api/experimental/usage/limits') return run('', 1, 'HTTP 404 Not Found')
+        throw new Error(`unexpected ${options.args.join(' ')}`)
+      },
+    })
+    const providers = await client.providers()
+    expect(providers.map((p) => p.id)).toEqual(['anthropic'])
+  })
 })
 
 describe('OpenCodeClient.action', () => {
