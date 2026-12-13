@@ -269,11 +269,9 @@ describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3
 
   it('refuses change_settings from bot_work sessions without posting a settings card', async () => {
     const h = makeBotSettingsTools({ fullAccess: true, isBotWork: true })
-    const res = await h.tools.call(
-      { sessionId: 'bot-work-1', project: '/repo' },
-      CHANGE_SETTINGS,
-      { changes: [{ id: 'general.session-titles', value: false }] },
-    )
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
     expect(res.isError).toBe(true)
     expect(h.askSpy).not.toHaveBeenCalled()
     expect(h.applySpy).not.toHaveBeenCalled()

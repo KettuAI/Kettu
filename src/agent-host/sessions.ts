@@ -33473,9 +33473,7 @@ export class SessionManager {
       ...(this.isScratchRecord(record) ? { scratch: true } : {}),
       origin: record.origin,
       botId: record.bot?.botId ?? null,
-      ...(record.origin === 'bot_work'
-        ? { botVisibility: this.botWorkVisibilityOf(record) }
-        : {}),
+      ...(record.origin === 'bot_work' ? { botVisibility: this.botWorkVisibilityOf(record) } : {}),
       ...(record.origin === 'routine'
         ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
         : {}),

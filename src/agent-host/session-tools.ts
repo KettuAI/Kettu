@@ -632,7 +632,7 @@ const ID: Schema = {
 const HOST: Schema = {
   type: ['string', 'null'],
   maxLength: HOST_CHARS,
-  description: 'Host id or name from list_targets; omit for local.',
+  description: 'Host id/name from list_targets; omit for local.',
 }
 const PROJECT_FILTER: Schema = {
   type: 'string',
@@ -642,19 +642,18 @@ const PROJECT_FILTER: Schema = {
 const PROJECT_TARGET: Schema = {
   type: ['string', 'null'],
   maxLength: PROJECT_CHARS,
-  description: 'Project from list_targets (omit for current/Bot space); null for scratch.',
+  description: 'Project from list_targets (omit: current/Bot space; null: scratch).',
 }
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description:
-    'Create new git worktree (write-capable Bot work in projects always isolates in a worktree).',
+  description: 'Create git worktree (write-capable Bot project work isolates automatically).',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
   items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
   maxItems: 64,
-  description: 'Git repos to include in a multi-repo worktree (relative or full paths).',
+  description: 'Git repos for multi-repo worktree (relative/full paths).',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -727,21 +726,21 @@ const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
 // Kept short: start_session is a core tool under a tool-declaration budget; retryOfArg checks it.
 const RETRY_OF: Schema = {
   type: 'string',
-  description: 'Bot work: request id this redoes; older tries are superseded',
+  description: 'Bot work: request id to redo; supersedes older tries',
 }
 const AFTER: Schema = {
   type: 'string',
-  description: 'Bot work: request id that must be done first; waits queued till then',
+  description: 'Bot work: request id that must finish first',
 }
 const VISIBILITY: Schema = {
   type: 'string',
   enum: ['bot_private', 'project'],
-  description: 'Bot work visibility: bot_private or project',
+  description: 'Bot work visibility',
 }
 const REPORT: Schema = {
   type: 'boolean',
   default: true,
-  description: 'Report back on turn end (default true).',
+  description: 'Report back on turn end.',
 }
 const NOW: Schema = {
   type: 'boolean',
@@ -1109,8 +1108,7 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'start_session',
     title: 'Start session',
-    description:
-      'Starts a session locally or on a paired host/project. Reports when its turn ends; do not poll.',
+    description: 'Starts a local or paired-host session. Reports when its turn ends; do not poll.',
     inputSchema: object(
       {
         prompt: PROMPT,
@@ -2171,12 +2169,9 @@ export class SessionTools {
     remoteHost: HostBridgeTarget | null,
   ): boolean {
     const ownerDirect = this.isOwnerDirectBot(caller)
-    const reach = botReach(
-      session,
-      botId,
-      remoteHost ? undefined : (id) => this.deps.info(id),
-      { allowArchivedUser: ownerDirect },
-    )
+    const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
+      allowArchivedUser: ownerDirect,
+    })
     if (reach !== 'user') return reach === 'own'
     const level = this.botLevelFor(caller, session, remoteHost)
     if (level === null) return false
@@ -2212,12 +2207,9 @@ export class SessionTools {
     wanted: BotGrantLevel = 'read',
   ): Promise<BotGrantLevel | null> {
     const ownerDirect = this.isOwnerDirectBot(caller)
-    const reach = botReach(
-      session,
-      botId,
-      remoteHost ? undefined : (id) => this.deps.info(id),
-      { allowArchivedUser: ownerDirect },
-    )
+    const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
+      allowArchivedUser: ownerDirect,
+    })
     if (reach === 'own') return null
     if (reach === 'none') {
       throw notAllowed(
@@ -3438,7 +3430,9 @@ export class SessionTools {
   /** 原地切换所属 Bot 自己创建的项目工作会话的可见性（`bot_private` ↔ `project`），仅允许主人直连的 `bot_main` 调用。 */
   private async setVisibility(caller: Caller, o: Args): Promise<CallToolResult> {
     if (caller.external) {
-      throw notAllowed('set_session_visibility is only available to owner-direct Bot conversations.')
+      throw notAllowed(
+        'set_session_visibility is only available to owner-direct Bot conversations.',
+      )
     }
     const botId = this.callerBot(caller)
     const callerInfo = this.deps.info(caller.sessionId)

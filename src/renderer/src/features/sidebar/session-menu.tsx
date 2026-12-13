@@ -316,8 +316,8 @@ export function SessionMenuItems({
   const canToggleBotWorkVisibility = useProjectsStore((s) =>
     Boolean(
       summary.origin === 'bot_work' &&
-        !summary.scratch &&
-        findProjectForSession(s.projects, summary),
+      !summary.scratch &&
+      findProjectForSession(s.projects, summary),
     ),
   )
   const archiveDisabled =

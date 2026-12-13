@@ -762,7 +762,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
       'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
-      "- In granted projects, session ownership and permissions follow the Project: in an " +
+      '- In granted projects, session ownership and permissions follow the Project: in an ' +
       'owner-direct Bot main chat with a non-`read` grant, a Bot can list, inspect, `send_message` ' +
       '(including `now: true` interrupts), `stop_session`, `rename_session`, `archive_session`, ' +
       '`unarchive_session`, and view archived sessions for the user’s sessions in that project. ' +

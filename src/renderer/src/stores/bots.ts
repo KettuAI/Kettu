@@ -600,7 +600,10 @@ export function useBotWorkVisibility(
     botId ? s.byId[botId]?.showWorkInProjects : undefined,
   )
   if (!summary || summary.origin !== 'bot_work') return null
-  return botWorkVisibility(summary, showWorkInProjects === undefined ? undefined : { showWorkInProjects })
+  return botWorkVisibility(
+    summary,
+    showWorkInProjects === undefined ? undefined : { showWorkInProjects },
+  )
 }
 
 /** Reactive read-only check: `bot_private` Bot work sessions are watch-only; `project` ones are collaborative. */

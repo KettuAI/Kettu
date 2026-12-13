@@ -2374,11 +2374,11 @@ function TaskDetail({
   const canToggleVisibility = useProjectsStore((s) =>
     Boolean(
       !offline &&
-        hasUsableSession &&
-        workSummary &&
-        !request.workspace &&
-        !workSummary.scratch &&
-        findProjectForSession(s.projects, workSummary),
+      hasUsableSession &&
+      workSummary &&
+      !request.workspace &&
+      !workSummary.scratch &&
+      findProjectForSession(s.projects, workSummary),
     ),
   )
   const [togglingVisibility, setTogglingVisibility] = useState(false)

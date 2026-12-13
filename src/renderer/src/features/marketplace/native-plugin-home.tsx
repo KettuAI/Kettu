@@ -119,7 +119,10 @@ function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
               disabled={!installed || saving === 'islandStyle'}
               options={[
                 { value: 'auto', label: t('nativePlugins.islandSettings.cutoutStyleOptions.auto') },
-                { value: 'notch', label: t('nativePlugins.islandSettings.cutoutStyleOptions.notch') },
+                {
+                  value: 'notch',
+                  label: t('nativePlugins.islandSettings.cutoutStyleOptions.notch'),
+                },
                 { value: 'pill', label: t('nativePlugins.islandSettings.cutoutStyleOptions.pill') },
               ]}
               onChange={(next) => void changeStyle(next)}

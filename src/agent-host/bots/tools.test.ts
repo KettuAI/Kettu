@@ -1290,11 +1290,13 @@ describe('open_bot_chat', () => {
 })
 
 describe('BotTools update_bot direct self-update fast-path vs confirmation cards (Module 3)', () => {
-  function makeSelfUpdateHarness(options: {
-    canAutoApply?: boolean
-    callerBotId?: string | null
-    otherBot?: BotView
-  } = {}) {
+  function makeSelfUpdateHarness(
+    options: {
+      canAutoApply?: boolean
+      callerBotId?: string | null
+      otherBot?: BotView
+    } = {},
+  ) {
     let selfBot = makeBotView({
       id: 'bot-self',
       name: 'Self Bot',
@@ -1325,7 +1327,9 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
         ...(changes.model !== undefined ? { model: changes.model } : {}),
         ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
         ...(changes.grants !== undefined ? { grants: changes.grants } : {}),
-        ...(changes.limits !== undefined ? { limits: { ...target.limits, ...changes.limits } } : {}),
+        ...(changes.limits !== undefined
+          ? { limits: { ...target.limits, ...changes.limits } }
+          : {}),
         ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
         ...(changes.showWorkInProjects !== undefined
           ? { showWorkInProjects: changes.showWorkInProjects }
@@ -1370,8 +1374,7 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
       handoff: vi.fn(),
       countSessions: () => 0,
       allowAgentHandoff: () => true,
-      botIdOfSession: () =>
-        options.callerBotId === undefined ? selfBot.id : options.callerBotId,
+      botIdOfSession: () => (options.callerBotId === undefined ? selfBot.id : options.callerBotId),
       canAutoApplySelfUpdate: () => options.canAutoApply ?? true,
       recordApplied: recordAppliedSpy,
       sessionAgent: () => 'claude-code',

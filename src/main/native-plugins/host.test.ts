@@ -656,9 +656,11 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     const makeChannel = (version: string, bytes: Buffer) => {
       const sha256 = createHash('sha256').update(bytes).digest('hex')
-      const binSig = cryptoSign(null, updateFileMessage('kettu-island', bytes), privateKey).toString(
-        'base64',
-      )
+      const binSig = cryptoSign(
+        null,
+        updateFileMessage('kettu-island', bytes),
+        privateKey,
+      ).toString('base64')
       const entry = {
         ...createDynamicIslandManifestEntry(version),
         sizeBytes: bytes.byteLength,

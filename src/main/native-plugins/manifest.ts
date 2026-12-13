@@ -640,7 +640,9 @@ export function verifyChannelManifest(
   const { signature: rawSignature, ...rawUnsigned } = raw
   const keys = options.keys ?? RELEASE_KEYS
   const validSig = verifySignature(
-    channelManifestSigningBytes(rawUnsigned as Omit<SignedNativePluginChannelManifest, 'signature'>),
+    channelManifestSigningBytes(
+      rawUnsigned as Omit<SignedNativePluginChannelManifest, 'signature'>,
+    ),
     sigBytes,
     keys,
   )

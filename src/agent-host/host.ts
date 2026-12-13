@@ -3603,7 +3603,13 @@ export class AgentHost {
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
         settleBotWorkRequestEntry: (mainSessionId, requestId, result) =>
           this.sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result),
-        mirrorComputerAppToBotMain: (mainSessionId, requestId, app, workSessionId, workSessionTitle) =>
+        mirrorComputerAppToBotMain: (
+          mainSessionId,
+          requestId,
+          app,
+          workSessionId,
+          workSessionTitle,
+        ) =>
           this.sessions.mirrorComputerAppToBotMain(
             mainSessionId,
             requestId,

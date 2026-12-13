@@ -14,11 +14,7 @@ import { isNarrowWindow, useNarrowWindow } from '@renderer/features/shell/narrow
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
-import {
-  shownProjectBotIdsKey,
-  parseShownProjectBotIds,
-  useBotsStore,
-} from '@renderer/stores/bots'
+import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { hostGroup, noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
