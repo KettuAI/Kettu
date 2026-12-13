@@ -42,6 +42,7 @@ import {
 } from '@shared/theme-protocol'
 import {
   allowedKindsForTweakAssetCategory,
+  applyThemeOptions,
   buildMergedThemePackage,
   emptyThemeTweak,
   isEmptyThemeTweak,
@@ -1325,12 +1326,12 @@ export class ThemeStore {
     const base = id === BUILTIN_THEME_ID ? null : (this.shown(id)?.theme ?? null)
     if (id !== BUILTIN_THEME_ID && !base) return null
     const entry = includeTweaks ? this.tweaks.get(id) : undefined
-    if (!entry) return base
+    if (!entry) return applyThemeOptions(base, undefined)
     if (!isEmptyThemeTweak(entry.tweak)) return mergeThemeWithTweak(base, entry.tweak)
     if (id === BUILTIN_THEME_ID && entry.cssText !== null) {
       return { format: 2, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
     }
-    return base
+    return applyThemeOptions(base, undefined)
   }
 
   /** Validated on-disk package root directory for a package theme id, or null. */

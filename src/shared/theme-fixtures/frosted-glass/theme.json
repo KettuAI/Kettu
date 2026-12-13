@@ -5,6 +5,50 @@
   "version": "1.0.0",
   "license": "MIT",
   "description": "Translucent alpine glass surfaces with soft backdrop blur and crisp legible contrast.",
+  "options": [
+    {
+      "id": "show-backdrop",
+      "type": "toggle",
+      "label": { "en": "Aurora backdrop", "zh-CN": "显示主题背景图" },
+      "description": {
+        "en": "Show the layered alpine gradient behind the window and thread.",
+        "zh-CN": "在窗口与对话区呈现极光渐变背景，关闭后恢复纯色底。"
+      },
+      "default": true,
+      "whenFalse": {
+        "light": { "backgrounds": { "window": null, "thread": null } },
+        "dark": { "backgrounds": { "window": null, "thread": null } }
+      }
+    },
+    {
+      "id": "backdrop-dimming",
+      "type": "range",
+      "label": { "en": "Backdrop dimming", "zh-CN": "背景遮罩深度" },
+      "description": {
+        "en": "Higher values increase surface opacity and improve text readability.",
+        "zh-CN": "调高遮罩可提升文字可读性。"
+      },
+      "default": 0.72,
+      "min": 0.35,
+      "max": 0.95,
+      "step": 0.05,
+      "unit": "%",
+      "target": "backgrounds.window.overlayOpacity"
+    },
+    {
+      "id": "window-vibrancy",
+      "type": "toggle",
+      "label": { "en": "Window vibrancy", "zh-CN": "窗口系统毛玻璃材质" },
+      "description": {
+        "en": "Enable translucent native window material on macOS and Windows.",
+        "zh-CN": "在 macOS 与 Windows 上启用系统半透明材质。"
+      },
+      "default": true,
+      "whenFalse": {
+        "window": { "material": "none" }
+      }
+    }
+  ],
   "fonts": {
     "ui": "inter",
     "prose": "inter",

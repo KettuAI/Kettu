@@ -438,6 +438,186 @@ export type ThemeSounds = Partial<Record<NotificationSoundScenario, string>>
 export type ThemeColors = Partial<Record<ThemeToken, string>>
 export type ThemeValueTokens = Record<string, number | string>
 
+/** Single-language string or locale map (`{ en, 'zh-CN', ... }`) for theme option copy. */
+export type ThemeLocalizedText = string | Readonly<Record<string, string>>
+
+export interface ThemeOptionBackgroundPatch {
+  src?: string
+  fit?: ThemeBackgroundFit
+  position?: string
+  overlay?: string | null
+  overlayOpacity?: number
+  blur?: number
+  opacity?: number
+}
+
+export type ThemeOptionBackgroundsPatch = Partial<
+  Record<ThemeBackgroundRegion, ThemeOptionBackgroundPatch | null>
+>
+
+export interface ThemeOptionVariantPatch {
+  colors?: ThemeColors
+  tokens?: ThemeValueTokens
+  code?: string | null
+  backgrounds?: ThemeOptionBackgroundsPatch
+  window?: ThemeWindowStyle | null
+}
+
+/** Declarative, script-free patch applied when a theme option choice or toggle branch is active. */
+export interface ThemeOptionPatch {
+  fonts?: ThemeFonts
+  tokens?: ThemeValueTokens
+  backgrounds?: ThemeOptionBackgroundsPatch
+  window?: ThemeWindowStyle | null
+  light?: ThemeOptionVariantPatch
+  dark?: ThemeOptionVariantPatch
+}
+
+export type ThemeOptionSwatch = string | { light: string; dark: string }
+
+export interface ThemeOptionChoice {
+  value: string
+  label: ThemeLocalizedText
+  swatch?: ThemeOptionSwatch
+  patch?: ThemeOptionPatch
+}
+
+export interface ThemeChoiceOption {
+  id: string
+  type: 'choice'
+  label: ThemeLocalizedText
+  description?: ThemeLocalizedText
+  default: string
+  choices: ThemeOptionChoice[]
+}
+
+export interface ThemeToggleOption {
+  id: string
+  type: 'toggle'
+  label: ThemeLocalizedText
+  description?: ThemeLocalizedText
+  default: boolean
+  whenTrue?: ThemeOptionPatch
+  whenFalse?: ThemeOptionPatch
+}
+
+export type ThemeRangeTarget =
+  | `tokens.${string}`
+  | `backgrounds.${ThemeBackgroundRegion}.${'overlayOpacity' | 'opacity' | 'blur'}`
+  | 'window.opacity'
+
+export interface ThemeRangeOption {
+  id: string
+  type: 'range'
+  label: ThemeLocalizedText
+  description?: ThemeLocalizedText
+  default: number
+  min: number
+  max: number
+  step?: number
+  unit?: string
+  target: ThemeRangeTarget
+}
+
+export type ThemeOption = ThemeChoiceOption | ThemeToggleOption | ThemeRangeOption
+export type ThemeOptionValue = string | boolean | number
+export type ThemeOptionValues = Record<string, ThemeOptionValue>
+
+export const THEME_MAX_OPTIONS = 8
+export const THEME_MAX_OPTION_CHOICES = 12
+export const THEME_OPTION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/
+export const THEME_OPTION_VALUE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/
+
+/** Resolves localized theme option text for the active UI locale. */
+export function resolveThemeLocalizedText(
+  text: ThemeLocalizedText | undefined,
+  locale: string,
+): string {
+  if (!text) return ''
+  if (typeof text === 'string') return text
+  const exact = text[locale]
+  if (exact) return exact
+  const normalized = locale.replace(/_/g, '-')
+  if (text[normalized]) return text[normalized]!
+  const lang = normalized.split('-')[0]?.toLowerCase()
+  if (lang) {
+    if (text[lang]) return text[lang]!
+    const prefix = `${lang}-`
+    for (const [key, val] of Object.entries(text)) {
+      if (key.replace(/_/g, '-').toLowerCase().startsWith(prefix) && val) return val
+    }
+  }
+  return text['en'] ?? text['zh-CN'] ?? Object.values(text).find((v) => Boolean(v)) ?? ''
+}
+
+/** Safety bounds for a declarative `range` option target, or null when the target is unsupported. */
+export function themeOptionRangeBounds(
+  target: string,
+  valueTokens: Readonly<Record<string, ThemeTokenSpec>> = THEME_VALUE_TOKENS,
+): { min: number; max: number } | null {
+  if (target === 'window.opacity') return { min: 0.2, max: 1 }
+  if (target.startsWith('tokens.')) {
+    const token = target.slice('tokens.'.length)
+    const spec = valueTokens[token]
+    if (!spec || (spec.kind !== 'length' && spec.kind !== 'number')) return null
+    return { min: spec.min, max: spec.max }
+  }
+  if (target.startsWith('backgrounds.')) {
+    const parts = target.split('.')
+    if (parts.length !== 3) return null
+    const [, region, prop] = parts
+    if (!BACKGROUND_REGIONS.has(region!)) return null
+    if (prop === 'overlayOpacity' || prop === 'opacity') return { min: 0, max: 1 }
+    if (prop === 'blur') return { min: 0, max: 64 }
+  }
+  return null
+}
+
+function patchIsDesktopOnly(patch: ThemeOptionPatch | undefined): boolean {
+  if (!patch) return false
+  let hasAny = false
+  const isDesktopToken = (token: string): boolean => token.startsWith('blur-')
+  if (patch.fonts && Object.keys(patch.fonts).length > 0) return false
+  if (patch.backgrounds && Object.keys(patch.backgrounds).length > 0) return false
+  if (patch.tokens) {
+    const keys = Object.keys(patch.tokens)
+    if (keys.length > 0) {
+      hasAny = true
+      if (keys.some((k) => !isDesktopToken(k))) return false
+    }
+  }
+  if (patch.window !== undefined) hasAny = true
+  for (const mode of THEME_MODES) {
+    const variant = patch[mode]
+    if (!variant) continue
+    if (variant.colors && Object.keys(variant.colors).length > 0) return false
+    if (variant.code !== undefined) return false
+    if (variant.backgrounds && Object.keys(variant.backgrounds).length > 0) return false
+    if (variant.tokens) {
+      const keys = Object.keys(variant.tokens)
+      if (keys.length > 0) {
+        hasAny = true
+        if (keys.some((k) => !isDesktopToken(k))) return false
+      }
+    }
+    if (variant.window !== undefined) hasAny = true
+  }
+  return hasAny
+}
+
+/** True when an option only affects desktop-only surfaces (such as window translucency or blur). */
+export function themeOptionIsDesktopOnly(option: ThemeOption): boolean {
+  if (option.type === 'range') {
+    return option.target === 'window.opacity' || option.target.startsWith('tokens.blur-')
+  }
+  if (option.type === 'toggle') {
+    const patches = [option.whenTrue, option.whenFalse].filter(Boolean) as ThemeOptionPatch[]
+    return patches.length > 0 && patches.every(patchIsDesktopOnly)
+  }
+  const patches = option.choices.map((c) => c.patch).filter(Boolean) as ThemeOptionPatch[]
+  return patches.length > 0 && patches.every(patchIsDesktopOnly)
+}
+
 export interface ThemeVariant {
   colors: ThemeColors
   tokens?: ThemeValueTokens
@@ -464,6 +644,8 @@ export interface Theme {
   window?: ThemeWindowStyle
   icons?: ThemeIcons
   sounds?: ThemeSounds
+  /** Declarative user-facing theme options (format 2). */
+  options?: ThemeOption[]
   light?: ThemeVariant
   dark?: ThemeVariant
 }
@@ -762,9 +944,33 @@ const TOP_KEYS_V2 = new Set([
   'window',
   'icons',
   'sounds',
+  'options',
   'light',
   'dark',
 ])
+const OPTION_BASE_KEYS = new Set([
+  'id',
+  'type',
+  'label',
+  'description',
+  'default',
+  'choices',
+  'whenTrue',
+  'whenFalse',
+  'min',
+  'max',
+  'step',
+  'unit',
+  'target',
+])
+const OPTION_CHOICE_KEYS = new Set(['value', 'label', 'swatch', 'patch'])
+const OPTION_PATCH_KEYS = new Set(['fonts', 'tokens', 'backgrounds', 'window', 'light', 'dark'])
+const OPTION_VARIANT_PATCH_KEYS = new Set(['colors', 'tokens', 'code', 'backgrounds', 'window'])
+const LOCALE_KEY = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/
+const MAX_OPTION_LABEL = 64
+const MAX_OPTION_DESCRIPTION = 160
+const MAX_OPTION_UNIT = 8
+const MAX_OPTION_LOCALES = 16
 const VARIANT_KEYS_V1 = new Set(['colors', 'code'])
 const VARIANT_KEYS_V2 = new Set(['colors', 'tokens', 'code', 'backgrounds', 'window', 'icons'])
 const BG_KEYS = new Set(['src', 'fit', 'position', 'overlay', 'overlayOpacity', 'blur', 'opacity'])
@@ -1539,11 +1745,11 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
   }
 
   // Fonts: format 1 accepts bundled faces only; format 2 also allows package font faces and heading.
+  const customFamilies = new Set<string>()
   if (raw['fonts'] !== undefined) {
     const fonts = raw['fonts']
     if (!isRecord(fonts)) return fail({ code: 'invalid-field', path: 'fonts' }, ['fonts'])
     const chosen: ThemeFonts = {}
-    const customFamilies = new Set<string>()
     if (isV2 && fonts['faces'] !== undefined) {
       const rawFaces = fonts['faces']
       if (!Array.isArray(rawFaces) || rawFaces.length > MAX_FONT_FACES) {
@@ -1658,6 +1864,599 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
       sounds[scenario as NotificationSoundScenario] = asset
     }
     if (Object.keys(sounds).length > 0) theme.sounds = sounds
+  }
+
+  if (isV2 && raw['options'] !== undefined) {
+    const rawOptions = raw['options']
+    if (!Array.isArray(rawOptions) || rawOptions.length > THEME_MAX_OPTIONS) {
+      return fail({ code: 'invalid-field', path: 'options' }, ['options'])
+    }
+
+    const parseLocalizedText = (
+      rawText: unknown,
+      maxLen: number,
+      fieldPath: string,
+      jsonPath: JSONPath,
+    ): { ok: true; value: ThemeLocalizedText } | { ok: false; error: ThemeFileError } => {
+      if (typeof rawText === 'string') {
+        const text = plainText(rawText, maxLen)
+        if (text === null) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+          }
+        }
+        return { ok: true, value: text }
+      }
+      if (!isRecord(rawText)) {
+        return {
+          ok: false,
+          error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+        }
+      }
+      const entries = Object.entries(rawText)
+      if (entries.length === 0 || entries.length > MAX_OPTION_LOCALES) {
+        return {
+          ok: false,
+          error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+        }
+      }
+      const out: Record<string, string> = {}
+      for (const [locale, value] of entries) {
+        if (!LOCALE_KEY.test(locale)) {
+          return {
+            ok: false,
+            error: {
+              code: 'invalid-field',
+              path: `${fieldPath}.${locale}`,
+              file,
+              line: lineOf([...jsonPath, locale]),
+            },
+          }
+        }
+        const text = plainText(value, maxLen)
+        if (text === null) {
+          return {
+            ok: false,
+            error: {
+              code: 'invalid-field',
+              path: `${fieldPath}.${locale}`,
+              file,
+              line: lineOf([...jsonPath, locale]),
+            },
+          }
+        }
+        out[locale] = text
+      }
+      return { ok: true, value: out }
+    }
+
+    const parseSwatch = (
+      rawSwatch: unknown,
+      fieldPath: string,
+      jsonPath: JSONPath,
+    ): ThemeOptionSwatch | ThemeFileResult => {
+      if (typeof rawSwatch === 'string') {
+        if (rawSwatch.length > MAX_COLOR || parseColor(rawSwatch) === null) {
+          return fail({ code: 'invalid-color', path: fieldPath }, jsonPath)
+        }
+        return rawSwatch.trim()
+      }
+      if (!isRecord(rawSwatch)) return fail({ code: 'invalid-color', path: fieldPath }, jsonPath)
+      const light = rawSwatch['light']
+      const dark = rawSwatch['dark']
+      if (typeof light !== 'string' || light.length > MAX_COLOR || parseColor(light) === null) {
+        return fail({ code: 'invalid-color', path: `${fieldPath}.light` }, [...jsonPath, 'light'])
+      }
+      if (typeof dark !== 'string' || dark.length > MAX_COLOR || parseColor(dark) === null) {
+        return fail({ code: 'invalid-color', path: `${fieldPath}.dark` }, [...jsonPath, 'dark'])
+      }
+      return { light: light.trim(), dark: dark.trim() }
+    }
+
+    const parseOptionBackgrounds = (
+      rawSection: unknown,
+      fieldPrefix: string,
+      jsonPrefix: JSONPath,
+    ): ThemeOptionBackgroundsPatch | ThemeFileResult => {
+      if (!isRecord(rawSection)) {
+        return fail({ code: 'invalid-field', path: fieldPrefix }, jsonPrefix)
+      }
+      const parsed: ThemeOptionBackgroundsPatch = {}
+      for (const [region, value] of Object.entries(rawSection)) {
+        const fieldPath = `${fieldPrefix}.${region}`
+        const jsonPath = [...jsonPrefix, region]
+        if (!BACKGROUND_REGIONS.has(region)) {
+          ignore(fieldPath)
+          continue
+        }
+        if (value === null) {
+          parsed[region as ThemeBackgroundRegion] = null
+          continue
+        }
+        if (!isRecord(value)) return fail({ code: 'invalid-field', path: fieldPath }, jsonPath)
+        for (const key of Object.keys(value)) {
+          if (!BG_KEYS.has(key)) ignore(`${fieldPath}.${key}`)
+        }
+        const patch: ThemeOptionBackgroundPatch = {}
+        if (value['src'] !== undefined) {
+          const src = trackAsset(value['src'], BG_ASSET_KINDS, `${fieldPath}.src`, [
+            ...jsonPath,
+            'src',
+          ])
+          if (src === null) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.src` }, [...jsonPath, 'src'])
+          }
+          patch.src = src
+        }
+        if (value['fit'] !== undefined) {
+          if (typeof value['fit'] !== 'string' || !BACKGROUND_FITS.has(value['fit'])) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.fit` }, [...jsonPath, 'fit'])
+          }
+          patch.fit = value['fit'] as ThemeBackgroundFit
+        }
+        if (value['position'] !== undefined) {
+          const position = parsePosition(value['position'])
+          if (position === null) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.position` }, [
+              ...jsonPath,
+              'position',
+            ])
+          }
+          patch.position = position
+        }
+        if (value['overlay'] !== undefined) {
+          const overlay = value['overlay']
+          if (overlay === null) {
+            patch.overlay = null
+          } else if (
+            typeof overlay !== 'string' ||
+            overlay.length > MAX_COLOR ||
+            parseColor(overlay) === null
+          ) {
+            return fail({ code: 'invalid-color', path: `${fieldPath}.overlay` }, [
+              ...jsonPath,
+              'overlay',
+            ])
+          } else {
+            patch.overlay = overlay.trim()
+          }
+        }
+        if (value['overlayOpacity'] !== undefined) {
+          const num = value['overlayOpacity']
+          if (typeof num !== 'number' || !Number.isFinite(num)) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.overlayOpacity` }, [
+              ...jsonPath,
+              'overlayOpacity',
+            ])
+          }
+          patch.overlayOpacity = clampRange(num, 0, 1)
+        }
+        if (value['blur'] !== undefined) {
+          const blur = parseLengthPx(value['blur'])
+          if (blur === null) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.blur` }, [...jsonPath, 'blur'])
+          }
+          patch.blur = clampRange(blur, 0, 64)
+        }
+        if (value['opacity'] !== undefined) {
+          const num = value['opacity']
+          if (typeof num !== 'number' || !Number.isFinite(num)) {
+            return fail({ code: 'invalid-field', path: `${fieldPath}.opacity` }, [
+              ...jsonPath,
+              'opacity',
+            ])
+          }
+          patch.opacity = clampRange(num, 0, 1)
+        }
+        if (Object.keys(patch).length > 0) {
+          parsed[region as ThemeBackgroundRegion] = patch
+        }
+      }
+      return parsed
+    }
+
+    const parseOptionWindow = (
+      rawSection: unknown,
+      fieldPrefix: string,
+      jsonPrefix: JSONPath,
+    ): ThemeWindowStyle | null | ThemeFileResult => {
+      if (rawSection === null) return null
+      return parseWindow(rawSection, fieldPrefix, jsonPrefix)
+    }
+
+    const parseOptionPatch = (
+      rawPatch: unknown,
+      fieldPrefix: string,
+      jsonPrefix: JSONPath,
+    ): ThemeOptionPatch | ThemeFileResult => {
+      if (!isRecord(rawPatch)) return fail({ code: 'invalid-field', path: fieldPrefix }, jsonPrefix)
+      for (const key of Object.keys(rawPatch)) {
+        if (!OPTION_PATCH_KEYS.has(key)) ignore(`${fieldPrefix}.${key}`)
+      }
+      const patch: ThemeOptionPatch = {}
+      if (rawPatch['fonts'] !== undefined) {
+        const rawFonts = rawPatch['fonts']
+        if (!isRecord(rawFonts)) {
+          return fail({ code: 'invalid-field', path: `${fieldPrefix}.fonts` }, [
+            ...jsonPrefix,
+            'fonts',
+          ])
+        }
+        const chosen: ThemeFonts = {}
+        for (const [role, face] of Object.entries(rawFonts)) {
+          if (role === 'heading') {
+            if (
+              typeof face !== 'string' ||
+              (!BUNDLED_HEADING_FONTS.includes(face) && !customFamilies.has(face))
+            ) {
+              return fail({ code: 'invalid-field', path: `${fieldPrefix}.fonts.heading` }, [
+                ...jsonPrefix,
+                'fonts',
+                'heading',
+              ])
+            }
+            chosen.heading = face
+            continue
+          }
+          if (!isFontRole(role)) {
+            ignore(`${fieldPrefix}.fonts.${role}`)
+            continue
+          }
+          const allowed =
+            isThemeFont(role, face) || (typeof face === 'string' && customFamilies.has(face))
+          if (!allowed) {
+            return fail({ code: 'invalid-field', path: `${fieldPrefix}.fonts.${role}` }, [
+              ...jsonPrefix,
+              'fonts',
+              role,
+            ])
+          }
+          chosen[role] = face as string
+        }
+        if (Object.keys(chosen).length > 0) patch.fonts = chosen
+      }
+      if (rawPatch['tokens'] !== undefined) {
+        const parsedTokens = parseValueTokens(rawPatch['tokens'], `${fieldPrefix}.tokens`, [
+          ...jsonPrefix,
+          'tokens',
+        ])
+        if (!parsedTokens.ok) return parsedTokens
+        if (Object.keys(parsedTokens.tokens).length > 0) patch.tokens = parsedTokens.tokens
+      }
+      if (rawPatch['backgrounds'] !== undefined) {
+        const parsedBg = parseOptionBackgrounds(
+          rawPatch['backgrounds'],
+          `${fieldPrefix}.backgrounds`,
+          [...jsonPrefix, 'backgrounds'],
+        )
+        if ('ok' in parsedBg) return parsedBg
+        if (Object.keys(parsedBg).length > 0) patch.backgrounds = parsedBg
+      }
+      if (rawPatch['window'] !== undefined) {
+        const parsedWin = parseOptionWindow(rawPatch['window'], `${fieldPrefix}.window`, [
+          ...jsonPrefix,
+          'window',
+        ])
+        if (parsedWin && 'ok' in parsedWin) return parsedWin
+        if (parsedWin === null || Object.keys(parsedWin).length > 0) patch.window = parsedWin
+      }
+      for (const mode of THEME_MODES) {
+        const rawVariant = rawPatch[mode]
+        if (rawVariant === undefined) continue
+        const variantPath = `${fieldPrefix}.${mode}`
+        const variantJson: JSONPath = [...jsonPrefix, mode]
+        if (!isRecord(rawVariant)) {
+          return fail({ code: 'invalid-field', path: variantPath }, variantJson)
+        }
+        for (const key of Object.keys(rawVariant)) {
+          if (!OPTION_VARIANT_PATCH_KEYS.has(key)) ignore(`${variantPath}.${key}`)
+        }
+        const variant: ThemeOptionVariantPatch = {}
+        if (rawVariant['colors'] !== undefined) {
+          const rawColors = rawVariant['colors']
+          if (!isRecord(rawColors)) {
+            return fail({ code: 'invalid-field', path: `${variantPath}.colors` }, [
+              ...variantJson,
+              'colors',
+            ])
+          }
+          const colors: ThemeColors = {}
+          for (const [token, value] of Object.entries(rawColors)) {
+            const cPath = `${variantPath}.colors.${token}`
+            const cJson: JSONPath = [...variantJson, 'colors', token]
+            if (!isThemeToken(token)) {
+              ignore(cPath)
+              continue
+            }
+            if (typeof value !== 'string')
+              return fail({ code: 'invalid-color', path: cPath }, cJson)
+            const validColor = value.length <= MAX_COLOR && parseColor(value) !== null
+            const validGradient = isThemeBackgroundToken(token) && parseGradient(value) !== null
+            if (!validColor && !validGradient) {
+              return fail({ code: 'invalid-color', path: cPath }, cJson)
+            }
+            colors[token] = value.trim()
+          }
+          if (Object.keys(colors).length > 0) variant.colors = colors
+        }
+        if (rawVariant['code'] !== undefined) {
+          const code = rawVariant['code']
+          if (code === null) {
+            variant.code = null
+          } else if (typeof code !== 'string') {
+            return fail({ code: 'invalid-field', path: `${variantPath}.code` }, [
+              ...variantJson,
+              'code',
+            ])
+          } else if (CODE_THEME.test(code)) {
+            variant.code = code
+          } else if (code.startsWith('assets/') || code.startsWith('./assets/')) {
+            const asset = trackAsset(code, CODE_KINDS, `${variantPath}.code`, [
+              ...variantJson,
+              'code',
+            ])
+            if (asset === null || !asset.toLowerCase().endsWith('.json')) {
+              return fail({ code: 'invalid-field', path: `${variantPath}.code` }, [
+                ...variantJson,
+                'code',
+              ])
+            }
+            variant.code = asset
+          } else {
+            return fail({ code: 'invalid-field', path: `${variantPath}.code` }, [
+              ...variantJson,
+              'code',
+            ])
+          }
+        }
+        if (rawVariant['tokens'] !== undefined) {
+          const parsedTokens = parseValueTokens(rawVariant['tokens'], `${variantPath}.tokens`, [
+            ...variantJson,
+            'tokens',
+          ])
+          if (!parsedTokens.ok) return parsedTokens
+          if (Object.keys(parsedTokens.tokens).length > 0) variant.tokens = parsedTokens.tokens
+        }
+        if (rawVariant['backgrounds'] !== undefined) {
+          const parsedBg = parseOptionBackgrounds(
+            rawVariant['backgrounds'],
+            `${variantPath}.backgrounds`,
+            [...variantJson, 'backgrounds'],
+          )
+          if ('ok' in parsedBg) return parsedBg
+          if (Object.keys(parsedBg).length > 0) variant.backgrounds = parsedBg
+        }
+        if (rawVariant['window'] !== undefined) {
+          const parsedWin = parseOptionWindow(rawVariant['window'], `${variantPath}.window`, [
+            ...variantJson,
+            'window',
+          ])
+          if (parsedWin && 'ok' in parsedWin) return parsedWin
+          if (parsedWin === null || Object.keys(parsedWin).length > 0) variant.window = parsedWin
+        }
+        if (Object.keys(variant).length > 0) patch[mode] = variant
+      }
+      return patch
+    }
+
+    const parsedOptions: ThemeOption[] = []
+    const seenOptionIds = new Set<string>()
+
+    for (let i = 0; i < rawOptions.length; i++) {
+      const entry = rawOptions[i]
+      const optPath = `options[${i}]`
+      const optJson: JSONPath = ['options', i]
+      if (!isRecord(entry)) return fail({ code: 'invalid-field', path: optPath }, optJson)
+      for (const key of Object.keys(entry)) {
+        if (!OPTION_BASE_KEYS.has(key)) ignore(`${optPath}.${key}`)
+      }
+      const id = entry['id']
+      if (typeof id !== 'string' || !THEME_OPTION_ID.test(id) || seenOptionIds.has(id)) {
+        return fail({ code: 'invalid-field', path: `${optPath}.id` }, [...optJson, 'id'])
+      }
+      seenOptionIds.add(id)
+
+      const parsedLabel = parseLocalizedText(entry['label'], MAX_OPTION_LABEL, `${optPath}.label`, [
+        ...optJson,
+        'label',
+      ])
+      if (!parsedLabel.ok) return parsedLabel
+      const label = parsedLabel.value
+
+      let description: ThemeLocalizedText | undefined
+      if (entry['description'] !== undefined) {
+        const parsedDesc = parseLocalizedText(
+          entry['description'],
+          MAX_OPTION_DESCRIPTION,
+          `${optPath}.description`,
+          [...optJson, 'description'],
+        )
+        if (!parsedDesc.ok) return parsedDesc
+        description = parsedDesc.value
+      }
+
+      const type = entry['type']
+      if (type === 'choice') {
+        const rawChoices = entry['choices']
+        if (
+          !Array.isArray(rawChoices) ||
+          rawChoices.length === 0 ||
+          rawChoices.length > THEME_MAX_OPTION_CHOICES
+        ) {
+          return fail({ code: 'invalid-field', path: `${optPath}.choices` }, [
+            ...optJson,
+            'choices',
+          ])
+        }
+        const choices: ThemeOptionChoice[] = []
+        const seenValues = new Set<string>()
+        for (let j = 0; j < rawChoices.length; j++) {
+          const rawChoice = rawChoices[j]
+          const cPath = `${optPath}.choices[${j}]`
+          const cJson: JSONPath = [...optJson, 'choices', j]
+          if (!isRecord(rawChoice)) return fail({ code: 'invalid-field', path: cPath }, cJson)
+          for (const key of Object.keys(rawChoice)) {
+            if (!OPTION_CHOICE_KEYS.has(key)) ignore(`${cPath}.${key}`)
+          }
+          const value = rawChoice['value']
+          if (
+            typeof value !== 'string' ||
+            !THEME_OPTION_VALUE.test(value) ||
+            seenValues.has(value)
+          ) {
+            return fail({ code: 'invalid-field', path: `${cPath}.value` }, [...cJson, 'value'])
+          }
+          seenValues.add(value)
+          const parsedChoiceLabel = parseLocalizedText(
+            rawChoice['label'],
+            MAX_OPTION_LABEL,
+            `${cPath}.label`,
+            [...cJson, 'label'],
+          )
+          if (!parsedChoiceLabel.ok) return parsedChoiceLabel
+          const cLabel = parsedChoiceLabel.value
+          let swatch: ThemeOptionSwatch | undefined
+          if (rawChoice['swatch'] !== undefined) {
+            const parsedSwatch = parseSwatch(rawChoice['swatch'], `${cPath}.swatch`, [
+              ...cJson,
+              'swatch',
+            ])
+            if (typeof parsedSwatch === 'object' && 'ok' in parsedSwatch) return parsedSwatch
+            swatch = parsedSwatch
+          }
+          let patch: ThemeOptionPatch | undefined
+          if (rawChoice['patch'] !== undefined) {
+            const parsedPatch = parseOptionPatch(rawChoice['patch'], `${cPath}.patch`, [
+              ...cJson,
+              'patch',
+            ])
+            if ('ok' in parsedPatch) return parsedPatch
+            if (Object.keys(parsedPatch).length > 0) patch = parsedPatch
+          }
+          choices.push({
+            value,
+            label: cLabel,
+            ...(swatch !== undefined ? { swatch } : {}),
+            ...(patch !== undefined ? { patch } : {}),
+          })
+        }
+        const defaultVal = entry['default']
+        if (typeof defaultVal !== 'string' || !seenValues.has(defaultVal)) {
+          return fail({ code: 'invalid-field', path: `${optPath}.default` }, [
+            ...optJson,
+            'default',
+          ])
+        }
+        parsedOptions.push({
+          id,
+          type: 'choice',
+          label,
+          ...(description !== undefined ? { description } : {}),
+          default: defaultVal,
+          choices,
+        })
+      } else if (type === 'toggle') {
+        const defaultVal = entry['default']
+        if (typeof defaultVal !== 'boolean') {
+          return fail({ code: 'invalid-field', path: `${optPath}.default` }, [
+            ...optJson,
+            'default',
+          ])
+        }
+        let whenTrue: ThemeOptionPatch | undefined
+        if (entry['whenTrue'] !== undefined) {
+          const parsed = parseOptionPatch(entry['whenTrue'], `${optPath}.whenTrue`, [
+            ...optJson,
+            'whenTrue',
+          ])
+          if ('ok' in parsed) return parsed
+          if (Object.keys(parsed).length > 0) whenTrue = parsed
+        }
+        let whenFalse: ThemeOptionPatch | undefined
+        if (entry['whenFalse'] !== undefined) {
+          const parsed = parseOptionPatch(entry['whenFalse'], `${optPath}.whenFalse`, [
+            ...optJson,
+            'whenFalse',
+          ])
+          if ('ok' in parsed) return parsed
+          if (Object.keys(parsed).length > 0) whenFalse = parsed
+        }
+        parsedOptions.push({
+          id,
+          type: 'toggle',
+          label,
+          ...(description !== undefined ? { description } : {}),
+          default: defaultVal,
+          ...(whenTrue !== undefined ? { whenTrue } : {}),
+          ...(whenFalse !== undefined ? { whenFalse } : {}),
+        })
+      } else if (type === 'range') {
+        const target = entry['target']
+        if (typeof target !== 'string') {
+          return fail({ code: 'invalid-field', path: `${optPath}.target` }, [...optJson, 'target'])
+        }
+        const bounds = themeOptionRangeBounds(target, valueTokens)
+        if (!bounds) {
+          return fail({ code: 'invalid-field', path: `${optPath}.target` }, [...optJson, 'target'])
+        }
+        const rawMin = entry['min']
+        const rawMax = entry['max']
+        const rawDefault = entry['default']
+        if (typeof rawMin !== 'number' || !Number.isFinite(rawMin)) {
+          return fail({ code: 'invalid-field', path: `${optPath}.min` }, [...optJson, 'min'])
+        }
+        if (typeof rawMax !== 'number' || !Number.isFinite(rawMax)) {
+          return fail({ code: 'invalid-field', path: `${optPath}.max` }, [...optJson, 'max'])
+        }
+        if (typeof rawDefault !== 'number' || !Number.isFinite(rawDefault)) {
+          return fail({ code: 'invalid-field', path: `${optPath}.default` }, [
+            ...optJson,
+            'default',
+          ])
+        }
+        const min = clampRange(rawMin, bounds.min, bounds.max)
+        const max = clampRange(rawMax, bounds.min, bounds.max)
+        if (min >= max) {
+          return fail({ code: 'invalid-field', path: `${optPath}.max` }, [...optJson, 'max'])
+        }
+        let step: number | undefined
+        if (entry['step'] !== undefined) {
+          if (
+            typeof entry['step'] !== 'number' ||
+            !Number.isFinite(entry['step']) ||
+            entry['step'] <= 0
+          ) {
+            return fail({ code: 'invalid-field', path: `${optPath}.step` }, [...optJson, 'step'])
+          }
+          step = entry['step']
+        }
+        let unit: string | undefined
+        if (entry['unit'] !== undefined) {
+          const parsedUnit = plainText(entry['unit'], MAX_OPTION_UNIT)
+          if (parsedUnit === null) {
+            return fail({ code: 'invalid-field', path: `${optPath}.unit` }, [...optJson, 'unit'])
+          }
+          unit = parsedUnit
+        }
+        parsedOptions.push({
+          id,
+          type: 'range',
+          label,
+          ...(description !== undefined ? { description } : {}),
+          default: clampRange(rawDefault, min, max),
+          min,
+          max,
+          ...(step !== undefined ? { step } : {}),
+          ...(unit !== undefined ? { unit } : {}),
+          target: target as ThemeRangeTarget,
+        })
+      } else {
+        return fail({ code: 'invalid-field', path: `${optPath}.type` }, [...optJson, 'type'])
+      }
+    }
+
+    if (parsedOptions.length > 0) theme.options = parsedOptions
   }
 
   return { ok: true, theme, ignored, assetRefs }

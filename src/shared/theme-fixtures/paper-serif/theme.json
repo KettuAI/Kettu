@@ -5,6 +5,64 @@
   "version": "1.0.0",
   "license": "MIT",
   "description": "Warm editorial paper palette with Source Serif prose and headings and subtle paper texture.",
+  "options": [
+    {
+      "id": "serif-prose",
+      "type": "toggle",
+      "label": { "en": "Serif reading font", "zh-CN": "衬线正文字体" },
+      "description": {
+        "en": "Use Source Serif for conversation replies and headings.",
+        "zh-CN": "对话回复与标题使用衬线字体，关闭后恢复无衬线。"
+      },
+      "default": true,
+      "whenFalse": {
+        "fonts": {
+          "prose": "inter",
+          "heading": "inter"
+        }
+      }
+    },
+    {
+      "id": "paper-tone",
+      "type": "choice",
+      "label": { "en": "Paper tone", "zh-CN": "纸面色调" },
+      "description": {
+        "en": "Adjust the warmth of the paper background.",
+        "zh-CN": "调整界面纸底的暖度。"
+      },
+      "default": "warm",
+      "choices": [
+        {
+          "value": "warm",
+          "label": { "en": "Warm paper", "zh-CN": "暖白纸" },
+          "swatch": { "light": "#faf4e8", "dark": "#1c1612" }
+        },
+        {
+          "value": "stone",
+          "label": { "en": "Neutral stone", "zh-CN": "素灰纸" },
+          "swatch": { "light": "#f4f3f0", "dark": "#1e1d1b" },
+          "patch": {
+            "light": {
+              "colors": {
+                "bg-app": "#f4f3f0",
+                "bg-sidebar": "#eae8e4",
+                "bg-surface": "#ffffff",
+                "bg-subtle": "#eceae6"
+              }
+            },
+            "dark": {
+              "colors": {
+                "bg-app": "#1e1d1b",
+                "bg-sidebar": "#161514",
+                "bg-surface": "#262522",
+                "bg-subtle": "#22211e"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
   "fonts": {
     "ui": "inter",
     "prose": "source-serif-4",
