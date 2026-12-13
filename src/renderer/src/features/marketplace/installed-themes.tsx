@@ -269,12 +269,12 @@ export function InstalledThemesSection({
             size="sm"
             variant="secondary"
             icon={<Icon icon={Upload01Icon} size={14} />}
+            iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
             aria-expanded={open}
             aria-haspopup="menu"
             onClick={toggle}
           >
             {t('marketplace:themes.installFromFile')}
-            <Icon icon={ArrowDown01Icon} size={13} />
           </Button>
         )}
       />
