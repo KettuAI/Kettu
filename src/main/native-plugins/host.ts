@@ -922,10 +922,7 @@ export class ClientNativePluginHost {
    * 独立检查指定原生插件（或全部支持独立频道的兼容插件）的远端更新。
    * 仅拉取独立频道清单并按宿主协议兼容范围匹配，不依赖 Kettu 主版本号升级。
    */
-  async checkForUpdates(
-    id?: NativePluginId,
-    signal?: AbortSignal,
-  ): Promise<NativePluginRecord[]> {
+  async checkForUpdates(id?: NativePluginId, signal?: AbortSignal): Promise<NativePluginRecord[]> {
     const targets: NativePluginId[] = id
       ? [id]
       : [...this.channelPluginIds].filter((pluginId) => {
@@ -1527,7 +1524,11 @@ export class ClientNativePluginHost {
       if (next.enabled) {
         try {
           if (driver) {
-            await driver.restart({ installed: true, enabled: true, binaryPath: installed.binaryPath })
+            await driver.restart({
+              installed: true,
+              enabled: true,
+              binaryPath: installed.binaryPath,
+            })
           } else {
             await this.ensureGuard(id).restart(installed.binaryPath)
           }
@@ -1876,8 +1877,8 @@ export class ClientNativePluginHost {
     const latestVersion = this.signedEntries.has(entry.id) ? entry.version : null
     const updateAvailable = Boolean(
       installedVersion &&
-        latestVersion &&
-        compareNativePluginVersions(latestVersion, installedVersion) > 0,
+      latestVersion &&
+      compareNativePluginVersions(latestVersion, installedVersion) > 0,
     )
 
     return {

@@ -64,11 +64,7 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import {
-  shownProjectBotIdsKey,
-  parseShownProjectBotIds,
-  useBotsStore,
-} from '@renderer/stores/bots'
+import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {

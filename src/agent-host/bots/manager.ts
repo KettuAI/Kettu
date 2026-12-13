@@ -6749,20 +6749,29 @@ export class BotManager {
     }
     const project = await this.deps.addProject(checked.path)
     const current = this.bots.get(bot.id) ?? bot
-    const same = (p: string) =>
-      normalizeBotProjectPath(p, host.platform) ===
-        normalizeBotProjectPath(project.path, host.platform) ||
-      normalizeBotProjectPath(p, host.platform) ===
-        normalizeBotProjectPath(checked.path, host.platform)
+    const targetPaths = await Promise.all(
+      [folder.path, checked.path, project.path].map((p) => this.targetPaths(null, p)),
+    )
+    const targetKeys = new Set(
+      targetPaths
+        .flat()
+        .map((p) => normalizeBotProjectPath(p, host.platform))
+        .filter((k) => k.length > 0),
+    )
+    const matchesTarget = async (p: string): Promise<boolean> => {
+      const candidates = await this.targetPaths(null, p)
+      return candidates.some((c) => targetKeys.has(normalizeBotProjectPath(c, host.platform)))
+    }
 
-    const oldFolders = current.grants.filter(
-      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
-        g.kind === 'folder' && g.hostId === null && same(g.path),
-    )
-    const oldProjects = current.grants.filter(
-      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
-        g.kind === 'project' && g.hostId === null && same(g.path),
-    )
+    const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+    const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+    for (const g of current.grants) {
+      if (g.kind === 'folder' && g.hostId === null && (await matchesTarget(g.path))) {
+        oldFolders.push(g)
+      } else if (g.kind === 'project' && g.hostId === null && (await matchesTarget(g.path))) {
+        oldProjects.push(g)
+      }
+    }
     let effectiveLevel: BotGrantLevel = level
     for (const old of [...oldFolders, ...oldProjects]) {
       if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
@@ -6849,12 +6858,21 @@ export class BotManager {
     },
   ): Promise<void> {
     if (params.decision === 'allow_permanent') {
-      const same = (path: string) =>
-        normalizeBotProjectPath(path, host.platform) ===
-        normalizeBotProjectPath(folder.path, host.platform)
-      const had = bot.grants.find(
-        (g) => g.kind === 'folder' && g.hostId === host.hostId && same(g.path),
+      const folderPaths = await this.targetPaths(host.hostId, folder.path)
+      const folderKeys = new Set(
+        folderPaths
+          .map((p) => normalizeBotProjectPath(p, host.platform))
+          .filter((k) => k.length > 0),
       )
+      let had: BotGrant | undefined
+      for (const g of bot.grants) {
+        if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
+        const candidates = await this.targetPaths(host.hostId, g.path)
+        if (candidates.some((c) => folderKeys.has(normalizeBotProjectPath(c, host.platform)))) {
+          had = g
+          break
+        }
+      }
       const grant: BotGrant = {
         kind: 'folder',
         hostId: host.hostId,

@@ -764,7 +764,10 @@ export function botDefaultWorkVisibility(
  * wins, falling back to the owning Bot's default (`showWorkInProjects === true ? 'project' : 'bot_private'`).
  */
 export function botWorkVisibility(
-  session: { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null } | null | undefined,
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): BotWorkVisibility {
   const explicit = session?.bot?.visibility
@@ -774,7 +777,10 @@ export function botWorkVisibility(
 
 /** Whether a `bot_work` session is currently surfaced in the outer Project UI (sidebar/overview/search) and collaborative. */
 export function isBotWorkProjectVisible(
-  session: { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null } | null | undefined,
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): boolean {
   return isBotWorkSession(session) && botWorkVisibility(session, bot) === 'project'
@@ -785,7 +791,10 @@ export function isBotWorkProjectVisible(
  * false for `project` visibility work sessions where the user can collaborate directly.
  */
 export function isBotWorkReadOnly(
-  session: { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null } | null | undefined,
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
   bot?: Pick<Bot, 'showWorkInProjects'> | null,
 ): boolean {
   return isBotWorkSession(session) && botWorkVisibility(session, bot) !== 'project'

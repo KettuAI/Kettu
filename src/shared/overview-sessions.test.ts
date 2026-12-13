@@ -156,7 +156,9 @@ describe('isRecentOverviewSessionEligible', () => {
     expect(isRecentOverviewSessionEligible(makeSession('bm1', { origin: 'bot_main' }))).toBe(true)
     // Default bot_work is bot_private and hidden from Overview.
     expect(
-      isRecentOverviewSessionEligible(makeSession('bw-priv', { origin: 'bot_work', status: 'closed' })),
+      isRecentOverviewSessionEligible(
+        makeSession('bw-priv', { origin: 'bot_work', status: 'closed' }),
+      ),
     ).toBe(false)
     // Project-visible bot_work (explicit or via Bot default) appears in Overview.
     expect(

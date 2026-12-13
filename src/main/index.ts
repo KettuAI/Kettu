@@ -1158,9 +1158,7 @@ async function start(): Promise<void> {
   })
   // 启动后延迟静默检查独立频道原生插件更新，避免拖慢冷启动。
   const nativePluginsUpdateTimer = setTimeout(() => {
-    void nativePluginsReady.then(() =>
-      nativePlugins.checkForUpdates().catch(() => undefined),
-    )
+    void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
   }, 30_000)
   nativePluginsUpdateTimer.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())

@@ -5879,12 +5879,14 @@ describe('acpSessionId fallback resolution (#5232)', () => {
 })
 
 describe('Modules 1 & 2: Bot work visibility, unified authorized Project session management, and security redlines', () => {
-  function makeBotProjectHarness(options: {
-    ownerDirect?: boolean
-    grants?: Record<string, 'read' | 'write' | 'commands' | 'full'>
-    sendFromBotImpl?: SessionToolsDeps['sendFromBot']
-    requestBotGrantImpl?: SessionToolsDeps['requestBotGrant']
-  } = {}) {
+  function makeBotProjectHarness(
+    options: {
+      ownerDirect?: boolean
+      grants?: Record<string, 'read' | 'write' | 'commands' | 'full'>
+      sendFromBotImpl?: SessionToolsDeps['sendFromBot']
+      requestBotGrantImpl?: SessionToolsDeps['requestBotGrant']
+    } = {},
+  ) {
     const grants: Record<string, 'read' | 'write' | 'commands' | 'full'> = {
       '/granted-rw': 'commands',
       '/granted-ro': 'read',
@@ -6114,25 +6116,27 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
       const s = sessions.get(sessionId)
       if (s) s.archived = false
     })
-    const setBotWorkVisibility = vi.fn((sessionId: string, visibility: 'bot_private' | 'project') => {
-      const s = sessions.get(sessionId)
-      if (s) s.botVisibility = visibility
-    })
-    const botDispatch = vi.fn(async (params: { title: string; visibility?: 'bot_private' | 'project' }) => ({
-      sessionId: 'dispatched-1',
-      title: params.title,
-      agentId: 'claude-code' as const,
-      status: 'running' as const,
-      queued: false,
-      requestId: 'req-1',
-      visibility: params.visibility ?? 'bot_private',
-    }))
+    const setBotWorkVisibility = vi.fn(
+      (sessionId: string, visibility: 'bot_private' | 'project') => {
+        const s = sessions.get(sessionId)
+        if (s) s.botVisibility = visibility
+      },
+    )
+    const botDispatch = vi.fn(
+      async (params: { title: string; visibility?: 'bot_private' | 'project' }) => ({
+        sessionId: 'dispatched-1',
+        title: params.title,
+        agentId: 'claude-code' as const,
+        status: 'running' as const,
+        queued: false,
+        requestId: 'req-1',
+        visibility: params.visibility ?? 'bot_private',
+      }),
+    )
     const sendFromBot = vi.fn(
       options.sendFromBotImpl ?? (async () => ({ delivered: 'sent' as const })),
     )
-    const requestBotGrant = vi.fn(
-      options.requestBotGrantImpl ?? (async () => 'Denied by user'),
-    )
+    const requestBotGrant = vi.fn(options.requestBotGrantImpl ?? (async () => 'Denied by user'))
     const deps = {
       list: () => [...sessions.values()],
       info: (id: string) => sessions.get(id) ?? null,
@@ -6208,12 +6212,7 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
       (s) => s.id,
     )
     expect(botIds).toEqual(
-      expect.arrayContaining([
-        'own-work-private',
-        'own-work-project',
-        'user-rw',
-        'user-ro',
-      ]),
+      expect.arrayContaining(['own-work-private', 'own-work-project', 'user-rw', 'user-ro']),
     )
     expect(botIds).not.toContain('user-scratch')
     expect(botIds).not.toContain('other-bot-work')
@@ -6231,9 +6230,9 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
 
     // Ordinary user session in /granted-rw sees project-visible bot_work, NEVER bot_private bot_work.
     const userList = await h.tools.call(userCaller, 'list_sessions', {})
-    const userIds = (userList.structuredContent as { sessions: Array<{ id: string }> }).sessions.map(
-      (s) => s.id,
-    )
+    const userIds = (
+      userList.structuredContent as { sessions: Array<{ id: string }> }
+    ).sessions.map((s) => s.id)
     expect(userIds).toContain('own-work-project')
     expect(userIds).not.toContain('own-work-private')
     expect(userIds).not.toContain('other-bot-work')
@@ -6242,7 +6241,9 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
   it('allows owner-direct non-read Bot to manage granted user sessions (stop/rename/archive/unarchive/send now: true)', async () => {
     const h = makeBotProjectHarness({ ownerDirect: true })
 
-    expect((await h.tools.call(botCaller, 'stop_session', { id: 'user-rw' })).isError).toBeUndefined()
+    expect(
+      (await h.tools.call(botCaller, 'stop_session', { id: 'user-rw' })).isError,
+    ).toBeUndefined()
     expect(h.stop).toHaveBeenCalledWith('user-rw', true)
 
     expect(
@@ -6383,15 +6384,15 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     const h = makeBotProjectHarness({ ownerDirect: true })
 
     // Only bot_main sees set_session_visibility in tool catalog
-    expect(sessionToolsForRole({ origin: 'bot_main', isDerived: false }).map((t) => t.name)).toContain(
-      'set_session_visibility',
-    )
-    expect(sessionToolsForRole({ origin: 'user', isDerived: false }).map((t) => t.name)).not.toContain(
-      'set_session_visibility',
-    )
-    expect(sessionToolsForRole({ origin: 'bot_work', isDerived: false }).map((t) => t.name)).not.toContain(
-      'set_session_visibility',
-    )
+    expect(
+      sessionToolsForRole({ origin: 'bot_main', isDerived: false }).map((t) => t.name),
+    ).toContain('set_session_visibility')
+    expect(
+      sessionToolsForRole({ origin: 'user', isDerived: false }).map((t) => t.name),
+    ).not.toContain('set_session_visibility')
+    expect(
+      sessionToolsForRole({ origin: 'bot_work', isDerived: false }).map((t) => t.name),
+    ).not.toContain('set_session_visibility')
 
     // start_session forwards visibility override to botDispatch
     const started = await h.tools.call(botCaller, 'start_session', {

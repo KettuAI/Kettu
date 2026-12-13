@@ -105,6 +105,7 @@ describe('the servers a session attaches with', () => {
       'start_session',
       'read_session_history',
       'send_message',
+      'set_session_visibility',
       'stop_session',
       'list_workflows',
       'suggest_workflow',

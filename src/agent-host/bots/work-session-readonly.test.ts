@@ -1997,9 +1997,13 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       projects: {
         has: (folder: string) => folder === proj,
         find: (folder: string) =>
-          folder === proj ? { path: proj, name: 'proj-a', missing: false, lastOpenedAt: 1 } : undefined,
+          folder === proj
+            ? { path: proj, name: 'proj-a', missing: false, lastOpenedAt: 1 }
+            : undefined,
         findPrimary: (folder: string) =>
-          folder === proj ? { path: proj, name: 'proj-a', missing: false, lastOpenedAt: 1 } : undefined,
+          folder === proj
+            ? { path: proj, name: 'proj-a', missing: false, lastOpenedAt: 1 }
+            : undefined,
         list: () => [{ path: proj, name: 'proj-a', missing: false, lastOpenedAt: 1 }],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},
@@ -2102,7 +2106,8 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     await mkdir(proj, { recursive: true })
     let acpSeq = 1
     const appEscalations: Array<{ workSessionId: string; requestId: number; appName: string }> = []
-    const setupEscalations: Array<{ workSessionId: string; requestId: number; steps: string[] }> = []
+    const setupEscalations: Array<{ workSessionId: string; requestId: number; steps: string[] }> =
+      []
     const settledKeys: Array<{ workSessionId: string; key: string }> = []
     let mainId = ''
 
