@@ -2666,6 +2666,64 @@
         "submit": "导出主题包",
         "exportedToast": "已导出 {{name}}（共 {{count}} 个文件）"
       }
+    },
+    "configure": "配置",
+    "configuredBadge": "已配置",
+    "optionsCount": "{{count}} 项主题选项",
+    "builtInDescription": "Kettu 默认外观，中性白与炭灰，贴近原生桌面质感。",
+    "home": {
+      "backToThemes": "主题",
+      "useTheme": "使用此主题",
+      "resetDefaults": "恢复主题默认",
+      "resetToast": "已恢复“{{name}}”的默认配置",
+      "legacyNotice": "此主题仍保留你在旧版微调器中修改过的 {{count}} 项高级样式，已继续生效。",
+      "clearLegacy": "清除旧微调",
+      "legacyClearedToast": "已清除“{{name}}”的旧版高级微调",
+      "optionsTitle": "主题选项",
+      "overridesTitle": "个性化覆盖",
+      "background": {
+        "title": "背景图",
+        "emptyDesc": "给窗口或对话区设置自己的背景图片或静音短视频。",
+        "activeDesc": "已覆盖当前主题的背景图，仅对本主题生效。",
+        "choose": "选择图片…",
+        "replace": "更换…",
+        "region": "显示区域",
+        "blur": "背景模糊",
+        "overlay": "遮罩颜色",
+        "overlayOpacity": "遮罩深度"
+      },
+      "readingFont": {
+        "title": "正文字体",
+        "desc": "覆盖对话与文档字体；字号仍在「设置 › 外观」中统一调节。"
+      },
+      "codeTheme": {
+        "title": "代码配色",
+        "desc": "覆盖{{mode}}模式下代码块与文件预览的语法高亮主题。"
+      },
+      "themeIcons": {
+        "title": "允许替换应用与菜单栏图标",
+        "desc": "此主题自带图标资源；关闭时沿用你在「设置 › 外观」中的选择。"
+      },
+      "customizeTitle": "深度定制与导出",
+      "agent": {
+        "title": "用 Agent 定制这个主题",
+        "desc": "用自然语言调整任意颜色、组件圆角或样式，自动生成并校验新的主题包。",
+        "action": "用 Agent 定制",
+        "prompt": "帮我基于「{{name}}」主题（id：{{id}}）定制一套新的 Kettu 第 2 版主题包。先向我确认想调整的视觉方向，并确保生成的 theme.json 与可选 theme.css 通过 Kettu 的主题包与对比度校验。"
+      },
+      "export": {
+        "title": "导出或编辑源文件",
+        "desc": "将当前配置另存为独立主题包（可直接发布到市场），或在本地文件夹中查看。",
+        "savePackage": "另存为主题包…"
+      },
+      "css": {
+        "title": "自定义 CSS",
+        "optional": "可选",
+        "filled": "已填写",
+        "desc": "面向高级用户的附加样式表，写入前自动校验，不作用于权限弹窗与恢复提示。",
+        "hint": "仅允许引用包内 assets/ 资源，禁止外链与 content 文本。",
+        "appliedToast": "自定义 CSS 校验通过并已生效"
+      }
     }
   }
 }
