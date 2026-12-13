@@ -1344,6 +1344,10 @@ export interface SessionManagerDeps {
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
+  /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
+  botWorkSuperseded?(sessionId: string): boolean
+  /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
+  botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -1766,6 +1770,8 @@ interface Live {
   } | null
   /** A first message that waits for its worktree's preparation, which sends it. */
   heldFirst: Live['first']
+  /** Ref-counted hold keeping a session alive between opening/preparation and prompt submission. */
+  promptSubmitHolds: number
   /** Who queued each waiting prompt, by item id; apart from the queue, which every client sees. */
   queuedBy: Map<string, string>
   /** Client UI language (BCP 47 tag) of each waiting prompt, by item id. */
@@ -3228,6 +3234,10 @@ export class SessionManager {
       for (const record of this.records.values()) {
         const at = record.lastTurn?.reason === 'limit' ? record.lastTurn.continuesAt : undefined
         if (typeof at !== 'number') continue
+        if (record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(record.id)) {
+          this.dropContinue(record.id)
+          continue
+        }
         this.scheduleContinue(
           record.id,
           Math.max(at + CONTINUE_AFTER_RESET_MS, this.now() + CONTINUE_AFTER_START_MS),
@@ -8876,6 +8886,8 @@ export class SessionManager {
     outside?: true
     /** 是否允许在首轮结束后按全局设置自动生成/同步短标题（仅未归档、非外部渠道、未手动重命名的个人对话开启）。 */
     autoTitle?: boolean
+    /** Keeps the new session held across setup and persistence until the caller submits its opening message. */
+    holdOpening?: true
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
     if (!agents.has(params.bot.agentId)) {
@@ -8946,6 +8958,7 @@ export class SessionManager {
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
+    if (params.holdOpening) live.promptSubmitHolds += 1
     live.unread = false
     live.used = true
     if (initialNativeMode) {
@@ -9002,6 +9015,32 @@ export class SessionManager {
       throw error
     }
     return { sessionId: live.id }
+  }
+
+  /** Acquires an opening-send hold on an existing live Bot chat so concurrent release defers until prompt start. */
+  holdBotMainOpening(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (
+      !live ||
+      live.closing ||
+      live.removing ||
+      this.releasing.has(sessionId) ||
+      this.closing.has(sessionId)
+    ) {
+      return false
+    }
+    live.promptSubmitHolds += 1
+    return true
+  }
+
+  /** Releases an opening-send hold acquired by `createBotMainSession({ holdOpening: true })` or `holdBotMainOpening`. */
+  releaseBotMainOpening(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (!live || live.promptSubmitHolds <= 0) return
+    live.promptSubmitHolds -= 1
+    if (this.live.get(sessionId) === live) {
+      this.refreshRelease(live)
+    }
   }
 
   /** Creates a local Bot work session in the target project with worktree and scope support. */
@@ -13260,6 +13299,7 @@ export class SessionManager {
       typed: false,
       first: null,
       heldFirst: null,
+      promptSubmitHolds: 0,
       queuedBy: new Map(),
       queuedLanguages: new Map(),
       kettuQueued: new Map(),
@@ -20124,12 +20164,19 @@ export class SessionManager {
     return false
   }
 
-  private holdReason(live: Live): string | null {
+  private holdReason(live: Live, options?: { ignorePromptSubmitHold?: boolean }): string | null {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
     if (live.turn || live.agentTurn) return 'turn'
     // 保护待发首条消息及工作树初始化阶段，防止内存高压（limit: 0）下在首轮发出前被提前驱逐。
-    if (live.first || live.heldFirst || this.waitsForWorktreeSetup(live)) return 'first prompt'
+    if (
+      live.first ||
+      live.heldFirst ||
+      (!options?.ignorePromptSubmitHold && live.promptSubmitHolds > 0) ||
+      this.waitsForWorktreeSetup(live)
+    ) {
+      return 'first prompt'
+    }
     if (live.opening || live.attaching) return 'attach'
     if (live.detaching) return 'detach'
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
@@ -22128,21 +22175,52 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    const { live, content: hydrated } = await this.withCommand(revived, this.hydrate(content))
-    if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
-      throw busyError(live.thread.session.status)
+    let heldLive: Live | null = revived
+    heldLive.promptSubmitHolds += 1
+    const releaseSubmitHold = (): void => {
+      if (!heldLive) return
+      const target = heldLive
+      heldLive = null
+      if (target.promptSubmitHolds > 0) target.promptSubmitHolds -= 1
+      if (this.live.get(target.id) === target) this.refreshRelease(target)
     }
-    this.sendPrompt(
-      live,
-      hydrated,
-      undefined,
-      portId,
-      device,
-      undefined,
-      undefined,
-      undefined,
-      language,
-    )
+    try {
+      const prepared = await this.withCommand(revived, this.hydrate(content))
+      let live = prepared.live
+      if (live !== heldLive) {
+        releaseSubmitHold()
+        heldLive = live
+        heldLive.promptSubmitHolds += 1
+      }
+      if (
+        live.closing ||
+        live.removing ||
+        this.releasing.has(sessionId) ||
+        this.closing.has(sessionId) ||
+        this.live.get(sessionId) !== live
+      ) {
+        releaseSubmitHold()
+        live = await this.revive(sessionId)
+        heldLive = live
+        heldLive.promptSubmitHolds += 1
+      }
+      if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
+        throw busyError(live.thread.session.status)
+      }
+      this.sendPrompt(
+        live,
+        prepared.content,
+        undefined,
+        portId,
+        device,
+        undefined,
+        undefined,
+        undefined,
+        language,
+      )
+    } finally {
+      releaseSubmitHold()
+    }
   }
 
   /**
@@ -22197,7 +22275,10 @@ export class SessionManager {
     )
     if (!found.fresh || !found.run) return { live, content: found.content }
     const attached = !!live.connection
-    if (attached && (this.holdReason(live) !== null || !live.saved)) {
+    if (
+      attached &&
+      (this.holdReason(live, { ignorePromptSubmitHold: true }) !== null || !live.saved)
+    ) {
       throw new HostError('busy', t('commands.addsBusy', { command: found.run.name }))
     }
     const kept = live.record.commandTools
@@ -23681,61 +23762,93 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    const { live, content } = kettu
-      ? { live: revived, content: this.hydrate(input) }
-      : await this.withCommand(revived, this.hydrate(input))
-    if (live.applyingPendingSwitch) {
-      await live.applyingPendingSwitch.catch(() => {})
+    let heldLive: Live | null = revived
+    heldLive.promptSubmitHolds += 1
+    const releaseSubmitHold = (): void => {
+      if (!heldLive) return
+      const target = heldLive
+      heldLive = null
+      if (target.promptSubmitHolds > 0) target.promptSubmitHolds -= 1
+      if (this.live.get(target.id) === target) this.refreshRelease(target)
     }
-    const { status, queue, queuePaused } = live.thread.session
-    if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
-      // At once: another prompt waiting on the same revive must see this turn running.
-      this.sendPrompt(
-        live,
+    try {
+      const prepared = kettu
+        ? { live: revived, content: this.hydrate(input) }
+        : await this.withCommand(revived, this.hydrate(input))
+      let live = prepared.live
+      const content = prepared.content
+      if (live !== heldLive) {
+        releaseSubmitHold()
+        heldLive = live
+        heldLive.promptSubmitHolds += 1
+      }
+      if (live.applyingPendingSwitch) {
+        await live.applyingPendingSwitch.catch(() => {})
+      }
+      if (
+        live.closing ||
+        live.removing ||
+        this.releasing.has(sessionId) ||
+        this.closing.has(sessionId) ||
+        this.live.get(sessionId) !== live
+      ) {
+        releaseSubmitHold()
+        live = await this.revive(sessionId)
+        heldLive = live
+        heldLive.promptSubmitHolds += 1
+      }
+      const { status, queue, queuePaused } = live.thread.session
+      if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
+        // At once: another prompt waiting on the same revive must see this turn running.
+        this.sendPrompt(
+          live,
+          content,
+          from,
+          portId,
+          device,
+          undefined,
+          kettu,
+          undefined,
+          language,
+          channel,
+        )
+        return { itemId: null }
+      }
+      if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
+        throw busyError(status)
+      }
+      const item: QueuedPrompt = {
+        id: randomUUID(),
         content,
-        from,
-        portId,
-        device,
-        undefined,
-        kettu,
-        undefined,
-        language,
-        channel,
-      )
-      return { itemId: null }
+        at: this.now(),
+        ...(from ? { from } : {}),
+        ...(device ? { device } : {}),
+        ...(comments ? { comments } : {}),
+        ...(kettu ? { kettu } : {}),
+        ...(channel ? { channel } : {}),
+      }
+      // While the agent is idle waiting on background work, steer the follow-up straight in instead
+      // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
+      if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
+        return await this.tryAutoSteer(live, item, portId, language)
+      }
+      if (!kettu && !from) this.deps.onUserPrompt?.(sessionId)
+      if (portId !== undefined) live.queuedBy.set(item.id, portId)
+      if (language !== undefined) live.queuedLanguages.set(item.id, language)
+      this.stopSuggesting(live.id)
+      const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
+      this.update(live, {
+        queue: [...queue, item],
+        ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+        ...(clearedInterrupted ? { interrupted: null } : {}),
+      })
+      this.persist(live)
+      if (clearedInterrupted) this.writeIndexNow()
+      this.touch(live.id)
+      return { itemId: item.id }
+    } finally {
+      releaseSubmitHold()
     }
-    if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
-      throw busyError(status)
-    }
-    const item: QueuedPrompt = {
-      id: randomUUID(),
-      content,
-      at: this.now(),
-      ...(from ? { from } : {}),
-      ...(device ? { device } : {}),
-      ...(comments ? { comments } : {}),
-      ...(kettu ? { kettu } : {}),
-      ...(channel ? { channel } : {}),
-    }
-    // While the agent is idle waiting on background work, steer the follow-up straight in instead
-    // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
-    if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-      return await this.tryAutoSteer(live, item, portId, language)
-    }
-    if (!kettu && !from) this.deps.onUserPrompt?.(sessionId)
-    if (portId !== undefined) live.queuedBy.set(item.id, portId)
-    if (language !== undefined) live.queuedLanguages.set(item.id, language)
-    this.stopSuggesting(live.id)
-    const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
-    this.update(live, {
-      queue: [...queue, item],
-      ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-      ...(clearedInterrupted ? { interrupted: null } : {}),
-    })
-    this.persist(live)
-    if (clearedInterrupted) this.writeIndexNow()
-    this.touch(live.id)
-    return { itemId: item.id }
   }
 
   /**
@@ -27308,7 +27421,18 @@ export class SessionManager {
       // 限额窗口已变更（进入新周期或切换到其他窗口）：清除旧取消态，按常规流程评估自动继续。
       delete record.cancelledLimit
     }
-    if (record.origin === 'subagent' || this.isArchived(record)) return
+    if (
+      record.origin === 'subagent' ||
+      this.isArchived(record) ||
+      (record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(record.id))
+    ) {
+      if (record.origin === 'bot_work') {
+        turn.continuesAt = null
+        this.clearContinueTimer(record.id)
+        this.continueRetries.delete(record.id)
+      }
+      return
+    }
     if (!this.deps.settings().continueAfterLimit) return
     turn.continuesAt = turn.limit.resetsAt
     this.continueRetries.delete(record.id)
@@ -27395,7 +27519,11 @@ export class SessionManager {
     const record = this.records.get(sessionId)
     const turn = record?.lastTurn
     if (!record || turn?.reason !== 'limit' || typeof turn.continuesAt !== 'number') return
-    if (!this.deps.settings().continueAfterLimit || this.isArchived(record)) {
+    if (
+      !this.deps.settings().continueAfterLimit ||
+      this.isArchived(record) ||
+      (record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(sessionId))
+    ) {
       this.dropContinue(sessionId)
       return
     }
@@ -27434,6 +27562,10 @@ export class SessionManager {
     }
     const current = live.record.lastTurn
     if (current?.reason !== 'limit' || current.continuesAt !== turn.continuesAt) return
+    if (live.record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(sessionId)) {
+      this.dropContinue(sessionId)
+      return
+    }
     const { status, queue, queuePaused } = live.thread.session
     if (!canSend(status)) {
       this.dropContinue(sessionId)
@@ -35921,6 +36053,9 @@ export class SessionManager {
     const starterId = entry.from.sessionId
     if (!starterId || starterId === live.id) return
     if (entry.from.report === false) return
+    if (live.record.origin === 'bot_work' && this.deps.botWorkReportsTo?.(live.id, starterId)) {
+      return
+    }
     const agent = this.agentName(live.id)
     const completedAt = this.now()
     const round = turnRoundOf(live.thread, entryId)
@@ -37148,6 +37283,11 @@ export class SessionManager {
     this.clearPermissions(live, 'cancelled')
     if (kept) this.holdFirst(live)
     const runtime = this.deps.agents.runtime(live.record.agentId)
+    if (connection) {
+      // Detach before closing so no racing turn can reuse a connection that is unsubscribing.
+      connection.unregister(live.record.acpSessionId, live.target)
+      live.connection = null
+    }
     if (
       connection &&
       live.record.origin !== 'subagent' &&

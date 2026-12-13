@@ -370,6 +370,15 @@ export interface SessionToolsDeps {
     targetHostId: string | null,
     sessionId: string,
   ): Promise<{ rollback(): Promise<void> } | null>
+  /**
+   * Whether BotManager already reports completion of `(targetHostId, sessionId)` back to
+   * `callerSessionId`, so generic inter-session reporting should be suppressed.
+   */
+  botReportsWorkTo?(
+    targetHostId: string | null,
+    sessionId: string,
+    callerSessionId: string,
+  ): boolean
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
@@ -4422,6 +4431,8 @@ export class SessionTools {
         !bot && (!botId || remoteOrigin === 'bot_work' || remoteOrigin === undefined)
       const sendTo = async (sid: string, activeBot?: FromBot): Promise<ToolDelivery> => {
         const rearmed = shouldRearm ? await this.deps.rearmBotWork?.(remoteHost.hostId, sid) : null
+        const reportFlag =
+          this.deps.botReportsWorkTo?.(remoteHost.hostId, sid, ownerId) === true ? false : reported
         const useNow = activeBot ? urgent && ownerDirect && activeBot.level !== 'read' : urgent
         try {
           return await this.deps.dispatcher!.sendRemoteFromTool({
@@ -4430,7 +4441,7 @@ export class SessionTools {
             targetSessionId: sid,
             text: value,
             now: useNow,
-            report: reported,
+            report: reportFlag,
             ...(activeBot ? { bot: activeBot } : {}),
           })
         } catch (error) {
@@ -4542,12 +4553,17 @@ export class SessionTools {
         const rearmed = isCollaborativeOwnWork
           ? await this.deps.rearmBotWork?.(null, session.id)
           : null
+        const botReportFlag =
+          isCollaborativeOwnWork &&
+          this.deps.botReportsWorkTo?.(null, session.id, caller.sessionId) === true
+            ? false
+            : reported
         const sendBotMessage = async (activeLevel: BotGrantLevel) => {
           const bot = this.fromBot(botId, activeLevel)
           const from: FromSession = {
             sessionId: caller.sessionId,
             title: this.deps.name(caller.sessionId),
-            ...(reported ? {} : { report: false }),
+            ...(botReportFlag ? {} : { report: false }),
             bot,
           }
           const useNow = urgent && ownerDirect && activeLevel !== 'read'
@@ -4599,6 +4615,11 @@ export class SessionTools {
     // 鉴权通过且未走 handoffFollowUp / sendFromBot 时，向本地 bot_work 返工前显式重新武装任务状态。
     const rearmed =
       session.origin === 'bot_work' ? await this.deps.rearmBotWork?.(null, session.id) : null
+    const localReportFlag =
+      session.origin === 'bot_work' &&
+      this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
+        ? false
+        : reported
     let delivery: ToolDelivery
     try {
       delivery = await this.deps.send(
@@ -4607,7 +4628,7 @@ export class SessionTools {
         {
           sessionId: ownerId,
           title: caller.external ? caller.external.label : this.deps.name(caller.sessionId),
-          ...(reported ? {} : { report: false }),
+          ...(localReportFlag ? {} : { report: false }),
         },
         urgent,
       )

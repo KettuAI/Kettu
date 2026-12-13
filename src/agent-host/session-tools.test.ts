@@ -312,6 +312,129 @@ describe("send_message to a Bot's job", () => {
     expect(remoteFail.isError).toBe(true)
     expect(order).toEqual(['rearm:devbox:remote-own', 'rollback'])
   })
+
+  it('suppresses generic inter-session reports on send_message when BotManager already reports work completion (#5479)', async () => {
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendFromBot = vi.fn<NonNullable<SessionToolsDeps['sendFromBot']>>(async () => ({
+      delivered: 'sent',
+    }))
+    const sendRemoteFromTool = vi.fn(async () => ({ delivered: 'sent' as const }))
+    const rearmBotWork = vi.fn<NonNullable<SessionToolsDeps['rearmBotWork']>>(async () => ({
+      rollback: async () => {},
+    }))
+    const botReportsWorkTo = vi.fn<NonNullable<SessionToolsDeps['botReportsWorkTo']>>(
+      (hostId, sessionId, callerId) =>
+        callerId === 'bot-main' &&
+        ((hostId === null && (sessionId === 'job-priv' || sessionId === 'job-collab')) ||
+          (hostId === 'devbox' && sessionId === 'remote-own')),
+    )
+
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('bot-side', null), origin: 'bot_main', botId: 'bot-a' },
+      { ...session('job-priv', null), origin: 'bot_work', botId: 'bot-a' },
+      {
+        ...session('job-collab', null),
+        origin: 'bot_work',
+        botId: 'bot-a',
+        botVisibility: 'project',
+        projectPath: '/granted',
+      },
+    ]
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'devbox',
+      name: 'DevBox',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/granted', name: 'granted' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const inspectRemoteSession = vi.fn(async (_hostId: string, sessionId: string) => ({
+      summary: {
+        id: sessionId,
+        title: sessionId,
+        agentId: 'codex' as const,
+        status: 'ready' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'bot_work' as ToolSessionOrigin,
+        routine: null,
+        bot: { botId: 'bot-a', role: 'work' as const, requestId: 'req-r1', homeHostId: null },
+        description: null,
+        missing: false,
+        projectPath: '/granted',
+        archivedAt: null,
+        worktree: null,
+      },
+      mode: null,
+      choices: { model: null, effort: null },
+    }))
+
+    const t = new SessionTools({
+      info: (sid: string) => sessions.find((item) => item.id === sid) ?? null,
+      name: (sid: string) => sid,
+      send,
+      sendFromBot,
+      rearmBotWork,
+      botReportsWorkTo,
+      starterRank: () => null,
+      botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
+      botUserSessionLevel: (_caller: string, target: { projectPath: string }) =>
+        target.projectPath === '/granted' ? 'commands' : null,
+      botSender: () => ({ name: 'Dev Bot' }),
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
+        inspectRemoteSession,
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botMain: Caller = { sessionId: 'bot-main', project: '/repo' }
+    const botSide: Caller = { sessionId: 'bot-side', project: '/repo' }
+
+    // 1. Local private bot_work owned by bot-main suppresses generic report.
+    await t.call(botMain, 'send_message', { id: 'job-priv', text: 'Continue privately' })
+    expect(send).toHaveBeenLastCalledWith(
+      'job-priv',
+      'Continue privately',
+      expect.objectContaining({ sessionId: 'bot-main', report: false }),
+      false,
+    )
+
+    // 2. Local collaborative project-visible bot_work owned by bot-main suppresses generic report.
+    await t.call(botMain, 'send_message', { id: 'job-collab', text: 'Continue collaboratively' })
+    expect(sendFromBot).toHaveBeenLastCalledWith(
+      'job-collab',
+      'Continue collaboratively',
+      expect.objectContaining({ sessionId: 'bot-main', report: false }),
+    )
+
+    // 3. Remote bot_work reported back to bot-main suppresses cross-host report.
+    await t.call(botMain, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Continue remotely',
+    })
+    expect(sendRemoteFromTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        originSessionId: 'bot-main',
+        targetSessionId: 'remote-own',
+        report: false,
+      }),
+    )
+
+    // 4. Another chat not targeted by BotManager still keeps generic reporting enabled.
+    await t.call(botSide, 'send_message', { id: 'job-priv', text: 'Side follow-up' })
+    const sideFrom = send.mock.calls.at(-1)?.[2]
+    expect(sideFrom?.sessionId).toBe('bot-side')
+    expect(sideFrom?.report).toBeUndefined()
+  })
 })
 
 function work(sessionId: string, running: Partial<RunningWork> = {}): RunningWork {
