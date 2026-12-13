@@ -29,6 +29,35 @@ export interface DotLoopEntry {
   resetCells(): void
 }
 
+/** Status glint cycle aligned to 27 dot beats (1620 ms at 60 ms per beat). */
+export const STATUS_GLINT_DURATION_MS = DOT_FRAME_INTERVAL_MS * 27
+
+/** Cyclic indicator stepped on the shared dot-loop beat. */
+export interface BeatLoopEntry {
+  readonly durationMs: number
+  paused: boolean
+  visible: boolean
+  elapsedMs: number
+  lastTickAt: number | null
+  onBeat(progress: number): void
+  reset(): void
+}
+
+export type SchedulerEntry = DotLoopEntry | BeatLoopEntry
+
+function isBeatLoopEntry(entry: SchedulerEntry): entry is BeatLoopEntry {
+  return 'onBeat' in entry
+}
+
+function entryDurationMs(entry: SchedulerEntry): number {
+  if (isBeatLoopEntry(entry)) {
+    return Number.isFinite(entry.durationMs) && entry.durationMs > 0
+      ? entry.durationMs
+      : DOT_FRAME_INTERVAL_MS
+  }
+  return dotPatternDurationMs(entry.pattern, entry.slower)
+}
+
 export interface DotLoopSchedulerDeps {
   /** 采样周期（毫秒），默认 60ms（约 16.67fps）。 */
   intervalMs?: number
@@ -47,7 +76,7 @@ export interface DotLoopSchedulerDeps {
  * 当窗口失焦、隐藏、开启减弱动效或全部实例滚出视口时立刻停表，实现后台零唤醒。
  */
 export class DotLoopScheduler {
-  private readonly entries = new Set<DotLoopEntry>()
+  private readonly entries = new Set<SchedulerEntry>()
   private readonly intervalMs: number
   private readonly isHeld: () => boolean
   private readonly now: () => number
@@ -77,7 +106,7 @@ export class DotLoopScheduler {
   }
 
   /** 注册实例并立即绘制其初始帧，按需启动全局定时器。 */
-  add(entry: DotLoopEntry): void {
+  add(entry: SchedulerEntry): void {
     this.entries.add(entry)
     this.paint(entry)
     if (!this.isHeld() && !entry.paused && entry.visible) {
@@ -89,15 +118,16 @@ export class DotLoopScheduler {
   }
 
   /** 注销实例并还原其圆点样式；若已无活跃实例则立刻停表。 */
-  remove(entry: DotLoopEntry): void {
+  remove(entry: SchedulerEntry): void {
     if (!this.entries.delete(entry)) return
     entry.lastTickAt = null
-    entry.resetCells()
+    if (isBeatLoopEntry(entry)) entry.reset()
+    else entry.resetCells()
     this.syncTimer()
   }
 
   /** Updates manual pause state, preserving phase and ensuring the shared timer stays synced. */
-  setPaused(entry: DotLoopEntry, paused: boolean): void {
+  setPaused(entry: SchedulerEntry, paused: boolean): void {
     if (entry.paused === paused) {
       if (!paused && entry.visible && !this.isHeld()) {
         if (entry.lastTickAt === null) entry.lastTickAt = this.now()
@@ -114,7 +144,7 @@ export class DotLoopScheduler {
   }
 
   /** Updates viewport visibility (driven by IntersectionObserver) and resumes timer when visible. */
-  setVisible(entry: DotLoopEntry, visible: boolean): void {
+  setVisible(entry: SchedulerEntry, visible: boolean): void {
     if (entry.visible === visible) {
       if (visible && !entry.paused && !this.isHeld()) {
         if (entry.lastTickAt === null) entry.lastTickAt = this.now()
@@ -158,7 +188,7 @@ export class DotLoopScheduler {
         continue
       }
       activeCount += 1
-      const durationMs = dotPatternDurationMs(entry.pattern, entry.slower)
+      const durationMs = entryDurationMs(entry)
       const delta = entry.lastTickAt === null ? 0 : Math.max(0, currentNow - entry.lastTickAt)
       entry.elapsedMs = (entry.elapsedMs + delta) % durationMs
       entry.lastTickAt = currentNow
@@ -167,16 +197,21 @@ export class DotLoopScheduler {
     if (activeCount === 0) this.stopTimer()
   }
 
-  private freezeElapsed(entry: DotLoopEntry, currentNow = this.now()): void {
+  private freezeElapsed(entry: SchedulerEntry, currentNow = this.now()): void {
     if (entry.lastTickAt !== null) {
-      const durationMs = dotPatternDurationMs(entry.pattern, entry.slower)
+      const durationMs = entryDurationMs(entry)
       const delta = Math.max(0, currentNow - entry.lastTickAt)
       entry.elapsedMs = (entry.elapsedMs + delta) % durationMs
       entry.lastTickAt = null
     }
   }
 
-  private paint(entry: DotLoopEntry): void {
+  private paint(entry: SchedulerEntry): void {
+    if (isBeatLoopEntry(entry)) {
+      const durationMs = entryDurationMs(entry)
+      entry.onBeat((((entry.elapsedMs / durationMs) % 1) + 1) % 1)
+      return
+    }
     const opacities = sampleDotOpacities(entry.pattern, entry.elapsedMs, entry.slower)
     for (let i = 0; i < opacities.length; i++) {
       const next = opacities[i]
@@ -223,7 +258,7 @@ function held(): boolean {
 }
 
 const sharedScheduler = new DotLoopScheduler({ isHeld: held })
-const observedEntries = new WeakMap<Element, DotLoopEntry>()
+const observedEntries = new WeakMap<Element, SchedulerEntry>()
 const observedContainers = new Set<Element>()
 let visibilityObserver: IntersectionObserver | null = null
 let following = false
@@ -363,4 +398,72 @@ export function useDotLoops(
       reobserveContainer(containerRef.current)
     }
   }, [pattern, slower, paused])
+}
+
+/**
+ * Steps a status glint's `--ks-glint-progress` CSS property on the shared dot-loop beat.
+ * Shares hold (page hide, window blur, reduced motion) and offscreen visibility pausing with dots.
+ */
+export function useStatusGlint(
+  target: RefObject<(Element & ElementCSSInlineStyle) | null>,
+  paused = false,
+): void {
+  const entryRef = useRef<BeatLoopEntry | null>(null)
+  const containerRef = useRef<Element | null>(null)
+
+  useLayoutEffect(() => {
+    const el = target.current
+    if (!el) return
+    // Observe the stationary parent label; the glint itself translates outside contain: paint.
+    const container = el.parentElement ?? el
+    follow()
+    let lastValue: string | null = null
+    // Start paused to paint frame 0; the synchronous effect below applies `paused` before paint.
+    const current: BeatLoopEntry = {
+      durationMs: STATUS_GLINT_DURATION_MS,
+      paused: true,
+      visible: true,
+      elapsedMs: 0,
+      lastTickAt: null,
+      onBeat: (progress) => {
+        const value = String(Math.round(progress * 10000) / 10000)
+        if (value === lastValue) return
+        lastValue = value
+        el.style.setProperty('--ks-glint-progress', value)
+      },
+      reset: () => {
+        el.style.removeProperty('--ks-glint-progress')
+      },
+    }
+    entryRef.current = current
+    containerRef.current = container
+    sharedScheduler.add(current)
+    const observer = getVisibilityObserver()
+    if (observer) {
+      observedEntries.set(container, current)
+      observedContainers.add(container)
+      observer.observe(container)
+    }
+    return () => {
+      if (observer) {
+        observer.unobserve(container)
+        if (observedEntries.get(container) === current) {
+          observedEntries.delete(container)
+          observedContainers.delete(container)
+        }
+      }
+      sharedScheduler.remove(current)
+      if (entryRef.current === current) entryRef.current = null
+      if (containerRef.current === container) containerRef.current = null
+    }
+  }, [target])
+
+  useLayoutEffect(() => {
+    const current = entryRef.current
+    if (!current) return
+    sharedScheduler.setPaused(current, paused)
+    if (!paused && !current.visible && containerRef.current) {
+      reobserveContainer(containerRef.current)
+    }
+  }, [paused])
 }

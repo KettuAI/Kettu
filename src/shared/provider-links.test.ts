@@ -219,6 +219,68 @@ describe('resolveProviderImportTarget', () => {
       presetId: 'missing',
     })
   })
+
+  it('selects a signed preset route by routeId or matching signed host while rejecting untrusted hosts', () => {
+    const multiRoutePreset = {
+      ...SAMPLE_PRESET,
+      id: 'yuyu',
+      endpoints: {
+        anthropic: 'https://www.anzhiyu.com',
+        chat: 'https://www.anzhiyu.com/v1',
+      },
+      routes: [
+        {
+          id: 'cn',
+          name: 'China Accelerated',
+          zhName: '国内加速',
+          endpoints: {
+            anthropic: 'https://www.anzhiyu.com',
+            chat: 'https://www.anzhiyu.com/v1',
+          },
+        },
+        {
+          id: 'cf',
+          name: 'CF Accelerated',
+          zhName: 'CF 加速',
+          endpoints: {
+            anthropic: 'https://cf.anzhiyu.com',
+            chat: 'https://cf.anzhiyu.com/v1',
+          },
+        },
+      ],
+    }
+
+    const byRouteParam = parseProviderImportLink(
+      'kettu://provider/import?preset=yuyu&route=cf#key=sk-route',
+    )
+    expect(byRouteParam.ok).toBe(true)
+    if (byRouteParam.ok) {
+      const resolved = resolveProviderImportTarget(byRouteParam.draft, [multiRoutePreset])
+      expect(resolved.kind).toBe('preset')
+      if (resolved.kind === 'preset') {
+        expect(resolved.route?.id).toBe('cf')
+        expect(resolved.route?.endpoints.chat).toBe('https://cf.anzhiyu.com/v1')
+      }
+    }
+
+    const bySignedHost = resolveProviderImportTarget(
+      { presetId: 'yuyu', baseUrl: 'https://cf.anzhiyu.com/v1' },
+      [multiRoutePreset],
+    )
+    expect(bySignedHost.kind).toBe('preset')
+    if (bySignedHost.kind === 'preset') {
+      expect(bySignedHost.route?.id).toBe('cf')
+    }
+
+    const untrusted = resolveProviderImportTarget(
+      { presetId: 'yuyu', baseUrl: 'https://evil.example/v1' },
+      [multiRoutePreset],
+    )
+    expect(untrusted.kind).toBe('preset')
+    if (untrusted.kind === 'preset') {
+      expect(untrusted.route).toBeUndefined()
+    }
+  })
 })
 
 describe('redaction, secret extraction, and argv helpers', () => {

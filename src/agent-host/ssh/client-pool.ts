@@ -26,6 +26,7 @@ import {
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
   normalizeSshAgentSocketPath,
+  serverSignInMode,
   type ManagedSshServer,
   type SshAgentProvider,
   type SshCredentialMeta,
@@ -34,64 +35,38 @@ import {
   type SshTestResult,
 } from '@shared/ssh-vault'
 import { formatHostKeyFingerprint, parseSshPublicKeyFilter } from '../../main/ssh-secrets'
+import { SystemSshTransport, type SystemSshTransportOptions } from './system-transport'
+import {
+  appendBounded,
+  classifyAuthFailureReason,
+  classifyUnreachableCause,
+  isGitOnlySshBanner,
+  isSsh2AuthError,
+  looksBinary,
+  parseRemoteOsOutput,
+  REMOTE_OS_PROBE_COMMAND,
+  SshHostKeyMismatchError,
+  SshUnverifiedHostError,
+  type ParsedRemoteOs,
+  type SshExecOutput,
+  type SshForwardClientLease,
+  type SshReadFileOutput,
+} from './transport'
+
+export {
+  SshHostKeyMismatchError,
+  SshUnverifiedHostError,
+  type SshExecOutput,
+  type SshForwardClientLease,
+  type SshReadFileOutput,
+} from './transport'
 
 const CONNECT_TIMEOUT_MS = 15_000
-/** 使用 SSH Agent（如 1Password 生物识别审批）时放宽握手超时，避免用户确认前提前断开。 */
+/** Extended timeout when using an SSH agent (e.g. biometric approval prompts). */
 const AGENT_CONNECT_TIMEOUT_MS = 60_000
 const IDLE_CLOSE_MS = 2 * 60_000
+const OS_PROBE_TIMEOUT_MS = 4_000
 const WINDOWS_DEFAULT_AGENT_PIPE = String.raw`\\.\pipe\openssh-ssh-agent`
-
-export class SshUnverifiedHostError extends Error {
-  constructor(readonly server: ManagedSshServer) {
-    super(`Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings first.`)
-    this.name = 'SshUnverifiedHostError'
-  }
-}
-
-export class SshHostKeyMismatchError extends Error {
-  constructor(
-    readonly server: ManagedSshServer,
-    readonly expectedAlgorithm: string,
-    readonly expectedFingerprint: string,
-    readonly receivedAlgorithm: string,
-    readonly receivedFingerprint: string,
-  ) {
-    super(
-      `Host key fingerprint mismatch for "${server.alias}" (${server.host}:${server.port}). Connection aborted.`,
-    )
-    this.name = 'SshHostKeyMismatchError'
-  }
-}
-
-export interface SshExecOutput {
-  exitCode: number | null
-  signal?: string
-  stdout: string
-  stderr: string
-  truncated: boolean
-  timedOut: boolean
-  durationMs: number
-}
-
-export interface SshReadFileOutput {
-  content: string
-  totalBytes: number
-  linesReturned: number
-  truncated: boolean
-}
-
-/** 供本地端口转发隧道持有的底层托管 SSH 连接租借句柄。 */
-export interface SshForwardClientLease {
-  readonly sessionId: string
-  readonly serverId: string
-  readonly client: Client
-  /** 返回底层 SSH 连接是否已经断开或被连接池销毁。 */
-  isClosed(): boolean
-  /** 订阅底层 SSH 连接断开或被连接池回收的事件（仅触发一次），返回取消订阅函数。 */
-  onDisconnect(listener: () => void): () => void
-  /** 释放当前隧道对底层连接的保活持有（幂等）。 */
-  release(): void
-}
 
 interface PooledConnection {
   key: string
@@ -162,7 +137,7 @@ export async function resolveSshAgentEndpoint(
   const home = options?.home ?? homedir()
   const env = options?.env ?? process.env
   const pathExists = options?.pathExists ?? defaultPathExists
-  const provider: SshAgentProvider = meta.agentProvider ?? '1password'
+  const provider: SshAgentProvider = meta.agentProvider ?? 'system'
 
   const explicit = meta.agentSocketPath ? normalizeSshAgentSocketPath(meta.agentSocketPath) : ''
   if (explicit) {
@@ -378,12 +353,24 @@ interface ConnectOneResult {
   fingerprint: string
 }
 
+class SshProbeAuthError extends Error {
+  constructor(
+    message: string,
+    readonly algorithm: string,
+    readonly fingerprint: string,
+  ) {
+    super(message)
+    this.name = 'SshProbeAuthError'
+  }
+}
+
 function connectSingleHop(
   server: ManagedSshServer,
-  auth: ResolvedAuth,
+  auth: ResolvedAuth | null,
   options: {
     sock?: Duplex
     requireVerified: boolean
+    authError?: Error
   },
 ): Promise<ConnectOneResult> {
   if (options.requireVerified && !server.hostKey) {
@@ -426,7 +413,36 @@ function connectSingleHop(
         finish(mismatchError)
         return
       }
-      if (auth.agentInfo && err.level === 'agent') {
+      if (!options.requireVerified && capturedFingerprint) {
+        if (options.authError) {
+          finish(
+            new SshProbeAuthError(
+              options.authError.message,
+              capturedAlgorithm,
+              capturedFingerprint,
+            ),
+          )
+          return
+        }
+        if (isSsh2AuthError(err)) {
+          let message = err.message
+          if (auth?.agentInfo && err.level === 'agent') {
+            if (err instanceof SshAgentKeyNotFoundError) {
+              message = err.message
+            } else if (/failed to connect to agent/i.test(err.message)) {
+              message =
+                auth.agentInfo.provider === '1password'
+                  ? `Could not connect to the 1Password SSH agent for "${server.alias}" (${auth.agentInfo.endpoint}). Enable the SSH agent in 1Password on this host or verify the socket path.`
+                  : `Could not connect to the SSH agent for "${server.alias}" (${auth.agentInfo.endpoint}): ${err.message}`
+            } else {
+              message = `SSH agent authentication failed for "${server.alias}". Check that your SSH agent is unlocked and approved the signing request: ${err.message}`
+            }
+          }
+          finish(new SshProbeAuthError(message, capturedAlgorithm, capturedFingerprint))
+          return
+        }
+      }
+      if (auth?.agentInfo && err.level === 'agent') {
         if (err instanceof SshAgentKeyNotFoundError) {
           finish(err)
           return
@@ -446,7 +462,7 @@ function connectSingleHop(
         )
         return
       }
-      if (auth.agentInfo && err.level === 'client-timeout') {
+      if (auth?.agentInfo && err.level === 'client-timeout') {
         finish(
           new Error(
             `Timed out connecting to "${server.alias}" after ${Math.round(AGENT_CONNECT_TIMEOUT_MS / 1000)}s. Check network connectivity and any pending SSH agent approval prompt.`,
@@ -465,7 +481,7 @@ function connectSingleHop(
       ...(options.sock ? { sock: options.sock } : { host: server.host, port: server.port }),
       username: server.username,
       readyTimeout: CONNECT_TIMEOUT_MS,
-      ...auth.connectConfig,
+      ...(auth ? auth.connectConfig : { authHandler: () => false }),
       keepaliveInterval: 20_000,
       keepaliveCountMax: 2,
       hostVerifier: (key: Buffer | string): boolean => {
@@ -509,6 +525,46 @@ function connectSingleHop(
   })
 }
 
+/** Runs a quick non-fatal remote OS probe on an already-authenticated ssh2 client. */
+function probeSsh2RemoteOs(
+  client: Client,
+): Promise<{ os: ParsedRemoteOs | null; gitOnly: boolean }> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (result: { os: ParsedRemoteOs | null; gitOnly: boolean }): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => done({ os: null, gitOnly: false }), OS_PROBE_TIMEOUT_MS)
+    client.exec(REMOTE_OS_PROBE_COMMAND, { pty: false }, (err, stream) => {
+      if (err) {
+        done({ os: null, gitOnly: false })
+        return
+      }
+      stream.end()
+      const outChunks: Buffer[] = []
+      const errChunks: Buffer[] = []
+      let outBytes = 0
+      let errBytes = 0
+      stream.on('data', (chunk: Buffer) => {
+        outBytes = appendBounded(outChunks, outBytes, chunk, 8192).bytes
+      })
+      stream.stderr.on('data', (chunk: Buffer) => {
+        errBytes = appendBounded(errChunks, errBytes, chunk, 8192).bytes
+      })
+      stream.on('error', () => done({ os: null, gitOnly: false }))
+      stream.once('close', () => {
+        const stdout = Buffer.concat(outChunks).toString('utf8')
+        const stderr = Buffer.concat(errChunks).toString('utf8')
+        const gitOnly = isGitOnlySshBanner(`${stdout}\n${stderr}`)
+        done({ os: parseRemoteOsOutput(stdout, stderr), gitOnly })
+      })
+    })
+  })
+}
+
 function openForwardStream(
   jumpClient: Client,
   targetHost: string,
@@ -523,19 +579,31 @@ function openForwardStream(
 }
 
 /**
- * Probes connectivity and host key fingerprint for Settings "Test connection" and fingerprint trust.
- * Jump hops must already be trusted when probing a target behind a jump host.
+ * Probes connectivity, remote OS, and host key fingerprint for one managed server.
+ * Routes `ssh_config` servers through the system `ssh` binary and credential servers through ssh2
+ * (reading the host key before authentication so no credential is needed to inspect it).
  */
 export async function probeManagedSshServer(
   server: ManagedSshServer,
   allServers: readonly ManagedSshServer[],
   credentials: readonly SshCredentialMeta[],
   secrets: SshSecretsPush,
+  systemTransport?: SystemSshTransport | SystemSshTransportOptions,
 ): Promise<SshTestResult> {
+  if (serverSignInMode(server) === 'ssh_config') {
+    const transport =
+      systemTransport instanceof SystemSshTransport
+        ? systemTransport
+        : new SystemSshTransport(systemTransport)
+    return transport.probe(server)
+  }
+
   const startedAt = Date.now()
   const serversById = new Map(allServers.filter((s) => !s.deletedAt).map((s) => [s.id, s]))
   const credsById = new Map(credentials.filter((c) => !c.deletedAt).map((c) => [c.id, c]))
-  const jumpAlias = server.jumpServerId ? serversById.get(server.jumpServerId)?.alias : undefined
+  const jumpAlias = server.jumpServerId
+    ? serversById.get(server.jumpServerId)?.alias
+    : server.proxyJump
   const base = {
     serverId: server.id,
     alias: server.alias,
@@ -554,10 +622,21 @@ export async function probeManagedSshServer(
     for (let i = 0; i < chain.length; i++) {
       const hop = chain[i]!
       const isLeaf = i === chain.length - 1
-      const auth = await resolveAuth(hop, credsById, secrets)
+      let auth: ResolvedAuth | null = null
+      let authError: Error | undefined
+      if (isLeaf) {
+        try {
+          auth = await resolveAuth(hop, credsById, secrets)
+        } catch (err) {
+          authError = err instanceof Error ? err : new Error(String(err))
+        }
+      } else {
+        auth = await resolveAuth(hop, credsById, secrets)
+      }
       const conn = await connectSingleHop(hop, auth, {
         sock,
         requireVerified: !isLeaf,
+        authError,
       })
       opened.push(conn.client)
       if (!isLeaf) {
@@ -572,12 +651,23 @@ export async function probeManagedSshServer(
     if (!leafResult) {
       return { ...base, status: 'error', error: 'Handshake did not complete.' }
     }
+    const osProbe = await probeSsh2RemoteOs(leafResult.client)
+    if (osProbe.gitOnly) {
+      return { ...base, status: 'git_only', latencyMs }
+    }
+    const osFields = osProbe.os
+      ? {
+          remoteOs: osProbe.os.osFamily,
+          ...(osProbe.os.osLabel ? { remoteOsLabel: osProbe.os.osLabel } : {}),
+        }
+      : {}
     if (!server.hostKey) {
       return {
         ...base,
         status: 'new_fingerprint',
         algorithm: leafResult.algorithm,
         fingerprint: leafResult.fingerprint,
+        ...osFields,
         latencyMs,
       }
     }
@@ -586,9 +676,12 @@ export async function probeManagedSshServer(
       status: 'verified',
       algorithm: leafResult.algorithm,
       fingerprint: leafResult.fingerprint,
+      trustSource: server.hostKey.trustSource ?? 'vault',
+      ...osFields,
       latencyMs,
     }
   } catch (error) {
+    const latencyMs = Date.now() - startedAt
     if (error instanceof SshHostKeyMismatchError) {
       return {
         ...base,
@@ -598,12 +691,47 @@ export async function probeManagedSshServer(
         expectedAlgorithm: error.expectedAlgorithm,
         expectedFingerprint: error.expectedFingerprint,
         error: error.message,
+        latencyMs,
+      }
+    }
+    if (error instanceof SshProbeAuthError) {
+      if (!server.hostKey) {
+        return {
+          ...base,
+          status: 'new_fingerprint',
+          algorithm: error.algorithm,
+          fingerprint: error.fingerprint,
+          latencyMs,
+        }
+      }
+      return {
+        ...base,
+        status: 'auth_failed',
+        algorithm: error.algorithm,
+        fingerprint: error.fingerprint,
+        trustSource: server.hostKey.trustSource ?? 'vault',
+        authReason: classifyAuthFailureReason(error.message),
+        error: error.message,
+        latencyMs,
+      }
+    }
+    const errObj =
+      error instanceof Error ? (error as Error & { level?: string }) : new Error(String(error))
+    if (isSsh2AuthError(errObj)) {
+      return {
+        ...base,
+        status: 'auth_failed',
+        authReason: classifyAuthFailureReason(errObj.message),
+        error: errObj.message,
+        latencyMs,
       }
     }
     return {
       ...base,
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error),
+      status: 'unreachable',
+      unreachableCause: classifyUnreachableCause(errObj.message),
+      error: errObj.message,
+      latencyMs,
     }
   } finally {
     for (let i = opened.length - 1; i >= 0; i--) {
@@ -616,12 +744,13 @@ export async function probeManagedSshServer(
   }
 }
 
-/** 判断目标服务器及其跳板机链上是否存在使用 SSH Agent 的凭据。 */
+/** Returns true when a server (or any jump hop) uses an ssh2 SSH-agent credential. */
 function usesSshAgent(
   server: ManagedSshServer,
   serversById: ReadonlyMap<string, ManagedSshServer>,
   credsById: ReadonlyMap<string, SshCredentialMeta>,
 ): boolean {
+  if (serverSignInMode(server) === 'ssh_config') return false
   const seen = new Set<string>()
   let cur: ManagedSshServer | undefined = server
   while (cur && !seen.has(cur.id)) {
@@ -635,19 +764,27 @@ function usesSshAgent(
 }
 
 /**
- * 批量探测托管 SSH 服务器：
- * 对不依赖 SSH Agent 的目标保持并发探测；对绑定 SSH Agent（如 1Password）的目标按序串行探测，
- * 避免多个审批弹窗同时弹出导致后续连接等待超时，最终按原顺序返回结果。
+ * Batch-probes managed SSH servers: runs non-agent targets concurrently (bounded) and serializes
+ * ssh2 SSH-agent targets to avoid simultaneous biometric approval prompts.
  */
 export async function probeManagedSshServers(
   targets: readonly ManagedSshServer[],
   allServers: readonly ManagedSshServer[],
   credentials: readonly SshCredentialMeta[],
   secrets: SshSecretsPush,
+  systemTransport?: SystemSshTransport | SystemSshTransportOptions,
 ): Promise<SshTestResult[]> {
+  const sharedSystem =
+    systemTransport instanceof SystemSshTransport
+      ? systemTransport
+      : systemTransport
+        ? new SystemSshTransport(systemTransport)
+        : undefined
   if (targets.length <= 1) {
     return Promise.all(
-      targets.map((server) => probeManagedSshServer(server, allServers, credentials, secrets)),
+      targets.map((server) =>
+        probeManagedSshServer(server, allServers, credentials, secrets, sharedSystem),
+      ),
     )
   }
 
@@ -672,6 +809,7 @@ export async function probeManagedSshServers(
         allServers,
         credentials,
         secrets,
+        sharedSystem,
       )
     }),
   )
@@ -682,6 +820,7 @@ export async function probeManagedSshServers(
         allServers,
         credentials,
         secrets,
+        sharedSystem,
       )
     }
   })()
@@ -690,45 +829,52 @@ export async function probeManagedSshServers(
   return results
 }
 
-function appendBounded(
-  chunks: Buffer[],
-  currentBytes: number,
-  chunk: Buffer,
-  limit: number,
-): { bytes: number; truncated: boolean } {
-  if (currentBytes >= limit) return { bytes: currentBytes, truncated: true }
-  const remaining = limit - currentBytes
-  if (chunk.length <= remaining) {
-    chunks.push(chunk)
-    return { bytes: currentBytes + chunk.length, truncated: false }
-  }
-  chunks.push(chunk.subarray(0, remaining))
-  return { bytes: limit, truncated: true }
-}
-
-/** Detects likely binary payloads by checking for NUL bytes in the initial sample. */
-function looksBinary(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, 4096)
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true
-  }
-  return false
-}
-
 export class SshClientPool {
   private readonly connections = new Map<string, PooledConnection>()
   private readonly connecting = new Map<string, Promise<PooledConnection>>()
   private readonly activeStreams = new Map<string, Set<ClientChannel>>()
+  private readonly systemTransport: SystemSshTransport
   private poolGeneration = 0
+
+  constructor(systemOptions?: SystemSshTransportOptions) {
+    this.systemTransport = new SystemSshTransport(systemOptions)
+  }
 
   private poolKey(sessionId: string, serverId: string): string {
     return `${sessionId}\0${serverId}`
   }
 
+  /** Returns true when `server` has a trusted host key (vault pin for ssh2, known_hosts for ssh_config). */
+  async isServerHostTrusted(server: ManagedSshServer): Promise<boolean> {
+    if (serverSignInMode(server) === 'ssh_config') {
+      return this.systemTransport.isHostKeyTrusted(server)
+    }
+    return Boolean(server.hostKey)
+  }
+
+  /** Probes one or more servers via the matching transport (system ssh or ssh2). */
+  probeServers(
+    targets: readonly ManagedSshServer[],
+    allServers: readonly ManagedSshServer[],
+    credentials: readonly SshCredentialMeta[],
+    secrets: SshSecretsPush,
+  ): Promise<SshTestResult[]> {
+    return probeManagedSshServers(targets, allServers, credentials, secrets, this.systemTransport)
+  }
+
+  /** Awaits pending system-ssh ControlMaster exit calls (for tests and graceful shutdown). */
+  flushSystemTeardowns(): Promise<void> {
+    return this.systemTransport.flushTeardowns()
+  }
+
+  /** Active system-ssh ControlMaster socket path for `(sessionId, serverId)`, if any. */
+  systemControlPathFor(sessionId: string, serverId: string): string | null {
+    return this.systemTransport.controlPathFor(sessionId, serverId)
+  }
+
   /**
-   * 销毁指定会话的托管 SSH 连接。
-   * 当 `keepHeld` 为 `true`（例如单轮对话结束）时，仅关闭在途命令流与未持有活跃隧道的连接，
-   * 保留仍由端口转发隧道保活的连接，避免预览隧道在回合结束时被误断。
+   * Tears down pooled SSH connections for a session. When `keepHeld` is true (e.g. end of turn),
+   * keeps connections held by active port-forward tunnels open while cancelling in-flight commands.
    */
   disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number {
     const keepHeld = options?.keepHeld === true
@@ -751,6 +897,7 @@ export class SshClientPool {
       }
       this.activeStreams.delete(sessionId)
     }
+    closed += this.systemTransport.disconnectSession(sessionId, options)
     return closed
   }
 
@@ -764,10 +911,11 @@ export class SshClientPool {
         closed++
       }
     }
+    closed += this.systemTransport.disconnectServers(sessionId, serverIds)
     return closed
   }
 
-  /** 跨全部会话销毁指向指定服务器的连接（如服务器被删除或主机指纹被重置时）。 */
+  /** Tears down connections for specific server ids across all sessions (server removed/changed). */
   disconnectServersAcrossSessions(serverIds: readonly string[]): number {
     if (serverIds.length === 0) return 0
     const idSet = new Set(serverIds)
@@ -778,6 +926,7 @@ export class SshClientPool {
         closed++
       }
     }
+    closed += this.systemTransport.disconnectServersAcrossSessions(serverIds)
     return closed
   }
 
@@ -799,14 +948,12 @@ export class SshClientPool {
       }
     }
     this.activeStreams.clear()
+    closed += this.systemTransport.disconnectAll()
     return closed
   }
 
   /**
-   * 为本地端口转发隧道获取一个已校验指纹的托管 SSH 连接租借句柄：
-   * - 复用连接池与跳板机链；
-   * - 持有期间阻止 2 分钟空闲计时器自动断连；
-   * - 底层连接断开或被连接池销毁时通过 `onDisconnect` 立即通知隧道关闭本地监听端口。
+   * Acquires a verified SSH connection lease for a local port-forward tunnel over either transport.
    */
   async acquireForForward(options: {
     sessionId: string
@@ -815,6 +962,9 @@ export class SshClientPool {
     credentials: readonly SshCredentialMeta[]
     secrets: SshSecretsPush
   }): Promise<SshForwardClientLease> {
+    if (serverSignInMode(options.server) === 'ssh_config') {
+      return this.systemTransport.acquireForForward(options)
+    }
     const pooled = await this.acquire(
       options.sessionId,
       options.server,
@@ -832,7 +982,9 @@ export class SshClientPool {
     return {
       sessionId: pooled.sessionId,
       serverId: pooled.serverId,
-      client: pooled.leaf,
+      openForwardStream: (srcIp, srcPort, remoteHost, remotePort, callback) => {
+        pooled.leaf.forwardOut(srcIp, srcPort, remoteHost, remotePort, callback)
+      },
       isClosed: () => pooled.tornDown,
       onDisconnect: (listener) => {
         if (pooled.tornDown) {
@@ -874,6 +1026,9 @@ export class SshClientPool {
     timeoutSec?: number
     signal?: AbortSignal
   }): Promise<SshExecOutput> {
+    if (serverSignInMode(options.server) === 'ssh_config') {
+      return this.systemTransport.exec(options)
+    }
     const startedAt = Date.now()
     const timeoutMs =
       Math.min(
@@ -956,7 +1111,7 @@ export class SshClientPool {
             stderrBytes = next.bytes
             if (next.truncated) truncated = true
           })
-          stream.once('error', (streamErr: Error) => {
+          stream.on('error', (streamErr: Error) => {
             if (done) return
             done = true
             cleanup()
@@ -983,7 +1138,7 @@ export class SshClientPool {
     }
   }
 
-  /** Reads a remote text file (or its tail) over SFTP with strict size, line, and binary caps. */
+  /** Reads a remote text file (or its tail) over SFTP (ssh2) or exec (system ssh) with strict caps. */
   async readFile(options: {
     sessionId: string
     server: ManagedSshServer
@@ -994,6 +1149,9 @@ export class SshClientPool {
     tailLines?: number
     maxBytes?: number
   }): Promise<SshReadFileOutput> {
+    if (serverSignInMode(options.server) === 'ssh_config') {
+      return this.systemTransport.readFile(options)
+    }
     const maxBytes = Math.min(
       Math.max(options.maxBytes ?? MAX_SSH_READ_BYTES, 1024),
       MAX_SSH_READ_BYTES,
@@ -1019,9 +1177,24 @@ export class SshClientPool {
           else resolve(wrapper)
         })
       })
+      let onSftpAbort: ((err: Error) => void) | null = null
+      sftp.on('error', (err: Error) => {
+        onSftpAbort?.(err)
+      })
       try {
         const stats = await new Promise<{ size: number }>((resolve, reject) => {
+          let settled = false
+          const fail = (err: Error): void => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            reject(err)
+          }
+          onSftpAbort = fail
           sftp.stat(options.remotePath, (err, st) => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
             if (err) reject(err)
             else resolve({ size: st.size })
           })
@@ -1038,13 +1211,49 @@ export class SshClientPool {
             return
           }
           const chunks: Buffer[] = []
+          let settled = false
+          let ended = false
           const stream = sftp.createReadStream(options.remotePath, {
             start: startOffset,
             end: startOffset + bytesToRead - 1,
           })
+          const finishError = (err: Error): void => {
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            sftp.removeListener('close', onChannelClosed)
+            sftp.removeListener('end', onChannelClosed)
+            reject(err)
+          }
+          const onChannelClosed = (): void => {
+            if (!ended) {
+              finishError(new Error('SFTP channel closed before file read completed.'))
+            }
+          }
+          onSftpAbort = finishError
+          sftp.once('close', onChannelClosed)
+          sftp.once('end', onChannelClosed)
           stream.on('data', (chunk: Buffer) => chunks.push(chunk))
-          stream.once('error', reject)
-          stream.once('end', () => resolve(Buffer.concat(chunks)))
+          // Keep an error listener attached for the full lifetime of ReadStream: when an SFTP
+          // channel drops mid-read, ssh2 emits a first error from cleanupRequests and a second
+          // error on nextTick when autoClose's _destroy -> sftp.close fails.
+          stream.on('error', (err: Error) => {
+            finishError(err)
+          })
+          stream.once('close', () => {
+            if (!ended) {
+              finishError(new Error('SFTP read stream closed before reaching EOF.'))
+            }
+          })
+          stream.once('end', () => {
+            ended = true
+            if (settled) return
+            settled = true
+            onSftpAbort = null
+            sftp.removeListener('close', onChannelClosed)
+            sftp.removeListener('end', onChannelClosed)
+            resolve(Buffer.concat(chunks))
+          })
         })
 
         if (looksBinary(buf)) {

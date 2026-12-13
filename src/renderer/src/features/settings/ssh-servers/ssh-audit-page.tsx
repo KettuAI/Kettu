@@ -11,12 +11,13 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SshAuditAction, SshAuditRecord } from '@shared/ssh-vault'
-import { Button } from '@renderer/components/ui/button'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { settingsBack } from '@renderer/stores/view'
+import { SetButton } from '../controls'
 import { SshSelect, type SshSelectOption } from './ssh-select'
 
 const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
@@ -116,43 +117,38 @@ export function SshAuditPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => settingsBack()}
-            aria-label={t('sshServers.actions.back')}
-          >
-            <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.9} />
-          </Button>
+      <div>
+        <button type="button" onClick={() => settingsBack()} className="k-back">
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {t('sections.devtools')}
+        </button>
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="ui-as-page-title">{t('sshServers.audit.title')}</h1>
-            <p className="ui-as-page-sub mt-0.5">{t('sshServers.audit.subtitle')}</p>
+            <p className="ui-as-page-sub k-page-sub">{t('sshServers.audit.subtitle')}</p>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="dialog"
-            disabled={loading}
-            onClick={() => setReloadNonce((n) => n + 1)}
-          >
-            <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.8} />
-            <span>{t('sshServers.audit.refresh')}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="dialog"
-            disabled={exporting}
-            onClick={() => void handleExport()}
-          >
-            <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={1.8} />
-            <span>{t('sshServers.audit.export')}</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <SetButton
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={loading}
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              {t('sshServers.audit.refresh')}
+            </SetButton>
+            <SetButton
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={exporting}
+              icon={<Icon icon={Download01Icon} size={14} />}
+              onClick={() => void handleExport()}
+            >
+              {t('sshServers.audit.export')}
+            </SetButton>
+          </div>
         </div>
       </div>
 

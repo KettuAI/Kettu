@@ -34,6 +34,7 @@ import {
 } from './paths'
 import { bytesOf, isBinary } from './places'
 import {
+  DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -291,12 +292,14 @@ export function hello(
     client,
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
-    // applies incremental tool outputs, and renders structured diff hunks natively.
+    // applies incremental tool outputs, renders structured diff hunks natively, and watches
+    // the device list only while a device list view is visible.
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
+      DEVICE_LIST_WATCH_FEATURE,
     ],
     ...(account ? { account } : {}),
   }

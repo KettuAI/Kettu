@@ -4,7 +4,11 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
-import { prefersReducedMotion } from '@renderer/stores/settings'
+import {
+  prefersReducedMotion,
+  usePrefersReducedMotion,
+  useSettingsStore,
+} from '@renderer/stores/settings'
 import {
   useCallback,
   useEffect,
@@ -12,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -64,6 +69,12 @@ import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
+import {
+  EffortAmbientGlow,
+  EffortControl,
+  EffortTriggerBars,
+} from '@renderer/features/agents/effort-control'
+import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
@@ -142,13 +153,63 @@ import {
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
 import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { refreshLimits } from '@renderer/stores/usage'
-import { openAgentSettings } from '@renderer/stores/view'
+import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
 
 // Gradient stops come from theme tokens in affect.css (.kettu-ultra-floor).
 const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
+
+function subscribeUltraPause(listener: () => void): () => void {
+  const unsubVisibility = subscribePageVisibility(listener)
+  const unsubBlur = subscribeWindowBlurred(listener)
+  let mo: MutationObserver | null = null
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    mo = new MutationObserver(listener)
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
+    })
+  }
+  return () => {
+    unsubVisibility()
+    unsubBlur()
+    mo?.disconnect()
+  }
+}
+
+function isUltraPaused(): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  return (
+    isPageHidden() ||
+    isWindowBlurred() ||
+    root.hasAttribute('data-page-hidden') ||
+    root.hasAttribute('data-window-blurred') ||
+    root.dataset.reduceMotion === 'always'
+  )
+}
+
+const getUltraServerPaused = (): boolean => false
+
+function UltraGradientFloor() {
+  const reduced = usePrefersReducedMotion()
+  const paused = useSyncExternalStore(subscribeUltraPause, isUltraPaused, getUltraServerPaused)
+  return (
+    <GradientFloor
+      className="kettu-ultra-floor"
+      colors={ULTRA_STOPS}
+      speed={reduced || paused ? 0 : 4}
+    />
+  )
+}
 
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLES_SLOT = '__roles__'
@@ -354,6 +415,9 @@ export function AgentModelPicker({
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
+  const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
+  const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
+  const effortTriggerBars = useSettingsStore((s) => s.settings.appearance.effortTriggerBars)
 
   const isBotMode = botChoice !== undefined && botChoice !== null
   const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
@@ -624,12 +688,18 @@ export function AgentModelPicker({
     return currentLists?.chosen?.name ?? activeStatus?.name ?? nameOf(activeAgentId)
   })()
 
+  const triggerDial = isBotMode ? botOwnDial : currentDial
   const triggerEffortLabel = (() => {
-    const dial = isBotMode ? botOwnDial : currentDial
-    if (!dial) return null
-    const stop = dial.stops.find((s) => s.value === dial.shown)
+    if (!triggerDial) return null
+    const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
     return stop && !stop.isDefault ? stop.name : null
   })()
+  const triggerEffortDepth = useMemo(() => {
+    if (!triggerDial || !triggerEffortLabel) return null
+    const levels = triggerDial.stops.filter((s) => !s.isDefault)
+    const idx = levels.findIndex((s) => s.value === triggerDial.shown)
+    return idx >= 0 ? { total: levels.length, activeIndex: idx } : null
+  }, [triggerDial, triggerEffortLabel])
 
   const triggerFlags = useMemo(
     () =>
@@ -718,6 +788,7 @@ export function AgentModelPicker({
     activeProvider?.providerId ?? '',
     triggerModelName,
     triggerEffortLabel ?? '',
+    effortTriggerBars ? 'bars' : '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
     triggerBadges.map((b) => (b.active ? `${b.id}:${b.label}` : '')).join(','),
     triggerIndicators.map((i) => (i.on ? i.id : '')).join(','),
@@ -1406,9 +1477,7 @@ export function AgentModelPicker({
                     {o.name}
                   </ShimmerText>
                 ),
-                effect: (
-                  <GradientFloor className="kettu-ultra-floor" colors={ULTRA_STOPS} speed={4} />
-                ),
+                effect: <UltraGradientFloor />,
               }
             : {}),
         }
@@ -1840,7 +1909,13 @@ export function AgentModelPicker({
                   </span>
                 ))}
                 {triggerEffortLabel && (
-                  <span className="ui-mdpc__detail">
+                  <span className="ui-mdpc__detail k-ef-trig-detail">
+                    {effortTriggerBars && triggerEffortDepth && (
+                      <EffortTriggerBars
+                        total={triggerEffortDepth.total}
+                        activeIndex={triggerEffortDepth.activeIndex}
+                      />
+                    )}
                     <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
                   </span>
                 )}
@@ -1935,6 +2010,65 @@ export function AgentModelPicker({
           effortUnavailableHint={
             effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
           }
+          effortSlot={
+            !isRolesView &&
+            !reading &&
+            !cardBody &&
+            (shownEfforts.length > 0 || effortUnsupported) ? (
+              <EffortControl
+                levels={shownEfforts}
+                value={shownDial?.shown ?? ''}
+                onChange={handleEffortChange}
+                label={
+                  shownPreviewProvider
+                    ? t('controls.effort')
+                    : shownEffortOpt?.name || t('controls.effort')
+                }
+                style={effortStyle}
+                unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
+                unavailableHint={
+                  effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
+                }
+                disabled={
+                  viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
+                }
+                appearanceMenu={{
+                  onStyleChange: (next) => {
+                    void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
+                  },
+                  effortGlow,
+                  onGlowChange: (checked) => {
+                    void useSettingsStore.getState().update({ appearance: { effortGlow: checked } })
+                  },
+                  effortTriggerBars,
+                  onTriggerBarsChange: (checked) => {
+                    void useSettingsStore
+                      .getState()
+                      .update({ appearance: { effortTriggerBars: checked } })
+                  },
+                  onOpenSettings: () => {
+                    changeOpen(false)
+                    openSettingsRow('appearance', null, 'effort-style')
+                  },
+                }}
+              />
+            ) : undefined
+          }
+          ambientEffect={(() => {
+            if (
+              !effortGlow ||
+              isRolesView ||
+              reading ||
+              Boolean(cardBody) ||
+              effortUnsupported ||
+              shownEfforts.length === 0
+            ) {
+              return undefined
+            }
+            const idx = shownEfforts.findIndex((e) => e.id === (shownDial?.shown ?? ''))
+            const rank = effortGlowRank(idx >= 0 ? idx : shownEfforts.length - 1, shownEfforts)
+            return rank > 0 ? <EffortAmbientGlow rank={rank} /> : undefined
+          })()}
           selects={shownSelects}
           toggles={shownToggles}
           onToggle={(id, on) => {

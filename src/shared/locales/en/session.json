@@ -2134,7 +2134,6 @@
     "where": "Where the session works",
     "local": "Local",
     "new": "New worktree",
-    "localTrigger": "Local · <name>{{branch}}</name>",
     "newTrigger": "Worktree · <name>{{branch}}</name>",
     "newMultiTrigger_one": "New worktree · {{count}} repo",
     "newMultiTrigger_other": "New worktree · {{count}} repos",
@@ -3209,20 +3208,6 @@
   },
   "swarm": {
     "untitled": "Untitled Swarm",
-    "overviewFallback": "Multi-agent overview",
-    "counts": "{{active}} active · {{standby}} standby",
-    "progressRatio": "{{done}} / {{total}} done",
-    "status": {
-      "live": "Live",
-      "idle": "Standby",
-      "done": "Completed"
-    },
-    "tabs": {
-      "label": "Swarm views",
-      "board": "Board",
-      "members": "Members",
-      "graph": "Graph"
-    },
     "empty": {
       "noSwarm": "No Swarm is active in this session.",
       "loading": "Syncing Swarm state…"
@@ -3238,76 +3223,62 @@
       "share": "Isolated copy",
       "branch": "Isolated clone"
     },
-    "workspaceShort": {
-      "inherit": "shared",
-      "share": "copy",
-      "branch": "clone"
-    },
-    "memberState": {
-      "working": "Working",
-      "waiting": "Standby · $0 idle",
-      "stopped": "Stopped",
-      "killed": "Removed",
-      "quotaPaused": "Quota paused"
-    },
-    "postKind": {
-      "brief": "Brief",
+    "lanes": {
+      "running": "{{count}} running",
+      "needsYou_one": "{{count}} needs you",
+      "needsYou_other": "{{count}} need you",
       "done": "Done",
-      "stall": "Stall"
+      "lastWindow": "Last {{window}}",
+      "idle": "Idle",
+      "needsYouTag": "Needs you",
+      "now": "now",
+      "approve": "Approve",
+      "reject": "Reject",
+      "showMessages": "Show messages",
+      "state": {
+        "done": "Done",
+        "running": "Running",
+        "waiting": "Needs you",
+        "failed": "Stalled"
+      },
+      "decideLabel": "Decide: {{title}}",
+      "tasksLabel": "{{name}}'s tasks",
+      "took": "took {{duration}}",
+      "liveNeeds_one": "{{count}} task needs you",
+      "liveNeeds_other": "{{count}} tasks need you"
     },
     "board": {
-      "searchPlaceholder": "Search posts, @member or #seq…",
-      "follow": "Follow",
-      "followTooltip": "Auto-scroll to newest posts",
-      "allChannels": "All",
-      "memberFilter": "@{{name}}",
-      "empty": "No matching board posts.",
-      "newMessages": "New messages",
-      "detailTitle": "Post preview",
-      "filterByAuthor": "Filter @{{name}}"
-    },
-    "members": {
-      "searchPlaceholder": "Search members, roles or models…",
-      "empty": "No matching Swarm members.",
-      "groupCoordinator": "Coordinator ({{count}})",
-      "groupWorking": "Working ({{count}})",
-      "groupStandby": "Standby · idle at zero cost ({{count}})",
-      "groupKilled": "Removed ({{count}})",
-      "latestSeq": "Latest #{{seq}}",
-      "locateCoordinator": "Switch to Coordinator",
-      "viewReadOnly": "View read-only",
-      "openSession": "Open session",
-      "switchModel": "Switch model",
-      "remove": "Remove"
-    },
-    "graph": {
-      "empty": "No members available for topology view.",
-      "replay": "Replay",
-      "pause": "Pause",
-      "timeline": "Collaboration timeline",
+      "title": "Board",
+      "everyone": "Everyone",
+      "everyoneLower": "everyone",
+      "you": "You",
       "live": "Live",
-      "ariaLabel": "Swarm @mention collaboration graph",
-      "nodeHint": "Click a node to focus its links",
-      "viewInBoard": "View in board",
-      "noPosts": "No posts at this point in the timeline."
-    },
-    "receipt": {
-      "progress": "{{done}}/{{total}} done",
-      "openPane": "Open Swarm panel",
-      "postCount": "{{count}} messages on the shared board"
+      "to": "to",
+      "toEveryone": "to everyone",
+      "handoff": "Handoff",
+      "needsYou": "Needs you",
+      "reply": "Reply",
+      "writing": "writing…",
+      "emptyLive": "No messages yet — they'll appear here as the team works.",
+      "emptyIdle": "No messages yet.",
+      "newCount": "{{count}} new",
+      "closePreview": "Close preview",
+      "noPreview": "No preview for {{label}}",
+      "factPost": "Post",
+      "factChannel": "Channel",
+      "factModel": "Model"
     },
     "headerChip": {
-      "active": "Swarm {{active}}/{{total}}",
-      "idle": "Swarm {{total}}",
+      "working": "{{count}} working",
+      "needsYou_one": "{{count}} needs you",
+      "needsYou_other": "{{count}} need you",
+      "done": "Done",
       "tooltip": "{{title}} · Open Swarm panel ({{shortcut}})"
     },
-    "dock": {
-      "title": "Swarm · {{title}}",
-      "active": "{{active}}/{{total}} active",
-      "idle": "{{total}} members",
-      "waitingApproval": "{{count}} awaiting approval",
-      "postCount": "{{count}} posts",
-      "open": "Open panel"
+    "approval": {
+      "needsApproval": "{{member}} needs your approval",
+      "open": "Open",
+      "fallbackTitle": "Approval requested"
     },
     "workerBar": {
       "killedNotice": "<b>@{{name}}</b> was permanently removed by the Coordinator and its workspace was cleaned up.",

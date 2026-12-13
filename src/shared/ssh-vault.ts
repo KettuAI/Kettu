@@ -2,8 +2,16 @@
 // Servers. Servers and credentials stay local to each host; secrets never cross to clients.
 
 export type SshServerTier = 'standard' | 'production'
+export type SshSignInMode = 'ssh_config' | 'credential'
+export type SshServerSource = 'ssh_config' | 'manual'
+export type SshHostKeyTrustSource = 'user_known_hosts' | 'kettu_known_hosts' | 'vault'
+export type SshRemoteOsFamily = 'linux' | 'darwin' | 'windows' | 'other'
+export type SshServerCheckStatus =
+  'ready' | 'signin_failed' | 'new_host_key' | 'host_key_changed' | 'unreachable' | 'git_only'
+export type SshAuthFailureReason =
+  'password_required' | 'publickey_rejected' | 'too_many_failures' | 'no_credential' | 'other'
 export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file' | 'ssh_agent'
-/** SSH Agent 来源预设：1Password、系统环境变量（SSH_AUTH_SOCK）或自定义套接字路径。 */
+/** SSH agent source preset: system SSH_AUTH_SOCK (default), 1Password, or a custom socket path. */
 export type SshAgentProvider = '1password' | 'system' | 'custom'
 export type SshAccessLevel = 'read' | 'exec'
 /** Lease duration in minutes; 0 means valid until the session ends or is revoked. */
@@ -40,6 +48,40 @@ export interface SshHostKey {
   /** OpenSSH SHA-256 format, e.g. `SHA256:...`. */
   fingerprint: string
   verifiedAt: number
+  /** Where this host key is trusted; omitted on legacy ssh2 records (treated as `'vault'`). */
+  trustSource?: SshHostKeyTrustSource
+  /** Path to the known_hosts file trusting this key, when trusted via OpenSSH known_hosts. */
+  trustedFile?: string
+}
+
+/** Host key offered by a server during a check when unverified or changed. */
+export interface SshOfferedHostKey {
+  algorithm: string
+  fingerprint: string
+  /** Base64 wire public key blob, used to write Kettu's known_hosts file on Trust. */
+  publicKeyBase64?: string
+  /** Resolved OpenSSH known_hosts host pattern (e.g. `192.168.2.1` or `[host]:2222`). */
+  hostPattern?: string
+}
+
+/** Expected host key summary recorded when a check detects a host key mismatch. */
+export interface SshExpectedHostKey {
+  algorithm: string
+  fingerprint: string
+  trustedFile?: string
+}
+
+/** Persisted summary of the last connectivity and host-key check for one server. */
+export interface SshServerCheckState {
+  status: SshServerCheckStatus
+  checkedAt: number
+  latencyMs?: number
+  /** Short cause for `unreachable` taken from ssh's output (e.g. `timed out`). */
+  unreachableCause?: string
+  authReason?: SshAuthFailureReason
+  error?: string
+  offeredKey?: SshOfferedHostKey
+  expectedKey?: SshExpectedHostKey
 }
 
 /**
@@ -57,7 +99,7 @@ export interface SshCredentialMeta {
   hasPassphrase?: boolean
   /** Local file path when `authType === 'key_file'` (host-local only, never synced). */
   keyFilePath?: string
-  /** 当 `authType === 'ssh_agent'` 时的 Agent 来源预设（缺省按 `'1password'` 处理）。 */
+  /** SSH agent source preset when `authType === 'ssh_agent'` (defaults to `'system'`). */
   agentProvider?: SshAgentProvider
   /** 当 `authType === 'ssh_agent'` 时的自定义本地套接字或 Windows 命名管道路径。 */
   agentSocketPath?: string
@@ -91,12 +133,35 @@ export interface ManagedSshServer {
   groups: string[]
   tier: SshServerTier
   note: string
+  /** How Kettu connects: system `ssh <alias>` or a Kettu vault credential. */
+  signIn?: SshSignInMode
+  /** Origin of this entry (`'ssh_config'` keeps its resolved address read-only). */
+  source?: SshServerSource
+  /** Resolved ProxyJump target from `~/.ssh/config` for display. */
+  proxyJump?: string
+  /** Path to the SSH config file defining this host alias. */
+  configFile?: string
   jumpServerId?: string
   credentialId?: string
   hostKey?: SshHostKey
+  /** Last detected remote OS family and label from a check. */
+  remoteOs?: SshRemoteOsFamily
+  remoteOsLabel?: string
+  /** Last connectivity / host-key check outcome. */
+  lastCheck?: SshServerCheckState
   updatedAt: number
   /** Soft-delete tombstone retained for forward-compatible sync. */
   deletedAt?: number
+}
+
+/** Returns the effective sign-in mode for a server (`'ssh_config'` vs `'credential'`). */
+export function serverSignInMode(server: Pick<ManagedSshServer, 'signIn'>): SshSignInMode {
+  return server.signIn === 'ssh_config' ? 'ssh_config' : 'credential'
+}
+
+/** True when this server originates from `~/.ssh/config` (address managed in config). */
+export function isConfigSshServer(server: Pick<ManagedSshServer, 'source' | 'signIn'>): boolean {
+  return server.source === 'ssh_config' || server.signIn === 'ssh_config'
 }
 
 /** Safe client-facing snapshot of this host's managed SSH configuration (no secret material). */
@@ -177,13 +242,46 @@ export interface SshTestResult {
   port: number
   username: string
   jumpAlias?: string
-  status: 'verified' | 'new_fingerprint' | 'mismatch' | 'error'
+  status:
+    | 'verified'
+    | 'new_fingerprint'
+    | 'mismatch'
+    | 'auth_failed'
+    | 'git_only'
+    | 'unreachable'
+    | 'error'
   algorithm?: string
   fingerprint?: string
+  /** Base64 wire public key blob for writing into Kettu's known_hosts file on Trust. */
+  publicKeyBase64?: string
+  /** Resolved OpenSSH known_hosts host pattern for this server. */
+  hostPattern?: string
+  trustSource?: SshHostKeyTrustSource
+  trustedFile?: string
   expectedAlgorithm?: string
   expectedFingerprint?: string
+  expectedFile?: string
+  remoteOs?: SshRemoteOsFamily
+  remoteOsLabel?: string
+  unreachableCause?: string
+  authReason?: SshAuthFailureReason
+  /** Refreshed values resolved from `ssh -G <alias>` during a system-ssh check. */
+  resolvedHost?: string
+  resolvedPort?: number
+  resolvedUsername?: string
+  resolvedProxyJump?: string
   latencyMs?: number
   error?: string
+}
+
+/** Input entry for trusting or replacing a server's host key. */
+export interface SshTrustHostKeyEntry {
+  serverId: string
+  algorithm: string
+  fingerprint: string
+  publicKeyBase64?: string
+  hostPattern?: string
+  replace?: boolean
 }
 
 /** Candidate parsed from `~/.ssh/config` or batch CSV for bulk import. */
@@ -196,6 +294,10 @@ export interface SshImportCandidate {
   tier: SshServerTier
   note?: string
   jumpAlias?: string
+  source?: SshServerSource
+  configFile?: string
+  /** True when the host only serves Git (user `git` or a known code host). */
+  gitOnly?: boolean
   alreadyAdded?: boolean
 }
 
@@ -208,6 +310,10 @@ export interface SshServerUpsertInput {
   groups?: string[]
   tier: SshServerTier
   note?: string
+  signIn?: SshSignInMode
+  source?: SshServerSource
+  proxyJump?: string | null
+  configFile?: string | null
   jumpServerId?: string | null
   credentialId?: string | null
 }
@@ -229,12 +335,14 @@ export interface SshBulkUpdatePatch {
   addGroup?: string
   replaceGroups?: string[]
   tier?: SshServerTier
+  signIn?: SshSignInMode
   credentialId?: string | null
 }
 
 export interface SshBatchImportOptions {
   group?: string
   tier?: SshServerTier
+  signIn?: SshSignInMode
   credentialId?: string | null
 }
 

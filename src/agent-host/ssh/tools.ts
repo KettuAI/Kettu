@@ -21,6 +21,7 @@ import {
   MIN_SSH_LOCAL_FORWARD_PORT,
   normalizeSshForwardRemoteHost,
   resolveSshTargets,
+  serverSignInMode,
   validateSshCommand,
   validateSshForwardLocalPort,
   type ManagedSshServer,
@@ -52,6 +53,7 @@ import {
   SshPortForwardManager,
   SshPortForwardPolicyError,
 } from './port-forward'
+import type { SystemSshTransportOptions } from './system-transport'
 
 export const SSH_LIST_SERVERS = 'ssh_list_servers'
 export const SSH_REQUEST_ACCESS = 'ssh_request_access'
@@ -420,6 +422,8 @@ export interface SshToolsDeps {
   /** Reports the outcome of an SSH approval card back to the session after its turn ended. */
   tell?(sessionId: string, text: string): void
   waitMs?: number
+  /** Options forwarded to the system-ssh transport (app data path, test overrides). */
+  systemTransport?: SystemSshTransportOptions
 }
 
 export interface BotSshGrants {
@@ -499,7 +503,7 @@ function toEntryTargets(
 ): SshEntryTarget[] {
   const byId = new Map(allServers.map((s) => [s.id, s]))
   return servers.map((s) => {
-    const jumpAlias = s.jumpServerId ? byId.get(s.jumpServerId)?.alias : undefined
+    const jumpAlias = s.jumpServerId ? byId.get(s.jumpServerId)?.alias : s.proxyJump
     return {
       id: s.id,
       alias: s.alias,
@@ -526,7 +530,7 @@ const BOT_ASK_HINT =
   ' If it is a server the Bot has no grant for, call ssh_request_access to ask the user.'
 
 export class SshTools {
-  readonly pool = new SshClientPool()
+  readonly pool: SshClientPool
   readonly leases: SshLeaseManager
   readonly portForwards: SshPortForwardManager
   private readonly pendingJobs = new Map<string, PendingJob>()
@@ -534,6 +538,7 @@ export class SshTools {
   private readonly waitMs: number
 
   constructor(private readonly deps: SshToolsDeps) {
+    this.pool = new SshClientPool(deps.systemTransport)
     this.waitMs = deps.waitMs ?? CONTROL_WAIT_MS
     this.portForwards = new SshPortForwardManager({
       maxPerSession: deps.maxForwardsPerSession,
@@ -755,7 +760,9 @@ export class SshTools {
         note: s.note,
         username: s.username,
         port: s.port,
-        fingerprintVerified: Boolean(s.hostKey),
+        fingerprintVerified:
+          Boolean(s.hostKey) ||
+          (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),
         activeLease: lease
           ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
           : null,
@@ -795,7 +802,7 @@ export class SshTools {
     if (!server || matched.length > 1) {
       return failed('A Bot asks for one server at a time; name a single server alias.')
     }
-    if (!server.hostKey) {
+    if (!(await this.pool.isServerHostTrusted(server))) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -930,8 +937,11 @@ export class SshTools {
     }
     if (matched.length === 0) return failed('No matching servers found.')
 
-    // Pre-trust policy: refuse servers without a verified host fingerprint.
-    const unverified = matched.filter((s) => !s.hostKey)
+    // Pre-trust policy: refuse servers without a verified host key.
+    const trustChecks = await Promise.all(
+      matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
+    )
+    const unverified = trustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const server of unverified.slice(0, 3)) {
         this.deps.recordAlert(caller.sessionId, {
@@ -1180,7 +1190,10 @@ export class SshTools {
       )
     }
 
-    const unverified = matched.filter((s) => !s.hostKey)
+    const execTrustChecks = await Promise.all(
+      matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
+    )
+    const unverified = execTrustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const s of unverified.slice(0, 3)) {
         this.deps.recordAlert(caller.sessionId, {
@@ -1757,7 +1770,7 @@ export class SshTools {
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
     }
-    if (!server.hostKey) {
+    if (!(await this.pool.isServerHostTrusted(server))) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,
@@ -1888,7 +1901,7 @@ export class SshTools {
       return failed(localPortError, { code: 'invalid_port' })
     }
 
-    if (!server.hostKey) {
+    if (!(await this.pool.isServerHostTrusted(server))) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
         serverId: server.id,

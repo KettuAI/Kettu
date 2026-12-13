@@ -4,9 +4,15 @@ import type { GitStatus } from '@shared/git'
 import { useGitStore } from '@renderer/stores/git'
 import {
   collectWorktreeRepoCandidates,
+  findGitStatus,
   findWorktreeStatus,
   type WorktreeRepoCandidate,
 } from './worktree-repos'
+
+/** The project's raw repository status, including repositories with no commits yet. */
+export function useGitStatus(projectPath: string): GitStatus | null {
+  return useGitStore((s) => findGitStatus(s.status, projectPath))
+}
 
 /** The project's status when it can have a worktree: a repository with at least one commit. */
 export function useWorktreeStatus(projectPath: string): GitStatus | null {

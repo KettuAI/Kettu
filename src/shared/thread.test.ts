@@ -11,6 +11,8 @@ import {
   isDiffHunk,
   isKettuDividerEvent,
   isLatestLimitContinueNotice,
+  isMemoryProposal,
+  isMemoryStep,
   isThreadEntry,
   isToolAutoReview,
   isToolContent,
@@ -2397,5 +2399,22 @@ describe('pendingInterSession read-only task projection (#5015)', () => {
       { op: 'session.update', changes: { pendingInterSession: [] } },
     ])
     expect(cleared.session.pendingInterSession).toEqual([])
+  })
+})
+
+describe('isMemoryProposal and isMemoryStep', () => {
+  it('classifies global, project, and bot memory entries by status rather than layer', () => {
+    for (const layer of ['global', 'project', 'bot'] as const) {
+      expect(isMemoryProposal({ layer, status: 'written' })).toBe(false)
+      expect(isMemoryStep({ layer, status: 'written' })).toBe(true)
+      expect(isMemoryProposal({ layer, status: 'undone' })).toBe(false)
+      expect(isMemoryStep({ layer, status: 'undone' })).toBe(true)
+      expect(isMemoryProposal({ layer, status: 'proposed' })).toBe(true)
+      expect(isMemoryStep({ layer, status: 'proposed' })).toBe(false)
+      expect(isMemoryProposal({ layer, status: 'accepted' })).toBe(true)
+      expect(isMemoryStep({ layer, status: 'accepted' })).toBe(false)
+      expect(isMemoryProposal({ layer, status: 'declined' })).toBe(true)
+      expect(isMemoryStep({ layer, status: 'declined' })).toBe(false)
+    }
   })
 })

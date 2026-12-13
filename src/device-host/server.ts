@@ -35,9 +35,17 @@ export class PortServer {
     return this.ports.size
   }
 
-  /** Whether a paired device has a port, whose screen the host cannot tell is shown. */
-  get servesDevices(): boolean {
-    return this.devices.size > 0
+  /** Whether `portId` belongs to a paired remote device rather than a local desktop window. */
+  isDevice(portId: string): boolean {
+    return this.devices.has(portId)
+  }
+
+  /** Whether any paired device port lacks `device-list-watch` and relies on unconditional polling. */
+  get servesLegacyDevices(): boolean {
+    for (const device of this.devices.values()) {
+      if (device.deviceListWatch !== true) return true
+    }
+    return false
   }
 
   attach(port: Port, windowId: number, device: PortDevice | null = null): void {

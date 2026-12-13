@@ -16,6 +16,7 @@ import {
   type ProviderAuthKind,
   type ProviderEndpoints,
   type ProviderPreset,
+  type ProviderPresetRoute,
   type ProviderProtocol,
 } from './providers'
 
@@ -54,6 +55,8 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 export interface ProviderImportLink {
   /** Bundled or signed preset id (endpoints stay locked to the signed preset when matched). */
   presetId?: string
+  /** Optional signed preset route id (such as `cn` or `cf` in `preset.routes`). */
+  routeId?: string
   /** Optional display name. */
   name?: string
   /** Single base address for automatic multi-protocol detection (custom providers). */
@@ -88,6 +91,8 @@ export type ResolvedProviderImport =
   | {
       kind: 'preset'
       preset: ProviderPreset
+      /** Matched signed route from `preset.routes`, when specified or inferred from a signed route host. */
+      route?: ProviderPresetRoute
       /** Display name override when the link supplied one distinct from the preset. */
       name?: string
       apiKey?: string
@@ -420,6 +425,14 @@ export function parseProviderImportLink(raw: string): ProviderImportLinkParseRes
     presetId = normalized
   }
 
+  const rawRoute = pickStr(['route', 'routeId'], ['route', 'routeId'])
+  let routeId: string | undefined
+  if (rawRoute) {
+    const normalized = rawRoute.toLowerCase()
+    if (!PROVIDER_ID_RE.test(normalized)) return { ok: false, reason: 'invalid_data' }
+    routeId = normalized
+  }
+
   const name = sanitizeName(pickStr(['name'], ['name']))
   const currency = sanitizeCurrency(pickStr(['currency'], ['currency']))
 
@@ -534,6 +547,7 @@ export function parseProviderImportLink(raw: string): ProviderImportLinkParseRes
 
   const draft: ProviderImportLink = {
     ...(presetId ? { presetId } : {}),
+    ...(routeId ? { routeId } : {}),
     ...(name ? { name } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(hasEndpoints ? { endpoints } : {}),
@@ -555,6 +569,42 @@ function hostOfUrl(raw: string): string | null {
   }
 }
 
+function matchSignedPresetRoute(
+  preset: ProviderPreset,
+  draft: ProviderImportLink,
+): ProviderPresetRoute | undefined {
+  const routes = preset.routes
+  if (!routes || routes.length === 0) return undefined
+  if (draft.routeId) {
+    const byId = routes.find((r) => r.id.toLowerCase() === draft.routeId!.toLowerCase())
+    if (byId) return byId
+  }
+  const candidateHosts = new Set<string>()
+  if (draft.baseUrl) {
+    const h = hostOfUrl(draft.baseUrl)?.toLowerCase()
+    if (h) candidateHosts.add(h)
+  }
+  if (draft.endpoints) {
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const val = draft.endpoints[proto]
+      if (!val) continue
+      const h = hostOfUrl(val)?.toLowerCase()
+      if (h) candidateHosts.add(h)
+    }
+  }
+  if (candidateHosts.size > 0) {
+    for (const route of routes) {
+      for (const proto of PROVIDER_PROTOCOLS) {
+        const url = route.endpoints[proto]
+        if (!url) continue
+        const routeHost = hostOfUrl(url)?.toLowerCase()
+        if (routeHost && candidateHosts.has(routeHost)) return route
+      }
+    }
+  }
+  return undefined
+}
+
 /**
  * Resolves a parsed import link against the local signed preset catalog.
  * Security invariant: when a signed preset matches `draft.presetId`, its endpoints stay locked
@@ -568,9 +618,11 @@ export function resolveProviderImportTarget(
   if (draft.presetId) {
     const matched = presets.find((p) => p.id.toLowerCase() === draft.presetId!.toLowerCase())
     if (matched) {
+      const route = matchSignedPresetRoute(matched, draft)
       return {
         kind: 'preset',
         preset: matched,
+        ...(route ? { route } : {}),
         ...(draft.name ? { name: draft.name } : {}),
         ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
         ...(draft.currency ? { currency: draft.currency } : {}),
@@ -636,6 +688,7 @@ export function buildProviderImportLink(
   if (options?.useDataPayload) {
     const payload: Record<string, unknown> = {}
     if (draft.presetId) payload['preset'] = draft.presetId
+    if (draft.routeId) payload['route'] = draft.routeId
     if (draft.name) payload['name'] = draft.name
     if (draft.baseUrl) payload['baseUrl'] = draft.baseUrl
     if (draft.endpoints && Object.keys(draft.endpoints).length > 0) {
@@ -650,6 +703,7 @@ export function buildProviderImportLink(
     sp.set('data', encodeBase64UrlUtf8(JSON.stringify(payload)))
   } else {
     if (draft.presetId) sp.set('preset', draft.presetId)
+    if (draft.routeId) sp.set('route', draft.routeId)
     if (draft.name) sp.set('name', draft.name)
     if (draft.baseUrl) sp.set('baseUrl', draft.baseUrl)
     if (draft.endpoints) {

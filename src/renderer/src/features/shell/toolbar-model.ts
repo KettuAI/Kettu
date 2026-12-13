@@ -228,7 +228,7 @@ export function activityDotToneClass(tone: ActivityBucket): string {
     case 'interrupted':
       return 'bg-warning'
     case 'running':
-      return 'bg-(--thread-fox) motion-safe:animate-pulse'
+      return 'bg-(--thread-fox)'
     case 'completed':
       return 'bg-(--shell-accent)'
     case 'background':

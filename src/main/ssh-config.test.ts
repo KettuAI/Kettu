@@ -7,10 +7,14 @@ import {
   configEntries,
   configLine,
   hostAlias,
+  isGitOnlySshHost,
+  listSshConfigEntries,
   listSshConfigHosts,
   parseResolved,
+  parseResolvedConfig,
   readConfigAliases,
   RESOLVE_CONCURRENCY,
+  splitSshFileList,
   type Resolve,
 } from './ssh-config'
 
@@ -273,5 +277,71 @@ describe('listSshConfigHosts', () => {
       state: 'failed',
       reason: 'ssh_missing',
     })
+  })
+
+  it('parses full ssh -G options including ProxyCommand, HostKeyAlias, IdentityFile, and spaced UserKnownHostsFile', () => {
+    const stdout = [
+      'host prod',
+      'user deploy',
+      'hostname 10.0.1.11',
+      'port 2222',
+      'proxyjump bastion',
+      'proxycommand ssh -W %h:%p bastion',
+      'hostkeyalias prod-alias',
+      'hashknownhosts yes',
+      'identityfile ~/.ssh/id_ed25519',
+      'identityfile ~/.ssh/id_rsa',
+      'identityagent ~/.1password/agent.sock',
+      'userknownhostsfile ~/.ssh/known_hosts /Users/alex/Library/Application Support/Kettu/kh',
+      'globalknownhostsfile /etc/ssh/ssh_known_hosts none',
+    ].join('\n')
+    expect(parseResolvedConfig(stdout, { home: '/Users/alex', platform: 'darwin' })).toEqual({
+      user: 'deploy',
+      hostname: '10.0.1.11',
+      port: 2222,
+      proxyJump: 'bastion',
+      proxyCommand: 'ssh -W %h:%p bastion',
+      hostKeyAlias: 'prod-alias',
+      hashKnownHosts: true,
+      identityFiles: ['/Users/alex/.ssh/id_ed25519', '/Users/alex/.ssh/id_rsa'],
+      identityAgent: '/Users/alex/.1password/agent.sock',
+      userKnownHostsFiles: [
+        '/Users/alex/.ssh/known_hosts',
+        '/Users/alex/Library/Application Support/Kettu/kh',
+      ],
+      globalKnownHostsFiles: ['/etc/ssh/ssh_known_hosts'],
+    })
+
+    expect(
+      splitSshFileList('"/tmp/a b/kh" ~/.ssh/known_hosts none', '/Users/alex', 'darwin'),
+    ).toEqual(['/tmp/a b/kh', '/Users/alex/.ssh/known_hosts'])
+  })
+
+  it('marks Git-only hosts (user git or code host) in listSshConfigEntries and records source file', async () => {
+    expect(isGitOnlySshHost('github.com', 'alex')).toBe(true)
+    expect(isGitOnlySshHost('192.168.2.161', 'git')).toBe(true)
+    expect(isGitOnlySshHost('192.168.2.1', 'root')).toBe(false)
+
+    await mkdir(path.join(home, '.ssh', 'conf.d'), { recursive: true })
+    await writeFile(
+      path.join(home, '.ssh', 'conf.d', 'git.conf'),
+      'Host gitlab\nHost github-work\n',
+    )
+    await config(['Host router', 'Include conf.d/*.conf'])
+
+    const resolve: Resolve = async (alias) => {
+      if (alias === 'gitlab') return { stdout: 'user git\nhostname 192.168.2.161\nport 2222\n' }
+      if (alias === 'github-work') return { stdout: 'user git\nhostname github.com\nport 22\n' }
+      return { stdout: 'user root\nhostname 192.168.2.1\nport 22\n' }
+    }
+
+    const res = await listSshConfigEntries({ home, platform: 'linux', resolve })
+    expect(res.state).toBe('ok')
+    if (res.state !== 'ok') return
+    expect(res.entries.map((e) => [e.alias, e.gitOnly, path.basename(e.configFile)])).toEqual([
+      ['router', false, 'config'],
+      ['gitlab', true, 'git.conf'],
+      ['github-work', true, 'git.conf'],
+    ])
   })
 })

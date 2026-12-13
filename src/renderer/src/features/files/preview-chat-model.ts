@@ -1,6 +1,12 @@
 // Pure view-model and prompt-formatting helpers for the fullscreen preview floating chat.
 
-import type { ThreadEntry, ThreadState, ToolEntry, UserContent } from '@shared/thread'
+import {
+  entryTextLineage,
+  type ThreadEntry,
+  type ThreadState,
+  type ToolEntry,
+  type UserContent,
+} from '@shared/thread'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
 import {
   MAX_PREVIEW_CHAT_HEIGHT,
@@ -13,7 +19,7 @@ import type { NoteSendKey } from './file-note-model'
 
 export type PreviewChatFeedItem =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'agent'; id: string; markdown: string; streaming: boolean }
+  | { kind: 'agent'; id: string; markdown: string; streaming: boolean; textLineage?: symbol }
   | {
       kind: 'tool'
       id: string
@@ -173,6 +179,7 @@ export function extractRecentChatItems(
           id: entry.id,
           markdown: entry.markdown,
           streaming: entry.streaming,
+          textLineage: entryTextLineage(entry),
         })
       }
     } else if (entry.kind === 'tool') {

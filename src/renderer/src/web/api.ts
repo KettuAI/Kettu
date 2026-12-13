@@ -526,6 +526,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         admin('sshVault.importServers', { candidates, options }),
       queryAudit: (query) => admin('sshVault.queryAudit', { query }),
       exportAudit: () => admin('sshVault.exportAudit'),
+      openConfig: () => Promise.resolve(),
       onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
     remote: {

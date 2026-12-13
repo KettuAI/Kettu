@@ -111,6 +111,7 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from './ssh-vault'
 import type { ToggleWindowShortcutStatus } from './shortcuts'
@@ -655,7 +656,7 @@ export interface IpcInvokeContract {
   }
   'ssh-vault:delete-servers': { args: [ids: string[]]; result: SshVaultSnapshot }
   'ssh-vault:trust-host-keys': {
-    args: [entries: { serverId: string; algorithm: string; fingerprint: string }[]]
+    args: [entries: SshTrustHostKeyEntry[]]
     result: SshVaultSnapshot
   }
   'ssh-vault:upsert-credential': {
@@ -673,6 +674,7 @@ export interface IpcInvokeContract {
   }
   'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
   'ssh-vault:export-audit': { args: []; result: string }
+  'ssh-vault:open-config': { args: [serverId?: string]; result: void }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
@@ -1344,9 +1346,7 @@ export interface KettuApi {
     upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
     bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
     deleteServers(ids: string[]): Promise<SshVaultSnapshot>
-    trustHostKeys(
-      entries: { serverId: string; algorithm: string; fingerprint: string }[],
-    ): Promise<SshVaultSnapshot>
+    trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
     upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
     deleteCredential(id: string): Promise<SshVaultSnapshot>
     discoverConfig(): Promise<
@@ -1358,6 +1358,7 @@ export interface KettuApi {
     ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
     queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
     exportAudit(): Promise<string>
+    openConfig(serverId?: string): Promise<void>
     onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
   }
   /** Remote access: devices paired with this computer, and pairing more. */

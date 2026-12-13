@@ -10,7 +10,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { deviceInUse, useDevicesStore } from '@renderer/stores/devices'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { TurnDots } from './turn-dots'
+import { StatusGlint, TurnDots } from './turn-dots'
 import { askedStep, replicaTurnPhase, replicaWritingId, turnTokens } from './turn-phase'
 
 /** Phases in which the agent thinks or writes rather than works in the app it uses. */
@@ -181,7 +181,7 @@ export const TurnStatus = memo(function TurnStatus({
         data-text={!waiting ? text : undefined}
       >
         {text}
-        {!waiting && <span className="ks-status__glint" aria-hidden="true" data-text={text} />}
+        {!waiting && <StatusGlint text={text} />}
       </span>
     </div>
   )

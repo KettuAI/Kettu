@@ -2,16 +2,26 @@
 // CodeMirror, diffs, and Markdown code blocks.
 
 /**
- * Custom extension / fence language aliases mapped onto existing built-in grammars so they
- * gain syntax highlighting with zero extra grammar bundle size.
+ * Custom file-extension aliases mapped onto existing built-in grammars so they gain syntax
+ * highlighting with zero extra grammar bundle size.
  */
 export const CUSTOM_CODE_LANGUAGE_ALIASES = {
   wxml: 'html',
   wxss: 'css',
   wxs: 'javascript',
+  ets: 'typescript',
+} as const satisfies Record<string, string>
+
+/**
+ * Additional Markdown code-fence language aliases (non-extension identifiers) mapped onto
+ * existing built-in grammars.
+ */
+export const CUSTOM_FENCE_LANGUAGE_ALIASES = {
+  arkts: 'typescript',
 } as const satisfies Record<string, string>
 
 export type CustomCodeLanguageAlias = keyof typeof CUSTOM_CODE_LANGUAGE_ALIASES
+export type CustomFenceLanguageAlias = keyof typeof CUSTOM_FENCE_LANGUAGE_ALIASES
 export type CustomCodeLanguage = (typeof CUSTOM_CODE_LANGUAGE_ALIASES)[CustomCodeLanguageAlias]
 
 const EXTENSION_LANGUAGE: Record<string, string> = {
@@ -144,8 +154,8 @@ export function languageFromFilePath(path: string): string {
 
 /**
  * Resolves a custom grammar override (such as `.wxml` -> `html`, `.wxss` -> `css`,
- * `.wxs` -> `javascript`) for file-based highlighters like `@pierre/diffs`, returning
- * `undefined` for standard files so the highlighter's built-in detection remains untouched.
+ * `.wxs` -> `javascript`, `.ets` -> `typescript`) for file-based highlighters like `@pierre/diffs`,
+ * returning `undefined` for standard files so the highlighter's built-in detection remains untouched.
  */
 export function customCodeLanguageFromFilePath(path: string): CustomCodeLanguage | undefined {
   const ext = fileExtensionFromPath(path)
@@ -155,8 +165,9 @@ export function customCodeLanguageFromFilePath(path: string): CustomCodeLanguage
 
 /**
  * Normalizes a Markdown code-fence language identifier (trimmed and lowercased), resolving
- * custom aliases (with or without a leading dot, e.g. `wxml` / `.wxml` -> `html`) before
- * falling back to caller-provided aliases such as Shiki's built-in alias table.
+ * custom aliases (with or without a leading dot for extension aliases, e.g. `wxml` / `.wxml` ->
+ * `html`, `ets` / `.ets` / `arkts` -> `typescript`) before falling back to caller-provided aliases
+ * such as Shiki's built-in alias table.
  */
 export function normalizeCodeLanguage(
   language: string,
@@ -168,6 +179,9 @@ export function normalizeCodeLanguage(
   if (Object.hasOwn(CUSTOM_CODE_LANGUAGE_ALIASES, customKey)) {
     return CUSTOM_CODE_LANGUAGE_ALIASES[customKey as CustomCodeLanguageAlias]
   }
+  if (Object.hasOwn(CUSTOM_FENCE_LANGUAGE_ALIASES, lowered)) {
+    return CUSTOM_FENCE_LANGUAGE_ALIASES[lowered as CustomFenceLanguageAlias]
+  }
   if (aliases && Object.hasOwn(aliases, lowered)) {
     return aliases[lowered]!
   }
@@ -176,7 +190,8 @@ export function normalizeCodeLanguage(
 
 /**
  * Returns custom lowercase extensions that reuse the grammar of `targetLanguage`
- * (e.g. `'HTML'` -> `['wxml']`, `'CSS'` -> `['wxss']`, `'JavaScript'` -> `['wxs']`).
+ * (e.g. `'HTML'` -> `['wxml']`, `'CSS'` -> `['wxss']`, `'JavaScript'` -> `['wxs']`,
+ * `'TypeScript'` -> `['ets']`).
  */
 export function customExtensionsForLanguage(targetLanguage: string): readonly string[] {
   const target = targetLanguage.trim().toLowerCase()

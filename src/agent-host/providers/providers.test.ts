@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -465,7 +465,20 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
   it('loads the bundled 44-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
     expect(manifest.presets.length).toBe(44)
-    expect(manifest.presets.some((p) => p.id === 'yuyu' && p.category === 'partner')).toBe(true)
+    const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
+    expect(yuyu?.category).toBe('partner')
+    expect(yuyu?.keyUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
+    expect(yuyu?.dashboardUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
+    expect(yuyu?.endpoints).toEqual({
+      anthropic: 'https://www.anzhiyu.com',
+      chat: 'https://www.anzhiyu.com/v1',
+      responses: 'https://www.anzhiyu.com/v1',
+      gemini: 'https://www.anzhiyu.com/v1beta',
+    })
+    expect(yuyu?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'cn', chat: 'https://www.anzhiyu.com/v1' },
+      { id: 'cf', chat: 'https://cf.anzhiyu.com/v1' },
+    ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
     for (const preset of manifest.presets) {
@@ -882,5 +895,229 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       Object.values(all403Res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
     ).toBe(0)
     expect(all403Res.detectedEndpoints).toEqual({})
+  })
+
+  it('classifies HTTP 403 INSUFFICIENT_BALANCE as insufficient_balance instead of auth_forbidden', async () => {
+    const dir = await makeTempDir()
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            code: 'INSUFFICIENT_BALANCE',
+            message: 'Insufficient account balance',
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+    })
+    await library.load()
+
+    const res = await library.test({
+      presetId: 'yuyu',
+      endpoints: {
+        anthropic: 'https://www.anzhiyu.com',
+        chat: 'https://www.anzhiyu.com/v1',
+        responses: 'https://www.anzhiyu.com/v1',
+        gemini: 'https://www.anzhiyu.com/v1beta',
+      },
+      apiKey: 'sk-zero-balance',
+      authKind: 'bearer',
+    })
+    expect(res.outcome).toBe('error')
+    expect(res.errorKind).toBe('insufficient_balance')
+    expect(res.httpStatus).toBe(403)
+  })
+
+  it('heals legacy yuyuapi.com endpoints on load, preserves chosen preset routes on manifest refresh, and respects downloadService opt-out', async () => {
+    const dir = await makeTempDir()
+    const stateDir = path.join(dir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(
+      path.join(stateDir, 'providers.json'),
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'yuyu',
+            name: '鱼鱼API',
+            icon: 'yuyu',
+            kind: 'preset',
+            presetId: 'yuyu',
+            followPresetUpdates: false,
+            endpoints: {
+              anthropic: 'https://api.yuyuapi.com',
+              chat: 'https://api.yuyuapi.com/v1',
+              responses: 'https://api.yuyuapi.com/v1',
+            },
+            authKind: 'bearer',
+            headers: {},
+            currency: 'USD',
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const signer = makeSigningPair()
+    let remoteCalls = 0
+    let allowDownloadService = false
+    const nextSequence = loadBundledProviderManifest().sequence + 1
+    const remoteManifest = {
+      ...loadBundledProviderManifest(),
+      sequence: nextSequence,
+      updatedAt: '2026-12-14T00:00:00Z',
+    }
+    const signedRemote = signer.signDocument(remoteManifest)
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      manifestKeys: [signer.publicKeyBase64],
+      manifestUrl: 'https://example.test/providers.json',
+      canUseDownloadService: () => allowDownloadService,
+      fetch: async () => {
+        remoteCalls++
+        return new Response(JSON.stringify(signedRemote), { status: 200 })
+      },
+    })
+    await library.load()
+
+    // Legacy `api.yuyuapi.com` is healed on startup even when followPresetUpdates was false.
+    const healed = library.get('yuyu')!
+    expect(healed.endpoints.chat).toBe('https://www.anzhiyu.com/v1')
+    expect(healed.routeId).toBe('cn')
+
+    // User switches to CF route and turns on followPresetUpdates.
+    const switched = await library.update('yuyu', {
+      routeId: 'cf',
+      followPresetUpdates: true,
+      endpoints: {
+        anthropic: 'https://cf.anzhiyu.com',
+        chat: 'https://cf.anzhiyu.com/v1',
+        responses: 'https://cf.anzhiyu.com/v1',
+        gemini: 'https://cf.anzhiyu.com/v1beta',
+      },
+    })
+    expect(switched.routeId).toBe('cf')
+    expect(switched.endpoints.chat).toBe('https://cf.anzhiyu.com/v1')
+
+    // When downloadService is disabled (GitHub-only / local mode), refresh makes zero requests.
+    expect(await library.refreshManifest()).toBe(false)
+    expect(remoteCalls).toBe(0)
+
+    // Enable downloadService: refresh succeeds, notifies listeners, and keeps user's `cf` route.
+    allowDownloadService = true
+    let changeNotifications = 0
+    library.onChange(() => {
+      changeNotifications++
+    })
+    expect(await library.refreshManifest()).toBe(true)
+    expect(remoteCalls).toBe(1)
+    expect(changeNotifications).toBe(1)
+    const afterRefresh = library.get('yuyu')!
+    expect(afterRefresh.routeId).toBe('cf')
+    expect(afterRefresh.endpoints.chat).toBe('https://cf.anzhiyu.com/v1')
+  })
+
+  it('classifies missing multi-endpoint routes as unsupported and tolerates 401 on /v1/models during single-address detection', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Multi-endpoint preset where Anthropic works, Chat & Responses return 404 everywhere.
+    const multiLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://claude-only.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing max_tokens' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await multiLib.load()
+
+    const multiRes = await multiLib.test({
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://claude-only.example.com/v1',
+        responses: 'https://claude-only.example.com/v1',
+      },
+      apiKey: 'sk-ant-only',
+      authKind: 'bearer',
+    })
+    expect(multiRes.outcome).toBe('ok')
+    expect(multiRes.protocols?.anthropic?.status).toBe('ok')
+    expect(multiRes.protocols?.chat?.status).toBe('unsupported')
+    expect(multiRes.protocols?.chat?.httpStatus).toBe(404)
+    expect(multiRes.protocols?.responses?.status).toBe('unsupported')
+    expect(multiRes.protocols?.responses?.httpStatus).toBe(404)
+
+    // Case 2: Single-address auto-detect on an Anthropic-only server that rejects `/v1/models` with 401
+    // yet accepts `/v1/messages` -> must not abort before probing Anthropic.
+    const singleLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://ant-401-models.example.com/v1/models') {
+          return new Response('unauthorized for openai models', { status: 401 })
+        }
+        if (url === 'https://ant-401-models.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://ant-401-models.example.com/v1/chat/completions') {
+          return new Response('unauthorized for openai', { status: 401 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await singleLib.load()
+
+    const singleRes = await singleLib.test({
+      baseUrl: 'https://ant-401-models.example.com',
+      apiKey: 'sk-ant-key',
+      authKind: 'x-api-key',
+    })
+    expect(singleRes.outcome).toBe('ok')
+    expect(singleRes.detectedEndpoints).toEqual({
+      anthropic: 'https://ant-401-models.example.com',
+    })
+    expect(singleRes.protocols?.anthropic?.status).toBe('ok')
+    expect(singleRes.protocols?.chat?.status).toBe('error')
+    expect(singleRes.protocols?.chat?.httpStatus).toBe(401)
+    expect(singleRes.protocols?.responses?.status).toBe('unsupported')
+
+    // Case 3: Updating an endpoint URL clears its stale per-protocol probe result.
+    const created = await multiLib.create({
+      name: 'Claude Only',
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://claude-only.example.com/v1',
+      },
+      apiKey: 'sk-ant-only',
+    })
+    await multiLib.test({ providerId: created.id })
+    expect(multiLib.get(created.id)?.status.protocols?.chat?.status).toBe('unsupported')
+
+    const updated = await multiLib.update(created.id, {
+      endpoints: {
+        anthropic: 'https://claude-only.example.com',
+        chat: 'https://openai-fixed.example.com/v1',
+      },
+    })
+    expect(updated.status.protocols?.anthropic?.status).toBe('ok')
+    expect(updated.status.protocols?.chat).toBeUndefined()
   })
 })

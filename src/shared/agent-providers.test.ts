@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyProviderSwitch,
   isProviderConversionEnabled,
+  resolveConvertedProtocolProbe,
   resolveProviderRoute,
   routeUpstreamProtocol,
 } from './agent-providers'
@@ -237,6 +238,168 @@ describe('resolveProviderRoute', () => {
         endpoints: { gemini: 'https://generativelanguage.googleapis.com/v1beta' },
       }),
     ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
+  })
+
+  it('skips configured protocols whose latest probe failed when another protocol probed ok', () => {
+    const provider = {
+      endpoints: {
+        anthropic: 'https://api.example.com',
+        chat: 'https://api.example.com/v1',
+        responses: 'https://api.example.com/v1',
+        gemini: 'https://api.example.com/v1beta',
+      },
+      status: {
+        protocols: {
+          anthropic: {
+            protocol: 'anthropic' as const,
+            status: 'ok' as const,
+            url: 'https://api.example.com',
+            latencyMs: 185,
+          },
+          chat: {
+            protocol: 'chat' as const,
+            status: 'error' as const,
+            url: 'https://api.example.com/v1',
+            latencyMs: 90,
+            httpStatus: 403,
+          },
+          responses: {
+            protocol: 'responses' as const,
+            status: 'unsupported' as const,
+            url: 'https://api.example.com/v1',
+            latencyMs: 95,
+            httpStatus: 404,
+          },
+          gemini: {
+            protocol: 'gemini' as const,
+            status: 'error' as const,
+            url: 'https://api.example.com/v1beta',
+            latencyMs: 100,
+            httpStatus: 403,
+          },
+        },
+      },
+    }
+
+    // Claude Code still uses direct Anthropic; Codex and Gemini CLI convert through Anthropic
+    // instead of routing directly to the failed/unsupported preset endpoints.
+    expect(resolveProviderRoute('claude-code', provider)).toEqual({
+      kind: 'direct',
+      protocol: 'anthropic',
+    })
+    expect(resolveProviderRoute('codex', provider)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'anthropic',
+    })
+    expect(resolveProviderRoute('gemini', provider)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'gemini',
+      upstreamProtocol: 'anthropic',
+    })
+
+    // When zero protocols probed ok, fall back to configured endpoints as before.
+    expect(
+      resolveProviderRoute('codex', {
+        endpoints: provider.endpoints,
+        status: {
+          protocols: {
+            anthropic: {
+              protocol: 'anthropic',
+              status: 'error',
+              url: provider.endpoints.anthropic,
+              latencyMs: 120,
+              httpStatus: 401,
+            },
+            responses: {
+              protocol: 'responses',
+              status: 'skipped',
+              url: provider.endpoints.responses,
+              latencyMs: null,
+            },
+          },
+        },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+  })
+})
+
+describe('resolveConvertedProtocolProbe', () => {
+  it('picks the preferred working upstream and carries its latency for unreached protocols', () => {
+    const results = {
+      anthropic: {
+        protocol: 'anthropic' as const,
+        status: 'ok' as const,
+        url: 'https://claude.example.com',
+        latencyMs: 198,
+      },
+      chat: {
+        protocol: 'chat' as const,
+        status: 'error' as const,
+        url: 'https://claude.example.com/v1',
+        latencyMs: 120,
+        httpStatus: 403,
+      },
+      responses: {
+        protocol: 'responses' as const,
+        status: 'unsupported' as const,
+        url: 'https://claude.example.com/v1',
+        latencyMs: 110,
+        httpStatus: 404,
+      },
+    }
+
+    expect(resolveConvertedProtocolProbe('anthropic', results)).toBeNull()
+    expect(resolveConvertedProtocolProbe('chat', results)).toEqual({
+      upstream: 'anthropic',
+      latencyMs: 198,
+    })
+    expect(resolveConvertedProtocolProbe('responses', results)).toEqual({
+      upstream: 'anthropic',
+      latencyMs: 198,
+    })
+    expect(resolveConvertedProtocolProbe('gemini', results)).toEqual({
+      upstream: 'anthropic',
+      latencyMs: 198,
+    })
+
+    // Prefers Chat over Anthropic for Responses and Gemini when both are ok.
+    const dual = {
+      ...results,
+      chat: {
+        protocol: 'chat' as const,
+        status: 'ok' as const,
+        url: 'https://claude.example.com/v1',
+        latencyMs: 142,
+      },
+    }
+    expect(resolveConvertedProtocolProbe('responses', dual)).toEqual({
+      upstream: 'chat',
+      latencyMs: 142,
+    })
+    expect(resolveConvertedProtocolProbe('gemini', dual)).toEqual({
+      upstream: 'chat',
+      latencyMs: 142,
+    })
+
+    // Returns null when no protocol probed ok (total failure).
+    expect(
+      resolveConvertedProtocolProbe('chat', {
+        anthropic: {
+          protocol: 'anthropic',
+          status: 'error',
+          url: 'https://claude.example.com',
+          latencyMs: 80,
+          httpStatus: 401,
+        },
+        chat: {
+          protocol: 'chat',
+          status: 'skipped',
+          url: 'https://claude.example.com/v1',
+          latencyMs: null,
+        },
+      }),
+    ).toBeNull()
   })
 })
 

@@ -74,7 +74,9 @@ import {
   presetConsoleName,
   presetDescription,
   presetDisplayName,
+  presetRouteDisplayName,
   protocolShortName,
+  resolveActivePresetRoute,
   searchCatalogPresets,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
@@ -242,8 +244,13 @@ export function AddProviderDialog({
       ? presetBaseAddress(start.preset.endpoints)
       : '',
   )
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(() =>
+    start.kind === 'preset' ? (start.preset.routes?.[0]?.id ?? null) : null,
+  )
   const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>(() =>
-    start.kind === 'preset' ? { ...start.preset.endpoints } : {},
+    start.kind === 'preset'
+      ? { ...(start.preset.routes?.[0]?.endpoints ?? start.preset.endpoints) }
+      : {},
   )
   const [authKind, setAuthKind] = useState<ProviderAuthKind>(() =>
     start.kind === 'preset' ? start.preset.authKind : 'bearer',
@@ -284,7 +291,12 @@ export function AddProviderDialog({
         ? presetBaseAddress(next.preset.endpoints)
         : '',
     )
-    setOverrideEndpoints(next.kind === 'preset' ? { ...next.preset.endpoints } : {})
+    setSelectedRouteId(next.kind === 'preset' ? (next.preset.routes?.[0]?.id ?? null) : null)
+    setOverrideEndpoints(
+      next.kind === 'preset'
+        ? { ...(next.preset.routes?.[0]?.endpoints ?? next.preset.endpoints) }
+        : {},
+    )
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
     setAdvOpen(false)
@@ -311,6 +323,8 @@ export function AddProviderDialog({
     setSaveError(null)
 
     if (resolved.kind === 'preset') {
+      const initialRoute = resolved.route ?? resolved.preset.routes?.[0] ?? null
+      const initialEndpoints = initialRoute ? initialRoute.endpoints : resolved.preset.endpoints
       const headerRows = resolved.headers
         ? Object.entries(resolved.headers).map(([name, value]) => ({ name, value }))
         : []
@@ -319,9 +333,10 @@ export function AddProviderDialog({
       setCustomName('')
       setCustomAddress('')
       setPresetAddress(
-        resolved.preset.category === 'local' ? presetBaseAddress(resolved.preset.endpoints) : '',
+        resolved.preset.category === 'local' ? presetBaseAddress(initialEndpoints) : '',
       )
-      setOverrideEndpoints({ ...resolved.preset.endpoints })
+      setSelectedRouteId(initialRoute?.id ?? null)
+      setOverrideEndpoints({ ...initialEndpoints })
       setAuthKind(resolved.preset.authKind)
       setHeaders(headerRows)
       setAdvOpen(headerRows.length > 0)
@@ -345,6 +360,7 @@ export function AddProviderDialog({
       normalizedName !== '' &&
       existingProviders.some((p) => p.name.trim().toLowerCase() === normalizedName)
     setScreen({ kind: 'custom' })
+    setSelectedRouteId(null)
     setCustomName(resolved.name)
     setCustomAddress(resolved.baseUrl ?? '')
     setPresetAddress('')
@@ -452,6 +468,14 @@ export function AddProviderDialog({
     return {}
   }, [screen, overrideEndpoints, testResult])
 
+  const activePresetRoute = useMemo(
+    () =>
+      screen.kind === 'preset'
+        ? resolveActivePresetRoute(screen.preset, effectiveEndpoints, selectedRouteId)
+        : null,
+    [screen, effectiveEndpoints, selectedRouteId],
+  )
+
   const isLocalPreset = screen.kind === 'preset' && screen.preset.category === 'local'
   const isLocalTarget =
     screen.kind === 'preset'
@@ -459,19 +483,20 @@ export function AddProviderDialog({
       : (customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())) ||
         isLocalEndpoints(overrideEndpoints)
 
-  const runTest = async (overrideKey?: string) => {
+  const runTest = async (overrideKey?: string, endpointsOverride?: ProviderEndpoints) => {
     if (screen.kind === 'pick') return
     const keyVal = (overrideKey ?? apiKey).trim()
     const customHdrs = headersToRecord(headers)
+    const targetEndpoints = endpointsOverride ?? effectiveEndpoints
 
     if (screen.kind === 'preset') {
-      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return
+      if (providerProtocols({ endpoints: targetEndpoints }).length === 0) return
       if (!isLocalTarget && !keyVal) return
     }
     if (
       screen.kind === 'custom' &&
       !customAddress.trim() &&
-      providerProtocols({ endpoints: effectiveEndpoints }).length === 0
+      providerProtocols({ endpoints: targetEndpoints }).length === 0
     ) {
       return
     }
@@ -484,7 +509,7 @@ export function AddProviderDialog({
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
         input = {
           ...(hasManualOverrides
-            ? { endpoints: effectiveEndpoints }
+            ? { endpoints: targetEndpoints }
             : { baseUrl: customAddress.trim() }),
           authKind: keyVal
             ? authKind === 'none'
@@ -499,7 +524,7 @@ export function AddProviderDialog({
       } else {
         input = {
           presetId: screen.preset.id,
-          endpoints: effectiveEndpoints,
+          endpoints: targetEndpoints,
           authKind: keyVal
             ? authKind === 'none'
               ? 'bearer'
@@ -592,6 +617,8 @@ export function AddProviderDialog({
     [importNotice, effectiveEndpoints, screen.kind, customAddress],
   )
 
+  const canSaveAfterTest = testPassed || errorKind === 'insufficient_balance'
+
   const canSubmit = (() => {
     if (saving || testing || screen.kind === 'pick') return false
     if (screen.kind === 'preset') {
@@ -599,11 +626,11 @@ export function AddProviderDialog({
       if (isLocalTarget) {
         return true
       }
-      return testPassed
+      return canSaveAfterTest
     }
     return (
       Boolean(customName.trim()) &&
-      (testPassed || providerProtocols({ endpoints: overrideEndpoints }).length > 0)
+      (canSaveAfterTest || providerProtocols({ endpoints: overrideEndpoints }).length > 0)
     )
   })()
 
@@ -633,6 +660,7 @@ export function AddProviderDialog({
               name: importNotice?.customName?.trim() || presetDisplayName(screen.preset),
               icon: screen.preset.icon,
               presetId: screen.preset.id,
+              ...(activePresetRoute ? { routeId: activePresetRoute.id } : {}),
               endpoints: finalEndpoints,
               authKind: finalAuth,
               ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
@@ -1139,6 +1167,49 @@ export function AddProviderDialog({
                 </>
               )}
 
+              {/* Multi-route preset selector (e.g. China Accelerated vs CF Accelerated) */}
+              {screen.kind === 'preset' &&
+                screen.preset.routes &&
+                screen.preset.routes.length > 1 && (
+                  <div className="kmp-m5-field">
+                    <div className="kmp-m5-label">
+                      <label>{t('providers.add.routeLabel')}</label>
+                    </div>
+                    <div
+                      className="kmp-routes kmp-routes--full"
+                      role="group"
+                      aria-label={t('providers.add.routeLabel')}
+                    >
+                      {screen.preset.routes.map((route) => {
+                        const active = activePresetRoute?.id === route.id
+                        const routeHost = hostOfEndpoints(route.endpoints)
+                        return (
+                          <button
+                            key={route.id}
+                            type="button"
+                            className="kmp-routes__btn"
+                            aria-pressed={active}
+                            disabled={testing || saving}
+                            onClick={() => {
+                              setSelectedRouteId(route.id)
+                              const nextEndpoints = { ...route.endpoints }
+                              setOverrideEndpoints(nextEndpoints)
+                              if (testResult && apiKey.trim()) {
+                                void runTest(undefined, nextEndpoints)
+                              } else if (testResult) {
+                                setTestResult(null)
+                              }
+                            }}
+                          >
+                            <span>{presetRouteDisplayName(route)}</span>
+                            {routeHost && <small className="k-mono">{routeHost}</small>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
               {/* API key + same-height Test button */}
               <div className="kmp-m5-field">
                 <div className="kmp-m5-label">
@@ -1275,7 +1346,7 @@ export function AddProviderDialog({
               </section>
 
               {/* Models family picker (shown once connected or models available after pass) */}
-              {testPassed && models.length > 0 && (
+              {canSaveAfterTest && models.length > 0 && (
                 <section className="kmp-m5-sec">
                   <div className="kmp-m5-h">
                     <h3>

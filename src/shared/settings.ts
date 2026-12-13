@@ -193,6 +193,18 @@ export function isSessionTitleConstraints(value: unknown): value is string {
 export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
 export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
+/** How the model picker presents adjustable thinking effort levels. */
+export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
+export type EffortStyle = (typeof EFFORT_STYLES)[number]
+
+export function isEffortStyle(value: unknown): value is EffortStyle {
+  return typeof value === 'string' && (EFFORT_STYLES as readonly string[]).includes(value)
+}
+
+export function normalizeEffortStyle(value: unknown): EffortStyle | null {
+  return isEffortStyle(value) ? value : null
+}
+
 export interface SettingsFile {
   version: 1
   agentRegistrationVersion?: 1
@@ -263,6 +275,9 @@ export interface SettingsFile {
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
+    effortStyle: EffortStyle // how the model picker draws adjustable effort levels
+    effortGlow: boolean // ambient depth glow at the bottom of the model picker card
+    effortTriggerBars: boolean // stepped micro bars next to effort on the trigger button
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
@@ -927,6 +942,9 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     appIcon: 'kettu',
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
+    effortStyle: 'morph',
+    effortGlow: false,
+    effortTriggerBars: true,
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',

@@ -54,21 +54,30 @@ function refusal(error: unknown): string {
     : errorMessage(error)
 }
 
-// 记录当前窗口内处于可见态的设备列表界面数量，仅在 > 0 时请求宿主开启周期轮询。
+// Number of mounted views needing live device list updates in this window.
 let pollConsumers = 0
+let hostPollingActive = false
 
-function syncHostPolling(active: boolean): void {
+function isWebPageVisible(): boolean {
+  return !isWeb || typeof document === 'undefined' || document.visibilityState === 'visible'
+}
+
+function syncHostPolling(active: boolean, force = false): void {
+  if (!force && active === hostPollingActive) return
+  hostPollingActive = active
   const method = active ? 'devices.watchList' : 'devices.unwatchList'
-  // 忽略旧版远端宿主可能返回的 unknown_method，避免界面打开报错。
+  // Ignore unknown_method from older remote hosts that predate devices.watchList.
   void window.kettu.devices.request(method, {}).catch(() => undefined)
 }
 
-/** 持有设备列表按需轮询引用；首个观察者接入时保留上次列表并立即刷新，全部离开后停止轮询。 */
+/** Retains on-demand device list polling while a device list view is visible. */
 export function retainDevicePolling(): () => void {
   let released = false
   pollConsumers += 1
-  if (pollConsumers === 1) syncHostPolling(true)
-  void loadDevices()
+  if (isWebPageVisible()) {
+    if (pollConsumers === 1) syncHostPolling(true)
+    void loadDevices()
+  }
   return () => {
     if (released) return
     released = true
@@ -77,7 +86,7 @@ export function retainDevicePolling(): () => void {
   }
 }
 
-/** 声明当前组件可见时需要实时设备列表轮询。 */
+/** Declares that the mounted component needs periodic device list updates while active. */
 export function useDevicePolling(active = true): void {
   useEffect(() => {
     if (!active) return
@@ -213,20 +222,39 @@ export function initDevices(): void {
     }
   }
   window.kettu.devices.onOpened(opened)
-  window.kettu.devices.onEvent((event) => {
-    if (event.type === 'device.opened' && isWeb) opened(event)
-  })
-  window.kettu.devices.onConnection((state) => {
-    if (state !== 'connected') return
+  const refreshAfterReconnect = (): void => {
     if (pollConsumers > 0) {
-      syncHostPolling(true)
-      void loadDevices()
+      if (isWebPageVisible()) {
+        syncHostPolling(true, true)
+        void loadDevices()
+      } else {
+        hostPollingActive = false
+      }
       return
     }
     if (useDevicesStore.getState().devices.some((device) => device.sessionId !== null)) {
       void loadDevices()
     }
+  }
+  window.kettu.devices.onEvent((event) => {
+    if (event.type === 'device.opened' && isWeb) opened(event)
+    if (event.type === 'devices.restarted') refreshAfterReconnect()
   })
+  window.kettu.devices.onConnection((state) => {
+    if (state !== 'connected') return
+    refreshAfterReconnect()
+  })
+  if (isWeb && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (pollConsumers === 0) return
+      if (document.visibilityState === 'visible') {
+        syncHostPolling(true)
+        void loadDevices()
+      } else {
+        syncHostPolling(false)
+      }
+    })
+  }
 }
 
 /**

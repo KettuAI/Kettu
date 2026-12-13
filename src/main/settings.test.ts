@@ -4098,8 +4098,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       expect(coerce(entry, catalogCtx, null, 'unlimited')).toEqual({ value: null })
       expect(coerce(entry, catalogCtx, null, 5)).toEqual({ value: 5 })
       expect(asksAlways(entry, null, 5)).toBe(false)
-      expect(asksAlways(entry, 5, null)).toBe(true)
-      expect(asksAlways(entry, 5, 10)).toBe(true)
+      expect(asksAlways(entry, 5, null)).toBe(false)
+      expect(asksAlways(entry, 5, 10)).toBe(false)
+      const raiseEntry = { ...entry, access: 'raise' as const }
+      expect(asksAlways(raiseEntry, null, 5)).toBe(false)
+      expect(asksAlways(raiseEntry, 5, null)).toBe(true)
+      expect(asksAlways(raiseEntry, 5, 10)).toBe(true)
     }
   })
 })
@@ -4834,7 +4838,7 @@ describe('agentProxies per-agent proxy settings (#3108)', () => {
     expect(entry.get?.(withCreds, 'claude-code')).toBe('follow')
     expect(lockedNow('agents.proxy', withCreds, 'codex')).toBe(true)
     expect(lockedNow('agents.proxy', withCreds, 'deepseek')).toBe(false)
-    expect(asksAlways(entry, 'follow', 'direct')).toBe(true)
+    expect(asksAlways(entry, 'follow', 'direct')).toBe(false)
     expect(coerce(entry, ctx, 'deepseek', 'http://alice:secret@127.0.0.1:7890')).toHaveProperty(
       'error',
     )
@@ -4981,5 +4985,48 @@ describe('notifications.islandStyle setting', () => {
     await store.flush()
     expect(store.get().notifications.islandStyle).toBe('pill')
     expect((await SettingsStore.load(dir)).get().notifications.islandStyle).toBe('pill')
+  })
+})
+
+describe('appearance effort picker settings', () => {
+  it('defaults to morph with glow off and trigger bars on, validates styles, and persists', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.effortStyle).toBe('morph')
+    expect(store.get().appearance.effortGlow).toBe(false)
+    expect(store.get().appearance.effortTriggerBars).toBe(true)
+
+    for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
+      expect(validateSettingsPatch({ appearance: { effortStyle } })).toEqual({
+        appearance: { effortStyle },
+      })
+    }
+    expect(
+      validateSettingsPatch({
+        appearance: { effortGlow: true, effortTriggerBars: false },
+      }),
+    ).toEqual({
+      appearance: { effortGlow: true, effortTriggerBars: false },
+    })
+
+    expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { effortGlow: 'yes' as never } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { effortTriggerBars: 1 as never } })).toThrow()
+
+    store.update({
+      appearance: {
+        effortStyle: 'vernier',
+        effortGlow: true,
+        effortTriggerBars: false,
+      },
+    })
+    await store.flush()
+    expect(store.get().appearance.effortStyle).toBe('vernier')
+    expect(store.get().appearance.effortGlow).toBe(true)
+    expect(store.get().appearance.effortTriggerBars).toBe(false)
+
+    const reloaded = (await SettingsStore.load(dir)).get().appearance
+    expect(reloaded.effortStyle).toBe('vernier')
+    expect(reloaded.effortGlow).toBe(true)
+    expect(reloaded.effortTriggerBars).toBe(false)
   })
 })

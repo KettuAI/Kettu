@@ -21,10 +21,11 @@ import {
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
-import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { WaveFill } from '@renderer/components/wave-fill'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import { setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
 import { openHarnessSettings } from '@renderer/stores/view'
 import type { HarnessFailure } from './agent-updates'
@@ -65,6 +66,29 @@ const ONE_MARK = 20
 const MARK = 22
 // How long a batch that installed says so.
 const SETTLED_MS = 3000
+// The width the card's waves are drawn for, px, about the sidebar's default; they stretch to fit.
+const WATER_WIDTH = 254
+// A finished step settles in this long, ms, before the next one starts to creep.
+const WATER_SETTLE_MS = 600
+// A running step creeps toward this share of its slot, never all of it, until it really ends.
+const WATER_RISE_CAP = 0.88
+// The step's water settling, a running step's creep (about 1 - exp(-t / 12 s), so it moves at
+// once and slows as it goes) and a download's level gliding between its reports, about 1 s apart.
+const WATER_STEP = {
+  duration: `calc(${WATER_SETTLE_MS}ms * var(--motion-scale))`,
+  ease: 'var(--ease-out-quint)',
+}
+const WATER_RISE = {
+  duration: 'calc(36s * var(--motion-scale))',
+  ease: 'cubic-bezier(0.25, 0.85, 0.75, 1)',
+}
+const WATER_STREAM = { duration: 'calc(1s * var(--motion-scale))', ease: 'linear' }
+// The least time a step of a run's output stays in the note, ms, so each can be read.
+const STEP_HOLD_MS = 800
+// A step's leading marker, such as "==> " or "- ", which the note leaves out.
+const STEP_MARKER = /^(?:==>|=>|->|>|\u2022|-)\s+/
+// A line that is only a progress bar or a percentage.
+const BAR_ONLY = /^[#=>\-.\s]*\d{1,3}(?:\.\d+)?%$/
 
 /** One mark of the stack and what it names on hover: "Claude Code 2.4.1 → 2.5.0". */
 interface StackEntry {
@@ -132,14 +156,11 @@ function MarkBadge({ state, className }: { state: keyof typeof BADGES; className
   )
 }
 
-/** The mark of the update a card is about: a turning ring while it installs, else its badge. */
+/** The mark of the update a card is about, with its badge once it has one. */
 function SubjectMark({ agentId, state }: { agentId: AgentId | null; state: BatchState }) {
   return (
     <span className="relative flex shrink-0">
       <UpdateMark agentId={agentId} size={MARK} />
-      {state === 'installing' && (
-        <RingSpinner aria-hidden className="absolute -inset-1 size-auto" />
-      )}
       {(state === 'updated' || state === 'failed' || state === 'waiting') && (
         <MarkBadge state={state} className="-right-0.75 -bottom-0.75" />
       )}
@@ -208,8 +229,12 @@ interface FrameProps {
   icon: ReactNode
   title: ReactNode
   note: ReactNode
+  /** Quiet words at the row's end, such as how far a batch has come. */
+  aside?: ReactNode
   action?: ReactNode
   below?: ReactNode
+  /** Behind the content, filling the card, such as the water of an update installing. */
+  fill?: ReactNode
   /** Runs from anywhere on the card: its one action, or opening the list. */
   hit?: ReactNode
   failed?: boolean
@@ -227,8 +252,10 @@ function CardFrame({
   icon,
   title,
   note,
+  aside,
   action,
   below,
+  fill,
   hit,
   failed,
   open,
@@ -261,6 +288,7 @@ function CardFrame({
             : 'shadow-(--shell-card-shadow) hover:shadow-(--shell-card-shadow-hover)',
       )}
     >
+      {fill}
       {hit}
       <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
         <span className="pointer-events-auto relative flex shrink-0">{icon}</span>
@@ -274,6 +302,7 @@ function CardFrame({
           <span className="truncate text-control font-medium text-(--shell-ink)">{title}</span>
           <span className="truncate text-small text-(--shell-muted)">{note}</span>
         </span>
+        {aside && <span className="shrink-0 text-small text-(--shell-muted) tabular">{aside}</span>}
         {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
       </div>
       {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
@@ -553,68 +582,116 @@ function ReviewPopover({
   )
 }
 
-/** A segment per update of the batch: filled once installed, sweeping while it installs. */
-function BatchBar({ items }: { items: BatchItem[] }) {
-  const { t } = useTranslation('updates')
-  const done = items.filter((item) => item.state === 'updated').length
+/** How many of the batch have ended, however each did; the water never goes back. */
+function endedCount(items: BatchItem[]): number {
+  return items.filter((item) => item.state !== 'queued' && item.state !== 'installing').length
+}
+
+function updatedCount(items: BatchItem[]): number {
+  return items.filter((item) => item.state === 'updated').length
+}
+
+/**
+ * Water filling the card as updates install. A finished step settles at its share, a running
+ * step creeps toward most of its slot until it really ends, and a download glides with its
+ * percent. Only the level's transform and the wave layers move.
+ */
+function UpdateWater({
+  level,
+  rise = 0,
+  stream = false,
+  drain = false,
+  label,
+  value,
+  max,
+}: {
+  /** The share done, 0 to 1. */
+  level: number
+  /** The share the running step creeps into, 0 to 1; 0 while nothing runs. */
+  rise?: number
+  /** The level is a download's percent, reported about once a second. */
+  stream?: boolean
+  /** Fades the water out a moment after it shows. */
+  drain?: boolean
+  label: string
+  /** What assistive tech reads: a count of `max`, a percent, or null when unknown. */
+  value: number | null
+  max?: number
+}) {
+  const step = `${level}:${rise}`
+  const [rising, setRising] = useState<string | null>(null)
+  useEffect(() => {
+    if (rise <= 0 || prefersReducedMotion()) return
+    const timer = setTimeout(() => setRising(step), WATER_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [rise, step])
+  const creeping = rising === step
+  const shown = creeping ? level + rise * WATER_RISE_CAP : level
+  const motion = creeping ? WATER_RISE : stream ? WATER_STREAM : WATER_STEP
   return (
-    <div
-      role="progressbar"
-      aria-label={t('harness.progress')}
-      aria-valuemin={0}
-      aria-valuemax={items.length}
-      aria-valuenow={done}
-      className="flex gap-0.75"
+    <ProgressPrimitive.Root
+      value={value}
+      max={max}
+      aria-label={label}
+      data-drain={drain ? '' : undefined}
+      className="kettu-update-water pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
     >
-      {items.map((item) => (
-        <span
-          key={item.agentId}
-          className={cn(
-            'kettu-update-sheen-track relative h-0.75 flex-1 overflow-hidden rounded-xs',
-            item.state === 'waiting'
-              ? 'bg-[repeating-linear-gradient(-45deg,var(--border-soft)_0_3px,transparent_3px_5px)] shadow-[inset_0_0_0_var(--hairline)_var(--border-soft)]'
-              : 'bg-border-soft',
-          )}
-        >
-          {item.state === 'updated' && (
-            <span className="absolute inset-0 rounded-xs bg-(--text-secondary)" />
-          )}
-          {item.state === 'failed' && <span className="absolute inset-0 rounded-xs bg-danger" />}
-          {item.state === 'installing' && (
-            <span aria-hidden className="kettu-update-sheen absolute inset-0">
-              <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary)" />
-            </span>
-          )}
-        </span>
-      ))}
-    </div>
+      <WaveFill
+        percent={shown * 100}
+        width={WATER_WIDTH}
+        settleMs={WATER_SETTLE_MS}
+        style={
+          {
+            '--wave-level-duration': motion.duration,
+            '--wave-level-ease': motion.ease,
+          } as CSSProperties
+        }
+      />
+    </ProgressPrimitive.Root>
   )
 }
 
-/** The bar and, for more than one update, what comes next and how many are done. */
-function BatchProgress({ items, sayWaiting }: { items: BatchItem[]; sayWaiting: boolean }) {
-  const { t } = useTranslation('updates')
-  const done = items.filter((item) => item.state === 'updated').length
-  const queued = items.filter((item) => item.state === 'queued').length
-  const waiting = sayWaiting ? items.find((item) => item.state === 'waiting') : undefined
+/** The newest step a run printed, without its marker; a line that is only a bar is no step. */
+function lastStep(output: readonly string[] | undefined): string | null {
+  if (!output) return null
+  for (let i = output.length - 1; i >= 0; i--) {
+    const line = output[i]!.trim()
+    if (line && !BAR_ONLY.test(line)) return line.replace(STEP_MARKER, '')
+  }
+  return null
+}
+
+/** A run's newest step, each held long enough to read; when several come at once the last wins. */
+function useHeldStep(output: readonly string[] | undefined): string | null {
+  const latest = lastStep(output)
+  const [shown, setShown] = useState(latest)
+  const shownAt = useRef(0)
+  useEffect(() => {
+    if (latest === shown) return
+    const wait = Math.max(0, shownAt.current + STEP_HOLD_MS - performance.now())
+    const timer = setTimeout(() => {
+      shownAt.current = performance.now()
+      setShown(latest)
+    }, wait)
+    return () => clearTimeout(timer)
+  }, [latest, shown])
+  return shown
+}
+
+/** The note's words, fading in as each step replaces the last. */
+function StepNote({ text, title }: { text: string; title?: string }) {
   return (
-    <>
-      <BatchBar items={items} />
-      {items.length > 1 && (
-        <div className="mt-1.25 flex gap-2 text-[11px] leading-3.5 text-tertiary tabular">
-          <span className={cn('min-w-0 flex-1 truncate', waiting && 'text-warning')}>
-            {waiting
-              ? t('batch.waits', { name: waiting.name })
-              : queued > 0 && t('harness.more', { count: queued })}
-          </span>
-          <span>{t('batch.of', { done, total: items.length })}</span>
-        </div>
-      )}
-    </>
+    <span
+      key={text}
+      title={title}
+      className="motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-md)"
+    >
+      {text}
+    </span>
   )
 }
 
-/** A batch installing: the update it is on, the batch's bar under it. */
+/** A batch installing: the update it is on, the batch's water behind it. */
 function BatchCard({
   card,
   items,
@@ -633,18 +710,38 @@ function BatchCard({
     card.items.find((item) => item.state === 'installing') ??
     card.items.find((item) => item.state === 'queued')!
   const run = card.run?.agentId === subject.agentId ? card.run : null
-  const note = run?.output.at(-1) ?? run?.command ?? batchVersions(subject)
+  const step = useHeldStep(run?.output)
+  const note = step ?? run?.command ?? batchVersions(subject)
+  const total = card.items.length
+  const updated = updatedCount(card.items)
+  const waiting = card.items.find((item) => item.state === 'waiting')
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <CardFrame
         ref={ref}
         label={label}
         open={open}
+        fill={
+          <UpdateWater
+            level={endedCount(card.items) / total}
+            rise={subject.state === 'installing' ? 1 / total : 0}
+            label={t('harness.progress')}
+            value={updated}
+            max={total}
+          />
+        }
         hit={listHit(t('several.details'))}
         icon={<SubjectMark agentId={subject.agentId} state={subject.state} />}
         title={label}
-        note={<span title={run?.command}>{note}</span>}
-        below={<BatchProgress items={card.items} sayWaiting />}
+        note={<StepNote text={note} title={run?.command} />}
+        aside={total > 1 && t('batch.of', { done: updated, total })}
+        below={
+          waiting && (
+            <div className="truncate text-[11px] leading-3.5 text-warning">
+              {t('batch.waits', { name: waiting.name })}
+            </div>
+          )
+        }
         onClose={stopHarnessBatch}
         closeLabel={t('harness.stop')}
       />
@@ -669,6 +766,16 @@ function WaitingCard({
     <>
       <CardFrame
         label={label}
+        fill={
+          batch.length > 1 && (
+            <UpdateWater
+              level={endedCount(batch) / batch.length}
+              label={t('harness.progress')}
+              value={updatedCount(batch)}
+              max={batch.length}
+            />
+          )
+        }
         icon={<SubjectMark agentId={offer.agentId} state="waiting" />}
         title={label}
         note={t('harness.waitingNote', { count: item.running })}
@@ -677,7 +784,6 @@ function WaitingCard({
             {t('harness.now')}
           </CardButton>
         }
-        below={batch.length > 1 && <BatchProgress items={batch} sayWaiting={false} />}
         onClose={() => forgetHarnessUpdate(offer.agentId)}
         closeLabel={t('harness.dontWait')}
       />
@@ -688,23 +794,6 @@ function WaitingCard({
         onOpenChange={setAsking}
       />
     </>
-  )
-}
-
-/** A 3 px bar in grey: updating is routine work. Without a percentage a segment sweeps across. */
-function UpdateBar({ percent, label }: { percent: number | null; label: string }) {
-  return (
-    <ProgressPrimitive.Root value={percent} aria-label={label}>
-      <ProgressPrimitive.Track className="kettu-update-sheen-track relative h-0.75 overflow-hidden rounded-xs bg-border-soft">
-        {percent === null ? (
-          <span aria-hidden className="kettu-update-sheen absolute inset-0">
-            <span className="block h-full w-2/5 rounded-xs bg-(--text-secondary)" />
-          </span>
-        ) : (
-          <ProgressPrimitive.Indicator className="h-full rounded-xs bg-(--text-secondary) transition-[width] duration-(--duration-base)" />
-        )}
-      </ProgressPrimitive.Track>
-    </ProgressPrimitive.Root>
   )
 }
 
@@ -724,10 +813,11 @@ function InstallingCard({
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  const { run } = card
+  const { run, percent } = card
   const app = run.kind === 'app' ? appUpdateText(run.notice) : null
   const harness = run.kind === 'harness' ? run.run : null
-  const note = app?.note ?? harness?.output.at(-1) ?? harness?.command ?? ''
+  const step = useHeldStep(harness?.output)
+  const note = app?.note ?? step ?? harness?.command ?? ''
   const close =
     run.kind === 'harness'
       ? () => stopHarnessUpdate(run.run.agentId)
@@ -739,6 +829,15 @@ function InstallingCard({
       ref={ref}
       label={label}
       open={open}
+      fill={
+        <UpdateWater
+          level={percent === null ? 0 : percent / 100}
+          rise={percent === null ? 1 : 0}
+          stream={percent !== null}
+          label={app ? t('app.installing') : t('harness.progress')}
+          value={percent}
+        />
+      }
       hit={
         items.length > 0 && (
           <PopoverTrigger
@@ -760,22 +859,9 @@ function InstallingCard({
         )
       }
       title={label}
-      note={<span title={harness?.command}>{note}</span>}
-      below={
-        <>
-          <UpdateBar
-            percent={card.percent}
-            label={app ? t('app.installing') : t('harness.progress')}
-          />
-          {(card.more > 0 || card.percent !== null) && (
-            <div className="mt-1.25 flex text-[11px] leading-3.5 text-tertiary tabular">
-              <span className="flex-1">
-                {card.more > 0 && t('harness.more', { count: card.more })}
-              </span>
-              {card.percent !== null && <span>{card.percent}%</span>}
-            </div>
-          )}
-        </>
+      note={<StepNote text={note} title={harness?.command} />}
+      aside={
+        percent !== null ? `${percent}%` : card.more > 0 && t('harness.more', { count: card.more })
       }
       onClose={close}
       closeLabel={run.kind === 'harness' ? t('harness.stop') : t('app.cancel')}
@@ -845,6 +931,7 @@ function DoneCard({ items, label }: { items: BatchItem[]; label: string }) {
   return (
     <CardFrame
       label={label}
+      fill={<UpdateWater level={1} drain label={label} value={items.length} max={items.length} />}
       icon={<UpdateStack entries={items.map(batchEntry)} />}
       fades={items.length > STACK}
       title={label}

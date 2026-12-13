@@ -1,0 +1,659 @@
+/* Managed SSH Servers settings styles (strictly .ss-* namespace, theme-token driven). */
+
+.kettu-settings__body .ss-code,
+[data-slot='dialog-content'] .ss-code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--shell-ink);
+}
+
+.ss-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  color: var(--shell-ink);
+  cursor: pointer;
+}
+
+.ss-select svg {
+  flex: 0 0 auto;
+  color: var(--shell-muted);
+}
+
+.ss-addr {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: -0.1px;
+}
+
+/* Toolbar under the Servers page header. */
+.ss-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 22px;
+}
+
+.ss-bar > .ui-buttonc {
+  flex: 0 0 auto;
+}
+
+.ss-search {
+  position: relative;
+  flex: 0 1 240px;
+  min-width: 160px;
+}
+
+.ss-search > svg {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--shell-muted);
+  pointer-events: none;
+}
+
+.ss-search input {
+  padding-left: 30px;
+}
+
+.ss-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Borderless inline select trigger (group filter, add-dialog group picker). */
+.ss-plain {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--shell-ink);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.ss-plain:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ss-plain svg {
+  color: var(--shell-muted);
+}
+
+.ss-link {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--control-on);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ss-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.ss-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Server row layout and persistent action tools. */
+.ss-server .ui-sg-row {
+  gap: 12px;
+}
+
+.ss-server .k-end {
+  gap: 14px;
+}
+
+.ss-server[data-dim] .k-thing {
+  opacity: 0.55;
+}
+
+.ss-os {
+  color: var(--shell-muted);
+}
+
+.ss-prod {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  vertical-align: 1px;
+}
+
+.ss-tools {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.ss-tools .ui-buttonc {
+  width: 28px;
+  height: 28px;
+  color: var(--shell-muted);
+}
+
+.ss-end-note {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+}
+
+.ss-end-note .k-dot {
+  margin: 0 6px 0 0;
+  width: 6px;
+  height: 6px;
+}
+
+/* Status mark: ready = green dot alone, checking = TurnDots alone, other states = dot + words. */
+.ss-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-ink);
+  white-space: nowrap;
+}
+
+.ss-status > i {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--success);
+}
+
+.ss-status[data-kind='ready'] > i {
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+}
+
+.ss-status[data-kind='checking'] {
+  margin: 0 2px;
+  color: var(--thread-fox);
+}
+
+.ss-status[data-kind='down'],
+.ss-status[data-kind='git'],
+.ss-status[data-kind='unchecked'] {
+  color: var(--shell-muted);
+}
+
+.ss-status[data-kind='down'] > i,
+.ss-status[data-kind='git'] > i,
+.ss-status[data-kind='unchecked'] > i {
+  background: var(--shell-line-strong);
+}
+
+.ss-status[data-kind='signin'] > i,
+.ss-status[data-kind='newkey'] > i {
+  background: var(--tone-amber-dot);
+}
+
+.ss-status[data-kind='signin'],
+.ss-status[data-kind='newkey'] {
+  color: var(--tone-amber);
+}
+
+.ss-status[data-kind='changed'] > i {
+  background: var(--danger);
+}
+
+.ss-status[data-kind='changed'] {
+  color: var(--danger);
+}
+
+/* Inline fix drawer under a server row, aligned with row text (52px). */
+.ss-fix {
+  position: relative;
+  padding: 0 16px 14px 52px;
+  margin-top: -4px;
+}
+
+.ss-fix > p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-muted);
+  max-width: 560px;
+}
+
+.ss-fix .k-alert {
+  margin-top: 2px;
+}
+
+.ss-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ss-fix > .ss-acts {
+  display: flex;
+  margin-top: 10px;
+}
+
+.k-alert .ss-acts {
+  flex: 0 0 auto;
+}
+
+.ss-alert-stack {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 10px;
+  padding: 12px 14px 12px 16px;
+}
+
+.ss-alert-stack > svg {
+  margin-top: 1px;
+}
+
+.ss-alert-stack .k-alert__body {
+  flex: 1 1 calc(100% - 40px);
+}
+
+.ss-alert-stack .ss-acts {
+  flex-basis: 100%;
+  padding-left: 30px;
+}
+
+/* Fingerprint chip with copy icon (used in inline new-host-key fix and Edit dialog). */
+.ss-fp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  max-width: 560px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 8px;
+  background: var(--shell-frame);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+
+.ss-fp--form {
+  margin-top: 2px;
+  max-width: none;
+}
+
+.ss-fp__algo {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--shell-muted);
+  flex: 0 0 auto;
+}
+
+.ss-fp code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--shell-ink);
+}
+
+.ss-fp .ui-buttonc {
+  width: 26px;
+  height: 26px;
+}
+
+.ss-summary {
+  margin: 0 0 22px;
+}
+
+.ss-summary .k-alert small {
+  font-size: 12.5px;
+}
+
+/* Progress strip while batch-checking servers. */
+.ss-progress {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 22px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--shell-frame);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  overflow: hidden;
+}
+
+.ss-progress__lead {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  color: var(--thread-fox);
+}
+
+.ss-progress__text {
+  display: grid;
+}
+
+.ss-progress__text b {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--shell-strong);
+}
+
+.ss-progress__text small {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-muted);
+}
+
+.ss-progress__bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--border-subtle);
+}
+
+.ss-progress__bar > i {
+  display: block;
+  height: 100%;
+  background: var(--thread-fox);
+  border-radius: 0 2px 2px 0;
+  transition: width 240ms ease;
+}
+
+/* Add servers candidate list. */
+.ss-cands {
+  border-radius: 12px;
+  border: 1px solid var(--shell-line-strong);
+  overflow: hidden;
+}
+
+.ss-cands__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding: 0 14px;
+  background: var(--shell-frame);
+  box-shadow: inset 0 -0.5px 0 var(--shell-line-strong);
+  font-size: 12.5px;
+  color: var(--shell-ink);
+}
+
+.ss-cands__head b {
+  font-weight: 500;
+}
+
+.ss-cands__src {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--shell-muted);
+}
+
+.ss-cands__list {
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.ss-cand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+
+.ss-cand:hover:not([data-disabled]) {
+  background: var(--bg-hover);
+}
+
+.ss-cand[data-disabled] {
+  cursor: default;
+}
+
+.ss-cand + .ss-cand {
+  box-shadow: inset 0 0.5px 0 var(--border-subtle);
+}
+
+.ss-cand__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.ss-cand__text b {
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--shell-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-cand__text small {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--shell-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-cand[data-dim] .ss-cand__text {
+  opacity: 0.55;
+}
+
+.ss-tag {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+}
+
+.ss-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+}
+
+.ss-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--shell-ink);
+}
+
+.ss-opt > span:first-child {
+  color: var(--shell-muted);
+}
+
+.ss-opt__on {
+  color: var(--shell-ink);
+  cursor: pointer;
+}
+
+/* Sign in with… dropdown menu items. */
+.ss-mi-text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.ss-mi-text b {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--shell-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-mi-text small {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--shell-muted);
+}
+
+/* Dialog forms (New password, New key, Edit server). */
+.ss-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.ss-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ss-field > span,
+.ss-field > label {
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+
+.ss-field__hint {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.ss-keep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--shell-muted);
+}
+
+.ss-ro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--shell-frame);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+
+.ss-ro__l {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ss-ro .ss-addr {
+  font-size: 12.5px;
+  color: var(--shell-ink);
+}
+
+.ss-ro__src {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.ss-two {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.ss-checkline {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.ss-checkline > span:first-child {
+  margin-top: 2px;
+}
+
+.ss-checkline b {
+  display: block;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+
+.ss-checkline small {
+  display: block;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.ss-foot-note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--shell-muted);
+}
+
+.ss-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.ss-dialog-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}

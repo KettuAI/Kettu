@@ -28,7 +28,12 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
-import { followPageVisibility, followWindowFocus } from '@renderer/lib/page-visibility'
+import {
+  followPageVisibility,
+  followWindowFocus,
+  isWindowBlurred,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -689,7 +694,11 @@ function showFront(again = false): void {
       ? [...layoutIds, botMainSessionId]
       : layoutIds,
   )
-  const key = sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')
+  const focused = !windowHidden && !isWindowBlurred()
+  const key =
+    sessionIds.length === 0
+      ? ''
+      : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
   const sessionsState = useSessionsStore.getState()
   const unreadShownSessions = windowHidden
     ? []
@@ -703,7 +712,7 @@ function showFront(again = false): void {
     key,
     unreadSessionIds: unreadShownSessions,
     force: again,
-    send: (ids) => host('sessions.show', { sessionIds: ids }),
+    send: (ids) => host('sessions.show', { sessionIds: ids, focused }),
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
@@ -1002,6 +1011,9 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app?.setPageVisibility?.(hidden)
   })
   const onDesktopWindowFocus = !isWeb ? window.kettu.app?.onWindowFocus : undefined
+  subscribeWindowBlurred(() => {
+    showFront()
+  })
   followWindowFocus(
     onDesktopWindowFocus
       ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)

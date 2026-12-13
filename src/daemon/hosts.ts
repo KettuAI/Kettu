@@ -97,7 +97,12 @@ import {
   type RemoteInboxSettings,
   type SettingsFile,
 } from '@shared/settings'
-import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
+import type {
+  SshAuditRecord,
+  SshSecretsPush,
+  SshTestResult,
+  SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
@@ -213,6 +218,8 @@ export interface HostsOptions {
   sshSecrets?(): SshSecretsPush
   /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
   onSshAudit?(record: SshAuditRecord): void
+  /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
+  onSshProbeResults?(results: SshTestResult[]): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** 可选：宿主外部浏览器打开回调；无头 daemon 默认不提供并返回 false。 */
@@ -2329,6 +2336,11 @@ export class Hosts {
       case 'host:ssh-audit':
         if (typeof message.record === 'object' && message.record !== null) {
           this.options.onSshAudit?.(message.record)
+        }
+        break
+      case 'host:ssh-probe-results':
+        if (Array.isArray(message.results)) {
+          this.options.onSshProbeResults?.(message.results)
         }
         break
       case 'host:first-start':

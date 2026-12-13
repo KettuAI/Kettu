@@ -16,6 +16,7 @@ import {
   DEFAULT_SETTINGS,
   isCodeSize,
   isConversationWidth,
+  isEffortStyle,
   isTokenUnit,
   normalizeAppIcon,
   normalizeTrayIconColor,
@@ -268,6 +269,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     trayIconColor:
       normalizeTrayIconColor(next.appearance.trayIconColor) ??
       DEFAULT_SETTINGS.appearance.trayIconColor,
+    effortStyle: isEffortStyle(next.appearance.effortStyle)
+      ? next.appearance.effortStyle
+      : DEFAULT_SETTINGS.appearance.effortStyle,
     codeSize: isCodeSize(next.appearance.codeSize)
       ? next.appearance.codeSize
       : DEFAULT_SETTINGS.appearance.codeSize,
