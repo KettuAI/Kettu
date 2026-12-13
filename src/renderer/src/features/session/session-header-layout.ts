@@ -75,8 +75,8 @@ const MID_TITLE_MIN = 156
 const NARROW_TITLE_MIN = 132
 const XS_TITLE_MIN = 100
 
-const WIDE_CHROME_BASE = 62
-const COMPACT_CHROME_BASE = 54
+const WIDE_CHROME_BASE = 88
+const COMPACT_CHROME_BASE = 68
 const WIDE_CRUMB_WIDTH = 136
 const COMPACT_CRUMB_WIDTH = 44
 const ROUND_BADGE_WIDE = 48
@@ -207,8 +207,11 @@ export function computeSessionHeaderLayout({
     return { tier, visibleIds: allIds, hiddenIds: [] }
   }
 
-  // Avoid replacing a single nearly-fitting compact chip with an almost equal-width `+1` pill.
-  if (chips.length === 1 && compactTotal <= compactChipBudget + 8) {
+  // Avoid replacing a single nearly-fitting or narrower-than-`+1` compact chip with `+1`.
+  if (
+    chips.length === 1 &&
+    (compactTotal <= compactChipBudget + 8 || compactTotal <= OVERFLOW_CHIP_WIDTH)
+  ) {
     return { tier, visibleIds: allIds, hiddenIds: [] }
   }
 
