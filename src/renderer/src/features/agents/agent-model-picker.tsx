@@ -1118,7 +1118,7 @@ export function AgentModelPicker({
       const isUnreachable = isProviderUnreachable(provider)
       const isAuthBad = provider.status.state === 'auth_error'
       const isDown = isUnreachable || isAuthBad
-      const balance = formatProviderBalance(provider.balance)
+      const balance = formatProviderBalance(provider.balance, t('providers.balanceUnlimited'))
       const providerSource: RowSource = {
         key: provider.id,
         title: provider.name,

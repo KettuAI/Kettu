@@ -3,11 +3,13 @@
 
 import {
   PROVIDER_ID_RE,
+  PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_PROTOCOLS,
   isLoopbackUrl,
   isModelReasoningLevel,
   isProviderAuthKind,
   isProviderProtocol,
+  parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
@@ -179,12 +181,40 @@ function readBalanceSpec(value: unknown): ProviderBalanceSpec | null | 'invalid'
   if (!isRecord(value) || typeof value.reader !== 'string' || !PROVIDER_ID_RE.test(value.reader)) {
     return 'invalid'
   }
+  const spec: ProviderBalanceSpec = { reader: value.reader }
   if (value.url !== undefined) {
     const url = readHttpsUrl(value.url)
     if (!url) return 'invalid'
-    return { reader: value.reader, url }
+    spec.url = url
   }
-  return { reader: value.reader }
+  if (value.jsonPath !== undefined) {
+    if (typeof value.jsonPath !== 'string' || !parseBalanceJsonPath(value.jsonPath)) {
+      return 'invalid'
+    }
+    spec.jsonPath = value.jsonPath.trim()
+  }
+  if (value.currency !== undefined) {
+    if (
+      typeof value.currency !== 'string' ||
+      !/^[A-Z]{3,8}$/.test(value.currency.trim().toUpperCase())
+    ) {
+      return 'invalid'
+    }
+    spec.currency = value.currency.trim().toUpperCase()
+  }
+  if (value.scale !== undefined) {
+    if (
+      typeof value.scale !== 'number' ||
+      !Number.isFinite(value.scale) ||
+      value.scale <= 0 ||
+      value.scale > PROVIDER_MAX_BALANCE_SCALE
+    ) {
+      return 'invalid'
+    }
+    spec.scale = value.scale
+  }
+  if (spec.reader === 'custom' && (!spec.url || !spec.jsonPath)) return 'invalid'
+  return spec
 }
 
 function readEndpointsMap(value: unknown, allowLoopbackHttp: boolean): ProviderEndpoints | null {

@@ -702,6 +702,8 @@ function ProviderDetailBody({
                   <>
                     {balance?.error ? (
                       <span className="kmp-meta kmp-warn">{balance.error}</span>
+                    ) : balance?.unlimited ? (
+                      <span className="kmp-num">{t('providers.detail.balance.unlimited')}</span>
                     ) : balance && balance.total !== null ? (
                       <span className="kmp-num">
                         {formatCurrencyAmount(balance.total, balance.currency)}
@@ -716,21 +718,30 @@ function ProviderDetailBody({
                       onClick={runBalanceRefresh}
                     />
                   </>
-                ) : (
+                ) : dashboardUrl ? (
                   <>
                     <span className="kmp-meta">
                       {t('providers.detail.balance.noBalanceApi', { name: provider.name })}
                     </span>
-                    {dashboardUrl && (
-                      <button
-                        type="button"
-                        className="kmp-link"
-                        onClick={() => openExternalUrl(dashboardUrl)}
-                      >
-                        {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
-                        <Icon icon={ArrowUpRight01Icon} size={12} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="kmp-link"
+                      onClick={() => openExternalUrl(dashboardUrl)}
+                    >
+                      {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
+                      <Icon icon={ArrowUpRight01Icon} size={12} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="kmp-meta">{t('providers.detail.balance.notConfigured')}</span>
+                    <button
+                      type="button"
+                      className="kmp-link"
+                      onClick={() => setEndpointsDialogOpen(true)}
+                    >
+                      {t('providers.detail.balance.configure')}
+                    </button>
                   </>
                 )}
               </span>
@@ -774,6 +785,7 @@ function ProviderDetailBody({
       <EditEndpointsDialog
         open={endpointsDialogOpen}
         provider={provider}
+        presetBalanceReader={preset?.balance?.reader ?? null}
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
           await actions.updateProvider(provider.id, patch)
