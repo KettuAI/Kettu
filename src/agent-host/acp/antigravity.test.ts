@@ -6665,7 +6665,7 @@ describe("agy's binary media reads", () => {
     let sessionModelOptions: Array<{
       id: string
       name: string
-      category: 'model'
+      category: 'model' | 'mode'
       type: 'select'
       currentValue: string
       options: Array<{ value: string; name: string }>

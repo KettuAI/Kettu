@@ -30223,10 +30223,10 @@ describe('Non-interactive startup option failures and agy session/new self-heali
     await expect(
       sessions.createRun({
         routine: {
-          id: 'routine-1',
-          name: 'Nightly',
+          routineId: 'r-000000000001',
           runId: 'run-1',
-          agentId: 'antigravity',
+          trigger: 'manual',
+          scheduledFor: null,
         },
         agentId: 'antigravity',
         projectPath: repo,
@@ -30244,7 +30244,6 @@ describe('Non-interactive startup option failures and agy session/new self-heali
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Interactive check' }],
       options: { model: 'gemini-4-neon' },
-      user: true,
     })
     const opened = await sessions.open(interactive.id)
     expect(opened.session.queuePaused).toBe(true)
