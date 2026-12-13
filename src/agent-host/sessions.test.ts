@@ -23679,7 +23679,39 @@ describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
       text: '优先排查 token 刷新',
     })
 
-    // 5. Worker 被标记 killed 后，再次私信必须立即拒绝。
+    // 4b. Queued direct messages while the worker is running drain automatically once it becomes idle.
+    coordTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    const queued = await sessions.queue(activeWorker.id, [
+      { type: 'text', text: 'queued follow-up' },
+    ])
+    expect(queued.itemId).toBeTruthy()
+    expect(promptedCalls).toHaveLength(1)
+    coordTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(promptedCalls).toHaveLength(2))
+    expect(promptedCalls[1]).toEqual({
+      sessionId: 'agy-worker-a',
+      text: 'queued follow-up',
+    })
+
+    // 5. Worker 被标记 killed 后，再次私信与恢复队列必须立即拒绝。
     coordTarget.apply({
       patches: [],
       effects: [
@@ -23701,6 +23733,7 @@ describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
     await expect(
       sessions.prompt(activeWorker.id, [{ type: 'text', text: 'killed 后再发' }]),
     ).rejects.toThrow(HostError)
+    await expect(sessions.resumeQueue(activeWorker.id)).rejects.toThrow(HostError)
   })
 })
 

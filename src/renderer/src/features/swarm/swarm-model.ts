@@ -2,13 +2,15 @@
 // coordinator draft builders, slash command helpers, and worker DM bar mode.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { canonicalClaudeModel } from '@shared/agents'
 import type {
   SwarmBadgeSummary,
   SwarmMember,
   SwarmMemberColorKey,
   SwarmMemberInfo,
 } from '@shared/swarm'
-import type { SlashCommand, ThreadState } from '@shared/thread'
+import type { ConfigOption, SlashCommand, ThreadState } from '@shared/thread'
+import { shownChoice } from '@renderer/features/session/composer/model-list'
 
 /** Safe control action routed to the Coordinator composer (never writes disk directly). */
 export type SwarmCoordinatorAction = 'switch-model' | 'kill'
@@ -186,4 +188,49 @@ export function swarmMemberInitial(name: string): string {
   const cleaned = name.trim().replace(/^@+/, '')
   const char = Array.from(cleaned).find((c) => /[\p{L}\p{N}]/u.test(c)) ?? Array.from(cleaned)[0]
   return (char ?? '?').toUpperCase()
+}
+
+export interface ResolvedSwarmModelLabel {
+  name: string
+  detail: string | null
+}
+
+/**
+ * Resolves a Swarm worker's raw model id (e.g. `gemini-4-neon-xhigh`) against the parent
+ * Coordinator's model & thought-level config choices into a friendly trigger label.
+ */
+export function resolveSwarmModelLabel(
+  config: readonly ConfigOption[] | undefined,
+  rawModelId: string | null | undefined,
+): ResolvedSwarmModelLabel | null {
+  const id = rawModelId?.trim()
+  if (!id) return null
+  const modelChoices = config?.find((o) => o.category === 'model')?.choices ?? []
+  const effortChoices = config?.find((o) => o.category === 'thought_level')?.choices ?? []
+
+  const findModel = (candidate: string) => {
+    const lower = candidate.toLowerCase()
+    const canonical = canonicalClaudeModel(candidate)
+    const matched = modelChoices.find(
+      (choice) =>
+        choice.value.toLowerCase() === lower ||
+        (choice.modelId && choice.modelId.toLowerCase() === lower) ||
+        (choice.modelId && canonicalClaudeModel(choice.modelId) === canonical),
+    )
+    if (!matched) return null
+    return shownChoice(modelChoices, matched.value)?.name ?? matched.name
+  }
+
+  const exact = findModel(id)
+  if (exact) return { name: exact, detail: null }
+
+  const lowerId = id.toLowerCase()
+  for (const effort of effortChoices) {
+    const suffix = `-${effort.value.toLowerCase()}`
+    if (!lowerId.endsWith(suffix) || id.length <= suffix.length) continue
+    const baseName = findModel(id.slice(0, -suffix.length))
+    if (baseName) return { name: baseName, detail: effort.name }
+  }
+
+  return { name: id, detail: null }
 }

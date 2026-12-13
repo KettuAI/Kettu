@@ -3240,12 +3240,12 @@
       "backToCoordinator": "返回 Coordinator",
       "dmBadge": "直连私信 · @{{name}}",
       "privateHint": "仅此成员可见，不发至共享消息板",
-      "askSwitchModel": "请求换模型",
-      "placeholder": "给 @{{name}} 发私信（Enter 发送，Shift+Enter 换行）…",
+      "askSwitchModel": "请 Coordinator 切换模型",
+      "modelManagedHint": "Swarm 成员 @{{name}} 的模型由 Coordinator 统一切换，点击下方将在 Coordinator 输入框预填切换指令。",
+      "modelMenuLabel": "@{{name}} 当前模型：{{model}}",
+      "placeholder": "给 @{{name}} 发私信…",
       "inputLabel": "给 @{{name}} 发送直连私信",
-      "defaultModel": "默认模型",
-      "acpDirect": "ACP 直连",
-      "send": "发送"
+      "defaultModel": "默认模型"
     },
     "toast": {
       "switchModelPrefilled": "已切回 Coordinator 并预填 @{{name}} 的换模型指令，请确认后发送",

@@ -1,10 +1,8 @@
 /* Swarm lanes + board seating, member marks, header chip, thread approval row, sidebar rows,
-   and worker direct-message bar. All color values come from tokens.css. */
+   and slash menu badges. All color values come from tokens.css. */
 
 .ksw-pane,
 .ksw-badge,
-.ksw-worker-dm,
-.ksw-worker-readonly,
 .ksw-header-chip,
 .ksw-approval-row {
   --ksw-accent: var(--control-on);
@@ -46,55 +44,6 @@
 .ksw-badge--fox {
   background: var(--ksw-fox-soft);
   color: var(--ksw-fox-ink);
-}
-.ksw-badge--muted {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
-
-.ksw-dot {
-  display: inline-block;
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-}
-.ksw-dot--muted {
-  background: var(--text-disabled);
-}
-
-.ksw-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: calc(5px * var(--spacing-scale));
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--border-default);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  font-weight: var(--weight-medium);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease,
-    opacity var(--duration-xs) ease;
-}
-.ksw-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-.ksw-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-.ksw-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 .ksw-empty {
@@ -379,130 +328,23 @@
   flex: none;
 }
 
-/* ========================= Worker direct-message bar & readonly banner ========================= */
-
-.ksw-worker-dm {
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--spacing-scale));
-}
-.ksw-worker-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
-  padding: 6px 10px;
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--bg-subtle);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.ksw-worker-banner__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 0;
-}
-.ksw-worker-banner__acts {
-  display: flex;
-  align-items: center;
-  gap: calc(5px * var(--spacing-scale));
-}
-.ksw-worker-box {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 10px 12px 8px;
-  border-radius: calc(var(--radius) * 13 / 6);
-  background: var(--bg-surface);
-  box-shadow:
-    inset 0 0 0 1px var(--border-default),
-    var(--elevation-card);
-}
-.ksw-worker-box:focus-within {
-  box-shadow:
-    inset 0 0 0 1px var(--ksw-accent-ring),
-    var(--elevation-card);
-}
-.ksw-worker-box__input {
-  width: 100%;
-  min-height: 22px;
-  max-height: 110px;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13.5px;
-  line-height: 1.5;
-}
-.ksw-worker-box__input::placeholder {
-  color: var(--text-placeholder);
-}
-.ksw-worker-box__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.ksw-worker-box__left {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 0;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  color: var(--text-tertiary);
-}
-.ksw-worker-box__actions {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-}
-.ksw-worker-send {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: calc(5px * var(--spacing-scale));
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--fill-ink);
-  color: var(--on-fill);
-  font: inherit;
-  font-size: var(--text-small);
+/* Match AgentModelPicker's .ui-mdpc__trigger inside the Session Composer tools row. */
+.kettu-composer .ksw-model-trigger {
+  gap: 6px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius) - 1px);
   font-weight: var(--weight-medium);
-  cursor: pointer;
-  transition: opacity var(--duration-xs) ease;
+  color: var(--composer-text);
+  --agent-dot-ring: var(--composer-bg);
 }
-.ksw-worker-send:hover:not(:disabled) {
-  opacity: 0.9;
+.kettu-composer .ksw-model-trigger:hover,
+.kettu-composer .ksw-model-trigger:is([aria-expanded='true'], [data-popup-open]) {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
 }
-.ksw-worker-send:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
+.kettu-composer .ksw-model-trigger .ui-ccc__model-logo {
+  overflow: visible;
 }
-.ksw-worker-readonly {
-  display: flex;
-  align-items: center;
-  gap: calc(10px * var(--spacing-scale));
-  padding: 10px 13px;
-  border-radius: var(--radius-card);
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--border-subtle);
-  font-size: calc(12.5px * var(--type-scale-small));
-  color: var(--text-secondary);
-}
-.ksw-worker-readonly__text {
-  flex: 1;
-  min-width: 0;
-}
-.ksw-worker-readonly__text b {
-  font-family: var(--font-mono, ui-monospace);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
+.kettu-composer .ksw-model-trigger .ui-ccc__chevron {
+  margin-left: -2px;
 }
