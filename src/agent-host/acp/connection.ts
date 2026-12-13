@@ -741,6 +741,33 @@ export function isAgyServerRestartNotice(text: string): boolean {
   return AGY_SERVER_RESTART_NOTICE.test(text)
 }
 
+function matchesAgyServerRestartUpdate(update: SessionUpdate): boolean {
+  switch (update.sessionUpdate) {
+    case 'notice':
+      return (
+        isAgyServerRestartNotice(update.title) ||
+        (typeof update.description === 'string' && isAgyServerRestartNotice(update.description))
+      )
+    case 'session_message': {
+      const text = (update.content ?? [])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('')
+      return isAgyServerRestartNotice(text)
+    }
+    case 'session_message_chunk':
+      return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
+    case 'user_message_chunk':
+      return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
+    case 'agent_message_chunk': {
+      if (update.content.type !== 'text') return false
+      const inlineWarning = parseAgyInlineWarning(update.content.text)
+      return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
+    }
+    default:
+      return false
+  }
+}
+
 /** Kettu's prompt blocks as ACP content blocks. */
 function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
@@ -2120,6 +2147,10 @@ export class AcpConnection implements AgentConnection {
       return
     }
     if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
+    if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
+      // agy stopped all subagents when its server restarted; converge tracked running children.
+      this.subagents?.restarted(this.agyRootOf(sessionId))
+    }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying
       const inlineWarning = parseAgyInlineWarning(update.content.text)
