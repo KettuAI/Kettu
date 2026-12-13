@@ -12,6 +12,13 @@ export interface GlideFillOptions {
   followFocus?: boolean
 }
 
+// A row gains or loses its own fill without moving, such as when a click makes it the current one.
+const WATCH: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributeFilter: ['aria-current', 'aria-checked', 'data-popup-open', 'data-multi-selected'],
+}
+
 /**
  * One fill behind the rows of `container` that glides to the row under the pointer, as the model
  * picker's does, and follows it while the container scrolls. The container must hold absolutely
@@ -88,7 +95,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
 
   const onMove = (event: PointerEvent) => {
     if (event.pointerType === 'touch') return
-    if (!pointer) observer.observe(container, { childList: true, subtree: true })
+    if (!pointer) observer.observe(container, WATCH)
     pointer = { x: event.clientX, y: event.clientY }
     if (!(event.target instanceof Element)) return
     const row = options.resolve(event.target)
@@ -118,7 +125,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   if (options.followFocus) container.addEventListener('focusin', onFocus)
   if (options.rest) {
     // A menu keeps watching while open: its chosen row can change under the fill.
-    observer.observe(container, { childList: true, subtree: true })
+    observer.observe(container, WATCH)
     place(options.rest(), false)
   }
 

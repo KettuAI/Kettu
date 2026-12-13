@@ -19,9 +19,10 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
     // Over the 2 px between rows the fill stays where it is.
     return target.closest(OFF_ROWS) ? null : undefined
   },
+  // A tooltip open on a row marks it popup-open too, but leaves the hover fill to the glide.
   ownsFill: (row) =>
     row.matches(
-      '[aria-current="page"], [data-multi-selected], [data-popup-open], .kettu-row-in-view, :focus-visible',
+      '[aria-current="page"], [data-multi-selected], [data-popup-open]:not([data-base-ui-tooltip-trigger]), .kettu-row-in-view, :focus-visible',
     ) || !!row.parentElement?.matches(`:is(${HOLDERS}):is([data-menu], :has(:focus-visible))`),
 }
 

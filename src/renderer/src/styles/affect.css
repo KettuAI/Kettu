@@ -1420,6 +1420,10 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-semibold);
   color: var(--ink);
 }
+/* A folded host keeps its arrow, so the fold is seen without pointing at it. */
+.kettu-host-row > .kettu-host-row__item[aria-expanded='false'] .ui-as-chat-folder__arrow {
+  opacity: 1;
+}
 .kettu-host-row__logo {
   display: grid;
   flex: none;
