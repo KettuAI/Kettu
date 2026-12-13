@@ -144,23 +144,28 @@
   flex-wrap: wrap;
 }
 
-.kb-project-card[data-wrap-tags='true'] .kb-proj__scope,
 .kb-project-card[data-wrap-tags='true'] .kb-proj__branch {
   max-width: 100%;
 }
 
 .kb-proj__scope {
+  display: inline-flex;
   flex: 0 1 auto;
+  align-items: center;
   min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: calc(var(--radius) * 5 / 6);
   background: var(--bg-hover);
   font-size: calc(10.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.kb-proj__scope-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kb-proj__end {
