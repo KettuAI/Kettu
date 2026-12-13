@@ -1,4 +1,6 @@
-// Settings › SSH Servers section definition hook.
+// Settings › Developer tools › SSH servers section definition hook.
+// Exposes one card containing the master switch and three item rows (Servers, Credentials,
+// Audit log), each opening its own dedicated sub-page.
 
 import { ServerStack02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -6,16 +8,25 @@ import { openSettingsItem } from '@renderer/stores/view'
 import type { SectionDef } from '../model'
 import { SshAuditPage } from './ssh-audit-page'
 import { SshCredentialsPage } from './ssh-credentials-page'
-import { SshMasterSwitch, SshServersWorkbench } from './ssh-servers-workbench'
+import {
+  SshDevtoolsAuditRow,
+  SshDevtoolsCredentialsRow,
+  SshDevtoolsServersRow,
+  SshMasterSwitch,
+  SshServersPage,
+} from './ssh-servers-workbench'
+import './ssh-servers.css'
 
 export function useSshServersSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const group = { id: 'ssh-servers', label: t('sections.ssh-servers') }
   return {
     id: 'ssh-servers',
     title: t('sections.ssh-servers'),
     description: t('pages.ssh-servers'),
     icon: ServerStack02Icon,
     itemPage: (item) => {
+      if (item === 'servers') return <SshServersPage />
       if (item === 'credentials') return <SshCredentialsPage />
       if (item === 'audit') return <SshAuditPage />
       return null
@@ -24,34 +35,32 @@ export function useSshServersSection(): SectionDef {
       {
         id: 'enabled',
         setting: 'ssh-servers.enabled',
-        group: { id: 'ssh-master', label: t('sshServers.groups.general'), unlabeled: true },
+        group,
         render: () => <SshMasterSwitch />,
       },
       {
         id: 'servers',
         setting: 'ssh-servers.servers',
-        group: {
-          id: 'ssh-workbench',
-          label: t('sshServers.groups.servers'),
-          plain: true,
-          unlabeled: true,
-        },
+        group,
         layout: 'custom',
-        render: () => <SshServersWorkbench />,
+        open: () => openSettingsItem('ssh-servers', 'servers'),
+        render: () => <SshDevtoolsServersRow />,
       },
       {
         id: 'credentials',
         setting: 'ssh-servers.credentials',
-        searchOnly: true,
+        group,
+        layout: 'custom',
         open: () => openSettingsItem('ssh-servers', 'credentials'),
-        render: () => null,
+        render: () => <SshDevtoolsCredentialsRow />,
       },
       {
         id: 'audit',
         setting: 'ssh-servers.audit',
-        searchOnly: true,
+        group,
+        layout: 'custom',
         open: () => openSettingsItem('ssh-servers', 'audit'),
-        render: () => null,
+        render: () => <SshDevtoolsAuditRow />,
       },
     ],
   }

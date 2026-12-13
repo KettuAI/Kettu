@@ -4170,24 +4170,172 @@
   "sshServers": {
     "groups": {
       "general": "Managed SSH",
-      "servers": "Servers"
+      "servers": "Servers",
+      "other": "Other",
+      "none": "None",
+      "newGroup": "New group…"
     },
     "enabled": {
-      "name": "Enable managed SSH tools for agents",
-      "description": "Exposes SSH tools only when enabled and at least one server is configured. Turning this off disconnects all active sessions immediately.",
+      "name": "Let agents use SSH servers",
+      "description": "Agents ask before they connect, and every command goes in the audit log.",
       "keywords": "ssh server remote bastion sftp key"
     },
     "servers": {
-      "name": "Managed SSH servers",
-      "description": "Servers managed on this host with pinned fingerprints and isolated credentials.",
-      "keywords": "ssh host inventory server production bastion"
+      "name": "Servers",
+      "description": "Reached the way ssh does, with your keys and config.",
+      "keywords": "ssh host inventory server production bastion config"
+    },
+    "devtools": {
+      "serversName": "Servers",
+      "serversDesc": "Reached the way <code>ssh</code> does, with your keys and config",
+      "readyCount": "{{count}} ready",
+      "serverCount_one": "{{count}} server",
+      "serverCount_other": "{{count}} servers",
+      "credentialsName": "Credentials",
+      "credentialsDesc": "Passwords and keys for servers your SSH setup cannot sign in to",
+      "auditName": "Audit log",
+      "auditDesc": "What agents ran on each server",
+      "auditToday": "{{count}} today"
+    },
+    "page": {
+      "emptySub": "No servers yet",
+      "emptyTitle": "No servers yet",
+      "emptyHint": "Add them from your SSH config, or enter one by hand.",
+      "totalOnly_one": "{{count}} server",
+      "totalOnly_other": "{{count}} servers",
+      "allReady_one": "{{count}} server · all ready",
+      "allReady_other": "{{count}} servers · all ready",
+      "readyPart": "{{count}} ready",
+      "needYouPart": "{{count}} need you",
+      "unreachablePart": "{{count}} unreachable",
+      "configHint": "Servers from your SSH config sign in the way <code>ssh</code> does in Terminal: same keys, agent, jump hosts and known hosts. Kettu never copies a key."
+    },
+    "checking": {
+      "title_one": "Checking {{count}} server",
+      "title_other": "Checking {{count}} servers",
+      "sub": "{{ready}} ready so far · each one signs in with your SSH setup"
+    },
+    "summary": {
+      "title_one": "{{count}} server needs you",
+      "title_other": "{{count}} servers need you",
+      "newKey_one": "{{count}} new host key",
+      "newKey_other": "{{count}} new host keys",
+      "signin": "{{count}} sign-in failed",
+      "changed": "{{count}} host key changed",
+      "sep": ", ",
+      "join": "{{list}}.",
+      "showOnlyThese": "Show only these",
+      "showAll": "Show all"
+    },
+    "status": {
+      "ready": "Ready",
+      "checking": "Checking",
+      "signinFailed": "Sign-in failed",
+      "newHostKey": "New host key",
+      "hostKeyChanged": "Host key changed",
+      "unreachable": "Unreachable",
+      "gitOnly": "Git only",
+      "unchecked": "Not checked"
+    },
+    "badges": {
+      "production": "Production"
+    },
+    "row": {
+      "via": "via {{jump}}"
+    },
+    "fix": {
+      "newKeyDesc": "First connection to {{alias}}: its host key is not in <code>known_hosts</code> yet. Check that it matches the server.",
+      "trust": "Trust",
+      "notNow": "Not now",
+      "signInWith": "Sign in with…",
+      "checkAgain": "Check again",
+      "signinNeedsPassword": "{{alias}} did not accept the keys from your SSH setup and asks for a password.",
+      "signinTooManyFailures": "{{alias}} closed the connection after too many key attempts from your SSH setup.",
+      "signinConfigFailed": "{{alias}} did not accept the sign-in from your SSH setup.",
+      "signinNoCredential": "{{alias}} has no saved credential to sign in with yet.",
+      "signinCredentialFailed": "{{alias}} rejected the saved credential.",
+      "changedTitle": "Host key changed, connection stopped",
+      "changedBody": "Expected <code1>{{expected}}</code1>, got <code2>{{received}}</code2>. Normal after a reinstall; if the server was not reinstalled, do not trust it.",
+      "trustNewKey": "Trust new key",
+      "copyBoth": "Copy both"
+    },
+    "signIn": {
+      "menuTitle": "Sign in to {{alias}} with",
+      "sshConfig": "SSH config",
+      "failedJustNow": "Failed just now",
+      "chooseCredential": "Choose a credential",
+      "newPassword": "New password…",
+      "newKey": "New key…",
+      "shortPassword": "Password",
+      "shortKey": "Key",
+      "shortAgent": "SSH agent"
+    },
+    "quickCred": {
+      "passwordTitle": "Sign in to {{alias}} with a password",
+      "keyTitle": "Sign in to {{alias}} with a key",
+      "subtitleConfig": "{{address}} · from your SSH config",
+      "name": "Name",
+      "user": "User",
+      "password": "Password",
+      "saveAndCheck": "Save and check",
+      "keepMacKeychain": "Kept in the macOS Keychain on this Mac. Agents never see it.",
+      "keepKeychain": "Kept in this computer’s keychain. Agents never see it.",
+      "keepFile": "Kept in a private 0600 file in Kettu’s data folder. Agents never see it."
+    },
+    "edit": {
+      "title": "Edit {{alias}}",
+      "checkedAgo": "checked {{ago}}",
+      "signInWith": "Sign in with",
+      "signInConfigHint": "Your SSH config picks the key, agent and jump host, as in Terminal.",
+      "signInOverrideHint": "Kettu signs in with this saved credential instead of your SSH config.",
+      "signInCredentialHint": "Kettu signs in with this saved credential.",
+      "signInUnboundHint": "Choose a saved credential, or add a new password or key.",
+      "address": "Address",
+      "inFile": "in {{path}}",
+      "openConfig": "Open config",
+      "addressConfigHint": "Comes from your SSH config; change it there.",
+      "groupPlaceholder": "e.g. Cloud",
+      "note": "Note",
+      "production": "Production",
+      "productionHint": "Agents ask before every command, even read-only ones.",
+      "hostKey": "Host key",
+      "hostKeyUnchecked": "Not checked yet.",
+      "trustedInKnownHosts": "Trusted in {{path}}.",
+      "trustedInKettuKnownHosts": "Trusted in Kettu’s known hosts.",
+      "trustedInKettu": "Pinned in Kettu."
+    },
+    "add": {
+      "title": "Add servers",
+      "descConfig": "Kettu signs in to these the way <code>ssh</code> does in Terminal. Nothing to set up.",
+      "descManual": "Enter a server by hand. Kettu checks it after it is added.",
+      "descCsv": "Paste one server per line. Kettu checks each one after it is added.",
+      "tabs": {
+        "sshConfig": "SSH config",
+        "manual": "Enter manually",
+        "csv": "Paste a list"
+      },
+      "selectedOf": "{{selected}} of {{total}} selected",
+      "tagAdded": "Added",
+      "markProduction": "Mark as production",
+      "footNote": "Each server is checked after it is added.",
+      "submitCount_one": "Add {{count}} server",
+      "submitCount_other": "Add {{count}} servers",
+      "submitOne": "Add server",
+      "submitNone": "Add servers"
+    },
+    "time": {
+      "justNow": "just now",
+      "minutesAgo": "{{count}} min ago",
+      "hoursAgo": "{{count}} hr ago",
+      "daysAgo_one": "{{count}} day ago",
+      "daysAgo_other": "{{count}} days ago"
     },
     "credentials": {
-      "name": "Shared SSH credentials",
-      "description": "Manage private keys, passwords, and SSH agent credentials including 1Password.",
+      "name": "Credentials",
+      "description": "Passwords and keys for servers your SSH setup cannot sign in to.",
       "keywords": "ssh key pem password keychain credential 1password agent ssh-agent",
-      "title": "Shared SSH credentials",
-      "subtitle": "Managed secrets are encrypted in the OS keychain (or a 0600 local file on headless daemons). SSH agents such as 1Password keep private keys in their own vault and sign on demand.",
+      "title": "Credentials",
+      "subtitle": "Passwords and keys for servers your SSH setup cannot sign in to. Kept in the OS keychain (or a 0600 local file on headless daemons).",
       "add": "Add credential",
       "addTitle": "Add SSH credential",
       "editTitle": "Rotate or edit credential",
@@ -4196,7 +4344,7 @@
       "types": {
         "managed_key": "Private key",
         "managed_password": "Password",
-        "key_file": "Local key",
+        "key_file": "Key file",
         "ssh_agent": "SSH agent"
       },
       "agentProviderLabel": "Agent source",
@@ -4241,10 +4389,10 @@
       "toastDeleted": "Deleted credential “{{name}}”."
     },
     "audit": {
-      "name": "SSH audit log",
-      "description": "Host-local record of SSH access grants, commands, file reads, and security alerts.",
+      "name": "Audit log",
+      "description": "What agents ran on each server.",
       "keywords": "ssh audit log history security",
-      "title": "SSH audit log",
+      "title": "Audit log",
       "subtitle": "Stored locally on this host for 30 days. Never included in problem reports or diagnostics bundles.",
       "refresh": "Refresh",
       "export": "Export JSONL",
@@ -4267,6 +4415,8 @@
     },
     "actions": {
       "addServers": "Add servers",
+      "check": "Check",
+      "checkAll": "Check all",
       "credentials": "Credentials",
       "manageCredentials": "Manage credentials",
       "auditLog": "Audit log",
@@ -4274,7 +4424,9 @@
       "verifyUnverified_other": "Verify {{count}} unverified",
       "test": "Test & verify fingerprint",
       "edit": "Edit",
+      "remove": "Remove",
       "delete": "Delete",
+      "copy": "Copy",
       "cancel": "Cancel",
       "close": "Close",
       "save": "Save",
@@ -4284,10 +4436,11 @@
     },
     "loading": "Loading managed SSH servers…",
     "empty": {
-      "title": "No managed SSH servers on this host",
-      "description": "Import servers from ~/.ssh/config, paste a CSV batch, or add one manually. Agents cannot connect until you verify host fingerprints and grant a session lease."
+      "title": "No servers yet",
+      "description": "Add them from your SSH config, or enter one by hand."
     },
     "filter": {
+      "searchShort": "Search servers",
       "searchPlaceholder": "Search alias, host, user, group, or note…",
       "allGroups": "All groups",
       "noMatches": "No servers match the current filters.",
@@ -4337,7 +4490,7 @@
       "credential": "Credential",
       "unboundCredential": "None (bind later)",
       "note": "Purpose note",
-      "notePlaceholder": "e.g. Nginx reverse proxy"
+      "notePlaceholder": "e.g. nginx + node, deploys from CI"
     },
     "aliasError": {
       "empty": "Enter a server alias. Start with an ASCII letter or digit and use only letters, digits, \".\", \"_\", or \"-\" (max {{max}} characters).",
@@ -4359,12 +4512,12 @@
       },
       "discovering": "Reading ~/.ssh/config…",
       "discoverFailed": "Could not read ~/.ssh/config",
-      "discoverEmpty": "No hosts found in ~/.ssh/config. Switch to Manual or Batch CSV to add servers.",
+      "discoverEmpty": "No hosts found in ~/.ssh/config. Switch to Enter manually or Paste a list to add servers.",
       "alreadyAdded": "Already added",
       "csvHelp": "One server per line: alias, user@host:port, group, tier (standard|production) — or just user@host:port",
       "csvBindCredential": "Bind shared credential to imported rows",
-      "csvReady_one": "{{count}} server ready to import",
-      "csvReady_other": "{{count}} servers ready to import",
+      "csvReady_one": "{{count}} server ready to add",
+      "csvReady_other": "{{count}} servers ready to add",
       "autoProbe": "Test connection & verify host keys right after import"
     },
     "fingerprint": {
@@ -4389,17 +4542,25 @@
       "trustSelected_other": "Trust {{count}} fingerprints"
     },
     "leases": {
+      "groupTitle": "Agent access",
       "title": "Active session leases",
       "empty": "No active SSH session leases on this host.",
       "levelRead": "Read-only",
       "levelExec": "Read + Exec",
+      "readOnly": "Read-only",
+      "runCommands": "Run commands",
       "expiresIn": "Expires in {{remaining}}",
       "untilSessionEnds": "this session",
+      "thisSession": "this session",
+      "leftHoursMins": "{{hours}}h {{minutes}}m left",
+      "leftHours": "{{hours}} hr left",
+      "leftMins": "{{minutes}} min left",
+      "leftSecs": "{{seconds}}s left",
       "revoke": "Revoke",
       "revokeAll": "Revoke all"
     },
     "forwards": {
-      "title": "Active port forwards",
+      "title": "Port forwards",
       "open": "Preview",
       "copyUrl": "Copy URL",
       "stop": "Disconnect",
@@ -4420,7 +4581,8 @@
       "allLeasesRevoked": "All SSH leases revoked and connections closed.",
       "forwardStopped": "SSH port forward disconnected.",
       "allForwardsStopped": "All SSH port forwards disconnected.",
-      "forwardCopied": "Copied {{url}}"
+      "forwardCopied": "Copied {{url}}",
+      "copiedBoth": "Copied both fingerprints."
     }
   },
   "providers": {

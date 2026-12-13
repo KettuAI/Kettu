@@ -27,7 +27,7 @@ export const SshAlertEntry = memo(function SshAlertEntry({
   if (!entry) return null
 
   const openSshSettings = (): void => {
-    openHostSettingsItem(hostId, 'ssh-servers', null)
+    openHostSettingsItem(hostId, 'ssh-servers', 'servers')
   }
 
   if (entry.alertKind === 'host_key_mismatch') {
