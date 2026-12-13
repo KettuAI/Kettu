@@ -322,12 +322,12 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "自动归档已完成的 Bot 工作会话",
-      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成；正处于打开视野内的会话永不自动归档。",
+      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成。",
       "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
     },
     "autoArchiveFinishedSessions": {
       "name": "允许智能体归档会话",
-      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话，即使开启也不会归档正处于打开视野内的会话。",
+      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话。",
       "keywords": "归档 权限 智能体 会话 侧栏 保留 手动 自动归档 archive agent session permission"
     }
   },

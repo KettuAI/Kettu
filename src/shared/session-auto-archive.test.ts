@@ -25,7 +25,7 @@ function summary(overrides: Partial<FinishedCandidateSummary> = {}): FinishedCan
   }
 }
 
-describe('session auto-archive policy & in-view guard (#4923)', () => {
+describe('session auto-archive policy (#4923)', () => {
   it('defaults finishedSessions to on and finishedBotWork to off', () => {
     expect(DEFAULT_AUTO_ARCHIVE_SETTINGS).toEqual({
       finishedSessions: true,
@@ -33,59 +33,25 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
     })
   })
 
-  it('never allows auto-archiving any session currently open in view even when toggles are on', () => {
-    const allOn = { finishedSessions: true, finishedBotWork: true }
-    expect(
-      checkAutoArchivePolicy({
-        origin: 'user',
-        parentId: null,
-        startedBy: null,
-        inView: true,
-        settings: allOn,
-      }),
-    ).toEqual({ allowed: false, reason: 'in_view' })
-
-    expect(
-      checkAutoArchivePolicy({
-        origin: 'user',
-        parentId: 'parent-1',
-        startedBy: 'parent-1',
-        inView: true,
-        settings: allOn,
-      }),
-    ).toEqual({ allowed: false, reason: 'in_view' })
-
-    expect(
-      checkAutoArchivePolicy({
-        origin: 'bot_work',
-        parentId: null,
-        startedBy: 'bot-main',
-        inView: true,
-        settings: allOn,
-      }),
-    ).toEqual({ allowed: false, reason: 'in_view' })
-
-    expect(autoArchiveRefusalMessage('in_view', 'Fix bug')).toContain('open in view')
-  })
-
   it('gates bot_work and top-level user sessions independently while keeping delegated child cleanup working', () => {
-    // Default settings (finishedSessions on, finishedBotWork off): blocks bot_work and allows top-level user sessions when not in view
+    // Default settings (finishedSessions on, finishedBotWork off): blocks bot_work and allows top-level user sessions
     expect(
       checkAutoArchivePolicy({
         origin: 'bot_work',
         parentId: null,
         startedBy: 'bot-main',
-        inView: false,
         settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
       }),
     ).toEqual({ allowed: false, reason: 'bot_work_disabled' })
+    expect(autoArchiveRefusalMessage('bot_work_disabled', 'Bot task')).toContain(
+      'Settings > Conversation',
+    )
 
     expect(
       checkAutoArchivePolicy({
         origin: 'user',
         parentId: null,
         startedBy: null,
-        inView: false,
         settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
       }),
     ).toEqual({ allowed: true })
@@ -96,18 +62,19 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
         origin: 'user',
         parentId: null,
         startedBy: null,
-        inView: false,
         settings: { finishedSessions: false, finishedBotWork: false },
       }),
     ).toEqual({ allowed: false, reason: 'user_session_disabled' })
+    expect(autoArchiveRefusalMessage('user_session_disabled', 'Fix bug')).toContain(
+      'Settings > Conversation',
+    )
 
-    // Delegated non-bot_work child session remains archivable by its parent when not in view
+    // Delegated non-bot_work child session remains archivable by its parent
     expect(
       checkAutoArchivePolicy({
         origin: 'user',
         parentId: 'coord-1',
         startedBy: 'coord-1',
-        inView: false,
         settings: DEFAULT_AUTO_ARCHIVE_SETTINGS,
       }),
     ).toEqual({ allowed: true })
@@ -118,7 +85,6 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
         origin: 'bot_work',
         parentId: null,
         startedBy: 'bot-main',
-        inView: false,
         settings: { finishedSessions: false, finishedBotWork: true },
       }),
     ).toEqual({ allowed: true })
@@ -128,18 +94,16 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
         origin: 'user',
         parentId: null,
         startedBy: null,
-        inView: false,
         settings: { finishedSessions: false, finishedBotWork: true },
       }),
     ).toEqual({ allowed: false, reason: 'user_session_disabled' })
 
-    // Enabling finishedSessions allows top-level user session when not in view
+    // Enabling finishedSessions allows top-level user session
     expect(
       checkAutoArchivePolicy({
         origin: 'user',
         parentId: null,
         startedBy: null,
-        inView: false,
         settings: { finishedSessions: true, finishedBotWork: false },
       }),
     ).toEqual({ allowed: true })

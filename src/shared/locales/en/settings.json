@@ -323,12 +323,12 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions. Sessions currently open in view are never auto-archived.",
+      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
       "name": "Allow agents to archive sessions",
-      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions; sessions currently open in view are never archived even when turned on.",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     }
   },
