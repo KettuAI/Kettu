@@ -743,4 +743,67 @@ describe('tool-output-append', () => {
       ])
     })
   })
+
+  describe('Bot first-turn failure returned draft routing and retry clearing (#5607)', () => {
+    it('returns a failed Bot first message only to the sending port and clears returned drafts on retry', async () => {
+      const host = await startTestHost()
+      hosts.push(host)
+      const mac = host.connect()
+      const win = host.connect({ id: 'win-paired-1', name: 'Windows PC' })
+
+      const bot = await mac.request('bots.create', {
+        name: 'Draft Bot',
+        handle: 'draft-bot',
+        agentId: 'fake-agent',
+      })
+
+      // 1. Send first Bot message from Mac that fails silently before producing agent output.
+      const { sessionId } = await mac.request('bots.sendMain', {
+        botId: bot.id,
+        text: '/error --silent --hold 200',
+      })
+      await mac.open(sessionId)
+      await mac.untilEntry(
+        sessionId,
+        (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+      )
+
+      // Mac (the sender) receives session.returned; Windows (other online device) does NOT.
+      await mac.until(() =>
+        mac.events.some(
+          (event) => event.type === 'session.returned' && event.sessionId === sessionId,
+        ),
+      )
+      expect(
+        win.events.some(
+          (event) => event.type === 'session.returned' && event.sessionId === sessionId,
+        ),
+      ).toBe(false)
+      expect(await win.request('sessions.takeReturned', { sessionId })).toEqual([])
+
+      // 2. Retrying from Mac drops the unclaimed returned record immediately and broadcasts session.returnedCleared.
+      win.events.length = 0
+      await mac.request('sessions.retry', { sessionId })
+      // While the retried turn is still running (--hold 200), the prior unclaimed returned record is already gone.
+      expect(await mac.request('sessions.takeReturned', { sessionId })).toEqual([])
+      await win.until(() =>
+        win.events.some(
+          (event) =>
+            event.type === 'session.returnedCleared' &&
+            event.sessionId === sessionId &&
+            event.text === '/error --silent --hold 200',
+        ),
+      )
+      expect(
+        win.events.find(
+          (event) => event.type === 'session.returnedCleared' && event.sessionId === sessionId,
+        ),
+      ).toMatchObject({
+        type: 'session.returnedCleared',
+        sessionId,
+        text: '/error --silent --hold 200',
+        attachmentIds: [],
+      })
+    })
+  })
 })

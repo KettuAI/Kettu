@@ -810,6 +810,16 @@ export function releaseResent(draft: string, content: readonly UserContent[]): v
 }
 
 /**
+ * Empties a draft whose returned message was retried from another client: removes records of
+ * attachments already sent while keeping unsent records for the retried turn to read.
+ */
+export function releaseResentDraft(draft: string): void {
+  const items = draftAttachments(draft)
+  setDraftAttachments(draft, [])
+  for (const item of items) if (item.attachment?.sent) removeRecord(item)
+}
+
+/**
  * Makes a composer's attachments `content`'s again, as Put back does: the others go with their
  * records, and one of `content` the composer no longer shows comes back.
  */
