@@ -908,6 +908,7 @@ function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab
     same.length > 0 ? same : others.filter((item) => item.kind === listing.kind)
   ).slice(0, 3)
   if (shown.length === 0) return null
+  const richThemes = shown.every((item) => item.kind === 'theme')
   return (
     <section className="mx-sec">
       <div className="mx-sec__head">
@@ -915,7 +916,12 @@ function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab
       </div>
       <div className="mx-grid">
         {shown.map((item) => (
-          <CommunityDiscoverCard key={item.id} item={item} tab={tab} />
+          <CommunityDiscoverCard
+            key={item.id}
+            item={item}
+            tab={tab}
+            themeCard={richThemes ? 'rich' : 'compact'}
+          />
         ))}
       </div>
     </section>

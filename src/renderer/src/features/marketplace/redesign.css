@@ -1967,16 +1967,54 @@
   flex-shrink: 0;
 }
 .mx-theme-card {
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
+}
+.mx-theme-tile {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: calc(var(--radius) * 11 / 6);
+  overflow: hidden;
+  background: var(--bg-subtle);
+}
+.mx-theme-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  pointer-events: none;
+}
+.mx-theme-tile__swatch {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.mx-theme-tile__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .mx-theme-card__stage {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: 8px;
+  margin-bottom: 2px;
+  border-radius: calc(var(--radius) * 4 / 3);
   overflow: hidden;
-  border: 0.5px solid var(--line);
   background: var(--bg-subtle);
+}
+.mx-theme-card__stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  pointer-events: none;
 }
 .mx-theme-card__swatch {
   display: block;
@@ -1992,21 +2030,31 @@
 }
 .mx-theme-card__mode {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 1px 6px;
-  border-radius: 6px;
+  z-index: 1;
+  top: 8px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: var(--radius);
   background: var(--card);
   border: 0.5px solid var(--line);
-  font-size: 11px;
-  font-weight: 500;
+  box-shadow: var(--card-shadow);
+  font-size: calc(11px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  line-height: 16px;
   color: var(--muted);
+  pointer-events: none;
 }
 .mx-theme-parts-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   margin-top: auto;
+  padding-top: 2px;
+}
+.mx-theme-card--skeleton__pill {
+  width: 48px;
+  height: 20px;
+  border-radius: calc(var(--radius) * 5 / 3);
 }
 
 .mx-theme-hero-tile {
