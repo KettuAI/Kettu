@@ -273,7 +273,6 @@
     "notArchivedByAgent": {
       "title": "{{agent}} did not archive this session",
       "description": "It asked to once its turn ended, but the turn left work running: {{work}}.",
-      "inViewDescription": "It asked to once its turn ended, but the session is currently open in view.",
       "disabledDescription": "It asked to once its turn ended, but allowing agents to archive sessions is turned off in Settings."
     },
     "scheduledJobs_one": "{{count}} scheduled job",

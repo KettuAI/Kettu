@@ -229,7 +229,7 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
-    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档；正处于打开视野内的会话永不归档）。 */
+    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean

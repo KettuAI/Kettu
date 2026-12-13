@@ -14,7 +14,7 @@ export const DEFAULT_AUTO_ARCHIVE_SETTINGS: AutoArchiveSettings = {
   finishedBotWork: false,
 }
 
-export type AutoArchiveBlockReason = 'in_view' | 'bot_work_disabled' | 'user_session_disabled'
+export type AutoArchiveBlockReason = 'bot_work_disabled' | 'user_session_disabled'
 
 export type AutoArchiveDecision =
   { allowed: true } | { allowed: false; reason: AutoArchiveBlockReason }
@@ -23,8 +23,6 @@ export interface AutoArchivePolicyInput {
   origin?: SessionSummary['origin'] | null
   parentId?: string | null
   startedBy?: string | null
-  /** True when the target session (or any descendant archived with it) is open in any client view. */
-  inView: boolean
   settings: AutoArchiveSettings
 }
 
@@ -32,15 +30,11 @@ export interface AutoArchivePolicyInput {
  * Evaluates whether an automated/agent-initiated archive is permitted for a session.
  *
  * Guardrails:
- * 1. NEVER auto-archive a session currently open in view in any window or device.
- * 2. Respect `settings.finishedBotWork` for `bot_work` sessions.
- * 3. Respect `settings.finishedSessions` for top-level user sessions (`origin === 'user'` with no parent/starter).
- * 4. Parent-started non-`bot_work` child sessions remain manageable by their orchestrator while not in view.
+ * 1. Respect `settings.finishedBotWork` for `bot_work` sessions.
+ * 2. Respect `settings.finishedSessions` for top-level user sessions (`origin === 'user'` with no parent/starter).
+ * 3. Parent-started non-`bot_work` child sessions remain manageable by their orchestrator.
  */
 export function checkAutoArchivePolicy(input: AutoArchivePolicyInput): AutoArchiveDecision {
-  if (input.inView) {
-    return { allowed: false, reason: 'in_view' }
-  }
   const origin = input.origin ?? 'user'
   if (origin === 'bot_work') {
     if (!input.settings.finishedBotWork) {
@@ -66,11 +60,6 @@ export function autoArchiveRefusalMessage(
   sessionTitle: string,
 ): string {
   switch (reason) {
-    case 'in_view':
-      return (
-        `Cannot auto-archive "${sessionTitle}" because the user currently has it open in view. ` +
-        'Leave it in the sidebar so the user can finish reading and archive it manually.'
-      )
     case 'bot_work_disabled':
       return (
         `Cannot auto-archive Bot work session "${sessionTitle}" because auto-archiving finished ` +
