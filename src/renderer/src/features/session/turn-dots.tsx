@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react'
 import { cn } from 'cn'
-import { useDotLoops } from './dot-loops'
+import { useDotLoops, useStatusGlint } from './dot-loops'
 import { BY_PHASE, CELLS, type DotPattern, type RunningPhase } from './turn-dot-patterns'
 
 /**
@@ -78,4 +78,11 @@ function DotGrid({
       ))}
     </span>
   )
+}
+
+/** Status label glint driven on the shared 60 ms dot-loop beat. */
+export function StatusGlint({ text }: { text: string }) {
+  const glintRef = useRef<HTMLSpanElement | null>(null)
+  useStatusGlint(glintRef)
+  return <span ref={glintRef} className="ks-status__glint" aria-hidden="true" data-text={text} />
 }
