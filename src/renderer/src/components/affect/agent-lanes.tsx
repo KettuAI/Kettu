@@ -654,7 +654,7 @@ const css = /* css */ `
 
 /* Now: a small label over the right edge, where running work meets the clock */
 .ui-alc__now { position: absolute; top: -6px; right: 0; width: 0; pointer-events: none; }
-.ui-alc__now > span { position: absolute; bottom: 100%; right: 0; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 14px; color: var(--ui-alc-run-fg); }
+.ui-alc__now > span { position: absolute; bottom: 100%; right: 0; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 14px; color: var(--ui-alc-run-fg); white-space: nowrap; }
 
 @keyframes ui-alc-pulse { 50% { opacity: 0.55; } }
 @keyframes ui-alc-shimmer { from { background-position: -100% 0; } to { background-position: 200% 0; } }
