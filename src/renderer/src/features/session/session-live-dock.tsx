@@ -14,15 +14,11 @@ import {
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
   ComputerIcon,
-  ComputerTerminal01Icon,
   Cursor02Icon,
   DashboardSquare01Icon,
   Globe02Icon,
-  Key01Icon,
   KeyboardIcon,
   Layers01Icon,
-  LockPasswordIcon,
-  SmartPhone01Icon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -250,7 +246,7 @@ function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: Do
           </span>
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--quiet"
+            className="ks-tray-btn ks-tray-btn--agent"
             onClick={() => takeOver(item)}
           >
             <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
@@ -319,11 +315,10 @@ function DockEntryRow({
     const isTerminals = entry.groupKind === 'terminals'
     const count = entry.items.length
     const titleKey = isTerminals ? 'dock.groupTerminals' : 'dock.groupDevices'
-    const icon = isTerminals ? ComputerTerminal01Icon : SmartPhone01Icon
     const inner = (
       <>
         <span className="ks-row__mark" aria-hidden>
-          <HugeiconsIcon icon={icon} strokeWidth={1.9} className="size-3.75" />
+          <TurnDots phase="working" className="ks-row__dots" />
         </span>
         {error ? (
           <span role="alert" className="ks-row__text ks-row__error" title={error}>
@@ -385,7 +380,7 @@ function DockEntryRow({
 
   switch (entry.kind) {
     case 'computer-waiting':
-      mark = <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.9} className="size-3.75" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.app
       text = (
         <Trans
@@ -398,7 +393,7 @@ function DockEntryRow({
       break
 
     case 'terminal-password':
-      mark = <HugeiconsIcon icon={LockPasswordIcon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -411,7 +406,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalPassword(entry.id)}
         >
@@ -422,7 +417,7 @@ function DockEntryRow({
       break
 
     case 'browser-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? tControl('target.browser')
       text = <AskText ask={entry.ask} agentName={agentName} fallback={tControl('target.browser')} />
       actions = (
@@ -445,7 +440,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--amber"
+            className="ks-tray-btn ks-tray-btn--asks"
             aria-describedby={textId}
             onClick={handlers.onBrowserDone}
           >
@@ -456,13 +451,13 @@ function DockEntryRow({
       break
 
     case 'device-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? entry.name
       text = <AskText ask={entry.ask} agentName={agentName} fallback={entry.name} />
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -472,13 +467,13 @@ function DockEntryRow({
       break
 
     case 'terminal-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? entry.name
       text = <AskText ask={entry.ask} agentName={agentName} fallback={entry.name} />
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -658,7 +653,7 @@ function DockEntryRow({
 
     case 'browser-agent': {
       const target = tControl('target.browser')
-      mark = <HugeiconsIcon icon={Globe02Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = target
       text = (
         <Trans
@@ -671,7 +666,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={handlers.onBrowserTakeOver}
         >
@@ -683,7 +678,7 @@ function DockEntryRow({
     }
 
     case 'device-agent':
-      mark = <HugeiconsIcon icon={SmartPhone01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -696,7 +691,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceTakeOver(entry.id)}
         >
@@ -707,7 +702,7 @@ function DockEntryRow({
       break
 
     case 'terminal-agent':
-      mark = <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -720,7 +715,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalTakeOver(entry.id)}
         >
@@ -731,14 +726,12 @@ function DockEntryRow({
       break
   }
 
-  const you = entry.kind.endsWith('-you')
   return (
     <div
       className="ks-row"
       data-entry-key={entry.key}
       data-priority={entry.priority}
       data-tone={entry.tone}
-      data-you={you ? '' : undefined}
       data-item={item ? '' : undefined}
     >
       <span className="ks-row__mark" aria-hidden>

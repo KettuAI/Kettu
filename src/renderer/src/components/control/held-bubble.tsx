@@ -94,7 +94,7 @@ export function HeldBubble({
         <button
           type="button"
           data-slot="button"
-          className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--ink`}
+          className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--agent`}
           onClick={onTakeOver}
         >
           <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
