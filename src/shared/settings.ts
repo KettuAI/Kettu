@@ -943,7 +943,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
-    effortGlow: true,
+    effortGlow: false,
     effortTriggerBars: true,
     textSize: 'default',
     codeSize: 'default',

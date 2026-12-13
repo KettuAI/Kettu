@@ -515,7 +515,7 @@
     "effortStyle": {
       "name": "Thinking effort style",
       "description": "Choose how adjustable thinking effort levels appear and respond inside the model picker.",
-      "keywords": "thinking level effort reasoning picker morph prism vernier spectrum harmonic classic slider",
+      "keywords": "thinking level effort reasoning picker morph hover capsule bulb vernier spectrum harmonic classic slider",
       "defaultBadge": "Default",
       "previewBadge": "Live preview · click or drag",
       "previewModel": "Gemini 4 Neon",
@@ -529,14 +529,14 @@
         "extra": "Extra"
       },
       "options": {
-        "morph": "Prism Capsule",
+        "morph": "Hover Capsule",
         "vernier": "Vernier Fader",
         "spectrum": "Spectrum Rail",
         "harmonic": "Harmonic String",
         "classic": "Classic Segments"
       },
       "subtitles": {
-        "morph": "Compact single row, unfurls on hover",
+        "morph": "Single row, unfurls on hover",
         "vernier": "Calibrated micro-ticks & drag scrub",
         "spectrum": "Cumulative energy trail & sheen",
         "harmonic": "Standing-wave chamber & soliton",

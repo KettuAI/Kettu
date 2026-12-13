@@ -4985,10 +4985,10 @@ describe('notifications.islandStyle setting', () => {
 })
 
 describe('appearance effort picker settings', () => {
-  it('defaults to morph with glow and trigger bars enabled, validates styles, and persists', async () => {
+  it('defaults to morph with glow off and trigger bars on, validates styles, and persists', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().appearance.effortStyle).toBe('morph')
-    expect(store.get().appearance.effortGlow).toBe(true)
+    expect(store.get().appearance.effortGlow).toBe(false)
     expect(store.get().appearance.effortTriggerBars).toBe(true)
 
     for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
@@ -4998,10 +4998,10 @@ describe('appearance effort picker settings', () => {
     }
     expect(
       validateSettingsPatch({
-        appearance: { effortGlow: false, effortTriggerBars: false },
+        appearance: { effortGlow: true, effortTriggerBars: false },
       }),
     ).toEqual({
-      appearance: { effortGlow: false, effortTriggerBars: false },
+      appearance: { effortGlow: true, effortTriggerBars: false },
     })
 
     expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
@@ -5011,18 +5011,18 @@ describe('appearance effort picker settings', () => {
     store.update({
       appearance: {
         effortStyle: 'vernier',
-        effortGlow: false,
+        effortGlow: true,
         effortTriggerBars: false,
       },
     })
     await store.flush()
     expect(store.get().appearance.effortStyle).toBe('vernier')
-    expect(store.get().appearance.effortGlow).toBe(false)
+    expect(store.get().appearance.effortGlow).toBe(true)
     expect(store.get().appearance.effortTriggerBars).toBe(false)
 
     const reloaded = (await SettingsStore.load(dir)).get().appearance
     expect(reloaded.effortStyle).toBe('vernier')
-    expect(reloaded.effortGlow).toBe(false)
+    expect(reloaded.effortGlow).toBe(true)
     expect(reloaded.effortTriggerBars).toBe(false)
   })
 })

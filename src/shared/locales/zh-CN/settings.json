@@ -514,7 +514,7 @@
     "effortStyle": {
       "name": "思考强度样式",
       "description": "选择模型选择器内思考强度档位的视觉样式与交互手感。",
-      "keywords": "思考强度 推理强度 力度 模型选择器 棱镜 胶囊 游标 推子 光谱 谐波 经典 effort style",
+      "keywords": "思考强度 推理强度 力度 模型选择器 悬停 胶囊 灯泡 游标 推子 光谱 谐波 经典 effort style",
       "defaultBadge": "默认",
       "previewBadge": "实时交互预览 · 可点击或拖动",
       "previewModel": "Gemini 4 Neon",
@@ -528,16 +528,16 @@
         "extra": "极高"
       },
       "options": {
-        "morph": "单行棱镜",
+        "morph": "悬停胶囊",
         "vernier": "游标推子",
         "spectrum": "光谱轨道",
         "harmonic": "谐波脉冲",
         "classic": "经典分段"
       },
       "subtitles": {
-        "morph": "36px 紧凑单行，悬停展开",
+        "morph": "单行紧凑，悬停展开全档",
         "vernier": "全档直观，刻度横拖落档",
-        "spectrum": "渐进能量带，阶梯微柱",
+        "spectrum": "渐进能量带，流光掠影",
         "harmonic": "驻波弦腔，脉冲换档",
         "classic": "双行纯文字分段滑块"
       }

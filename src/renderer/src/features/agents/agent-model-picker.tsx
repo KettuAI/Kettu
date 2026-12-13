@@ -2025,9 +2025,6 @@ export function AgentModelPicker({
                     : shownEffortOpt?.name || t('controls.effort')
                 }
                 style={effortStyle}
-                onStyleChange={(next) => {
-                  void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
-                }}
                 unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
                 unavailableHint={
                   effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
