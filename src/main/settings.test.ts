@@ -4098,8 +4098,12 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       expect(coerce(entry, catalogCtx, null, 'unlimited')).toEqual({ value: null })
       expect(coerce(entry, catalogCtx, null, 5)).toEqual({ value: 5 })
       expect(asksAlways(entry, null, 5)).toBe(false)
-      expect(asksAlways(entry, 5, null)).toBe(true)
-      expect(asksAlways(entry, 5, 10)).toBe(true)
+      expect(asksAlways(entry, 5, null)).toBe(false)
+      expect(asksAlways(entry, 5, 10)).toBe(false)
+      const raiseEntry = { ...entry, access: 'raise' as const }
+      expect(asksAlways(raiseEntry, null, 5)).toBe(false)
+      expect(asksAlways(raiseEntry, 5, null)).toBe(true)
+      expect(asksAlways(raiseEntry, 5, 10)).toBe(true)
     }
   })
 })
@@ -4834,7 +4838,7 @@ describe('agentProxies per-agent proxy settings (#3108)', () => {
     expect(entry.get?.(withCreds, 'claude-code')).toBe('follow')
     expect(lockedNow('agents.proxy', withCreds, 'codex')).toBe(true)
     expect(lockedNow('agents.proxy', withCreds, 'deepseek')).toBe(false)
-    expect(asksAlways(entry, 'follow', 'direct')).toBe(true)
+    expect(asksAlways(entry, 'follow', 'direct')).toBe(false)
     expect(coerce(entry, ctx, 'deepseek', 'http://alice:secret@127.0.0.1:7890')).toHaveProperty(
       'error',
     )
