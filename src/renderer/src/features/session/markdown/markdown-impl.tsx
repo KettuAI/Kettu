@@ -68,14 +68,7 @@ import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import {
-  CodeStreamdownContext,
-  createStreamGate,
-  InsideLink,
-  LiveContext,
-  StreamGateContext,
-  type CodeStreamdownContextValue,
-} from './live'
+import { createStreamGate, InsideLink, LiveContext, StreamGateContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -95,7 +88,6 @@ type Plugins = ReturnType<typeof createPlugins>
 // a new object would re-render every code block. Keep only the latest couple of theme pairs.
 const MAX_THEME_PLUGIN_SETS = 2
 const pluginsByThemes = new Map<string, Plugins>()
-const codeContextByThemes = new Map<string, CodeStreamdownContextValue>()
 
 function pluginsFor(themes: CodeThemes): Plugins {
   const key = `${themes.light} ${themes.dark}`
@@ -111,31 +103,6 @@ function pluginsFor(themes: CodeThemes): Plugins {
     pluginsByThemes.delete(pluginsByThemes.keys().next().value!)
   }
   return plugins
-}
-
-function codeContextFor(themes: CodeThemes): CodeStreamdownContextValue {
-  const key = `${themes.light} ${themes.dark}`
-  let ctx = codeContextByThemes.get(key)
-  if (ctx) {
-    codeContextByThemes.delete(key)
-    codeContextByThemes.set(key, ctx)
-    return ctx
-  }
-  ctx = {
-    codeBlockMaxHeight: 0,
-    controls: false,
-    isAnimating: false,
-    lineNumbers: false,
-    linkSafety,
-    mode: 'streaming',
-    shikiTheme: [codeThemeInput(themes.light), codeThemeInput(themes.dark)],
-    tableMaxHeight: 0,
-  }
-  codeContextByThemes.set(key, ctx)
-  if (codeContextByThemes.size > MAX_THEME_PLUGIN_SETS) {
-    codeContextByThemes.delete(codeContextByThemes.keys().next().value!)
-  }
-  return ctx
 }
 
 const DefaultImage = defaultComponents.img
@@ -554,7 +521,6 @@ function MarkdownImpl({
   const chunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
-  const codeContext = useMemo(() => codeContextFor(themes), [themes])
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
@@ -586,25 +552,23 @@ function MarkdownImpl({
     <div ref={rootRef} className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
         <StreamGateContext value={streamGate}>
-          <CodeStreamdownContext value={codeContext}>
-            {chunks.map((chunk, i) => {
-              const isTail = i === chunks.length - 1
-              return (
-                // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-                // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
-                <Chunk
-                  key={i}
-                  markdown={chunk}
-                  live={live && isTail}
-                  reveal={allowReveal && isTail}
-                  plugins={plugins}
-                  components={customComponents}
-                  remarkPlugins={customRemarkPlugins}
-                  hardBreaks={hardBreaks}
-                />
-              )
-            })}
-          </CodeStreamdownContext>
+          {chunks.map((chunk, i) => {
+            const isTail = i === chunks.length - 1
+            return (
+              // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+              // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
+              <Chunk
+                key={i}
+                markdown={chunk}
+                live={live && isTail}
+                reveal={allowReveal && isTail}
+                plugins={plugins}
+                components={customComponents}
+                remarkPlugins={customRemarkPlugins}
+                hardBreaks={hardBreaks}
+              />
+            )
+          })}
         </StreamGateContext>
       </NamedMediaContext>
     </div>

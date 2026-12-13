@@ -13,7 +13,7 @@ import {
 import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { CodeBlock, StreamdownContext, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
@@ -21,7 +21,7 @@ import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
 import { fenceFileName, fenceLanguage, fenceStartLine, foldLines } from './code-meta'
 import { CommandBar } from './command-bar'
 import { isCommandLanguage, useSessionPlatform } from './command'
-import { CodeStreamdownContext, ReplyContext, StreamGateContext } from './live'
+import { ReplyContext, StreamGateContext } from './live'
 import { SvgBlock } from './svg-block'
 
 let loadedMermaidBlock: ComponentType<BlockProps> | null = null
@@ -139,7 +139,6 @@ export function CodeFrame({
   // the reader once its fence closes; one loaded with the history follows the expand default.
   const streamGate = useContext(StreamGateContext)
   const [startedLive] = useState(() => (streamGate?.live ?? false) || isIncomplete)
-  const codeContext = useContext(CodeStreamdownContext)
   const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null)
   const folded = foldedOverride ?? (!startedLive && !defaultExpand)
   const lang = fenceLanguage(language)
@@ -186,25 +185,13 @@ export function CodeFrame({
           <BlockCopy text={code} label={t('block.copy')} />
         </div>
       )}
-      {codeContext ? (
-        <StreamdownContext value={codeContext}>
-          <CodeBlock
-            code={shown}
-            language={lang}
-            isIncomplete={isIncomplete}
-            lineNumbers={!compact}
-            startLine={startLine}
-          />
-        </StreamdownContext>
-      ) : (
-        <CodeBlock
-          code={shown}
-          language={lang}
-          isIncomplete={isIncomplete}
-          lineNumbers={!compact}
-          startLine={startLine}
-        />
-      )}
+      <CodeBlock
+        code={shown}
+        language={lang}
+        isIncomplete={isIncomplete}
+        lineNumbers={!compact}
+        startLine={startLine}
+      />
       {foldable && (
         <div className="block-frame-fold" data-folded={folded || undefined}>
           <button
