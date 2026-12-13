@@ -235,6 +235,9 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
   return out
 }
 
+const INSUFFICIENT_BALANCE_BODY_RE =
+  /insufficient[_\s-]?(?:account[_\s-]?)?(?:balance|quota|credit)|quota[_\s-]?exceeded|out of credits|pre-?deduct.*quota|余额不足|额度不足|预扣费额度失败/i
+
 function classifyHttpError(
   status: number,
   bodyText: string,
@@ -243,8 +246,13 @@ function classifyHttpError(
   errorKind: ProviderErrorKind
 } {
   if (status === 401) return { outcome: 'auth_error', errorKind: 'auth_invalid' }
-  if (status === 403) return { outcome: 'auth_error', errorKind: 'auth_forbidden' }
   if (status === 402) return { outcome: 'error', errorKind: 'insufficient_balance' }
+  if (status === 403) {
+    if (INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
+      return { outcome: 'error', errorKind: 'insufficient_balance' }
+    }
+    return { outcome: 'auth_error', errorKind: 'auth_forbidden' }
+  }
   if (status === 429) return { outcome: 'error', errorKind: 'rate_limited' }
   if (status === 404) return { outcome: 'no_models_endpoint', errorKind: 'invalid_address' }
   if (status === 400 || status === 422) {
@@ -255,7 +263,7 @@ function classifyHttpError(
     ) {
       return { outcome: 'auth_error', errorKind: 'auth_invalid' }
     }
-    if (/insufficient[_\s-]?(?:balance|quota|credit)/i.test(bodyText)) {
+    if (INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
       return { outcome: 'error', errorKind: 'insufficient_balance' }
     }
   }

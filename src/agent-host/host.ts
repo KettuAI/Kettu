@@ -1724,6 +1724,7 @@ export class AgentHost {
       saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
       fetch: net,
       userAgent: options.userAgent,
+      canUseDownloadService: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'providers', message),
     })
     this.providers = this.providerLibrary
@@ -4336,6 +4337,7 @@ export class AgentHost {
     void host.agents.detectAll().then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
+      host.providerLibrary.scheduleManifestRefresh()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
@@ -8371,6 +8373,7 @@ export class AgentHost {
       this.fileAccessTools.shutdown()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
+      this.providerLibrary.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()

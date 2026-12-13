@@ -1009,6 +1009,57 @@
   color: var(--shell-ink);
 }
 
+/* Preset multi-route switcher (e.g. China Accelerated vs CF Accelerated) */
+.kmp-routes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: calc(3px * var(--spacing-scale));
+  padding: 2px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-subtle);
+}
+.kmp-routes--full {
+  display: flex;
+  width: 100%;
+}
+.kmp-routes__btn {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: none;
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kmp-routes--compact .kmp-routes__btn {
+  flex: none;
+  min-height: 24px;
+  padding: 0 9px;
+}
+.kmp-routes__btn small {
+  font-size: var(--text-caption);
+  color: var(--shell-faint);
+}
+.kmp-routes__btn:hover {
+  color: var(--shell-ink);
+}
+.kmp-routes__btn[aria-pressed='true'] {
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  color: var(--shell-ink);
+  font-weight: var(--weight-medium);
+}
+.kmp-routes__btn[aria-pressed='true'] small {
+  color: var(--shell-muted);
+}
+
 .kmp-m3-body {
   position: relative;
   display: flex;
