@@ -30016,6 +30016,15 @@ export class SessionManager {
     })
     // Suppress unhandled rejection if fallback closes the query and aborts an in-flight interrupt.
     void cancelling.catch(() => {})
+    // Unblock pending approval/question/elicitation requests immediately after dispatching cancel
+    // so request-response adapters (e.g. Claude Code SDK's `query.interrupt()` while blocked on
+    // `canUseTool`) cannot stall awaiting the approval response until `cancelFallbackMs`.
+    if (!turn.ended) {
+      this.clearPermissions(live, 'cancelled', true)
+      if (live.thread.session.status === 'awaiting_permission')
+        this.update(live, { status: 'running' })
+      this.touch(live.id)
+    }
     try {
       await Promise.race([cancelling, ended])
     } catch (error) {
@@ -30036,7 +30045,8 @@ export class SessionManager {
       throw agentError(error)
     }
     if (turn.ended) return
-    // The protocol requires pending requests of a cancelled turn to be answered `cancelled`.
+    // The protocol requires pending requests of a cancelled turn to be answered `cancelled`,
+    // including any late requests that arrived while awaiting cancel dispatch.
     this.clearPermissions(live, 'cancelled', true)
     if (live.thread.session.status === 'awaiting_permission')
       this.update(live, { status: 'running' })
