@@ -20,7 +20,7 @@ import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from './file-access'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
-import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
+import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
@@ -741,6 +741,8 @@ export type HostToMain =
   | { type: 'host:plugin-themes' }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
+  // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
+  | { type: 'host:ssh-probe-results'; results: SshTestResult[] }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
   | {
       type: 'host:decision-render'

@@ -45,7 +45,7 @@ export const SSH_LOOPBACK = '127.0.0.1'
  * or X11 forwarding and none of the config's port forwards, which nothing here needs; no
  * RemoteCommand, which the scripts and -W replace; and INFO, so a refused forward says why.
  */
-const OPTIONS = [
+export const OPTIONS = [
   '-T',
   '-a',
   '-x',
@@ -86,13 +86,13 @@ export type SshProblem =
   | 'refused'
 
 const PROBLEMS: [RegExp, SshProblem][] = [
-  [/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .+ has changed/, 'host_changed'],
-  [/Host key verification failed|No \S+ host key is known for/, 'host_unknown'],
-  [/administratively prohibited/, 'forwarding'],
-  [/open failed|stdio forwarding failed/, 'refused'],
-  [/Permission denied|Too many authentication failures|No more authentication methods/, 'auth'],
+  [/REMOTE HOST IDENTIFICATION HAS CHANGED|host key for .+ has changed/i, 'host_changed'],
+  [/Host key verification failed|No \S+ host key is known for/i, 'host_unknown'],
+  [/administratively prohibited/i, 'forwarding'],
+  [/open failed|stdio forwarding failed/i, 'refused'],
+  [/Permission denied|Too many authentication failures|No more authentication methods/i, 'auth'],
   [
-    /Could not resolve hostname|connect to host|Connection refused|timed out|No route to host|Network is unreachable|Connection closed by|Connection reset|kex_exchange_identification|banner exchange/i,
+    /Could not resolve hostname|Temporary failure in name resolution|Name or service not known|nodename nor servname provided|connect to host|Connection refused|timed out|No route to host|Network is unreachable|Connection closed by|Connection reset|kex_exchange_identification|ssh_exchange_identification|banner exchange/i,
     'unreachable',
   ],
 ]
