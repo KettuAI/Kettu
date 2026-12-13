@@ -17734,8 +17734,14 @@ export class SessionManager {
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
     // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
-    // model/session does not expose at all are not treated as fatal missing options.
+    // model/session does not expose at all are not treated as fatal missing options. When the
+    // session uses a custom model provider (`record.provider`), the model itself is enforced by
+    // the provider launch configuration rather than the harness's built-in model menu.
+    const providerModelIds = live.record.provider
+      ? this.modelOptionIdsOf(agentId, [...finalConfig, ...own, ...cached])
+      : null
     const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
+      if (providerModelIds?.has(id) && value === live.record.provider?.model) return []
       const resolved = resolveStartOption(finalConfig, id, value)
       if (resolved) return [{ ...resolved.option, value: resolved.value }]
       const fallback =
