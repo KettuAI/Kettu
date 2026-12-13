@@ -2580,7 +2580,7 @@ body > div[id^='dkettu-mermaid-'] {
   display: flex;
   flex-direction: column;
   gap: 0;
-  width: min(92vw, 1220px);
+  width: fit-content;
   max-width: min(92vw, 1220px);
   max-height: 86vh;
   padding: 0;
@@ -2661,6 +2661,9 @@ body > div[id^='dkettu-mermaid-'] {
   overscroll-behavior: contain;
   padding: 0 20px 22px;
   scrollbar-width: var(--scrollbar-width);
+  & > [data-streamdown='table'] {
+    margin-inline: auto;
+  }
   & [data-streamdown='table-header'] > [data-streamdown='table-row'] {
     border-bottom: 0;
   }
