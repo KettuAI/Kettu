@@ -630,6 +630,7 @@ import {
   starterRank,
   STARTED_MAX,
   type ModeRank,
+  type RankedHarness,
   type StartedScope,
 } from './started-mode'
 import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
@@ -35234,6 +35235,11 @@ export class SessionManager {
     return null
   }
 
+  /** Whether `harness` exposes Kettu's ranked permission modes on this host. */
+  private isRankedTarget(harness: HarnessId): harness is RankedHarness {
+    return isRanked(harness) && (harness !== 'pi' || piPermissionModesEnabled(this.deps.settings()))
+  }
+
   /**
    * Lists agents on this host available for manual task delegation from `sessionId`, together with
    * each target agent's #2727 permission ceiling and inherited default mode.
@@ -35261,7 +35267,7 @@ export class SessionManager {
     const agents: DelegateTargetAgent[] = await Promise.all(
       listed.map(async ({ status, state }) => {
         const harness = harnessOf(status.id)
-        if (!isRanked(harness)) {
+        if (!this.isRankedTarget(harness)) {
           return {
             id: status.id,
             name: status.name,
@@ -35352,7 +35358,7 @@ export class SessionManager {
 
     if (params.mode !== undefined) {
       const harness = harnessOf(params.agentId)
-      if (!isRanked(harness)) {
+      if (!this.isRankedTarget(harness)) {
         throw invalidParams(t('session.delegate.modeUnsupported', { agent: targetStatus.name }))
       }
       if (!startableModes(harness, FULL_ACCESS_RANK).includes(params.mode)) {
