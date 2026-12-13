@@ -237,6 +237,7 @@ import type {
   SshRolloutAnswer,
 } from './ssh/tools'
 import type { SshSessionMode } from './ssh/policy'
+import { SERVICE_NAME } from './service-name'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import {
@@ -1039,6 +1040,11 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
   ): McpServer[]
+  /**
+   * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
+   * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
+   */
+  directTools?(sessionId: string, record: SessionRecord): Promise<string[] | undefined>
   /**
    * The Marketplace's servers an attach of the agent's session passes beside those, over the
    * transports it speaks, renamed where `taken` already has a name.
@@ -13895,7 +13901,11 @@ export class SessionManager {
     }
     const project = await this.projectState(sessionId, record)
     const projectHooks = this.projectHooksGate(sessionId)
-    const own = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const own =
+      ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
+        ? await this.withPiDirectTools(sessionId, record, ownRaw)
+        : ownRaw
     const reached = own.length > 0
     if (record.origin === 'task') {
       const live = this.live.get(sessionId)
@@ -14852,6 +14862,19 @@ export class SessionManager {
       })
     }
     throw notFound(t('session.waiting.hooks.gone'))
+  }
+
+  /** Attaches the session's resolved upfront direct tool names onto Kettu's HTTP MCP server for Pi. */
+  private async withPiDirectTools(
+    sessionId: string,
+    record: SessionRecord,
+    servers: readonly McpServer[],
+  ): Promise<McpServer[]> {
+    const directTools = await this.deps.mcp?.directTools?.(sessionId, record).catch(() => undefined)
+    if (!directTools) return [...servers]
+    return servers.map((server) =>
+      server.type === 'http' && server.name === SERVICE_NAME ? { ...server, directTools } : server,
+    )
   }
 
   /** The artifacts service, for an agent that takes MCP over HTTP while Kettu's server is on for it. */
@@ -19002,6 +19025,24 @@ export class SessionManager {
         this.syncDetachedCatalogModels(existing)
       }
       if (
+        existing.record.origin === 'subagent' &&
+        existing.record.acpSessionId !== '' &&
+        existing.connection?.ensureSubagentLoaded &&
+        harnessOf(existing.record.agentId) === 'pi'
+      ) {
+        const parentRecord = existing.record.parentId
+          ? (this.live.get(existing.record.parentId)?.record ??
+            this.records.get(existing.record.parentId))
+          : undefined
+        await existing.connection
+          .ensureSubagentLoaded(
+            existing.record.acpSessionId,
+            parentRecord?.acpSessionId ?? '',
+            false,
+          )
+          .catch(() => {})
+      }
+      if (
         !existing.connection &&
         existing.thread.session.projectConfigSkipped === undefined &&
         this.hasAnySkippedProjectConfig()
@@ -19050,8 +19091,13 @@ export class SessionManager {
       return this.storedSnapshot(record, hydrated)
     }
     if (record.origin === 'subagent' && record.parentId) {
-      // agy 历史子代理在本地无缓存时，使用一次性独立临时进程单条回放并落盘，避免污染父 agy 进程。
-      if (harnessOf(record.agentId) === 'antigravity' && record.acpSessionId !== '') {
+      // Uncached historical subagents whose harness supports standalone lazy loading (agy, Pi)
+      // replay in isolation without starting or polluting the parent session process.
+      const subagentHarness = harnessOf(record.agentId)
+      if (
+        (subagentHarness === 'antigravity' || subagentHarness === 'pi') &&
+        record.acpSessionId !== ''
+      ) {
         const standalone = await this.loadAgySubagentStandalone(record, images, digest)
         if (standalone) return standalone
       }
@@ -40737,8 +40783,13 @@ function isEmptyStoredThread(
 ): boolean {
   if (entriesCount > 0 || nextPos > 0 || older !== null || setAsideCount > 0) return false
   if (record.acpSessionId === '') return false
-  // 仅登记了元数据的 agy 历史子代理在本地尚无内容条目，点开时应视为空缓存并触发独立懒加载。
-  if (record.origin === 'subagent' && harnessOf(record.agentId) === 'antigravity') return true
+  // Metadata-only historical subagents (agy, Pi) have 0 stored entries until opened and lazily loaded.
+  if (
+    record.origin === 'subagent' &&
+    (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'pi')
+  ) {
+    return true
+  }
   if (record.origin !== 'user') return false
   if (
     record.rewound ||

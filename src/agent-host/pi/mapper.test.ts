@@ -1023,3 +1023,124 @@ describe('where an edit from a message cuts', () => {
     })
   })
 })
+
+describe('pi-subagents tool semantics and subagent-notify custom messages (#5556)', () => {
+  it('formats semantic titles for subagent, bg_wait, subagent_supervisor, and subagents_enable', () => {
+    expect(
+      toolFacts(
+        'subagent',
+        { agent: 'scout', label: 'Map auth flow', task: 'Find token refresh' },
+        '/repo',
+      ),
+    ).toMatchObject({
+      title: 'Subagent (scout): Map auth flow',
+      description: 'Find token refresh',
+      toolKind: 'other',
+    })
+    expect(
+      toolFacts(
+        'subagent',
+        {
+          tasks: [
+            { agent: 'scout', label: 'Auth' },
+            { agent: 'worker', label: 'Cache' },
+          ],
+        },
+        '/repo',
+      ),
+    ).toMatchObject({ title: 'Subagents (2): Auth, Cache' })
+    expect(
+      toolFacts('subagent', { chain: [{ agent: 'worker' }, { agent: 'reviewer' }] }, '/repo'),
+    ).toMatchObject({ title: 'Subagent chain (2): worker -> reviewer' })
+    expect(toolFacts('subagent', { workflow: 'release-check' }, '/repo')).toMatchObject({
+      title: 'Subagent workflow: release-check',
+    })
+    expect(toolFacts('bg_wait', { ids: ['run-01a2b3c4'] }, '/repo')).toMatchObject({
+      title: 'Wait for subagent: run-01a2b3c4',
+    })
+    expect(toolFacts('bg_wait', { ids: ['r1', 'r2'] }, '/repo')).toMatchObject({
+      title: 'Wait for 2 subagents',
+    })
+    expect(
+      toolFacts('subagent_supervisor', { action: 'inspect', asyncId: 'wf-09e8d7c6' }, '/repo'),
+    ).toMatchObject({
+      title: 'Subagent supervisor: inspect (wf-09e8d7c6)',
+    })
+    expect(toolFacts('subagents_enable', { enabled: true }, '/repo')).toMatchObject({
+      title: 'Enable subagents',
+    })
+    expect(toolFacts('subagents_enable', { enabled: false }, '/repo')).toMatchObject({
+      title: 'Disable subagents',
+    })
+  })
+
+  it('forwards subagent-notify details even when display is false without dumping raw text into agent entries', () => {
+    const notified: Array<{ content: string; details: unknown; replaying: boolean }> = []
+    const mapper = new SessionMapper('/repo', {
+      onSubagentNotify: (payload) => notified.push(payload),
+    })
+    const thread = fresh()
+    const scope = newTurnScope()
+    let seq = 0
+    const context = (replaying: boolean): MapperContext => ({
+      thread,
+      replaying,
+      cancelling: false,
+      scope,
+      now: 1000,
+      nextId: () => `e:${++seq}`,
+      sessionIdFor: () => null,
+    })
+
+    const hiddenOut = mapper.entry(
+      {
+        type: 'custom_message',
+        id: 'entry_notify_01',
+        parentId: null,
+        customType: 'subagent-notify',
+        content: 'Background task completed: **scout**\n\nFound 3 handlers.',
+        display: false,
+        details: {
+          runs: [{ runId: 'run-01a2b3c4', agent: 'scout', status: 'completed' }],
+        },
+      },
+      context(true),
+    )
+    expect(notified).toHaveLength(1)
+    expect(notified[0]).toMatchObject({
+      replaying: true,
+      details: { runs: [{ runId: 'run-01a2b3c4', agent: 'scout', status: 'completed' }] },
+    })
+    expect(hiddenOut?.patches).toEqual([])
+
+    // Visible notifications render as a structured notice rather than a plain agent message.
+    const visibleOut = mapper.event(
+      {
+        type: 'message_end',
+        message: {
+          role: 'custom',
+          customType: 'subagent-notify',
+          content: 'Background task failed: **worker**\n\nBuild exited with code 1.',
+          display: true,
+          details: {
+            runs: [{ runId: 'run-fail-1', agent: 'worker', status: 'failed' }],
+          },
+        },
+      },
+      context(false),
+    )
+    expect(notified).toHaveLength(2)
+    expect(visibleOut?.patches).toHaveLength(1)
+    const added = visibleOut?.patches[0]
+    expect(added).toMatchObject({
+      op: 'entry.add',
+      entry: {
+        kind: 'notice',
+        severity: 'error',
+        title: 'Background task failed: worker',
+        description: 'Build exited with code 1.',
+      },
+    })
+    expect(thread.order).toEqual([])
+  })
+})

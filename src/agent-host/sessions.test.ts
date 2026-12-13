@@ -8376,6 +8376,171 @@ describe('SessionManager.usages', () => {
     expect(seenOptions[1]!.options?.enforcePermissions).toBe(true)
     expect(seenOptions[2]!.options?.enforcePermissions).toBe(true)
   })
+
+  it('attaches per-session directTools to Kettu HTTP MCP server for Pi sessions (#5390)', async () => {
+    let captured: SessionOptions | undefined
+    const { sessions } = manager(
+      {},
+      {
+        mcp: {
+          servers: () => [
+            {
+              type: 'http',
+              name: 'kettu',
+              url: 'http://127.0.0.1:4100/mcp',
+              headers: [{ name: 'Authorization', value: 'Bearer t' }],
+              secret: true,
+            },
+          ],
+          directTools: async () => ['set_plan', 'create_artifact', 'remember'],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => '',
+        },
+        agents: {
+          name: () => 'Pi',
+          signedIn: () => {},
+          status: () => ({ capabilities: null, limits: [] }),
+          ensureReady: async () => ({
+            kettu: true,
+            init: { capabilities: { mcpHttp: true } },
+            connection: {
+              newSession: async (_cwd: string, options?: SessionOptions) => {
+                captured = options
+                return { sessionId: 'pi-direct-1', config: [] }
+              },
+              register: () => {},
+              unregister: () => {},
+              closeSession: async () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+    await sessions.create({ agentId: 'pi', projectPath: '/repo' })
+    const kettu = captured?.mcpServers?.find((s) => s.type === 'http' && s.name === 'kettu')
+    expect(kettu?.type === 'http' ? kettu.directTools : undefined).toEqual([
+      'set_plan',
+      'create_artifact',
+      'remember',
+    ])
+  })
+
+  it('lazily loads an uncached historical Pi subagent via loadStandaloneSubagent without opening its parent (#5556)', async () => {
+    let parentLoaded = false
+    let standaloneLoaded: string | null = null
+    const targets = new Map<string, SessionTarget>()
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'parent-pi',
+          agentId: 'pi',
+          acpSessionId: 'pi-parent-uuid',
+          projectPath: '/repo',
+          title: 'Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'child-pi',
+          agentId: 'pi',
+          acpSessionId: 'pi-subagent:pi-parent-uuid:run-01a2b3c4',
+          projectPath: '/repo',
+          title: 'Map auth flow',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: 'parent-pi',
+          origin: 'subagent',
+          description: 'scout',
+          branch: null,
+        },
+      ],
+    })
+    await store.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    try {
+      const threads: Partial<ThreadStore> = {
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        putOrigin: async () => undefined,
+      }
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => {
+                  parentLoaded = true
+                  return { config: [] }
+                },
+                loadStandaloneSubagent: async (acpId: string) => {
+                  standaloneLoaded = acpId
+                  targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:sub-1',
+                          markdown: 'Loaded offline from local jsonl.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => targets.set(id, target),
+                unregister: (id: string) => targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await sessions.load()
+
+      const snap = await sessions.open('child-pi')
+      expect(standaloneLoaded).toBe('pi-subagent:pi-parent-uuid:run-01a2b3c4')
+      expect(parentLoaded).toBe(false)
+      expect(
+        snap.entries.some(
+          (e) => e.kind === 'agent' && e.markdown === 'Loaded offline from local jsonl.',
+        ),
+      ).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
 })
 
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
