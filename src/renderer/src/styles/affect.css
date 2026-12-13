@@ -16628,6 +16628,8 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 }
 .k-ef-wrap[data-disabled] {
   opacity: 0.48;
+}
+.k-ef-wrap[data-disabled] > * {
   pointer-events: none;
 }
 

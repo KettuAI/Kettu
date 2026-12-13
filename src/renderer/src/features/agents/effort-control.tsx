@@ -11,9 +11,26 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
-import { ArrowLeft01Icon, BulbIcon, SquareLock02Icon } from '@hugeicons/core-free-icons'
-import type { EffortStyle } from '@shared/settings'
-import { Glyph } from '@renderer/features/shell/glyph'
+import {
+  ArrowLeft01Icon,
+  BulbIcon,
+  Settings02Icon,
+  SquareLock02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { EFFORT_STYLES, normalizeEffortStyle, type EffortStyle } from '@shared/settings'
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import {
   isPageHidden,
   isWindowBlurred,
@@ -26,6 +43,15 @@ import { effortVisualRank, type EffortItem, type EffortRank } from './effort-ran
 
 export type { EffortItem, EffortRank }
 
+export interface EffortAppearanceMenuProps {
+  onStyleChange: (style: EffortStyle) => void
+  effortGlow: boolean
+  onGlowChange: (on: boolean) => void
+  effortTriggerBars: boolean
+  onTriggerBarsChange: (on: boolean) => void
+  onOpenSettings: () => void
+}
+
 export interface EffortControlProps {
   levels: readonly EffortItem[]
   value: string
@@ -36,6 +62,7 @@ export interface EffortControlProps {
   unavailableHint?: string
   disabled?: boolean
   defaultExpanded?: boolean
+  appearanceMenu?: EffortAppearanceMenuProps
 }
 
 function isMotionPaused(): boolean {
@@ -190,7 +217,10 @@ export function EffortControl({
   unavailableHint,
   disabled = false,
   defaultExpanded = false,
+  appearanceMenu,
 }: EffortControlProps) {
+  const { t: tSettings } = useTranslation('settings')
+  const { t: tComposer } = useTranslation('composer')
   const labelId = useId()
   const groupRef = useRef<HTMLDivElement>(null)
 
@@ -233,9 +263,10 @@ export function EffortControl({
     [disabled, count, activeIdx, levels, value, onChange],
   )
 
-  if (count === 0) {
-    if (!unavailable) return null
-    return (
+  if (count === 0 && !unavailable) return null
+
+  const body =
+    count === 0 ? (
       <div className="k-ef-unavail">
         <span className="k-ef-unavail__left">
           <span className="k-ef-unavail__icon">
@@ -247,79 +278,118 @@ export function EffortControl({
           {unavailable}
         </span>
       </div>
+    ) : (
+      <div className="k-ef-wrap" data-disabled={disabled ? '' : undefined}>
+        {style === 'morph' && (
+          <MorphEffort
+            levels={levels}
+            activeIdx={activeIdx}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            defaultExpanded={defaultExpanded}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+
+        {style === 'vernier' && (
+          <VernierEffort
+            levels={levels}
+            activeIdx={activeIdx}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+
+        {style === 'spectrum' && (
+          <SpectrumEffort
+            levels={levels}
+            activeIdx={activeIdx}
+            rank={rank}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+
+        {style === 'harmonic' && (
+          <HarmonicEffort
+            levels={levels}
+            activeIdx={activeIdx}
+            rank={rank}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+
+        {style === 'classic' && (
+          <ClassicEffort
+            levels={levels}
+            activeIdx={activeIdx}
+            label={label}
+            labelId={labelId}
+            disabled={disabled}
+            groupRef={groupRef}
+            onChoose={chooseIndex}
+            onRadioKeyDown={onRadioKeyDown}
+          />
+        )}
+      </div>
     )
-  }
+
+  if (!appearanceMenu) return body
 
   return (
-    <div className="k-ef-wrap" data-disabled={disabled ? '' : undefined}>
-      {style === 'morph' && (
-        <MorphEffort
-          levels={levels}
-          activeIdx={activeIdx}
-          label={label}
-          labelId={labelId}
-          disabled={disabled}
-          defaultExpanded={defaultExpanded}
-          groupRef={groupRef}
-          onChoose={chooseIndex}
-          onRadioKeyDown={onRadioKeyDown}
-        />
-      )}
-
-      {style === 'vernier' && (
-        <VernierEffort
-          levels={levels}
-          activeIdx={activeIdx}
-          label={label}
-          labelId={labelId}
-          disabled={disabled}
-          groupRef={groupRef}
-          onChoose={chooseIndex}
-          onRadioKeyDown={onRadioKeyDown}
-        />
-      )}
-
-      {style === 'spectrum' && (
-        <SpectrumEffort
-          levels={levels}
-          activeIdx={activeIdx}
-          rank={rank}
-          label={label}
-          labelId={labelId}
-          disabled={disabled}
-          groupRef={groupRef}
-          onChoose={chooseIndex}
-          onRadioKeyDown={onRadioKeyDown}
-        />
-      )}
-
-      {style === 'harmonic' && (
-        <HarmonicEffort
-          levels={levels}
-          activeIdx={activeIdx}
-          rank={rank}
-          label={label}
-          labelId={labelId}
-          disabled={disabled}
-          groupRef={groupRef}
-          onChoose={chooseIndex}
-          onRadioKeyDown={onRadioKeyDown}
-        />
-      )}
-
-      {style === 'classic' && (
-        <ClassicEffort
-          levels={levels}
-          activeIdx={activeIdx}
-          label={label}
-          labelId={labelId}
-          disabled={disabled}
-          groupRef={groupRef}
-          onChoose={chooseIndex}
-          onRadioKeyDown={onRadioKeyDown}
-        />
-      )}
-    </div>
+    <ContextMenu>
+      <ContextMenuTrigger render={body} />
+      <ContextMenuContent data-kettu-keep-picker-open="">
+        <ContextMenuLabel>{tSettings('appearance.effortStyle.name')}</ContextMenuLabel>
+        <ContextMenuRadioGroup
+          value={style}
+          onValueChange={(next) => {
+            const picked = normalizeEffortStyle(next)
+            if (picked && picked !== style) appearanceMenu.onStyleChange(picked)
+          }}
+        >
+          {EFFORT_STYLES.map((id) => (
+            <ContextMenuRadioItem key={id} value={id}>
+              {tSettings(`appearance.effortStyle.options.${id}`)}
+            </ContextMenuRadioItem>
+          ))}
+        </ContextMenuRadioGroup>
+        <ContextMenuSeparator />
+        <ContextMenuCheckboxItem
+          checked={appearanceMenu.effortGlow}
+          onCheckedChange={appearanceMenu.onGlowChange}
+        >
+          {tSettings('appearance.effortGlow.name')}
+        </ContextMenuCheckboxItem>
+        <ContextMenuCheckboxItem
+          checked={appearanceMenu.effortTriggerBars}
+          onCheckedChange={appearanceMenu.onTriggerBarsChange}
+        >
+          {tSettings('appearance.effortTriggerBars.name')}
+        </ContextMenuCheckboxItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={appearanceMenu.onOpenSettings}>
+          <MenuGlyph icon={Settings02Icon} />
+          {tComposer('controls.customizeEffortAppearance')}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 

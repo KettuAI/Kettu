@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
-import { activeElementInRoot, eventTargetsContainer } from "../../lib/affect-popover";
+import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Model Picker (clean style) – the model menu of an AI chat, in a single self-contained file.
@@ -1077,6 +1077,8 @@ export function ModelPicker({
   useEffect(() => {
     if (!isOpen) return;
     const down = (e: globalThis.PointerEvent) => {
+      const origin = eventOriginTarget(e);
+      if (origin instanceof Element && origin.closest("[data-kettu-keep-picker-open]")) return;
       if (!eventTargetsContainer(e, rootRef.current)) setOpen(false);
     };
     document.addEventListener("pointerdown", down);

@@ -162,7 +162,7 @@ import {
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { refreshLimits } from '@renderer/stores/usage'
-import { openAgentSettings } from '@renderer/stores/view'
+import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
 
 // Gradient stops come from theme tokens in affect.css (.kettu-ultra-floor).
 const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
@@ -2032,6 +2032,25 @@ export function AgentModelPicker({
                 disabled={
                   viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
                 }
+                appearanceMenu={{
+                  onStyleChange: (next) => {
+                    void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
+                  },
+                  effortGlow,
+                  onGlowChange: (checked) => {
+                    void useSettingsStore.getState().update({ appearance: { effortGlow: checked } })
+                  },
+                  effortTriggerBars,
+                  onTriggerBarsChange: (checked) => {
+                    void useSettingsStore
+                      .getState()
+                      .update({ appearance: { effortTriggerBars: checked } })
+                  },
+                  onOpenSettings: () => {
+                    changeOpen(false)
+                    openSettingsRow('appearance', null, 'effort-style')
+                  },
+                }}
               />
             ) : undefined
           }
