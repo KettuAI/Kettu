@@ -167,6 +167,14 @@ export interface ProviderPresetModel {
   recommended?: boolean
 }
 
+export interface ProviderPresetRoute {
+  id: string
+  name: string
+  /** Optional localized route label (for example Simplified Chinese). */
+  zhName?: string
+  endpoints: ProviderEndpoints
+}
+
 export interface ProviderPreset {
   id: string
   name: string
@@ -195,6 +203,8 @@ export interface ProviderPreset {
   /** Approximate counts by model keyword (for catalog model-search results). */
   servedModelCounts?: Record<string, number>
   endpoints: ProviderEndpoints
+  /** Optional signed endpoint routes (such as regional acceleration lines) selectable in the UI. */
+  routes?: readonly ProviderPresetRoute[]
   authKind: ProviderAuthKind
   headers?: Record<string, string>
   balance?: ProviderBalanceSpec | null
@@ -223,6 +233,8 @@ export interface ModelProvider {
   icon: string
   kind: ProviderKind
   presetId: string | null
+  /** Optional selected route id from `preset.routes` when configured from a multi-route preset. */
+  routeId?: string | null
   followPresetUpdates: boolean
   /** True when endpoints target loopback (`127.0.0.1`, `localhost`, `[::1]`). */
   isLocal: boolean
@@ -247,6 +259,7 @@ export interface ProviderCreateInput {
   name: string
   icon?: string
   presetId?: string | null
+  routeId?: string | null
   followPresetUpdates?: boolean
   endpoints: ProviderEndpoints
   authKind?: ProviderAuthKind
@@ -262,6 +275,7 @@ export interface ProviderCreateInput {
 export interface ProviderUpdatePatch {
   name?: string
   icon?: string
+  routeId?: string | null
   followPresetUpdates?: boolean
   endpoints?: ProviderEndpoints
   authKind?: ProviderAuthKind

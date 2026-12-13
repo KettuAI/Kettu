@@ -39,13 +39,11 @@ const SAVE_WITH_PROJECT =
   `${UPDATE_MEMORY_TOOL}.`
 
 const SCOPE_WITH_PROJECT =
-  'Default to project memory; use global only for cross-project user facts (the user must ' +
-  'approve each global write). Never save secrets.'
+  'Default to project memory; use global only for cross-project user facts. Never save secrets.'
 
 const SAVE_WITHOUT_PROJECT =
   'Save only cross-project user facts (e.g. preferences, corrections) with ' +
-  `${REMEMBER_TOOL} (the user must approve each global write); one fact per entry, or update ` +
-  `with ${UPDATE_MEMORY_TOOL}.`
+  `${REMEMBER_TOOL}; one fact per entry, or update with ${UPDATE_MEMORY_TOOL}.`
 
 const WITH_PROJECT = [
   `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW}`,

@@ -107,6 +107,8 @@ export interface PortDevice {
   toolOutputAppend?: true
   /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
   structuredDiff?: true
+  /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
+  deviceListWatch?: true
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -147,8 +149,16 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, structuredDiff } =
-    value as Record<string, unknown>
+  const {
+    id,
+    name,
+    browser,
+    imageRefs,
+    toolDigests,
+    toolOutputAppend,
+    structuredDiff,
+    deviceListWatch,
+  } = value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   return {
     id,
@@ -158,6 +168,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
+    ...(deviceListWatch === true ? { deviceListWatch } : {}),
   }
 }
 

@@ -16,6 +16,7 @@ import { applyTableColumnMarks, numericColumns, tableColumnLayouts } from './tab
 type Overflow = { left: boolean; right: boolean }
 
 const tableMeasures = new Map<Element, () => void>()
+const tableInlineSizes = new Map<Element, number>()
 let sharedTableObserver: ResizeObserver | null = null
 const deferredTableMeasures = new Set<() => void>()
 let stopTableResizeWatch: (() => void) | null = null
@@ -24,6 +25,10 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
   sharedTableObserver ??= new ResizeObserver((entries) => {
     const callbacks = new Set<() => void>()
     for (const entry of entries) {
+      // Horizontal overflow only depends on inline width; skip vertical-only growth while rows stream.
+      const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+      if (tableInlineSizes.get(entry.target) === width) continue
+      tableInlineSizes.set(entry.target, width)
       const cb = tableMeasures.get(entry.target)
       if (cb) callbacks.add(cb)
     }
@@ -52,6 +57,7 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     for (const target of targets) {
       sharedTableObserver?.unobserve(target)
       tableMeasures.delete(target)
+      tableInlineSizes.delete(target)
     }
     if (tableMeasures.size === 0 && sharedTableObserver) {
       sharedTableObserver.disconnect()

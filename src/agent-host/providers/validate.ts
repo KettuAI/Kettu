@@ -327,6 +327,9 @@ export function validateProviderCreate(params: unknown): ProviderCreateInput {
   if (o.presetId !== undefined) {
     out.presetId = o.presetId === null ? null : validateProviderId(o.presetId, 'presetId')
   }
+  if (o.routeId !== undefined) {
+    out.routeId = o.routeId === null ? null : validateProviderId(o.routeId, 'routeId')
+  }
   if (o.followPresetUpdates !== undefined) {
     if (typeof o.followPresetUpdates !== 'boolean') {
       throw invalidParams('followPresetUpdates must be a boolean')
@@ -361,6 +364,9 @@ export function validateProviderUpdate(params: unknown): {
       throw invalidParams('patch.icon must be a valid identifier')
     }
     patch.icon = p.icon
+  }
+  if (p.routeId !== undefined) {
+    patch.routeId = p.routeId === null ? null : validateProviderId(p.routeId, 'patch.routeId')
   }
   if (p.followPresetUpdates !== undefined) {
     if (typeof p.followPresetUpdates !== 'boolean') {

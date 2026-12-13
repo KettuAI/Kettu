@@ -162,6 +162,7 @@ function makeFakeSessionBridge() {
   const handoffUpdateErrors = new Set<string>()
   const reports: { sessionId: string; text: string; from: FromSession }[] = []
   const stopped: string[] = []
+  const cancelledContinues: string[] = []
 
   const shownReports: { sessionId: string; text: string; from: FromSession }[] = []
   const bridge: BotSessionBridge = {
@@ -173,6 +174,9 @@ function makeFakeSessionBridge() {
     }),
     stopSession: vi.fn(async (sessionId) => {
       stopped.push(sessionId)
+    }),
+    cancelContinue: vi.fn((sessionId) => {
+      cancelledContinues.push(sessionId)
     }),
     createMainSession: vi.fn(async ({ bot, title }) => {
       const sessionId = `main-${seq++}`
@@ -323,6 +327,7 @@ function makeFakeSessionBridge() {
     reports,
     shownReports,
     stopped,
+    cancelledContinues,
   }
 }
 
@@ -5697,6 +5702,81 @@ describe('Bot topics and grouped retries (#3696)', () => {
     await manager.load()
     const reloaded = new Map((await manager.workOf(bot.id)).map((r) => [r.id, r]))
     expect(reloaded.get(r2.id)).toMatchObject({ taskId: r1.id, attempt: 2, supersededBy: r3.id })
+  })
+
+  it('cancels planned limit continuation when retry_of supersedes an earlier attempt and on restart (#5441)', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Ship release' })
+
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Ship release') })
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: "You've hit your 5-hour limit",
+    })
+    expect(manager.isWorkSessionSuperseded(r1.sessionId!)).toBe(false)
+    expect(sessions.cancelledContinues).toEqual([])
+
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Ship release retry', r1.id) })
+    expect(manager.isWorkSessionSuperseded(r1.sessionId!)).toBe(true)
+    expect(manager.isWorkSessionSuperseded(r2.sessionId!)).toBe(false)
+    expect(sessions.cancelledContinues).toEqual([r1.sessionId!])
+
+    // On restart, load() proactively cancels any persisted continuation on superseded attempts.
+    sessions.cancelledContinues.length = 0
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    expect(manager.isWorkSessionSuperseded(r1.sessionId!)).toBe(true)
+    expect(manager.isWorkSessionSuperseded(r2.sessionId!)).toBe(false)
+    expect(sessions.cancelledContinues).toEqual([r1.sessionId!])
+  })
+
+  it('identifies Bot-reported work sessions via reportsWorkSessionTo and excludes other chats or paused bots (#5479)', async () => {
+    const bot = await makeBot()
+    const { sessionId: mainSessionId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Build feature',
+    })
+    const req = await manager.dispatch({
+      botId: bot.id,
+      ...work('Build feature'),
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, mainSessionId)).toBe(true)
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, 'other-chat-session')).toBe(false)
+
+    // Paused bots do not deliver main reports, so reportsWorkSessionTo returns false.
+    await manager.setPaused(bot.id, true)
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, mainSessionId)).toBe(false)
+    await manager.setPaused(bot.id, false)
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, mainSessionId)).toBe(true)
+
+    // Archived work requests are not reported until re-armed.
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    await manager.archiveRequest(req.id)
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, mainSessionId)).toBe(false)
+    await manager.rearmForRework(null, req.sessionId!)
+    expect(manager.reportsWorkSessionTo(null, req.sessionId!, mainSessionId)).toBe(true)
   })
 
   it("refuses a retry of work that is not this Bot's", async () => {

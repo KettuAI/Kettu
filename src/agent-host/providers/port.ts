@@ -27,7 +27,7 @@ export interface ImportProviderPayload {
   }[]
 }
 
-export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints'>
+export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints' | 'routes'>
 
 export interface ProviderLibraryPort {
   /** 列出所有已配置服务商的脱敏视图（不含明文密钥）。 */

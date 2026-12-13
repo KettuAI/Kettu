@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import { isBinaryMediaPlaceholder } from '@shared/media'
-import { hasToolDigest, type ToolEntry } from '@shared/thread'
+import { entryTextLineage, hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { ToolCallSection } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
@@ -216,6 +216,7 @@ export const ThoughtBody = memo(function ThoughtBody({
       entryId={entryId}
       markdown={entry.markdown}
       streaming={entry.streaming}
+      textLineage={entryTextLineage(entry)}
       maxHeight={180}
       defaultOpen={fullThought}
       resetKey={expandPrefsKey(prefs)}

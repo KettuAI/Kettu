@@ -261,13 +261,15 @@ export async function findHolder(
   folder: string,
   acpSessionId: string,
   isAlive: (pid: number) => boolean = alive,
+  ownPids?: ReadonlySet<number>,
 ): Promise<SessionHolder | null> {
   const names = await readdir(folder).catch(() => [])
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue
-    // Each file is named `<pid>.json`; skip exited PIDs before reading and parsing the file.
+    // Each file is named `<pid>.json`; skip Kettu's own and exited PIDs before reading the file.
     const filePid = Number(name.slice(0, -5))
-    if (!Number.isInteger(filePid) || filePid <= 0 || !isAlive(filePid)) continue
+    if (!Number.isInteger(filePid) || filePid <= 0) continue
+    if (ownPids?.has(filePid) || !isAlive(filePid)) continue
     let entry: unknown
     try {
       entry = JSON.parse(await readFile(path.join(folder, name), 'utf8'))
@@ -277,6 +279,7 @@ export async function findHolder(
     if (!isRecord(entry) || entry.sessionId !== acpSessionId) continue
     const pid = entry.pid
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) continue
+    if (ownPids?.has(pid)) continue
     const entrypoint = stringOr(entry.entrypoint)
     if (entrypoint?.startsWith('sdk')) continue
     if (pid !== filePid && !isAlive(pid)) continue
@@ -291,6 +294,8 @@ export function claudeOutside(deps: {
   env(): Promise<Record<string, string | undefined>>
   /** 读取 Pi Agent 环境变量的回调，用于定位外部修改过的 Pi JSONL 会话文件。 */
   piEnv?: (agentId: AgentId) => Promise<Record<string, string | undefined>>
+  /** PIDs of agent child processes started by Kettu, skipped before reading session files. */
+  ownPids?: () => ReadonlySet<number>
   log(level: 'info' | 'warn' | 'error', message: string): void
 }): OutsideReader {
   const root = async (configDir: string | null): Promise<string> =>
@@ -310,7 +315,7 @@ export function claudeOutside(deps: {
     async holder(agentId, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
       const folder = path.join(path.dirname(await root(configDir)), 'sessions')
-      return findHolder(folder, acpSessionId)
+      return findHolder(folder, acpSessionId, undefined, deps.ownPids?.())
     },
     async tail(agentId, projectPath, acpSessionId, configDir) {
       const harness = harnessOf(agentId)

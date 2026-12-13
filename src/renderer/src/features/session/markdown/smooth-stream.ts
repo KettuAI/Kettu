@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { prefersReducedMotion } from '@renderer/stores/settings'
+import { resolveSmoothStreamSync } from '@shared/stream-prefix'
+import { usePrefersReducedMotion } from '@renderer/stores/settings'
 
 /** 同时活跃流式输出数达到该阈值时自动关闭逐词渐显 span 包装，避免多分屏并发叠加主线程开销。 */
 export const MULTI_STREAM_DEGRADE_THRESHOLD = 2
@@ -164,10 +165,16 @@ export function nextStreamPace(
   return { pace, emaCps }
 }
 
-function bypassSmoothing(): boolean {
+function isPageHidden(): boolean {
   if (typeof document === 'undefined') return true
-  if (document.hidden || document.documentElement.hasAttribute('data-page-hidden')) return true
-  return prefersReducedMotion()
+  return document.hidden || document.documentElement.hasAttribute('data-page-hidden')
+}
+
+export interface SmoothStreamOptions {
+  /** Upstream lineage token shared across pure append updates. */
+  textLineage?: symbol
+  /** Pre-subscribed reduced-motion flag to avoid duplicate store subscriptions. */
+  reducedMotion?: boolean
 }
 
 /**
@@ -179,22 +186,36 @@ function bypassSmoothing(): boolean {
 export function useSmoothStream(
   markdown: string,
   streaming: boolean,
-): { text: string; draining: boolean; pace: StreamPace } {
+  options?: SmoothStreamOptions,
+): { text: string; draining: boolean; pace: StreamPace; appendEpoch: number } {
+  const subscribedReducedMotion = usePrefersReducedMotion()
+  const reducedMotion = options?.reducedMotion ?? subscribedReducedMotion
+  const textLineage = options?.textLineage
+
   // 挂载瞬间已存在的文本直接视为已展示，避免打开历史或中途切入会话时重播。
   const [prevTarget, setPrevTarget] = useState(markdown)
+  const [prevLineage, setPrevLineage] = useState(textLineage)
   const [displayedLen, setDisplayedLen] = useState(() => markdown.length)
+  const [appendEpoch, setAppendEpoch] = useState(0)
   const [pace, setPace] = useState<StreamPace>('normal')
 
-  const isAppendOnly =
-    markdown.length >= prevTarget.length &&
-    (prevTarget.length === 0 || markdown.startsWith(prevTarget))
-  const bypassed = bypassSmoothing()
+  const bypassed = reducedMotion || isPageHidden()
   // 处于非流式且上次已追平、或非纯前缀追加（编辑/重放）、或隐藏/无动画模式时直接零延迟同步。
-  const syncImmediately =
-    !isAppendOnly || bypassed || (!streaming && displayedLen >= prevTarget.length)
+  const { isAppendOnly, syncImmediately, effectiveLen } = resolveSmoothStreamSync({
+    prevTarget,
+    nextTarget: markdown,
+    displayedLen,
+    streaming,
+    bypassed,
+    prevLineage,
+    nextLineage: textLineage,
+  })
+  const nextEpoch = isAppendOnly ? appendEpoch : appendEpoch + 1
 
-  if (prevTarget !== markdown) {
+  if (prevTarget !== markdown || prevLineage !== textLineage) {
     setPrevTarget(markdown)
+    setPrevLineage(textLineage)
+    if (!isAppendOnly) setAppendEpoch(nextEpoch)
     if (syncImmediately && displayedLen !== markdown.length) {
       setDisplayedLen(markdown.length)
     }
@@ -204,6 +225,7 @@ export function useSmoothStream(
 
   const targetRef = useRef(markdown)
   const streamingRef = useRef(streaming)
+  const reducedMotionRef = useRef(reducedMotion)
   const displayedRef = useRef(markdown.length)
   const lastMeasuredLenRef = useRef(markdown.length)
   const lastArriveAtRef = useRef(0)
@@ -211,8 +233,6 @@ export function useSmoothStream(
   const paceRef = useRef<StreamPace>('normal')
   const rafRef = useRef(0)
   const lastStepAtRef = useRef(0)
-
-  const effectiveLen = syncImmediately ? markdown.length : Math.min(displayedLen, markdown.length)
 
   useEffect(() => {
     const now = performance.now()
@@ -232,6 +252,7 @@ export function useSmoothStream(
     }
     targetRef.current = markdown
     streamingRef.current = streaming
+    reducedMotionRef.current = reducedMotion
     displayedRef.current = effectiveLen
 
     if (!streaming && displayedRef.current >= markdown.length) {
@@ -243,7 +264,12 @@ export function useSmoothStream(
       return
     }
 
-    if (bypassSmoothing() || displayedRef.current >= markdown.length || rafRef.current !== 0) {
+    if (
+      reducedMotion ||
+      isPageHidden() ||
+      displayedRef.current >= markdown.length ||
+      rafRef.current !== 0
+    ) {
       return
     }
 
@@ -251,7 +277,7 @@ export function useSmoothStream(
     const tick = (frameNow: number): void => {
       rafRef.current = 0
       const target = targetRef.current
-      if (bypassSmoothing()) {
+      if (reducedMotionRef.current || isPageHidden()) {
         displayedRef.current = target.length
         setDisplayedLen(target.length)
         return
@@ -278,7 +304,7 @@ export function useSmoothStream(
       }
     }
     rafRef.current = requestAnimationFrame(tick)
-  }, [markdown, streaming, effectiveLen])
+  }, [markdown, streaming, effectiveLen, reducedMotion])
 
   useEffect(() => {
     return () => {
@@ -291,5 +317,5 @@ export function useSmoothStream(
 
   const draining = effectiveLen < markdown.length
   const text = draining ? markdown.slice(0, effectiveLen) : markdown
-  return { text, draining, pace }
+  return { text, draining, pace, appendEpoch: nextEpoch }
 }

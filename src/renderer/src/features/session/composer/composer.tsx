@@ -541,7 +541,7 @@ export function Composer({
       return true
     }
     box.take()
-    swarm.openSwarmPane('board')
+    swarm.openSwarmPane()
     toast(t('slash.swarmBoardOpened'), undefined, { tone: 'info' })
     return true
   }

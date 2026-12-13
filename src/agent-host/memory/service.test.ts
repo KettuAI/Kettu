@@ -7,6 +7,13 @@ import { MEMORY_BODY_CHARS, MEMORY_ENTRIES_PER_LAYER, type MemoryScope } from '@
 import { claudeMemoryDir } from './claude-import'
 import { INDEX_BYTES } from './index-text'
 import { MemoryError, MemoryService, projectDirName } from './service'
+import {
+  FORGET_MEMORY_TOOL,
+  MemoryTools,
+  REMEMBER_TOOL,
+  UPDATE_MEMORY_TOOL,
+  type MemoryToolsDeps,
+} from './tools'
 
 // Some tests write hundreds of files; a busy machine takes longer than the 5 s default.
 vi.setConfig({ testTimeout: 60_000 })
@@ -411,7 +418,7 @@ describe('MemoryService index', () => {
       const empty = await memory.index(at, true)
       expect(empty).toContain('remember')
       expect(empty).toContain('Never save secrets.')
-      expect(empty).toContain('the user must approve each global write')
+      expect(empty).not.toContain('the user must approve each global write')
       expect(empty).not.toContain('read_memory')
       expect(empty).not.toContain('list_memories')
       expect(empty).not.toContain('forget_memory')
@@ -547,5 +554,93 @@ describe('MemoryService import', () => {
     const long = await memory.get(scopeOf(), 'long')
     expect(Array.from(long!.body).length).toBeLessThanOrEqual(MEMORY_BODY_CHARS)
     expect(long!.body).toContain('the whole text is in')
+  })
+})
+
+describe('MemoryTools global direct writes vs proposal confirmation', () => {
+  const caller = { sessionId: 's1', project }
+
+  function makeTools(memory: MemoryService, directGlobal: boolean) {
+    const written: Parameters<MemoryToolsDeps['written']>[1][] = []
+    const proposed: Parameters<MemoryToolsDeps['proposed']>[1][] = []
+    const tools = new MemoryTools({
+      service: memory,
+      projectOf: () => project,
+      directGlobal: () => directGlobal,
+      written: (_sessionId, write) => written.push(write),
+      proposed: (_sessionId, proposal) => {
+        proposed.push(proposal)
+        return 'added'
+      },
+      agentOf: () => AGENT,
+    })
+    return { tools, written, proposed }
+  }
+
+  it('saves, updates, forgets, and undoes global memory directly when directGlobal is true', async () => {
+    const memory = service()
+    const { tools, written, proposed } = makeTools(memory, true)
+
+    const remembered = await tools.call(caller, REMEMBER_TOOL, {
+      layer: 'global',
+      title: 'Chinese replies',
+      description: 'Reply in Simplified Chinese',
+      body: 'Always reply in Simplified Chinese.',
+    })
+    expect(remembered.isError).not.toBe(true)
+    expect(proposed).toHaveLength(0)
+    expect(written).toHaveLength(1)
+    expect(written[0]).toMatchObject({
+      layer: 'global',
+      action: 'remember',
+      title: 'Chinese replies',
+    })
+    const memoryId = written[0]!.memoryId
+    expect(await memory.get(GLOBAL, memoryId)).toMatchObject({ title: 'Chinese replies' })
+
+    const updated = await tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: memoryId,
+      body: 'Reply concisely in Simplified Chinese.',
+    })
+    expect(updated.isError).not.toBe(true)
+    expect(proposed).toHaveLength(0)
+    expect(written).toHaveLength(2)
+    expect(written[1]).toMatchObject({ layer: 'global', action: 'update', memoryId })
+    expect((await memory.get(GLOBAL, memoryId))?.body).toBe(
+      'Reply concisely in Simplified Chinese.',
+    )
+
+    const forgotten = await tools.call(caller, FORGET_MEMORY_TOOL, {
+      layer: 'global',
+      id: memoryId,
+    })
+    expect(forgotten.isError).not.toBe(true)
+    expect(proposed).toHaveLength(0)
+    expect(written).toHaveLength(3)
+    expect(written[2]).toMatchObject({ layer: 'global', action: 'forget', memoryId })
+    expect(await memory.get(GLOBAL, memoryId)).toBeNull()
+
+    expect(await memory.undo(written[2]!.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, memoryId))?.body).toBe(
+      'Reply concisely in Simplified Chinese.',
+    )
+  })
+
+  it('still proposes global memory writes for confirmation when directGlobal is false', async () => {
+    const memory = service()
+    const { tools, written, proposed } = makeTools(memory, false)
+
+    const res = await tools.call(caller, REMEMBER_TOOL, {
+      layer: 'global',
+      title: 'Chinese replies',
+      description: 'Reply in Simplified Chinese',
+      body: 'Always reply in Simplified Chinese.',
+    })
+    expect(res.isError).not.toBe(true)
+    expect(written).toHaveLength(0)
+    expect(proposed).toHaveLength(1)
+    expect(proposed[0]).toMatchObject({ action: 'remember', title: 'Chinese replies' })
+    expect(await memory.list(GLOBAL)).toHaveLength(0)
   })
 })

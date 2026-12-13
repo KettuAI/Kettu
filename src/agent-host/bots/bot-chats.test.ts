@@ -69,30 +69,44 @@ function makeHarness(tmpDir: string) {
   }[] = []
   const createdAutoTitles = new Map<string, boolean | undefined>()
   const createdInheritAgentModes = new Map<string, boolean | undefined>()
+  const createdHoldOpenings = new Map<string, boolean | undefined>()
+  const holdOrder: string[] = []
   const restored: string[] = []
 
   const bridge: BotSessionBridge = {
-    createMainSession: vi.fn(async ({ bot, title, level, inheritAgentMode, mode, autoTitle }) => {
-      const sessionId = `chat-${++seq}`
-      sessions.set(sessionId, {
-        botId: bot.id,
-        nonEmpty: false,
-        archived: false,
-        title,
-        createdAt: seq,
-      })
-      created.push({
-        sessionId,
-        agentId: bot.agentId,
-        level,
-        ...(mode !== undefined ? { mode } : {}),
-      })
-      createdAutoTitles.set(sessionId, autoTitle)
-      createdInheritAgentModes.set(sessionId, inheritAgentMode)
-      return { sessionId }
+    createMainSession: vi.fn(
+      async ({ bot, title, level, inheritAgentMode, mode, autoTitle, holdOpening }) => {
+        const sessionId = `chat-${++seq}`
+        sessions.set(sessionId, {
+          botId: bot.id,
+          nonEmpty: false,
+          archived: false,
+          title,
+          createdAt: seq,
+        })
+        created.push({
+          sessionId,
+          agentId: bot.agentId,
+          level,
+          ...(mode !== undefined ? { mode } : {}),
+        })
+        createdAutoTitles.set(sessionId, autoTitle)
+        createdInheritAgentModes.set(sessionId, inheritAgentMode)
+        createdHoldOpenings.set(sessionId, holdOpening)
+        if (holdOpening) holdOrder.push(`create-hold:${sessionId}`)
+        return { sessionId }
+      },
+    ),
+    holdOpening: vi.fn((sessionId) => {
+      holdOrder.push(`hold:${sessionId}`)
+      return true
+    }),
+    releaseOpeningHold: vi.fn((sessionId) => {
+      holdOrder.push(`release:${sessionId}`)
     }),
     createWorkSession: vi.fn(async () => ({ sessionId: `work-${++seq}`, branch: null })),
     sendMessage: vi.fn(async (sessionId, content, options) => {
+      holdOrder.push(`send:${sessionId}`)
       const text = content.map((c: UserContent) => (c.type === 'text' ? c.text : '')).join('\n')
       sent.push({ sessionId, text, kettu: options?.kettu === true })
       const session = sessions.get(sessionId)
@@ -193,6 +207,8 @@ function makeHarness(tmpDir: string) {
     created,
     createdAutoTitles,
     createdInheritAgentModes,
+    createdHoldOpenings,
+    holdOrder,
     restored,
     makeManager,
     disposeAll: async () => {
@@ -1569,5 +1585,47 @@ describe('BotManager chats', () => {
     })
     expect(h.createdInheritAgentModes.get(dm.sessionId)).toBe(false)
     expect(h.createdInheritAgentModes.get(grp.sessionId)).toBe(false)
+  })
+
+  it('holds newly opened Bot chats across persistence until sendMessage finishes or throws (#5539)', async () => {
+    const h = makeHarness(tmpDir)
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Race Bot',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+
+    // 1. First send on default chat holds from createMainSession through sendMessage, then releases.
+    const main = await manager.sendMain({ botId: bot.id, text: 'First main prompt' })
+    expect(h.createdHoldOpenings.get(main.sessionId)).toBe(true)
+    expect(h.holdOrder).toEqual([
+      `create-hold:${main.sessionId}`,
+      `send:${main.sessionId}`,
+      `release:${main.sessionId}`,
+    ])
+
+    // 2. First send on a new parallel chat also holds from createMainSession through sendMessage.
+    h.holdOrder.length = 0
+    const { chatId: sideChatId } = await manager.newChat(bot.id)
+    const sent = await manager.sendChat({
+      botId: bot.id,
+      chatId: sideChatId,
+      text: 'First side prompt',
+    })
+    expect(h.createdHoldOpenings.get(sent.sessionId)).toBe(true)
+    expect(h.holdOrder).toEqual([
+      `create-hold:${sent.sessionId}`,
+      `send:${sent.sessionId}`,
+      `release:${sent.sessionId}`,
+    ])
+
+    // 3. Subsequent send on an existing chat acquires and releases the hold even when sendMessage throws.
+    h.holdOrder.length = 0
+    vi.mocked(h.bridge.sendMessage).mockRejectedValueOnce(new Error('send boom'))
+    await expect(
+      manager.sendChat({ botId: bot.id, chatId: sideChatId, text: 'Failing prompt' }),
+    ).rejects.toThrow('send boom')
+    expect(h.holdOrder).toEqual([`hold:${sent.sessionId}`, `release:${sent.sessionId}`])
   })
 })

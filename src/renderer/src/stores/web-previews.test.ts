@@ -350,4 +350,53 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
     hook1.unmount()
     hook2.unmount()
   })
+
+  it('shares one IntersectionObserver across listeners and disconnects on last release', async () => {
+    const { useOnScreen } = await import('@renderer/features/session/markdown/use-plugin-link')
+
+    const elShared = {} as HTMLElement
+    const elOther = {} as HTMLElement
+
+    // Multiple listeners on the same element plus a second element share one observer.
+    const hookA = mountHook(() => useOnScreen({ current: elShared }, true))
+    const hookB = mountHook(() => useOnScreen({ current: elShared }, true))
+    const hookC = mountHook(() => useOnScreen({ current: elShared }, true))
+    const hookD = mountHook(() => useOnScreen({ current: elOther }, true))
+
+    expect(observers).toHaveLength(1)
+    const io = observers[0]!
+    expect(io.disconnected).toBe(false)
+    expect(io.observed.has(elShared)).toBe(true)
+    expect(io.observed.has(elOther)).toBe(true)
+    expect(io.observed.size).toBe(2)
+
+    // Releasing one listener on elShared keeps elShared observed for the remaining listeners.
+    hookA.unmount()
+    expect(io.observed.has(elShared)).toBe(true)
+    expect(io.disconnected).toBe(false)
+
+    // Intersecting elShared notifies every remaining listener on it and unobserves elShared only.
+    io.callback([intersectingEntry(elShared)], io as unknown as IntersectionObserver)
+    expect(hookB.current).toBe(true)
+    expect(hookC.current).toBe(true)
+    expect(hookD.current).toBe(false)
+    expect(io.observed.has(elShared)).toBe(false)
+    expect(io.observed.has(elOther)).toBe(true)
+    expect(io.disconnected).toBe(false)
+
+    // Releasing the last observed element unobserves and disconnects the shared observer.
+    hookD.unmount()
+    expect(io.observed.size).toBe(0)
+    expect(io.disconnected).toBe(true)
+
+    // Mounting again after disconnect creates a fresh observer.
+    const hookE = mountHook(() => useOnScreen({ current: elOther }, true))
+    expect(observers).toHaveLength(2)
+    expect(observers[1]!.observed.has(elOther)).toBe(true)
+
+    hookB.unmount()
+    hookC.unmount()
+    hookE.unmount()
+    expect(observers[1]!.disconnected).toBe(true)
+  })
 })

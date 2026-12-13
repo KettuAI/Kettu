@@ -79,7 +79,7 @@ function makeTools(initial: Partial<SettingsFile> = {}) {
       plugins: [],
       facts: {},
     }),
-    fullAccess: () => true,
+    directAccess: () => true,
     ask: () => ({ entryId: 'ask-1', answer: Promise.resolve({ decision: 'change' }) }),
     recorded: () => 'rec-1',
     settle: () => {},
@@ -190,11 +190,11 @@ describe('standalone Harnesses settings section', () => {
   })
 })
 
-describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3)', () => {
+describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot_work refusal', () => {
   const caller = { sessionId: 'bot-main-1', agentId: 'codex' as const, project: '/bot-space' }
 
   function makeBotSettingsTools(options: {
-    fullAccess: boolean
+    directAccess: boolean
     isBotWork?: boolean
     askDecision?: 'change' | 'keep'
   }) {
@@ -208,6 +208,35 @@ describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3
       file = {
         ...file,
         ...(patch.general ? { general: { ...file.general, ...patch.general } } : {}),
+        ...(patch.cloud ? { cloud: { ...file.cloud, ...patch.cloud } } : {}),
+        ...(patch.proxy ? { proxy: patch.proxy } : {}),
+        ...(patch.startedSessions
+          ? { startedSessions: { ...file.startedSessions, ...patch.startedSessions } }
+          : {}),
+        ...(patch.bots ? { bots: { ...file.bots, ...patch.bots } } : {}),
+        ...(patch.remote?.direct
+          ? {
+              remote: {
+                ...file.remote,
+                direct: { ...file.remote.direct, ...patch.remote.direct },
+              },
+            }
+          : {}),
+        ...(patch.disabledAgents ? { disabledAgents: patch.disabledAgents } : {}),
+        ...(patch.mcp?.kettu?.off
+          ? { mcp: { ...file.mcp, kettu: { ...file.mcp.kettu, off: patch.mcp.kettu.off } } }
+          : {}),
+        ...(patch.agentProxies
+          ? {
+              agentProxies: {
+                ...file.agentProxies,
+                ...Object.fromEntries(
+                  Object.entries(patch.agentProxies).filter(([, value]) => value !== null),
+                ),
+              },
+            }
+          : {}),
+        ...(patch.browser ? { browser: { ...file.browser, ...patch.browser } } : {}),
       }
       return { file: structuredClone(file), facts: {}, desktop: true }
     })
@@ -217,13 +246,24 @@ describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3
       apply: applySpy,
       setPluginSetting: vi.fn(async () => {}),
       local: async () => ({
-        agents: [{ id: 'codex', name: 'Codex', harnessId: 'codex' }],
-        harnesses: [{ id: 'codex', name: 'Codex' }],
-        modes: {},
+        agents: [
+          { id: 'codex', name: 'Codex', harnessId: 'codex' },
+          { id: 'pi', name: 'Pi', harnessId: 'pi' },
+        ],
+        harnesses: [
+          { id: 'codex', name: 'Codex' },
+          { id: 'pi', name: 'Pi' },
+        ],
+        modes: {
+          codex: [
+            { value: 'read-only', name: 'Read only' },
+            { value: 'agent-full-access', name: 'Full access' },
+          ],
+        },
         plugins: [],
         facts: {},
       }),
-      fullAccess: () => options.fullAccess,
+      directAccess: () => options.directAccess,
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
       ask: askSpy,
       recorded: recordedSpy,
@@ -235,30 +275,61 @@ describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3
     return { tools: new SettingsTools(deps), askSpy, recordedSpy, applySpy, readFile: () => file }
   }
 
-  it('applies non-sensitive settings directly with inline Undo when fullAccess is true', async () => {
-    const h = makeBotSettingsTools({ fullAccess: true })
+  it('applies ordinary settings directly with inline Undo when directAccess is true', async () => {
+    const h = makeBotSettingsTools({ directAccess: true })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {
-      changes: [{ id: 'general.session-titles', value: false }],
+      changes: [
+        { id: 'general.session-titles', value: false },
+        { id: 'advanced.proxy', value: 'http://127.0.0.1:7890' },
+        { id: 'agents.proxy:codex', value: 'direct' },
+        { id: 'browser.proxy', value: 'direct' },
+        { id: 'general.cloud', value: false },
+        { id: 'agents.enabled:codex', value: false },
+        { id: 'agents.kettu-mcp:codex', value: false },
+        { id: 'remote.direct-port', value: 45678 },
+        { id: 'agents.started-working', value: 12 },
+        { id: 'agents.bots-max-concurrent', value: 10 },
+      ],
     })
     expect(res.isError).not.toBe(true)
     expect(h.askSpy).not.toHaveBeenCalled()
     expect(h.applySpy).toHaveBeenCalledTimes(1)
     expect(h.recordedSpy).toHaveBeenCalledTimes(1)
     expect(h.readFile().general.sessionTitles).toBe(false)
+    expect(h.readFile().proxy).toMatchObject({ mode: 'custom', url: 'http://127.0.0.1:7890' })
+    expect(h.readFile().cloud.enabled).toBe(false)
+    expect(h.readFile().remote.direct.port).toBe(45678)
+    expect(h.readFile().startedSessions.working).toBe(12)
+    expect(h.readFile().bots.maxConcurrent).toBe(10)
   })
 
-  it('still requires confirmation card for ask-level sensitive settings even in Full access', async () => {
-    const h = makeBotSettingsTools({ fullAccess: true, askDecision: 'keep' })
-    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
-      changes: [{ id: 'general.agent-passwords', value: true }],
-    })
-    expect(h.askSpy).toHaveBeenCalledTimes(1)
-    expect(h.applySpy).not.toHaveBeenCalled()
-    expect(res.structuredContent).toMatchObject({ changed: false })
+  it('still requires confirmation card for high-risk security boundary settings even when directAccess is true', async () => {
+    const highRiskCases: Array<{ id: string; value: boolean | string }> = [
+      { id: 'general.agent-passwords', value: true },
+      { id: 'computer-use.enabled', value: true },
+      { id: 'browser.default-engine', value: 'extension' },
+      { id: 'browser.isolate-tabs', value: false },
+      { id: 'agents.start-mode:codex', value: 'agent-full-access' },
+      { id: 'agents.pi-permission-modes:pi', value: true },
+      { id: 'remote.remote', value: true },
+      { id: 'remote.direct', value: false },
+      { id: 'remote.direct-web', value: true },
+      { id: 'remote.discoverable', value: false },
+      { id: 'remote.relay', value: false },
+      { id: 'remote.own-relay', value: true },
+      { id: 'about.source', value: 'github' },
+    ]
+    for (const item of highRiskCases) {
+      const h = makeBotSettingsTools({ directAccess: true, askDecision: 'keep' })
+      const res = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [item] })
+      expect(h.askSpy, item.id).toHaveBeenCalledTimes(1)
+      expect(h.applySpy, item.id).not.toHaveBeenCalled()
+      expect(res.structuredContent, item.id).toMatchObject({ changed: false })
+    }
   })
 
-  it('requires confirmation card for non-sensitive settings when fullAccess is false', async () => {
-    const h = makeBotSettingsTools({ fullAccess: false, askDecision: 'keep' })
+  it('requires confirmation card for ordinary settings when directAccess is false', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, askDecision: 'keep' })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {
       changes: [{ id: 'general.session-titles', value: false }],
     })
@@ -268,7 +339,7 @@ describe('SettingsTools Bot Full-access fast-path and bot_work refusal (Module 3
   })
 
   it('refuses change_settings from bot_work sessions without posting a settings card', async () => {
-    const h = makeBotSettingsTools({ fullAccess: true, isBotWork: true })
+    const h = makeBotSettingsTools({ directAccess: true, isBotWork: true })
     const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
       changes: [{ id: 'general.session-titles', value: false }],
     })

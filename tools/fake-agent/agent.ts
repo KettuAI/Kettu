@@ -166,6 +166,12 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
   const oneSession = options.oneSession ?? false
   const scale = delayScale(env)
   const legacyModes = env.FAKE_AGENT_LEGACY_MODES === '1'
+  const extraModes = (env.FAKE_AGENT_EXTRA_MODES ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && !MODES.some((m) => m.id === id))
+    .map((id) => ({ id, name: id, description: `Extra test mode ${id}` }))
+  const modes = [...MODES, ...extraModes]
   const forkConfig = env.FAKE_AGENT_FORK_CONFIG ?? 'keep'
   const resumeConfig = env.FAKE_AGENT_RESUME_CONFIG ?? 'keep'
   const takesSystemPrompt = env.FAKE_AGENT_SYSTEM_PROMPT === '1'
@@ -290,7 +296,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         category: 'mode',
         type: 'select',
         currentValue: session.mode,
-        options: MODES.map((mode) => ({
+        options: modes.map((mode) => ({
           value: mode.id,
           name: mode.name,
           description: mode.description,
@@ -362,7 +368,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
   }
 
   const modeState = (session: FakeSession): SessionModeState | undefined =>
-    legacyModes ? { currentModeId: session.mode, availableModes: MODES } : undefined
+    legacyModes ? { currentModeId: session.mode, availableModes: modes } : undefined
 
   // How it titles its sessions, standing in for the agents that title theirs: `none` sends no
   // title, `message` sends the first prompt as the title and then its first words, `listed`
@@ -867,7 +873,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
       const session = sessions.get(ctx.params.sessionId)
       if (!session) throw RequestError.resourceNotFound(ctx.params.sessionId)
       if (lockedSessions.has(session.id)) throw RequestError.invalidParams(undefined, 'Locked')
-      if (!MODES.some((mode) => mode.id === ctx.params.modeId)) {
+      if (!modes.some((mode) => mode.id === ctx.params.modeId)) {
         throw RequestError.invalidParams(undefined, `Unknown mode ${ctx.params.modeId}`)
       }
       session.mode = ctx.params.modeId
@@ -889,7 +895,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
       const value = ctx.params.value
       switch (ctx.params.configId) {
         case 'mode':
-          if (typeof value !== 'string' || !MODES.some((m) => m.id === value)) {
+          if (typeof value !== 'string' || !modes.some((m) => m.id === value)) {
             throw RequestError.invalidParams(undefined, 'Unknown mode')
           }
           session.mode = value

@@ -1,5 +1,6 @@
-// 共享 SSH 凭据子页面（Settings › SSH Servers）。
-// 支持托管私钥（PEM 粘贴或文件导入）、托管密码、本地密钥文件以及 SSH Agent（含 1Password 预设与可选公钥过滤）。
+// Shared SSH Credentials sub-page (Settings › Developer tools › SSH servers › Credentials).
+// Supports managed private keys, passwords, local key files, and SSH agents (defaulting to the
+// system agent via SSH_AUTH_SOCK, with 1Password and custom sockets as optional choices).
 
 import { useState, type ChangeEvent } from 'react'
 import {
@@ -22,6 +23,7 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
 } from '@shared/ssh-vault'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -37,6 +39,7 @@ import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { settingsBack } from '@renderer/stores/view'
+import { SetButton } from '../controls'
 
 const AUTH_TYPES: readonly SshAuthType[] = [
   'managed_key',
@@ -45,7 +48,7 @@ const AUTH_TYPES: readonly SshAuthType[] = [
   'ssh_agent',
 ]
 
-const AGENT_PROVIDERS: readonly SshAgentProvider[] = ['1password', 'system', 'custom']
+const AGENT_PROVIDERS: readonly SshAgentProvider[] = ['system', '1password', 'custom']
 
 export function SshCredentialsPage() {
   const { t } = useTranslation('settings')
@@ -63,7 +66,7 @@ export function SshCredentialsPage() {
   const [passphrase, setPassphrase] = useState('')
   const [password, setPassword] = useState('')
   const [keyFilePath, setKeyFilePath] = useState('')
-  const [agentProvider, setAgentProvider] = useState<SshAgentProvider>('1password')
+  const [agentProvider, setAgentProvider] = useState<SshAgentProvider>('system')
   const [agentSocketPath, setAgentSocketPath] = useState('')
   const [agentPublicKey, setAgentPublicKey] = useState('')
   const [saving, setSaving] = useState(false)
@@ -76,7 +79,7 @@ export function SshCredentialsPage() {
     setPassphrase('')
     setPassword('')
     setKeyFilePath('')
-    setAgentProvider('1password')
+    setAgentProvider('system')
     setAgentSocketPath('')
     setAgentPublicKey('')
     setDialogOpen(true)
@@ -90,7 +93,7 @@ export function SshCredentialsPage() {
     setPassphrase('')
     setPassword('')
     setKeyFilePath(cred.keyFilePath ?? '')
-    setAgentProvider(cred.agentProvider ?? '1password')
+    setAgentProvider(cred.agentProvider ?? 'system')
     setAgentSocketPath(cred.agentSocketPath ?? '')
     setAgentPublicKey(cred.agentPublicKey ?? '')
     setDialogOpen(true)
@@ -175,26 +178,26 @@ export function SshCredentialsPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => settingsBack()}
-            aria-label={t('sshServers.actions.back')}
-          >
-            <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.9} />
-          </Button>
+      <div>
+        <button type="button" onClick={() => settingsBack()} className="k-back">
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {t('sections.devtools')}
+        </button>
+        <div className="flex items-start justify-between gap-3">
           <div>
             <h1 className="ui-as-page-title">{t('sshServers.credentials.title')}</h1>
-            <p className="ui-as-page-sub mt-0.5">{t('sshServers.credentials.subtitle')}</p>
+            <p className="ui-as-page-sub k-page-sub">{t('sshServers.credentials.subtitle')}</p>
           </div>
+          <SetButton
+            type="button"
+            variant="primary"
+            size="md"
+            icon={<Icon icon={Add01Icon} size={14} />}
+            onClick={openNew}
+          >
+            {t('sshServers.credentials.add')}
+          </SetButton>
         </div>
-        <Button type="button" size="dialog" onClick={openNew}>
-          <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={2} />
-          <span>{t('sshServers.credentials.add')}</span>
-        </Button>
       </div>
 
       {plainTextSecrets && (
@@ -232,7 +235,7 @@ export function SshCredentialsPage() {
           {credentials.map((cred) => {
             const boundCount = servers.filter((s) => s.credentialId === cred.id).length
             const isIsolated = cred.authType !== 'key_file'
-            const effectiveAgentProvider: SshAgentProvider = cred.agentProvider ?? '1password'
+            const effectiveAgentProvider: SshAgentProvider = cred.agentProvider ?? 'system'
             const storageLabel =
               cred.authType === 'ssh_agent'
                 ? effectiveAgentProvider === '1password'

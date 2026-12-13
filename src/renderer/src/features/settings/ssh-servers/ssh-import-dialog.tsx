@@ -1,18 +1,20 @@
-// Add/Edit Managed SSH Server modal with 3 import modes:
-//   1. From ~/.ssh/config (discover host aliases & ProxyJump with bulk attribute binding)
-//   2. Manual (create or edit a single host, jump host, groups, tier, credential & note)
-//   3. Batch CSV (paste multi-line CSV with live preview & validation)
+// Add Managed SSH Servers dialog with three tabs:
+//   1. SSH config (discover hosts from ~/.ssh/config; Git-only hosts unchecked by default)
+//   2. Enter manually (host, user, port, optional saved credential, jump host, group, note)
+//   3. Paste a list (CSV batch with live parse preview)
+// Every added server is automatically checked on the Servers page after closing.
 
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
+  Add01Icon,
   Alert02Icon,
+  ArrowDown01Icon,
   CheckmarkCircle02Icon,
-  ServerStack02Icon,
-  Shield01Icon,
+  Key01Icon,
+  SquareLockPasswordIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import {
   MAX_SSH_ALIAS_CHARS,
   parseSshCsvBatch,
@@ -20,53 +22,60 @@ import {
   type ManagedSshServer,
   type SshCredentialMeta,
   type SshImportCandidate,
-  type SshServerTier,
   type SshServerUpsertInput,
 } from '@shared/ssh-vault'
-import { Button } from '@renderer/components/ui/button'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { SegmentedControl, type Segment } from '@renderer/components/segmented-control'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { SshSelect, type SshSelectOption } from './ssh-select'
+import { SetButton } from '../controls'
+import { displayConfigPath, formatCredentialType, formatServerAddress } from './ssh-format'
+import './ssh-servers.css'
 
-type ImportTab = 'ssh-config' | 'manual' | 'csv'
+type AddTab = 'ssh-config' | 'manual' | 'csv'
 
-const CSV_PLACEHOLDER = `prod-web-01, deploy@10.0.1.11:22, prod-web, production
-prod-web-02, deploy@10.0.1.12:22, prod-web, production
-staging-api-01, ubuntu@10.0.2.21, staging, standard`
+const CSV_PLACEHOLDER = `prod-web-01, deploy@10.0.1.11:22, Cloud, production
+prod-web-02, deploy@10.0.1.12:22, Cloud, production
+staging-api, ubuntu@10.0.2.21, Cloud, standard`
 
 export function SshImportDialog({
   open,
-  editing,
   servers,
   credentials,
+  allGroups,
   onOpenChange,
   onImported,
 }: {
   open: boolean
-  editing: ManagedSshServer | null
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
+  allGroups: string[]
   onOpenChange: (open: boolean) => void
-  onImported: (serverIds: string[], autoProbe: boolean) => void
+  onImported: (serverIds: string[]) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open && (
-        <SshImportDialogContent
-          key={editing?.id ?? 'new'}
-          editing={editing}
+        <SshImportDialogBody
           servers={servers}
           credentials={credentials}
+          allGroups={allGroups}
           onOpenChange={onOpenChange}
           onImported={onImported}
         />
@@ -75,55 +84,50 @@ export function SshImportDialog({
   )
 }
 
-function SshImportDialogContent({
-  editing,
+function SshImportDialogBody({
   servers,
   credentials,
+  allGroups,
   onOpenChange,
   onImported,
 }: {
-  editing: ManagedSshServer | null
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
+  allGroups: string[]
   onOpenChange: (open: boolean) => void
-  onImported: (serverIds: string[], autoProbe: boolean) => void
+  onImported: (serverIds: string[]) => void
 }) {
   const { t } = useTranslation('settings')
   const { api } = useHostScope()
-  const fieldIdPrefix = useId()
 
-  const defaultCred = credentials[0]?.id ?? ''
-  const [tab, setTab] = useState<ImportTab>(editing ? 'manual' : 'ssh-config')
+  const [tab, setTab] = useState<AddTab>('ssh-config')
   const [saving, setSaving] = useState(false)
-  const [autoProbe, setAutoProbe] = useState(!editing)
 
-  // --- ~/.ssh/config discovery state ---
+  // --- SSH config discovery ---
   const [discoverState, setDiscoverState] = useState<{
     done: boolean
     error: string | null
     candidates: SshImportCandidate[]
-  }>({ done: Boolean(editing), error: null, candidates: [] })
+  }>({ done: false, error: null, candidates: [] })
   const [selectedAliases, setSelectedAliases] = useState<Set<string>>(() => new Set())
   const [batchGroup, setBatchGroup] = useState('')
-  const [batchTier, setBatchTier] = useState<SshServerTier>('standard')
-  const [batchCredentialId, setBatchCredentialId] = useState(defaultCred)
+  const [creatingBatchGroup, setCreatingBatchGroup] = useState(false)
+  const [batchProduction, setBatchProduction] = useState(false)
 
-  // --- Manual form state ---
-  const [alias, setAlias] = useState(editing?.alias ?? '')
-  const [host, setHost] = useState(editing?.host ?? '')
-  const [port, setPort] = useState(String(editing?.port ?? 22))
-  const [username, setUsername] = useState(editing?.username ?? 'root')
-  const [groupsText, setGroupsText] = useState(editing?.groups.join(', ') ?? '')
-  const [tier, setTier] = useState<SshServerTier>(editing?.tier ?? 'standard')
-  const [jumpServerId, setJumpServerId] = useState(editing?.jumpServerId ?? '')
-  const [credentialId, setCredentialId] = useState(
-    editing?.credentialId ?? (editing ? '' : defaultCred),
-  )
-  const [note, setNote] = useState(editing?.note ?? '')
+  // --- Manual entry ---
+  const [alias, setAlias] = useState('')
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('22')
+  const [username, setUsername] = useState('root')
+  const [manualGroup, setManualGroup] = useState('')
+  const [manualProduction, setManualProduction] = useState(false)
+  const [jumpServerId, setJumpServerId] = useState('')
+  const [credentialId, setCredentialId] = useState(credentials[0]?.id ?? '')
+  const [note, setNote] = useState('')
 
-  // --- CSV state ---
+  // --- Paste a list (CSV) ---
   const [csvText, setCsvText] = useState('')
-  const [csvCredentialId, setCsvCredentialId] = useState(defaultCred)
+  const [csvCredentialId, setCsvCredentialId] = useState(credentials[0]?.id ?? '')
   const existingAliases = useMemo(
     () => new Set(servers.map((s) => s.alias.toLowerCase())),
     [servers],
@@ -134,7 +138,6 @@ function SshImportDialogContent({
   )
 
   useEffect(() => {
-    if (editing) return
     let cancelled = false
     void api.sshVault
       .discoverConfig()
@@ -142,8 +145,11 @@ function SshImportDialogContent({
         if (cancelled) return
         if (res.state === 'ok') {
           setDiscoverState({ done: true, error: null, candidates: res.candidates })
+          // Preselect hosts that are not already added and not Git-only.
           setSelectedAliases(
-            new Set(res.candidates.filter((c) => !c.alreadyAdded).map((c) => c.alias)),
+            new Set(
+              res.candidates.filter((c) => !c.alreadyAdded && !c.gitOnly).map((c) => c.alias),
+            ),
           )
         } else {
           setDiscoverState({ done: true, error: res.reason, candidates: [] })
@@ -160,30 +166,49 @@ function SshImportDialogContent({
     return () => {
       cancelled = true
     }
-  }, [editing, api])
+  }, [api])
 
-  const jumpOptions = useMemo(() => servers.filter((s) => s.id !== editing?.id), [servers, editing])
-  const tierOptions = useMemo<SshSelectOption<SshServerTier>[]>(
+  const segments = useMemo<Segment<AddTab>[]>(
     () => [
-      { value: 'standard', label: t('sshServers.tier.standard') },
-      { value: 'production', label: t('sshServers.tier.production') },
+      { value: 'ssh-config', label: t('sshServers.add.tabs.sshConfig') },
+      { value: 'manual', label: t('sshServers.add.tabs.manual') },
+      { value: 'csv', label: t('sshServers.add.tabs.csv') },
     ],
     [t],
   )
-  const credentialOptions = useMemo<SshSelectOption[]>(
-    () => [
-      { value: '', label: t('sshServers.fields.unboundCredential') },
-      ...credentials.map((cred) => ({ value: cred.id, label: cred.name })),
-    ],
-    [credentials, t],
+
+  const credById = useMemo(() => new Map(credentials.map((c) => [c.id, c])), [credentials])
+  const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers])
+
+  const selectableCandidates = useMemo(
+    () => discoverState.candidates.filter((c) => !c.alreadyAdded),
+    [discoverState.candidates],
   )
-  const jumpHostOptions = useMemo<SshSelectOption[]>(
-    () => [
-      { value: '', label: t('sshServers.fields.noJumpHost') },
-      ...jumpOptions.map((srv) => ({ value: srv.id, label: `${srv.alias} (${srv.host})` })),
-    ],
-    [jumpOptions, t],
+  const defaultSelectableCandidates = useMemo(
+    () => selectableCandidates.filter((c) => !c.gitOnly),
+    [selectableCandidates],
   )
+  const selectedConfigCandidates = useMemo(
+    () => selectableCandidates.filter((c) => selectedAliases.has(c.alias)),
+    [selectableCandidates, selectedAliases],
+  )
+  const configSelectedCount = selectedConfigCandidates.length
+  const configTotalCount = discoverState.candidates.length
+
+  const headerChecked =
+    selectableCandidates.length > 0 && configSelectedCount === selectableCandidates.length
+  const headerIndeterminate =
+    configSelectedCount > 0 && configSelectedCount < selectableCandidates.length
+
+  const toggleAllConfig = (): void => {
+    if (configSelectedCount > 0) {
+      setSelectedAliases(new Set())
+      return
+    }
+    const target =
+      defaultSelectableCandidates.length > 0 ? defaultSelectableCandidates : selectableCandidates
+    setSelectedAliases(new Set(target.map((c) => c.alias)))
+  }
 
   const toggleAlias = (name: string): void => {
     setSelectedAliases((prev) => {
@@ -194,6 +219,11 @@ function SshImportDialogContent({
     })
   }
 
+  const configSourceDisplay = useMemo(() => {
+    const firstFile = discoverState.candidates.find((c) => c.configFile)?.configFile
+    return displayConfigPath(firstFile)
+  }, [discoverState.candidates])
+
   const handleSubmit = async (): Promise<void> => {
     if (tab === 'manual') {
       const trimmedAlias = alias.trim()
@@ -202,10 +232,7 @@ function SshImportDialogContent({
         toast(t(`sshServers.aliasError.${aliasError}`, { max: MAX_SSH_ALIAS_CHARS }))
         return
       }
-      const duplicate = servers.some(
-        (s) => s.id !== editing?.id && s.alias.toLowerCase() === trimmedAlias.toLowerCase(),
-      )
-      if (duplicate) {
+      if (servers.some((s) => s.alias.toLowerCase() === trimmedAlias.toLowerCase())) {
         toast(t('sshServers.aliasError.duplicate', { alias: trimmedAlias }))
         return
       }
@@ -213,60 +240,47 @@ function SshImportDialogContent({
 
     setSaving(true)
     try {
+      if (tab === 'ssh-config') {
+        if (selectedConfigCandidates.length === 0) return
+        const { imported } = await api.sshVault.importServers(selectedConfigCandidates, {
+          ...(batchGroup.trim() ? { group: batchGroup.trim() } : {}),
+          tier: batchProduction ? 'production' : 'standard',
+          signIn: 'ssh_config',
+        })
+        onOpenChange(false)
+        onImported(imported.map((s) => s.id))
+        return
+      }
+
       if (tab === 'manual') {
         const parsedPort = Number(port)
-        const groups = groupsText
-          .split(/[,\s]+/)
-          .map((g) => g.trim())
-          .filter(Boolean)
+        const groups = manualGroup.trim() ? [manualGroup.trim()] : []
         const input: SshServerUpsertInput = {
-          ...(editing ? { id: editing.id } : {}),
           alias: alias.trim(),
           host: host.trim(),
           port: Number.isInteger(parsedPort) ? parsedPort : 22,
           username: username.trim(),
           groups,
-          tier,
+          tier: manualProduction ? 'production' : 'standard',
           jumpServerId: jumpServerId || null,
+          source: 'manual',
+          signIn: 'credential',
           credentialId: credentialId || null,
           note: note.trim(),
         }
         const saved = await api.sshVault.upsertServer(input)
-        toast(editing ? t('sshServers.toast.serverUpdated') : t('sshServers.toast.serverAdded'))
         onOpenChange(false)
-        onImported([saved.id], autoProbe && !saved.hostKey)
-        return
-      }
-
-      if (tab === 'ssh-config') {
-        const chosen = discoverState.candidates.filter(
-          (c) => !c.alreadyAdded && selectedAliases.has(c.alias),
-        )
-        if (chosen.length === 0) return
-        const { imported, skipped } = await api.sshVault.importServers(chosen, {
-          ...(batchGroup.trim() ? { group: batchGroup.trim() } : {}),
-          tier: batchTier,
-          ...(batchCredentialId ? { credentialId: batchCredentialId } : {}),
-        })
-        toast(t('sshServers.toast.imported', { count: imported.length, skipped: skipped.length }))
-        onOpenChange(false)
-        onImported(
-          imported.map((s) => s.id),
-          autoProbe && imported.length > 0,
-        )
+        onImported([saved.id])
         return
       }
 
       if (csvParsed.candidates.length === 0) return
-      const { imported, skipped } = await api.sshVault.importServers(csvParsed.candidates, {
+      const { imported } = await api.sshVault.importServers(csvParsed.candidates, {
+        signIn: 'credential',
         ...(csvCredentialId ? { credentialId: csvCredentialId } : {}),
       })
-      toast(t('sshServers.toast.imported', { count: imported.length, skipped: skipped.length }))
       onOpenChange(false)
-      onImported(
-        imported.map((s) => s.id),
-        autoProbe && imported.length > 0,
-      )
+      onImported(imported.map((s) => s.id))
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error))
     } finally {
@@ -276,154 +290,198 @@ function SshImportDialogContent({
 
   const canSubmit =
     !saving &&
-    (tab === 'manual'
-      ? alias.trim().length > 0 && host.trim().length > 0 && username.trim().length > 0
-      : tab === 'ssh-config'
-        ? discoverState.candidates.some((c) => !c.alreadyAdded && selectedAliases.has(c.alias))
+    (tab === 'ssh-config'
+      ? configSelectedCount > 0
+      : tab === 'manual'
+        ? alias.trim().length > 0 && host.trim().length > 0 && username.trim().length > 0
         : csvParsed.candidates.length > 0)
 
+  const submitLabel =
+    tab === 'ssh-config'
+      ? configSelectedCount > 0
+        ? t('sshServers.add.submitCount', { count: configSelectedCount })
+        : t('sshServers.add.submitNone')
+      : tab === 'manual'
+        ? t('sshServers.add.submitOne')
+        : csvParsed.candidates.length > 0
+          ? t('sshServers.add.submitCount', { count: csvParsed.candidates.length })
+          : t('sshServers.add.submitNone')
+
+  const inputClass =
+    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]'
+  const selectClass =
+    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)]'
+
   return (
-    <DialogContent className="sm:max-w-2xl">
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <HugeiconsIcon icon={ServerStack02Icon} size={18} strokeWidth={1.8} />
-          <span>
-            {editing ? t('sshServers.dialog.editTitle') : t('sshServers.dialog.addTitle')}
-          </span>
-        </DialogTitle>
-        <DialogDescription>{t('sshServers.dialog.description')}</DialogDescription>
-      </DialogHeader>
+    <DialogContent className="sm:max-w-[540px]">
+      <div className="grid gap-4">
+        <DialogHeader>
+          <DialogTitle>{t('sshServers.add.title')}</DialogTitle>
+          <DialogDescription>
+            {tab === 'ssh-config' ? (
+              <Trans
+                i18nKey="sshServers.add.descConfig"
+                ns="settings"
+                components={{ code: <code className="ss-code" /> }}
+              />
+            ) : tab === 'manual' ? (
+              t('sshServers.add.descManual')
+            ) : (
+              t('sshServers.add.descCsv')
+            )}
+          </DialogDescription>
+        </DialogHeader>
 
-      {!editing && (
-        <div className="inline-grid grid-cols-3 rounded-xl bg-subtle p-1 text-hint font-medium">
-          {(['ssh-config', 'manual', 'csv'] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={cn(
-                'rounded-lg px-3 py-1.5 transition-colors',
-                tab === key
-                  ? 'bg-surface text-foreground shadow-sm'
-                  : 'text-secondary hover:text-foreground',
-              )}
-            >
-              {t(`sshServers.dialog.tabs.${key}`)}
-            </button>
-          ))}
+        <div className="justify-self-start">
+          <SegmentedControl
+            value={tab}
+            segments={segments}
+            onChange={setTab}
+            aria-label={t('sshServers.add.title')}
+          />
         </div>
-      )}
 
-      <div className="max-h-[58vh] overflow-y-auto pr-1">
-        {tab === 'ssh-config' && !editing && (
-          <div className="flex flex-col gap-3">
+        {tab === 'ssh-config' && (
+          <div className="grid gap-3.5">
             {!discoverState.done ? (
-              <div className="flex items-center justify-center gap-2.5 rounded-xl border border-border-subtle bg-subtle py-8 text-hint text-secondary">
+              <div className="flex items-center justify-center gap-2.5 rounded-xl border border-border-subtle bg-subtle py-10 text-hint text-secondary">
                 <TurnDots phase="working" className="size-3.5" />
                 <span>{t('sshServers.dialog.discovering')}</span>
               </div>
             ) : discoverState.error ? (
-              <div className="rounded-xl border border-border-subtle bg-(--warning-tint) p-3 text-hint text-(--warning)">
-                <p className="font-medium">{t('sshServers.dialog.discoverFailed')}</p>
-                <p className="mt-0.5 opacity-90">{discoverState.error}</p>
+              <div className="k-alert" data-tone="amber">
+                <Icon icon={Alert02Icon} size={18} />
+                <span className="k-alert__body">
+                  <b>{t('sshServers.dialog.discoverFailed')}</b>
+                  <small>{discoverState.error}</small>
+                </span>
               </div>
             ) : discoverState.candidates.length === 0 ? (
-              <div className="rounded-xl border border-border-subtle bg-subtle p-6 text-center text-hint text-secondary">
+              <div className="rounded-xl border border-border-subtle bg-subtle px-4 py-8 text-center text-hint text-secondary">
                 {t('sshServers.dialog.discoverEmpty')}
               </div>
             ) : (
               <>
-                <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-default bg-surface">
-                  {discoverState.candidates.map((item) => {
-                    const disabled = Boolean(item.alreadyAdded)
-                    const checked = !disabled && selectedAliases.has(item.alias)
-                    return (
-                      <label
-                        key={item.alias}
-                        className={cn(
-                          'flex items-center gap-2.5 px-3 py-2 text-hint',
-                          disabled ? 'opacity-55' : 'cursor-pointer hover:bg-hover',
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={checked}
-                          onChange={() => toggleAlias(item.alias)}
-                          className="size-4 rounded border-border-strong accent-(--focus)"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-medium text-foreground">
-                              {item.alias}
-                            </span>
-                            {item.jumpAlias && (
-                              <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-secondary">
-                                via {item.jumpAlias}
-                              </span>
-                            )}
-                            {disabled && (
-                              <span className="ml-auto text-[11px] text-tertiary">
-                                {t('sshServers.dialog.alreadyAdded')}
-                              </span>
-                            )}
-                          </div>
-                          <p className="font-mono text-[11px] text-secondary">
-                            {item.username}@{item.host}:{item.port}
-                          </p>
-                        </div>
-                      </label>
-                    )
-                  })}
+                <div className="ss-cands">
+                  <div className="ss-cands__head">
+                    <Checkbox
+                      checked={headerChecked}
+                      indeterminate={headerIndeterminate}
+                      disabled={selectableCandidates.length === 0 || saving}
+                      onCheckedChange={toggleAllConfig}
+                      aria-label={t('sshServers.bulk.selectAll')}
+                    />
+                    <span>
+                      <b>
+                        {t('sshServers.add.selectedOf', {
+                          selected: configSelectedCount,
+                          total: configTotalCount,
+                        })}
+                      </b>
+                    </span>
+                    <span className="ss-cands__src">{configSourceDisplay}</span>
+                  </div>
+
+                  <div className="ss-cands__list">
+                    {discoverState.candidates.map((item) => {
+                      const disabled = Boolean(item.alreadyAdded)
+                      const checked = !disabled && selectedAliases.has(item.alias)
+                      const dim = disabled || (!checked && Boolean(item.gitOnly))
+                      const tag = disabled
+                        ? t('sshServers.add.tagAdded')
+                        : item.gitOnly
+                          ? t('sshServers.status.gitOnly')
+                          : item.jumpAlias
+                            ? t('sshServers.row.via', { jump: item.jumpAlias })
+                            : null
+                      return (
+                        <label
+                          key={item.alias}
+                          className="ss-cand"
+                          data-dim={dim ? '' : undefined}
+                          data-disabled={disabled ? '' : undefined}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            disabled={disabled || saving}
+                            onCheckedChange={() => toggleAlias(item.alias)}
+                          />
+                          <span className="ss-cand__text">
+                            <b>{item.alias}</b>
+                            <small>{formatServerAddress(item)}</small>
+                          </span>
+                          {tag && <span className="ss-tag">{tag}</span>}
+                        </label>
+                      )
+                    })}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-border-subtle bg-subtle p-3 sm:grid-cols-3">
-                  <label className="flex flex-col gap-1 text-hint">
-                    <span className="font-medium text-secondary">
-                      {t('sshServers.fields.group')}
-                    </span>
-                    <input
-                      type="text"
-                      value={batchGroup}
-                      onChange={(e) => setBatchGroup(e.target.value)}
-                      placeholder="prod-web"
-                      className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                <div className="ss-opts">
+                  <span className="ss-opt">
+                    <span>{t('sshServers.fields.group')}</span>
+                    {creatingBatchGroup ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={batchGroup}
+                        onChange={(e) => setBatchGroup(e.target.value)}
+                        onBlur={() => {
+                          if (!batchGroup.trim()) setCreatingBatchGroup(false)
+                        }}
+                        placeholder={t('sshServers.edit.groupPlaceholder')}
+                        className="h-7 w-36 rounded-md border border-input bg-card px-2 text-[12.5px] text-foreground outline-none focus:border-(--control-on)"
+                      />
+                    ) : (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <button type="button" className="ss-plain" disabled={saving}>
+                              <span>{batchGroup || t('sshServers.groups.none')}</span>
+                              <Icon icon={ArrowDown01Icon} size={14} />
+                            </button>
+                          }
+                        />
+                        <DropdownMenuContent align="start" className="w-[180px]">
+                          <DropdownMenuItem onClick={() => setBatchGroup('')}>
+                            <span className="ss-mi-text">
+                              <b>{t('sshServers.groups.none')}</b>
+                            </span>
+                            {!batchGroup && <Icon icon={Tick02Icon} size={14} />}
+                          </DropdownMenuItem>
+                          {allGroups.map((g) => (
+                            <DropdownMenuItem key={g} onClick={() => setBatchGroup(g)}>
+                              <span className="ss-mi-text">
+                                <b>{g}</b>
+                              </span>
+                              {batchGroup === g && <Icon icon={Tick02Icon} size={14} />}
+                            </DropdownMenuItem>
+                          ))}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setBatchGroup('')
+                              setCreatingBatchGroup(true)
+                            }}
+                          >
+                            <Icon icon={Add01Icon} size={14} />
+                            <span className="ss-mi-text">
+                              <b>{t('sshServers.groups.newGroup')}</b>
+                            </span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </span>
+
+                  <label className="ss-opt">
+                    <Checkbox
+                      checked={batchProduction}
+                      disabled={saving}
+                      onCheckedChange={(checked) => setBatchProduction(Boolean(checked))}
                     />
+                    <span className="ss-opt__on">{t('sshServers.add.markProduction')}</span>
                   </label>
-                  <div className="flex min-w-0 flex-col gap-1 text-hint">
-                    <label
-                      htmlFor={`${fieldIdPrefix}-batch-tier`}
-                      className="font-medium text-secondary"
-                    >
-                      {t('sshServers.fields.tier')}
-                    </label>
-                    <SshSelect
-                      id={`${fieldIdPrefix}-batch-tier`}
-                      value={batchTier}
-                      options={tierOptions}
-                      onValueChange={setBatchTier}
-                      ariaLabel={t('sshServers.fields.tier')}
-                      disabled={saving}
-                      triggerClassName="w-full text-ui text-foreground"
-                    />
-                  </div>
-                  <div className="flex min-w-0 flex-col gap-1 text-hint">
-                    <label
-                      htmlFor={`${fieldIdPrefix}-batch-cred`}
-                      className="font-medium text-secondary"
-                    >
-                      {t('sshServers.fields.credential')}
-                    </label>
-                    <SshSelect
-                      id={`${fieldIdPrefix}-batch-cred`}
-                      value={batchCredentialId}
-                      options={credentialOptions}
-                      onValueChange={setBatchCredentialId}
-                      ariaLabel={t('sshServers.fields.credential')}
-                      disabled={saving}
-                      triggerClassName="w-full text-ui text-foreground"
-                    />
-                  </div>
                 </div>
               </>
             )}
@@ -431,268 +489,285 @@ function SshImportDialogContent({
         )}
 
         {tab === 'manual' && (
-          <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">{t('sshServers.fields.alias')}</span>
+          <div className="ss-fields">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="ss-field">
+                <span>{t('sshServers.fields.alias')}</span>
                 <input
                   type="text"
                   value={alias}
                   onChange={(e) => setAlias(e.target.value)}
-                  placeholder={t('sshServers.fields.aliasPlaceholder', {
-                    max: MAX_SSH_ALIAS_CHARS,
-                  })}
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                  placeholder="prod-web-01"
+                  className={`${inputClass} font-mono`}
+                  disabled={saving}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">{t('sshServers.fields.host')}</span>
+              <label className="ss-field">
+                <span>{t('sshServers.fields.host')}</span>
                 <input
                   type="text"
                   value={host}
                   onChange={(e) => setHost(e.target.value)}
                   placeholder="10.0.1.11 or host.example.com"
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                  className={`${inputClass} font-mono`}
+                  disabled={saving}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">
-                  {t('sshServers.fields.username')}
-                </span>
+              <label className="ss-field">
+                <span>{t('sshServers.fields.username')}</span>
                 <input
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="deploy"
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                  className={`${inputClass} font-mono`}
+                  disabled={saving}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">{t('sshServers.fields.port')}</span>
+              <label className="ss-field">
+                <span>{t('sshServers.fields.port')}</span>
                 <input
                   type="number"
                   min={1}
                   max={65535}
                   value={port}
                   onChange={(e) => setPort(e.target.value)}
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground tabular-nums outline-none focus:border-(--focus)"
+                  className={`${inputClass} font-mono tabular-nums`}
+                  disabled={saving}
                 />
               </label>
-              <div className="flex min-w-0 flex-col gap-1 text-hint">
-                <label
-                  htmlFor={`${fieldIdPrefix}-manual-cred`}
-                  className="font-medium text-secondary"
-                >
-                  {t('sshServers.fields.credential')}
-                </label>
-                <SshSelect
-                  id={`${fieldIdPrefix}-manual-cred`}
-                  value={credentialId}
-                  options={credentialOptions}
-                  onValueChange={setCredentialId}
-                  ariaLabel={t('sshServers.fields.credential')}
-                  disabled={saving}
-                  triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
-                />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="ss-field">
+                <span>{t('sshServers.edit.signInWith')}</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button type="button" className={selectClass} disabled={saving}>
+                        <span className="truncate">
+                          {credentialId
+                            ? (credById.get(credentialId)?.name ?? credentialId)
+                            : t('sshServers.fields.unboundCredential')}
+                        </span>
+                        <Icon icon={ArrowDown01Icon} size={14} />
+                      </button>
+                    }
+                  />
+                  <DropdownMenuContent align="start" className="w-[240px]">
+                    <DropdownMenuItem onClick={() => setCredentialId('')}>
+                      <span className="ss-mi-text">
+                        <b>{t('sshServers.fields.unboundCredential')}</b>
+                      </span>
+                      {!credentialId && <Icon icon={Tick02Icon} size={14} />}
+                    </DropdownMenuItem>
+                    {credentials.map((cred) => (
+                      <DropdownMenuItem key={cred.id} onClick={() => setCredentialId(cred.id)}>
+                        <Icon
+                          icon={
+                            cred.authType === 'managed_password'
+                              ? SquareLockPasswordIcon
+                              : Key01Icon
+                          }
+                          size={15}
+                        />
+                        <span className="ss-mi-text">
+                          <b>{cred.name}</b>
+                          <small>{formatCredentialType(cred, t)}</small>
+                        </span>
+                        {credentialId === cred.id && <Icon icon={Tick02Icon} size={14} />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
-              <div className="flex min-w-0 flex-col gap-1 text-hint">
-                <label
-                  htmlFor={`${fieldIdPrefix}-manual-jump`}
-                  className="font-medium text-secondary"
-                >
-                  {t('sshServers.fields.jumpHost')}
-                </label>
-                <SshSelect
-                  id={`${fieldIdPrefix}-manual-jump`}
-                  value={jumpServerId}
-                  options={jumpHostOptions}
-                  onValueChange={setJumpServerId}
-                  ariaLabel={t('sshServers.fields.jumpHost')}
-                  disabled={saving}
-                  triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
-                />
+
+              <div className="ss-field">
+                <span>{t('sshServers.fields.jumpHost')}</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button type="button" className={selectClass} disabled={saving}>
+                        <span className="truncate">
+                          {jumpServerId
+                            ? (serverById.get(jumpServerId)?.alias ?? jumpServerId)
+                            : t('sshServers.fields.noJumpHost')}
+                        </span>
+                        <Icon icon={ArrowDown01Icon} size={14} />
+                      </button>
+                    }
+                  />
+                  <DropdownMenuContent align="start" className="w-[240px]">
+                    <DropdownMenuItem onClick={() => setJumpServerId('')}>
+                      <span className="ss-mi-text">
+                        <b>{t('sshServers.fields.noJumpHost')}</b>
+                      </span>
+                      {!jumpServerId && <Icon icon={Tick02Icon} size={14} />}
+                    </DropdownMenuItem>
+                    {servers.map((srv) => (
+                      <DropdownMenuItem key={srv.id} onClick={() => setJumpServerId(srv.id)}>
+                        <span className="ss-mi-text">
+                          <b>{srv.alias}</b>
+                          <small>{formatServerAddress(srv)}</small>
+                        </span>
+                        {jumpServerId === srv.id && <Icon icon={Tick02Icon} size={14} />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5 text-hint">
-              <span className="font-medium text-secondary">{t('sshServers.fields.tier')}</span>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setTier('standard')}
-                  className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-xl border p-3 text-left transition-colors',
-                    tier === 'standard'
-                      ? 'border-(--focus) bg-subtle'
-                      : 'border-border-default bg-surface hover:bg-hover',
-                  )}
-                >
-                  <span className="text-ui font-medium text-foreground">
-                    {t('sshServers.tier.standard')}
-                  </span>
-                  <span className="text-[12px] text-secondary">
-                    {t('sshServers.tier.standardDesc')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTier('production')}
-                  className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-xl border p-3 text-left transition-colors',
-                    tier === 'production'
-                      ? 'border-(--danger) bg-(--danger-tint)'
-                      : 'border-border-default bg-surface hover:bg-hover',
-                  )}
-                >
-                  <span className="flex items-center gap-1.5 text-ui font-medium text-(--danger)">
-                    <HugeiconsIcon icon={Shield01Icon} size={14} strokeWidth={1.9} />
-                    {t('sshServers.tier.production')}
-                  </span>
-                  <span className="text-[12px] text-secondary">
-                    {t('sshServers.tier.productionDesc')}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">{t('sshServers.fields.groups')}</span>
+            <div className="ss-two">
+              <label className="ss-field">
+                <span>{t('sshServers.fields.group')}</span>
                 <input
                   type="text"
-                  value={groupsText}
-                  onChange={(e) => setGroupsText(e.target.value)}
-                  placeholder="prod-web, eu-west"
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                  value={manualGroup}
+                  onChange={(e) => setManualGroup(e.target.value)}
+                  placeholder={t('sshServers.edit.groupPlaceholder')}
+                  className={inputClass}
+                  disabled={saving}
                 />
               </label>
-              <label className="flex flex-col gap-1 text-hint">
-                <span className="font-medium text-secondary">{t('sshServers.fields.note')}</span>
+              <label className="ss-field">
+                <span>{t('sshServers.edit.note')}</span>
                 <input
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={t('sshServers.fields.notePlaceholder')}
-                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                  className={inputClass}
+                  disabled={saving}
                 />
               </label>
             </div>
+
+            <label className="ss-checkline">
+              <Checkbox
+                checked={manualProduction}
+                disabled={saving}
+                onCheckedChange={(checked) => setManualProduction(Boolean(checked))}
+              />
+              <span>
+                <b>{t('sshServers.edit.production')}</b>
+                <small>{t('sshServers.edit.productionHint')}</small>
+              </span>
+            </label>
           </div>
         )}
 
-        {tab === 'csv' && !editing && (
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1 text-hint">
-              <span className="font-medium text-secondary">{t('sshServers.dialog.csvHelp')}</span>
+        {tab === 'csv' && (
+          <div className="ss-fields">
+            <label className="ss-field">
+              <span>{t('sshServers.dialog.csvHelp')}</span>
               <textarea
                 rows={5}
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder={CSV_PLACEHOLDER}
-                className="rounded-xl border border-border-default bg-(--bg-code-block) p-3 font-mono text-[12px] text-foreground outline-none focus:border-(--focus)"
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col gap-1 text-hint">
-              <label htmlFor={`${fieldIdPrefix}-csv-cred`} className="font-medium text-secondary">
-                {t('sshServers.dialog.csvBindCredential')}
-              </label>
-              <SshSelect
-                id={`${fieldIdPrefix}-csv-cred`}
-                value={csvCredentialId}
-                options={credentialOptions}
-                onValueChange={setCsvCredentialId}
-                ariaLabel={t('sshServers.dialog.csvBindCredential')}
                 disabled={saving}
-                triggerClassName="w-full data-[size=default]:h-8.5 text-ui text-foreground"
+                className="w-full min-w-0 rounded-lg border border-input bg-card p-2.5 font-mono text-[12px] text-foreground shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]"
               />
+            </label>
+
+            <div className="ss-field">
+              <span>{t('sshServers.dialog.csvBindCredential')}</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <button type="button" className={selectClass} disabled={saving}>
+                      <span className="truncate">
+                        {csvCredentialId
+                          ? (credById.get(csvCredentialId)?.name ?? csvCredentialId)
+                          : t('sshServers.fields.unboundCredential')}
+                      </span>
+                      <Icon icon={ArrowDown01Icon} size={14} />
+                    </button>
+                  }
+                />
+                <DropdownMenuContent align="start" className="w-[260px]">
+                  <DropdownMenuItem onClick={() => setCsvCredentialId('')}>
+                    <span className="ss-mi-text">
+                      <b>{t('sshServers.fields.unboundCredential')}</b>
+                    </span>
+                    {!csvCredentialId && <Icon icon={Tick02Icon} size={14} />}
+                  </DropdownMenuItem>
+                  {credentials.map((cred) => (
+                    <DropdownMenuItem key={cred.id} onClick={() => setCsvCredentialId(cred.id)}>
+                      <Icon
+                        icon={
+                          cred.authType === 'managed_password' ? SquareLockPasswordIcon : Key01Icon
+                        }
+                        size={15}
+                      />
+                      <span className="ss-mi-text">
+                        <b>{cred.name}</b>
+                        <small>{formatCredentialType(cred, t)}</small>
+                      </span>
+                      {csvCredentialId === cred.id && <Icon icon={Tick02Icon} size={14} />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {csvParsed.errors.length > 0 && (
-              <div className="rounded-xl border border-(--danger-border) bg-(--danger-tint) p-2.5 text-[12px] text-(--danger)">
-                {csvParsed.errors.slice(0, 5).map((err) => {
-                  const reason = err.aliasError
-                    ? t(`sshServers.aliasError.${err.aliasError}`, { max: MAX_SSH_ALIAS_CHARS })
-                    : err.reason
-                  return (
-                    <div key={`${err.line}-${err.reason}`} className="flex items-center gap-1.5">
-                      <HugeiconsIcon
-                        icon={Alert02Icon}
-                        size={13}
-                        strokeWidth={1.9}
-                        className="shrink-0"
-                      />
-                      <span>
+              <div className="k-alert" data-tone="red">
+                <Icon icon={Alert02Icon} size={16} />
+                <span className="k-alert__body">
+                  {csvParsed.errors.slice(0, 4).map((err) => {
+                    const reason = err.aliasError
+                      ? t(`sshServers.aliasError.${err.aliasError}`, { max: MAX_SSH_ALIAS_CHARS })
+                      : err.reason
+                    return (
+                      <small key={`${err.line}-${err.reason}`}>
                         Line {err.line}: {reason}
-                      </span>
-                    </div>
-                  )
-                })}
+                      </small>
+                    )
+                  })}
+                </span>
               </div>
             )}
 
             {csvParsed.candidates.length > 0 && (
-              <div className="rounded-xl border border-border-subtle bg-(--success-tint) p-2.5 text-hint">
+              <div className="rounded-xl border border-border-subtle bg-(--success-tint) px-3 py-2 text-hint">
                 <div className="flex items-center gap-1.5 font-medium text-(--success)">
-                  <HugeiconsIcon icon={CheckmarkCircle02Icon} size={14} strokeWidth={1.9} />
+                  <Icon icon={CheckmarkCircle02Icon} size={14} />
                   <span>
                     {t('sshServers.dialog.csvReady', { count: csvParsed.candidates.length })}
                   </span>
-                </div>
-                <div className="mt-1.5 max-h-32 overflow-y-auto font-mono text-[11px] text-secondary">
-                  {csvParsed.candidates.slice(0, 12).map((c) => (
-                    <div key={c.alias} className="flex items-center gap-2 py-0.5">
-                      <span className="font-semibold text-foreground">{c.alias}</span>
-                      <span>
-                        {c.username}@{c.host}:{c.port}
-                      </span>
-                      {c.tier === 'production' && (
-                        <span className="rounded bg-(--danger-tint) px-1 text-(--danger)">
-                          PROD
-                        </span>
-                      )}
-                    </div>
-                  ))}
                 </div>
               </div>
             )}
           </div>
         )}
-      </div>
 
-      <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
-        {!editing ? (
-          <label className="flex cursor-pointer items-center gap-2 text-hint text-secondary">
-            <input
-              type="checkbox"
-              checked={autoProbe}
-              onChange={(e) => setAutoProbe(e.target.checked)}
-              className="size-3.5 rounded border-border-strong accent-(--focus)"
-            />
-            <span>{t('sshServers.dialog.autoProbe')}</span>
-          </label>
-        ) : (
-          <span />
-        )}
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="dialog" onClick={() => onOpenChange(false)}>
-            {t('sshServers.actions.cancel')}
-          </Button>
-          <Button
-            type="button"
-            size="dialog"
-            disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
-          >
-            {saving ? (
-              <TurnDots phase="working" className="size-3" />
-            ) : (
-              <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
-            )}
-            <span>{editing ? t('sshServers.actions.save') : t('sshServers.actions.import')}</span>
-          </Button>
+        <div className="ss-dialog-footer">
+          <span className="ss-foot-note">{t('sshServers.add.footNote')}</span>
+          <div className="ss-dialog-btns">
+            <SetButton
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={saving}
+              onClick={() => onOpenChange(false)}
+            >
+              {t('sshServers.actions.cancel')}
+            </SetButton>
+            <SetButton
+              type="button"
+              variant="primary"
+              size="md"
+              loading={saving}
+              disabled={!canSubmit}
+              onClick={() => void handleSubmit()}
+            >
+              {submitLabel}
+            </SetButton>
+          </div>
         </div>
-      </DialogFooter>
+      </div>
     </DialogContent>
   )
 }

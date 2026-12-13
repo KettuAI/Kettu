@@ -330,13 +330,14 @@ export class SshPortForwardManager {
 
         const srcIp = localSocket.remoteAddress || '127.0.0.1'
         const srcPort = localSocket.remotePort || 0
-        lease.client.forwardOut(srcIp, srcPort, remoteHost, options.remotePort, (err, stream) => {
-          if (err || entry.closed || localSocket.destroyed) {
+        lease.openForwardStream(srcIp, srcPort, remoteHost, options.remotePort, (err, stream) => {
+          if (err || !stream || entry.closed || localSocket.destroyed) {
             if (stream) {
               try {
-                stream.close()
+                stream.close?.()
+                if (!stream.destroyed) stream.destroy()
               } catch {
-                // 忽略流关闭异常。
+                // Ignore stream close errors.
               }
             }
             if (!localSocket.destroyed) localSocket.destroy()
@@ -345,23 +346,21 @@ export class SshPortForwardManager {
           localSocket.pipe(stream)
           stream.pipe(localSocket)
 
-          const tearBoth = (): void => {
-            if (!localSocket.destroyed) localSocket.destroy()
+          const closeStream = (): void => {
             try {
-              stream.close()
+              stream.close?.()
+              if (!stream.destroyed) stream.destroy()
             } catch {
-              // 忽略流关闭异常。
+              // Ignore stream close errors.
             }
           }
-          localSocket.once('error', tearBoth)
-          localSocket.once('close', () => {
-            try {
-              stream.close()
-            } catch {
-              // 忽略流关闭异常。
-            }
-          })
-          stream.once('error', tearBoth)
+          const tearBoth = (): void => {
+            if (!localSocket.destroyed) localSocket.destroy()
+            closeStream()
+          }
+          localSocket.on('error', tearBoth)
+          localSocket.once('close', closeStream)
+          stream.on('error', tearBoth)
           stream.once('close', () => {
             if (!localSocket.destroyed) localSocket.destroy()
           })

@@ -17,12 +17,13 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
-  DEFAULT_BOT_BROWSER_WIDTH,
   MAX_BOT_BROWSER_WIDTH,
   MIN_BOT_BROWSER_CHAT_WIDTH,
   MIN_BOT_BROWSER_WIDTH,
   resolveBotBrowserLayout,
 } from '@renderer/stores/bot-panel'
+
+const DEFAULT_BOT_SWARM_WIDTH = 640
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 const SwarmPane = lazy(() =>
@@ -34,7 +35,7 @@ const SwarmPane = lazy(() =>
 /**
  * Collapsible, resizable right-side Swarm drawer mounted inside `BotWorkbench`, mirroring
  * `BotBrowserDrawer` so Bot chats with an active or recorded Swarm can open and interact with
- * `SwarmPane` (board / members / graph) and hide back to the Bot profile column.
+ * `SwarmPane` (lanes + board) and hide back to the Bot profile column.
  */
 export function BotSwarmDrawer({
   sessionId,
@@ -46,7 +47,7 @@ export function BotSwarmDrawer({
   onClose: () => void
 }) {
   const { t } = useTranslation('bots')
-  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_BOT_BROWSER_WIDTH)
+  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_BOT_SWARM_WIDTH)
   const [sheetWidth, setSheetWidth] = useState(0)
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
@@ -170,7 +171,7 @@ export function BotSwarmDrawer({
             onPointerMove={handleResizePointerMove}
             onPointerUp={finishResize}
             onPointerCancel={finishResize}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
           />
         )}
         <header className="kbp-browser__head app-region-no-drag">

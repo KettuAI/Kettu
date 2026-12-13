@@ -3038,10 +3038,10 @@ export class BrowserViews {
     tab.annotateContextId = null
     tab.annotateOp += 1
     if (!view) return
+    this.deps.closed?.(tab.id)
     if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
     if (!view.webContents.isDestroyed()) view.webContents.close()
     if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
-    this.deps.closed?.(tab.id)
     this.reclaimHiddenWindowIfIdle()
     this.scheduleIdleRelease()
   }

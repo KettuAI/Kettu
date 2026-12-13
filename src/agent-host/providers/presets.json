@@ -1,6 +1,6 @@
 {
-  "sequence": 4,
-  "updatedAt": "2026-12-12T00:00:00Z",
+  "sequence": 6,
+  "updatedAt": "2026-12-13T15:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -13,15 +13,40 @@
       "description": "Unified LLM API",
       "zhDescription": "多模型统一 API",
       "currency": "USD",
-      "keyUrl": "https://yuyuapi.com/console/token",
+      "keyUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "consoleName": "YUYU.API",
       "zhConsoleName": "鱼鱼API",
-      "dashboardUrl": "https://yuyuapi.com/console",
+      "dashboardUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "endpoints": {
-        "anthropic": "https://api.yuyuapi.com",
-        "chat": "https://api.yuyuapi.com/v1",
-        "responses": "https://api.yuyuapi.com/v1"
+        "anthropic": "https://www.anzhiyu.com",
+        "chat": "https://www.anzhiyu.com/v1",
+        "responses": "https://www.anzhiyu.com/v1",
+        "gemini": "https://www.anzhiyu.com/v1beta"
       },
+      "routes": [
+        {
+          "id": "cn",
+          "name": "China Accelerated",
+          "zhName": "国内加速",
+          "endpoints": {
+            "anthropic": "https://www.anzhiyu.com",
+            "chat": "https://www.anzhiyu.com/v1",
+            "responses": "https://www.anzhiyu.com/v1",
+            "gemini": "https://www.anzhiyu.com/v1beta"
+          }
+        },
+        {
+          "id": "cf",
+          "name": "CF Accelerated",
+          "zhName": "CF 加速",
+          "endpoints": {
+            "anthropic": "https://cf.anzhiyu.com",
+            "chat": "https://cf.anzhiyu.com/v1",
+            "responses": "https://cf.anzhiyu.com/v1",
+            "gemini": "https://cf.anzhiyu.com/v1beta"
+          }
+        }
+      ],
       "authKind": "bearer",
       "balance": null,
       "modelKeywords": [

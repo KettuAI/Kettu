@@ -516,7 +516,7 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 1. Say what you will change, from what to what, before you change it.
 2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. In Full access the rows change at once, and the thread shows a line the user can undo. In any other mode the user answers a card in this session, which waits up to 10 minutes. The rows that widen what agents, devices or the network may do always ask, in Full access too: remote access, the relay, direct connections and their port, being found by the account's devices, computer use, agents typing passwords, an agent's start mode, turning an agent or Kettu's MCP server off for it, raising the limits on the sessions agents start, Kettu's cloud services, the proxy and the download source.
+3. Ordinary settings apply at once in interactive user sessions outside read-only or plan mode, and the thread shows a line the user can undo. In read-only/plan mode or delegated, background, or external sessions, the user answers a card in this session (up to 10 minutes). High-risk security boundary rows always ask in a card in every mode: remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -586,9 +586,9 @@ These never ask:
 
 \`switch_mcp_servers\` takes \`changes\`, each a server and \`on\`, and at most one of \`agent\` (an id list_agents gives), \`project\` (the folder of one of Kettu's projects) or \`tool\` (a tool's name from read_mcp_server); with none of them it turns the whole server on or off. One call makes all its switches or none, and the user can undo them from the thread. A switch already set that way is left out.
 
-## The card
+## Confirmation
 
-Every add and every switch waits for the user's answer in a card in this session, in every mode, Full access too, since a server runs with the user's own permissions and every agent may get it. Nothing happens until they approve. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and adds nothing twice, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
+Adding a server (\`add_mcp_server\`) always waits for the user's answer in a card in every mode, since a new server runs with the user's own permissions and every agent may get it. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
 
 ## What these tools do not do
 
@@ -783,15 +783,17 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ONLY call ' +
-      'when the user explicitly asks. In an owner-direct Bot main chat in Full access mode, ' +
-      'non-sensitive Kettu settings (`change_settings`) apply directly with inline Undo, and ' +
+      'when the user explicitly asks. In an owner-direct Bot main chat outside read-only/plan ' +
+      'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
+      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, ' +
       'non-privilege self-updates via `update_bot` (`name`, `handle`, `description`, `avatar`, ' +
-      '`roleMarkdown`, `model`, `effort`, tightening limits, `showWorkInProjects`) apply directly ' +
-      'with an inline receipt. Changing `grants`, loosening limits, switching `agent`, updating ' +
-      'another Bot, `create_bot`, `delete_bot`, sensitive settings, or calling outside ' +
-      'owner-direct Full access ALWAYS shows an interactive confirmation card. Bot work sessions ' +
-      'cannot call `change_settings` directly and should report setting changes back to the Bot ' +
-      'main chat. Deleting a Bot keeps historical sessions as normal sessions by default.',
+      '`roleMarkdown`, `model`, `effort`, tightening limits, `showWorkInProjects`) also apply ' +
+      'directly with an inline receipt. High-risk security boundary settings, adding MCP ' +
+      'servers, changing `grants`, loosening limits, switching `agent`, updating another Bot, ' +
+      '`create_bot`, `delete_bot`, or calling from restricted/external sessions ALWAYS shows an ' +
+      'interactive confirmation card. Bot work sessions cannot call `change_settings` directly ' +
+      'and should report setting changes back to the Bot main chat. Deleting a Bot keeps ' +
+      'historical sessions as normal sessions by default.',
   },
   {
     name: 'kettu-genui',

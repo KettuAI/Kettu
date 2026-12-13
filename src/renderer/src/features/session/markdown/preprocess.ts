@@ -18,9 +18,11 @@ export function preprocessMarkdown(
   markdown: string,
   live: boolean,
   previous?: PreprocessedMarkdown,
+  trustedAppend = false,
 ): PreprocessedMarkdown {
   if (previous && previous.markdown === markdown && previous.live === live) return previous
-  const svg = fenceInlineSvgIncremental(markdown, live, previous?.svg)
-  const math = fenceBracketMathIncremental(svg.output, live, previous?.math)
+  const svg = fenceInlineSvgIncremental(markdown, live, previous?.svg, trustedAppend)
+  const svgAppended = trustedAppend && !svg.active && !previous?.svg.active
+  const math = fenceBracketMathIncremental(svg.output, live, previous?.math, svgAppended)
   return { markdown, live, output: math.output, svg, math }
 }

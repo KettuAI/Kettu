@@ -124,6 +124,9 @@ function manager(
     memory?: SessionManagerDeps['memory']
     botMainContext?: SessionManagerDeps['botMainContext']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
+    botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
+    botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
+    commands?: SessionManagerDeps['commands']
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
@@ -196,6 +199,9 @@ function manager(
     ...(extra.memory ? { memory: extra.memory } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
+    ...(extra.botWorkSuperseded ? { botWorkSuperseded: extra.botWorkSuperseded } : {}),
+    ...(extra.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
+    ...(extra.commands ? { commands: extra.commands } : {}),
     ...(extra.botChatAutoTitleEligible
       ? { botChatAutoTitleEligible: extra.botChatAutoTitleEligible }
       : {}),
@@ -29506,5 +29512,741 @@ describe('lazy archived sessions metadata, bots, and multi-folder projects', () 
       'arch-bot-work',
       'arch-bot-main-full',
     ])
+  })
+})
+
+describe('outside-session follow interval and window focus (#5571)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('slows follow pass to 10s when unfocused, catches up immediately on refocus, and respects multi-port focus', async () => {
+    vi.useFakeTimers()
+    const repo = path.join(dir, 'repo-5571-follow')
+    await mkdir(repo, { recursive: true })
+
+    let held = false
+    let holderCalls = 0
+    let tailCalls = 0
+    const outside: OutsideReader = {
+      lastRequest: async () => null,
+      holder: async () => {
+        holderCalls += 1
+        return held ? { pid: 9999, entrypoint: 'cli', busy: true } : null
+      },
+      tail: async () => {
+        tailCalls += 1
+        return null
+      },
+    }
+
+    const { sessions } = manager({}, { outside, agents: lists(['cli-1']) })
+    try {
+      const imported = await sessions.importSession({
+        agentId: 'claude-code',
+        projectPath: repo,
+        acpSessionId: 'cli-1',
+      })
+      const sid = imported.id
+      const snap = await sessions.open(sid)
+      expect(snap.session.heldOutside).toBeFalsy()
+      holderCalls = 0
+      tailCalls = 0
+
+      // Showing while focused (default) runs immediately and polls every 3s.
+      sessions.show([sid], 'win-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(1)
+      expect(tailCalls).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(2)
+
+      // Blurring the window slows the interval to 10s without an immediate extra pass.
+      sessions.show([sid], 'win-1', false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(holderCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(holderCalls).toBe(3)
+
+      // A second focused port showing the session restores 3s cadence immediately.
+      sessions.show([sid], 'win-2', true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(4)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(5)
+
+      // Closing the focused port falls back to 10s while win-1 remains unfocused.
+      sessions.portClosed('win-2')
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(holderCalls).toBe(5)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(holderCalls).toBe(6)
+
+      // Refocusing win-1 runs an immediate catch-up pass (detecting outside takeover) and restores 3s.
+      held = true
+      sessions.show([sid], 'win-1', true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(7)
+      expect((await sessions.open(sid)).session.heldOutside).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(8)
+
+      // Closing the last port stops the timer cleanly.
+      sessions.portClosed('win-1')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(holderCalls).toBe(8)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+})
+
+describe('Bot lifecycle protections (#5441, #5539, #5479)', () => {
+  const LIMIT_ERR_5H = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+
+  it('drops plan-limit auto-continuation for superseded bot_work sessions while continuing non-superseded ones (#5441)', async () => {
+    vi.useFakeTimers()
+    try {
+      const repo = path.join(dir, 'repo-bot-superseded-limit')
+      await mkdir(repo, { recursive: true })
+      const baseNow = 1_800_000_000_000
+      let clock = baseNow
+      const resetsAt = baseNow + 60_000
+      let agentLimits: PlanLimit[] = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: baseNow,
+        },
+      ]
+      const superseded = new Set<string>()
+      const promptCounts = new Map<string, number>()
+      let acpSeq = 0
+      const targets = new Map<string, SessionTarget>()
+      const capabilities = {
+        resumeSession: true,
+        loadSession: false,
+        prompt: { image: false, audio: false, embeddedContext: false },
+      }
+      const connection = {
+        isClosed: false,
+        register: (acpId: string, target: SessionTarget) => {
+          targets.set(acpId, target)
+        },
+        unregister: (acpId: string) => {
+          targets.delete(acpId)
+        },
+        reopen: () => {},
+        newSession: async () => ({ sessionId: `acp-sup-${++acpSeq}`, config: [] }),
+        resumeSession: async () => ({ config: [] }),
+        prompt: async (acpId: string) => {
+          const count = (promptCounts.get(acpId) ?? 0) + 1
+          promptCounts.set(acpId, count)
+          if (count === 1) throw new AgentRequestError('agent_error', LIMIT_ERR_5H)
+          return { stopReason: 'end_turn' as StopReason, tokens: null }
+        },
+        cancel: async () => {},
+        close: () => {},
+      }
+      const runtime = { init: { capabilities }, connection }
+      const { sessions } = manager(
+        {},
+        {
+          now: () => clock,
+          settings: { continueAfterLimit: true },
+          botWorkSuperseded: (sid) => superseded.has(sid),
+          agents: {
+            name: () => 'Claude Code',
+            has: () => true,
+            isDisabled: () => false,
+            status: () => ({
+              id: 'claude-code' as const,
+              name: 'Claude Code',
+              state: 'ready' as const,
+              capabilities,
+              account: { kind: 'account' as const, label: 'Claude Pro', email: 'me@example.com' },
+              limits: agentLimits,
+            }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            refreshLimits: async () => {},
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+      await sessions.load()
+
+      const w1 = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Attempt 1',
+        title: 'Attempt 1',
+        level: 'read',
+        worktree: false,
+        bot: { botId: 'bot-1', role: 'work', homeHostId: null, requestId: 'req-1' },
+      })
+      const w2 = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Active work',
+        title: 'Active work',
+        level: 'read',
+        worktree: false,
+        bot: { botId: 'bot-1', role: 'work', homeHostId: null, requestId: 'req-2' },
+      })
+      await vi.advanceTimersByTimeAsync(50)
+
+      // Both failed on plan limit and scheduled auto-continuation.
+      expect(sessions.summary(w1.sessionId).lastTurn?.continuesAt).toBe(resetsAt)
+      expect(sessions.summary(w2.sessionId).lastTurn?.continuesAt).toBe(resetsAt)
+
+      // Mark w1 superseded without calling cancelContinue to verify fire-time re-check too.
+      superseded.add(w1.sessionId)
+      agentLimits = []
+      clock = resetsAt + 120_000
+      await vi.advanceTimersByTimeAsync(150_000)
+
+      // w1 must NOT resume (still 1 prompt); w2 MUST auto-continue (2 prompts).
+      expect(promptCounts.get('acp-sup-1')).toBe(1)
+      expect(promptCounts.get('acp-sup-2')).toBe(2)
+      expect(sessions.summary(w1.sessionId).lastTurn?.continuesAt).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('defers accountChanged release during Bot opening hold and queue command preparation so prompt never hits an unsubscribing thread (#5539)', async () => {
+    const workspace = path.join(dir, 'bot-space-account-race')
+    await mkdir(workspace, { recursive: true })
+
+    let acpSeq = 0
+    const rpcLog: string[] = []
+    const closedThreads = new Set<string>()
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: (acpId: string) => {
+        closedThreads.delete(acpId)
+      },
+      newSession: async () => {
+        const id = `codex-thread-${++acpSeq}`
+        rpcLog.push(`thread/start:${id}`)
+        return { sessionId: id, config: [] }
+      },
+      resumeSession: async (acpId: string) => {
+        rpcLog.push(`thread/resume:${acpId}`)
+        return { config: [] }
+      },
+      closeSession: async (acpId: string) => {
+        rpcLog.push(`thread/unsubscribe:${acpId}`)
+        closedThreads.add(acpId)
+      },
+      prompt: async (acpId: string) => {
+        rpcLog.push(`turn/start:${acpId}`)
+        if (closedThreads.has(acpId)) {
+          throw new Error(`turn/start sent to unsubscribed thread ${acpId}`)
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+
+    let releaseCommandExpand!: () => void
+    let commandStarted!: () => void
+    const commandStartedPromise = new Promise<void>((resolve) => {
+      commandStarted = resolve
+    })
+    let pauseCommandExpand = false
+
+    const { sessions, agents } = manager(
+      {},
+      {
+        commands: {
+          expand: async () => {
+            if (pauseCommandExpand) {
+              pauseCommandExpand = false
+              commandStarted()
+              await new Promise<void>((resolve) => {
+                releaseCommandExpand = resolve
+              })
+            }
+            return null
+          },
+          extra: () => ({ skills: [], mcp: [] }),
+        } as unknown as SessionManagerDeps['commands'],
+        agents: {
+          name: () => 'Codex',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          status: () => ({
+            id: 'codex' as const,
+            name: 'Codex',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const bot = {
+      id: 'bot-codex',
+      name: 'Codex Bot',
+      handle: 'codex-bot',
+      agentId: 'codex' as const,
+      model: null,
+      effort: null,
+      description: '',
+      instructions: '',
+      grants: [],
+      limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+
+    // Case 1: accountChanged fires between createBotMainSession({ holdOpening: true }) and queue().
+    const { sessionId } = await sessions.createBotMainSession({
+      bot: bot as never,
+      workspaceDir: workspace,
+      workspaceScoped: false,
+      title: 'Race chat',
+      holdOpening: true,
+    })
+    expect(rpcLog).toEqual(['thread/start:codex-thread-1'])
+
+    // While held, accountChanged must NOT release/unsubscribe immediately.
+    await agents.hooks?.accountChanged?.('codex')
+    expect(rpcLog).toEqual(['thread/start:codex-thread-1'])
+
+    // Submitting the first message detaches cleanly, resumes/reopens, and only then sends turn/start.
+    try {
+      await sessions.queue(sessionId, [{ type: 'text', text: 'Hello Codex' }])
+    } finally {
+      sessions.releaseBotMainOpening(sessionId)
+    }
+    await vi.waitFor(() => {
+      expect(rpcLog).toContain('turn/start:codex-thread-1')
+    })
+    const unsubIdx = rpcLog.indexOf('thread/unsubscribe:codex-thread-1')
+    const resumeIdx = rpcLog.indexOf('thread/resume:codex-thread-1')
+    const turnIdx = rpcLog.indexOf('turn/start:codex-thread-1')
+    expect(unsubIdx).toBeGreaterThan(-1)
+    expect(resumeIdx).toBeGreaterThan(unsubIdx)
+    expect(turnIdx).toBeGreaterThan(resumeIdx)
+
+    // Wait for first turn to settle cleanly.
+    await vi.waitFor(() => {
+      expect(sessions.summary(sessionId).status).toBe('ready')
+    })
+
+    // Case 2: accountChanged fires while queue() is suspended inside withCommand().
+    rpcLog.length = 0
+    pauseCommandExpand = true
+    const queued = sessions.queue(sessionId, [{ type: 'text', text: '/unknown-cmd check' }])
+    await commandStartedPromise
+    await agents.hooks?.accountChanged?.('codex')
+    // Held by queue()'s promptSubmitHolds: must not unsubscribe during withCommand.
+    expect(rpcLog).toEqual([])
+    releaseCommandExpand()
+    await queued
+    await vi.waitFor(() => {
+      expect(rpcLog).toContain('turn/start:codex-thread-1')
+    })
+    expect(rpcLog.indexOf('thread/resume:codex-thread-1')).toBeGreaterThan(
+      rpcLog.indexOf('thread/unsubscribe:codex-thread-1'),
+    )
+    expect(rpcLog.indexOf('turn/start:codex-thread-1')).toBeGreaterThan(
+      rpcLog.indexOf('thread/resume:codex-thread-1'),
+    )
+  })
+
+  it('suppresses duplicate reportTurn delivery when BotManager already reports local bot_work completion to the caller (#5479)', async () => {
+    const repo = path.join(dir, 'repo-bot-single-report')
+    await mkdir(repo, { recursive: true })
+    const workspace = path.join(dir, 'bot-space-single-report')
+    await mkdir(workspace, { recursive: true })
+
+    let acpSeq = 0
+    const promptsByAcp = new Map<string, string[]>()
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-rep-${++acpSeq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        const text = blocks.map((b) => b.text ?? '').join('\n')
+        promptsByAcp.set(acpId, [...(promptsByAcp.get(acpId) ?? []), text])
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+
+    let botReportedPair: { workId: string; callerId: string } | null = null
+    const { sessions } = manager(
+      {},
+      {
+        botWorkReportsTo: (workId, callerId) =>
+          botReportedPair !== null &&
+          botReportedPair.workId === workId &&
+          botReportedPair.callerId === callerId,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          status: () => ({
+            id: 'claude-code' as const,
+            name: 'Claude Code',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const bot = {
+      id: 'bot-single',
+      name: 'Single Report Bot',
+      handle: 'single-bot',
+      agentId: 'claude-code' as const,
+      model: null,
+      effort: null,
+      description: '',
+      instructions: '',
+      grants: [],
+      limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const { sessionId: mainId } = await sessions.createBotMainSession({
+      bot: bot as never,
+      workspaceDir: workspace,
+      workspaceScoped: false,
+      title: 'Main chat',
+    })
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Initial job',
+      title: 'Job A',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-single', role: 'work', homeHostId: null, requestId: 'req-a' },
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(workId).status).toBe('ready')
+    })
+
+    // Simulate a follow-up prompt carrying `from.sessionId = mainId` without `report: false`:
+    // reportTurn must still skip deliverReport because BotManager owns reporting for (workId -> mainId).
+    botReportedPair = { workId, callerId: mainId }
+    await sessions.sendFromTool(
+      workId,
+      'Rework step',
+      { sessionId: mainId, title: 'Main chat' },
+      false,
+    )
+    await vi.waitFor(() => {
+      expect(promptsByAcp.get('acp-rep-2')?.length).toBe(2)
+      expect(sessions.summary(workId).status).toBe('ready')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(promptsByAcp.get('acp-rep-1') ?? []).toEqual([])
+    const mainThread = await sessions.open(mainId)
+    expect(mainThread.session.queue).toEqual([])
+    expect(mainThread.entries).toEqual([])
+  })
+})
+
+describe('Non-interactive startup option failures and agy session/new self-healing (#5510)', () => {
+  const modeOption: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'dangerously-skip-permissions',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'dangerously-skip-permissions', name: 'Full access' },
+    ],
+  }
+  const modelOption: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'gemini-4-neon',
+    choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+  }
+
+  it('recycles and retries once when Antigravity session/new returns mode-only config, recovering bot_work cleanly (#5510)', async () => {
+    const repo = path.join(dir, 'repo-agy-self-heal')
+    await mkdir(repo, { recursive: true })
+
+    let newCalls = 0
+    const recycled: string[] = []
+    const prompted: string[] = []
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        newCalls += 1
+        return {
+          sessionId: `agy-s-${newCalls}`,
+          config: newCalls === 1 ? [modeOption] : [modeOption, modelOption],
+        }
+      },
+      setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
+        [modeOption, modelOption].map((o) => (o.id === id ? { ...o, value } : o)),
+      prompt: async (acpId: string) => {
+        prompted.push(acpId)
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('antigravity', [modeOption, modelOption], repo)
+
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          recycleUnhealthy: async (_agentId: AgentId, reason: string) => {
+            recycled.push(reason)
+          },
+          status: () => ({
+            id: 'antigravity' as const,
+            name: 'Google Antigravity',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'antigravity',
+      model: 'gemini-4-neon',
+      prompt: 'Run task after self-heal',
+      title: 'Self-heal task',
+      level: 'full',
+      worktree: false,
+      bot: { botId: 'bot-heal', role: 'work', homeHostId: null, requestId: 'req-heal' },
+    })
+
+    expect(newCalls).toBe(2)
+    expect(recycled).toEqual(['empty model table on session/new'])
+    await vi.waitFor(() => {
+      expect(prompted).toEqual(['agy-s-2'])
+      expect(sessions.summary(created.sessionId).status).toBe('ready')
+    })
+    const opened = await sessions.open(created.sessionId)
+    expect(opened.session.queuePaused).toBe(false)
+    expect(opened.session.queue).toEqual([])
+  })
+
+  it('fails fast instead of deadlocking queuePaused for non-interactive starts while keeping interactive hold behavior (#5510)', async () => {
+    const repo = path.join(dir, 'repo-noninteractive-failfast')
+    await mkdir(repo, { recursive: true })
+
+    let seq = 0
+    const recycled: string[] = []
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      // Always returns mode-only config (missing model option), even after retry.
+      newSession: async () => ({ sessionId: `agy-broken-${++seq}`, config: [modeOption] }),
+      setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
+        [modeOption].map((o) => (o.id === id ? { ...o, value } : o)),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('antigravity', [modeOption, modelOption], repo)
+
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          recycleUnhealthy: async (_agentId: AgentId, reason: string) => {
+            recycled.push(reason)
+          },
+          status: () => ({
+            id: 'antigravity' as const,
+            name: 'Google Antigravity',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. bot_work fails fast instead of returning a zombie queuePaused session.
+    await expect(
+      sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'antigravity',
+        model: 'gemini-4-neon',
+        prompt: 'Deadlock check',
+        title: 'Bot work',
+        level: 'full',
+        worktree: false,
+        bot: { botId: 'bot-deadlock', role: 'work', homeHostId: null, requestId: 'req-dl' },
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+    expect(recycled.length).toBeGreaterThanOrEqual(1)
+
+    // 2. Agent-started cross-session start_session (`startedBy`) also fails fast.
+    await expect(
+      sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Sub-task' }],
+        options: { model: 'gemini-4-neon' },
+        startedBy: 'parent-session',
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+
+    // 3. Routine run fails fast instead of hanging in running with queuePaused.
+    await expect(
+      sessions.createRun({
+        routine: {
+          routineId: 'r-000000000001',
+          runId: 'run-1',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: 'Check nightly',
+        mode: 'default',
+        scope: { level: 'read', web: false },
+        options: { model: 'gemini-4-neon' },
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+
+    // 4. Interactive user session still keeps the composer warning + queuePaused hold behavior.
+    const interactive = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Interactive check' }],
+      options: { model: 'gemini-4-neon' },
+    })
+    const opened = await sessions.open(interactive.id)
+    expect(opened.session.queuePaused).toBe(true)
+    expect(opened.session.queue).toHaveLength(1)
   })
 })

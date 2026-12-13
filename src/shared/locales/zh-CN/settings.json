@@ -511,6 +511,47 @@
         "show": "重新显示"
       }
     },
+    "effortStyle": {
+      "name": "思考强度样式",
+      "description": "选择模型选择器内思考强度档位的视觉样式与交互手感。",
+      "keywords": "思考强度 推理强度 力度 模型选择器 悬停 胶囊 灯泡 游标 推子 光谱 谐波 经典 effort style",
+      "defaultBadge": "默认",
+      "previewBadge": "实时交互预览 · 可点击或拖动",
+      "previewModel": "Gemini 4 Neon",
+      "previewModelDesc": "旗舰级推理与系统代码架构",
+      "previewEffortLabel": "思考强度",
+      "previewFastMode": "快速模式",
+      "previewLevels": {
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "extra": "极高"
+      },
+      "options": {
+        "morph": "悬停胶囊",
+        "vernier": "游标推子",
+        "spectrum": "光谱轨道",
+        "harmonic": "谐波脉冲",
+        "classic": "经典分段"
+      },
+      "subtitles": {
+        "morph": "单行紧凑，悬停展开全档",
+        "vernier": "全档直观，刻度横拖落档",
+        "spectrum": "渐进能量带，流光掠影",
+        "harmonic": "驻波弦腔，脉冲换档",
+        "classic": "双行纯文字分段滑块"
+      }
+    },
+    "effortGlow": {
+      "name": "卡片底部氛围光",
+      "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
+      "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
+    },
+    "effortTriggerBars": {
+      "name": "触发按钮阶梯柱",
+      "description": "在输入框模型按钮的思考强度旁显示对应档数的微缩阶梯竖条。",
+      "keywords": "阶梯柱 微柱 竖条 触发按钮 模型按钮 思考强度 bars"
+    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",
@@ -617,6 +658,7 @@
     },
     "groups": {
       "theme": "主题",
+      "modelPicker": "模型选择器",
       "appIcon": "应用图标",
       "trayIconMac": "菜单栏图标",
       "trayIconWindows": "通知区域图标",
@@ -4074,33 +4116,173 @@
   "sshServers": {
     "groups": {
       "general": "托管 SSH",
-      "servers": "服务器列表"
+      "servers": "服务器",
+      "other": "其他",
+      "none": "无",
+      "newGroup": "新建分组…"
     },
     "enabled": {
-      "name": "为智能体启用托管 SSH 工具",
-      "description": "仅在开关开启且至少配置了 1 台服务器时才会暴露 SSH 工具；关闭将立即断开全部活跃连接并撤销租约。",
+      "name": "让智能体使用 SSH 服务器",
+      "description": "智能体连接前会先征得你同意，每条命令都会记入审计日志。",
       "keywords": "ssh 服务器 远程 跳板机 sftp 密钥 托管"
     },
     "servers": {
-      "name": "托管 SSH 服务器",
-      "description": "在本机托管的远程服务器清单，启用主机指纹固定与凭据隔离。",
-      "keywords": "ssh 主机 清单 服务器 生产 跳板机"
+      "name": "服务器",
+      "description": "照 ssh 的方式连接，沿用你的密钥和配置。",
+      "keywords": "ssh 主机 清单 服务器 生产 跳板机 配置"
+    },
+    "devtools": {
+      "serversName": "服务器",
+      "serversDesc": "照 <code>ssh</code> 的方式连接，沿用你的密钥和配置",
+      "readyCount": "{{count}} 台可用",
+      "serverCount_other": "{{count}} 台服务器",
+      "credentialsName": "凭据",
+      "credentialsDesc": "给 SSH 配置无法自动登录的服务器存密码和密钥",
+      "auditName": "审计日志",
+      "auditDesc": "智能体在各台服务器上执行了什么",
+      "auditToday": "今日 {{count}} 条"
+    },
+    "page": {
+      "emptySub": "还没有服务器",
+      "emptyTitle": "还没有服务器",
+      "emptyHint": "从 SSH 配置导入，或者手动添加一台。",
+      "totalOnly_other": "{{count}} 台服务器",
+      "allReady_other": "{{count}} 台服务器 · 全部可用",
+      "readyPart": "{{count}} 台可用",
+      "needYouPart": "{{count}} 台需要你处理",
+      "unreachablePart": "{{count}} 台连不上",
+      "configHint": "从 SSH 配置加入的服务器照终端里 <code>ssh</code> 的方式登录：沿用你的密钥、Agent、跳板机和 known_hosts，Kettu 不会复制密钥。"
+    },
+    "checking": {
+      "title_other": "正在检测 {{count}} 台服务器",
+      "sub": "已有 {{ready}} 台可用 · 每台都用你的 SSH 配置登录"
+    },
+    "summary": {
+      "title_other": "{{count}} 台服务器需要你处理",
+      "newKey_other": "{{count}} 台有新的主机密钥",
+      "signin": "{{count}} 台登录失败",
+      "changed": "{{count}} 台主机密钥已变",
+      "sep": "，",
+      "join": "{{list}}。",
+      "showOnlyThese": "只看这些",
+      "showAll": "查看全部"
+    },
+    "status": {
+      "ready": "可用",
+      "checking": "检测中",
+      "signinFailed": "登录失败",
+      "newHostKey": "新的主机密钥",
+      "hostKeyChanged": "主机密钥已变",
+      "unreachable": "连不上",
+      "gitOnly": "仅用于 Git",
+      "unchecked": "未检测"
+    },
+    "badges": {
+      "production": "生产"
+    },
+    "row": {
+      "via": "经 {{jump}}"
+    },
+    "fix": {
+      "newKeyDesc": "首次连接 {{alias}}：它的主机密钥还不在 <code>known_hosts</code> 里，请核对是否与服务器一致。",
+      "trust": "信任",
+      "notNow": "暂不",
+      "signInWith": "登录方式…",
+      "checkAgain": "重新检测",
+      "signinNeedsPassword": "{{alias}} 未接受你 SSH 配置中的密钥，需要输入密码。",
+      "signinTooManyFailures": "{{alias}} 在尝试过多密钥后断开了连接。",
+      "signinConfigFailed": "{{alias}} 未接受你 SSH 配置中的登录方式。",
+      "signinNoCredential": "{{alias}} 尚未绑定用于登录的凭据。",
+      "signinCredentialFailed": "{{alias}} 拒绝了已保存的凭据。",
+      "changedTitle": "主机密钥已变，已停止连接",
+      "changedBody": "预期 <code1>{{expected}}</code1>，实际收到 <code2>{{received}}</code2>。重装系统后会出现这种情况；如果未重装，请不要信任。",
+      "trustNewKey": "信任新密钥",
+      "copyBoth": "复制两者"
+    },
+    "signIn": {
+      "menuTitle": "选择 {{alias}} 的登录方式",
+      "sshConfig": "SSH 配置",
+      "failedJustNow": "刚刚失败",
+      "chooseCredential": "选择凭据",
+      "newPassword": "新建密码…",
+      "newKey": "新建密钥…",
+      "shortPassword": "密码",
+      "shortKey": "密钥",
+      "shortAgent": "SSH Agent"
+    },
+    "quickCred": {
+      "passwordTitle": "用密码登录 {{alias}}",
+      "keyTitle": "用密钥登录 {{alias}}",
+      "subtitleConfig": "{{address}} · 来自 SSH 配置",
+      "name": "名称",
+      "user": "用户名",
+      "password": "密码",
+      "saveAndCheck": "保存并检测",
+      "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
+      "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
+      "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
+    },
+    "edit": {
+      "title": "编辑 {{alias}}",
+      "checkedAgo": "{{ago}}检测",
+      "signInWith": "登录方式",
+      "signInConfigHint": "由你的 SSH 配置决定密钥、Agent 和跳板机，与终端一致。",
+      "signInOverrideHint": "Kettu 会用这份已保存的凭据登录，不再走 SSH 配置。",
+      "signInCredentialHint": "Kettu 会用这份已保存的凭据登录。",
+      "signInUnboundHint": "选择已保存的凭据，或直接新建密码或密钥。",
+      "address": "地址",
+      "inFile": "位于 {{path}}",
+      "openConfig": "打开配置",
+      "addressConfigHint": "来自你的 SSH 配置，要改请直接在配置里改。",
+      "groupPlaceholder": "例如：生产集群",
+      "note": "备注",
+      "production": "生产环境",
+      "productionHint": "智能体每条命令都要先问你，只读命令也不例外。",
+      "hostKey": "主机密钥",
+      "hostKeyUnchecked": "尚未检测。",
+      "trustedInKnownHosts": "已在 {{path}} 中信任。",
+      "trustedInKettuKnownHosts": "已在 Kettu 的 known_hosts 中信任。",
+      "trustedInKettu": "已在 Kettu 中固定。"
+    },
+    "add": {
+      "title": "添加服务器",
+      "descConfig": "Kettu 会像终端里的 <code>ssh</code> 一样登录这些服务器，无需额外配置。",
+      "descManual": "手动填写一台服务器，添加后 Kettu 会立刻检测。",
+      "descCsv": "每行粘贴一台服务器，添加后每台都会检测。",
+      "tabs": {
+        "sshConfig": "SSH 配置",
+        "manual": "手动填写",
+        "csv": "粘贴列表"
+      },
+      "selectedOf": "已选 {{selected}} / {{total}}",
+      "tagAdded": "已添加",
+      "markProduction": "标记为生产环境",
+      "footNote": "添加后每台都会检测。",
+      "submitCount_other": "添加 {{count}} 台服务器",
+      "submitOne": "添加服务器",
+      "submitNone": "添加服务器"
+    },
+    "time": {
+      "justNow": "刚刚",
+      "minutesAgo": "{{count}} 分钟前",
+      "hoursAgo": "{{count}} 小时前",
+      "daysAgo_other": "{{count}} 天前"
     },
     "credentials": {
-      "name": "共享 SSH 凭据库",
-      "description": "管理托管私钥、密码以及 1Password 等 SSH Agent 凭据。",
+      "name": "凭据",
+      "description": "给 SSH 配置无法自动登录的服务器存密码和密钥。",
       "keywords": "ssh 密钥 私钥 密码 钥匙串 凭据 1password agent 代理",
-      "title": "共享 SSH 凭据库",
-      "subtitle": "托管凭据通过系统钥匙串加密（无头守护进程写入 0600 权限文件）；1Password 等 SSH Agent 由代理自身保管私钥并按需签名。",
+      "title": "凭据",
+      "subtitle": "给 SSH 配置无法自动登录的服务器存密码和密钥。通过系统钥匙串加密保存（无头守护进程写入 0600 权限文件）。",
       "add": "新建凭据",
       "addTitle": "新建 SSH 凭据",
       "editTitle": "轮换或编辑凭据",
       "dialogDesc": "托管密钥与密码仅支持写入更新并存放在 ~/.ssh 之外；SSH Agent 凭据仅请求本地代理签名，不复制私钥。",
       "nameLabel": "凭据名称",
       "types": {
-        "managed_key": "托管私钥",
-        "managed_password": "托管密码",
-        "key_file": "本地密钥",
+        "managed_key": "私钥",
+        "managed_password": "密码",
+        "key_file": "密钥文件",
         "ssh_agent": "SSH Agent"
       },
       "agentProviderLabel": "代理来源",
@@ -4117,7 +4299,7 @@
       "agentHintCustom": "支持绝对路径、~/ 开头路径或 Windows 命名管道（可直接粘贴 ~/.ssh/config 中的 IdentityAgent 路径）。",
       "agentPublicKeyLabel": "限定公钥或指纹（选填）",
       "agentPublicKeyPlaceholder": "ssh-ed25519 AAAA… 或 SHA256:…",
-      "agentPublicKeyHint": "留空将按顺序尝试 Agent 提供的全部密钥。若 1Password 内密钥超过 6 把，建议粘贴对应公钥或 SHA256 指纹以避开服务器认证次数上限。",
+      "agentPublicKeyHint": "留空将按顺序尝试 Agent 提供的全部密钥。若 Agent 内密钥超过 6 把，建议粘贴对应公钥或 SHA256 指纹以避开服务器认证次数上限。",
       "pemLabel": "私钥内容（OpenSSH / PEM）",
       "importFile": "从文件读取",
       "passphraseLabel": "私钥口令（Passphrase）",
@@ -4127,15 +4309,15 @@
       "keepExistingPlaceholder": "留空则保留现有密钥/密码",
       "localFileWarning": "本地密钥文件仍保留在磁盘上，同用户进程可能直接读取。建议导入为托管私钥以实现完全隔离。",
       "plainTextNote": "当前主机不可用系统钥匙串加密，凭据将以 0600 权限保存在 Kettu 数据目录中。",
-      "emptyTitle": "还没有共享凭据",
-      "emptyHint": "添加托管私钥、密码或 SSH Agent 凭据后，即可批量绑定到任意多台托管服务器。",
+      "emptyTitle": "还没有凭据",
+      "emptyHint": "添加私钥、密码或 SSH Agent 凭据后，即可绑定到任意服务器。",
       "badgeKeychain": "钥匙串隔离",
       "badgeFile0600": "0600 隔离文件",
       "badgeLocalFile": "本地文件",
       "badgeAgent1Password": "1Password",
       "badgeAgentSystem": "系统 Agent",
       "badgeAgentCustom": "SSH Agent",
-      "usedBy_other": "已绑定 {{count}} 台服务器",
+      "usedBy_other": "已用于 {{count}} 台服务器",
       "passwordMasked": "密码 · ••••••••",
       "rotate": "轮换",
       "keyTooLarge": "私钥文件超过 64 KB 上限。",
@@ -4144,10 +4326,10 @@
       "toastDeleted": "已删除凭据“{{name}}”。"
     },
     "audit": {
-      "name": "SSH 审计日志",
-      "description": "本机记录的 SSH 访问授权、命令执行、文件读取与安全告警。",
+      "name": "审计日志",
+      "description": "智能体在各台服务器上执行了什么。",
       "keywords": "ssh 审计 日志 历史 安全",
-      "title": "SSH 审计日志",
+      "title": "审计日志",
       "subtitle": "仅保存在本机并保留 30 天，绝不包含在问题报告或诊断包中。",
       "refresh": "刷新",
       "export": "导出 JSONL",
@@ -4170,13 +4352,17 @@
     },
     "actions": {
       "addServers": "添加服务器",
-      "credentials": "凭据库",
+      "check": "检测",
+      "checkAll": "全部检测",
+      "credentials": "凭据",
       "manageCredentials": "管理凭据",
       "auditLog": "审计日志",
       "verifyUnverified_other": "校验 {{count}} 台未验证",
-      "test": "测试连接并校验指纹",
+      "test": "检测连接",
       "edit": "编辑",
+      "remove": "移除",
       "delete": "删除",
+      "copy": "复制",
       "cancel": "取消",
       "close": "关闭",
       "save": "保存",
@@ -4184,12 +4370,13 @@
       "apply": "应用",
       "back": "返回"
     },
-    "loading": "正在加载托管 SSH 服务器…",
+    "loading": "正在加载 SSH 服务器…",
     "empty": {
-      "title": "这台电脑还没有托管 SSH 服务器",
-      "description": "你可以从 ~/.ssh/config 一键导入、粘贴 CSV 批量导入或手动添加。在校验主机指纹并授予会话租约前，智能体无法连接任何服务器。"
+      "title": "还没有服务器",
+      "description": "从 SSH 配置导入，或者手动添加一台。"
     },
     "filter": {
+      "searchShort": "搜索服务器",
       "searchPlaceholder": "搜索别名、主机、用户名、分组或备注…",
       "allGroups": "全部分组",
       "noMatches": "没有符合当前筛选条件的服务器。",
@@ -4207,8 +4394,8 @@
       "markProd": "标记为生产",
       "markStandard": "标记为普通",
       "bindCredential": "绑定凭据",
-      "bindCredentialTitle": "为所选服务器绑定共享凭据",
-      "testSelected": "批量测试校验"
+      "bindCredentialTitle": "为所选服务器绑定凭据",
+      "testSelected": "批量检测"
     },
     "table": {
       "server": "服务器",
@@ -4235,9 +4422,9 @@
       "tier": "环境分级",
       "jumpHost": "跳板机（选填）",
       "noJumpHost": "直连",
-      "credential": "绑定凭据",
+      "credential": "凭据",
       "unboundCredential": "暂不绑定",
-      "note": "用途备注",
+      "note": "备注",
       "notePlaceholder": "例如：Nginx 反向代理"
     },
     "aliasError": {
@@ -4250,22 +4437,22 @@
       "duplicate": "已存在名为“{{alias}}”的服务器。"
     },
     "dialog": {
-      "addTitle": "添加 SSH 服务器",
-      "editTitle": "编辑 SSH 服务器",
-      "description": "服务器配置保存在本机，导入后需校验主机指纹才能供智能体访问。",
+      "addTitle": "添加服务器",
+      "editTitle": "编辑服务器",
+      "description": "服务器配置保存在本机。",
       "tabs": {
-        "ssh-config": "从 ~/.ssh/config 导入",
-        "manual": "手动添加",
-        "csv": "CSV 批量导入"
+        "ssh-config": "SSH 配置",
+        "manual": "手动填写",
+        "csv": "粘贴列表"
       },
-      "discovering": "正在扫描 ~/.ssh/config…",
+      "discovering": "正在读取 ~/.ssh/config…",
       "discoverFailed": "无法读取 ~/.ssh/config",
-      "discoverEmpty": "未在 ~/.ssh/config 中发现可用主机，请切换到手动添加或 CSV 批量导入。",
+      "discoverEmpty": "未在 ~/.ssh/config 中发现可用主机，请切换到手动填写或粘贴列表。",
       "alreadyAdded": "已添加",
       "csvHelp": "每行一台：别名, user@host:port, 分组, 分级（standard|production），或直接写 user@host:port",
-      "csvBindCredential": "为导入的服务器统一绑定共享凭据",
-      "csvReady_other": "共 {{count}} 台服务器待导入",
-      "autoProbe": "导入后立即测试连接并校验主机指纹"
+      "csvBindCredential": "为导入的服务器统一绑定凭据",
+      "csvReady_other": "共 {{count}} 台服务器待添加",
+      "autoProbe": "添加后立即检测连接"
     },
     "fingerprint": {
       "title": "校验 SSH 主机指纹",
@@ -4276,25 +4463,33 @@
       "mismatchHint": "变更指纹不会默认勾选。请务必确认是否为主动重装系统或轮换密钥后再手动替换。",
       "replaceKey": "替换指纹…",
       "replaceArmed": "将替换为新指纹",
-      "expected": "已记录指纹",
-      "received": "实际收到指纹",
+      "expected": "预期指纹",
+      "received": "收到指纹",
       "newKeysTitle_other": "发现首次连接的主机指纹（{{count}} 台）",
       "verifiedSummary_other": "{{count}} 台服务器指纹一致，验证通过",
       "failedSummary_other": "{{count}} 台服务器连接失败",
       "trustSelected_other": "信任所选 {{count}} 项指纹"
     },
     "leases": {
+      "groupTitle": "智能体访问权限",
       "title": "活跃会话租约",
       "empty": "当前主机没有活跃的 SSH 会话租约。",
       "levelRead": "仅只读",
       "levelExec": "只读 + 执行",
+      "readOnly": "只读",
+      "runCommands": "运行命令",
       "expiresIn": "剩余 {{remaining}}",
       "untilSessionEnds": "本次会话",
-      "revoke": "立即撤销",
+      "thisSession": "本次会话",
+      "leftHoursMins": "剩余 {{hours}} 小时 {{minutes}} 分钟",
+      "leftHours": "剩余 {{hours}} 小时",
+      "leftMins": "剩余 {{minutes}} 分钟",
+      "leftSecs": "剩余 {{seconds}} 秒",
+      "revoke": "撤销",
       "revokeAll": "全部撤销"
     },
     "forwards": {
-      "title": "活跃端口转发",
+      "title": "端口转发",
       "open": "预览",
       "copyUrl": "复制地址",
       "stop": "断开",
@@ -4307,12 +4502,13 @@
       "imported": "已导入 {{count}} 台服务器（跳过 {{skipped}} 台）。",
       "trusted_other": "已信任 {{count}} 台主机指纹。",
       "bulkUpdated_other": "已批量更新 {{count}} 台服务器。",
-      "removed_other": "已删除 {{count}} 台服务器。",
+      "removed_other": "已移除 {{count}} 台服务器。",
       "leaseRevoked": "已撤销该 SSH 租约并强制断连。",
       "allLeasesRevoked": "已撤销全部 SSH 租约并强制断连。",
       "forwardStopped": "已断开该 SSH 端口转发隧道。",
       "allForwardsStopped": "已断开全部 SSH 端口转发隧道。",
-      "forwardCopied": "已复制 {{url}}"
+      "forwardCopied": "已复制 {{url}}",
+      "copiedBoth": "已复制两个指纹。"
     }
   },
   "providers": {
@@ -4394,7 +4590,7 @@
       "authForbiddenTitle": "API key 无权限",
       "authForbiddenDetail": "返回 403。key 可能只开了部分模型，或账号还没在{{console}}开通 API 权限。",
       "insufficientBalanceTitle": "余额不足",
-      "insufficientBalanceDetail": "key 是对的，但余额不足，调用会被拒绝。充值后重新测试即可。",
+      "insufficientBalanceDetail": "key 是对的，但余额不足，调用会被拒绝。可以先添加保存，充值后再重新测试或使用。",
       "rateLimitedTitle": "请求被限流",
       "rateLimitedDetail": "key 是对的，当前请求触发限流。稍后再试，或检查账号的速率档位。",
       "invalidAddressTitle": "地址无效",
@@ -4421,8 +4617,8 @@
       "summaryIdleLocal": "点「测试」检查本机接口",
       "summaryTesting": "正在探测 {{count}} 种接口…",
       "summaryAllConnected": "{{count}} 种接口都通",
-      "summaryConnected": "{{count}} 种接口通",
-      "summaryDetected": "探测到 {{count}} 种接口",
+      "summaryConnected": "{{count}} 种直连",
+      "summaryDetected": "探测到 {{count}} 种直连",
       "summaryModels": "读到 {{count}} 个模型",
       "summaryBalance": "余额 {{amount}}",
       "summaryFailed": "连接失败",
@@ -4432,7 +4628,11 @@
       "notRunningShort": "未运行",
       "failedShort": "失败",
       "untested": "未测试",
-      "notOfferedConverted": "没有 · 用到时转换"
+      "notOfferedConverted": "没有 · 用到时转换",
+      "viaProtocol": "经 {{protocol}}",
+      "convertedTooltipError": "原生 {{endpoint}} 未通（{{reason}}），将经 {{upstream}} 协议转换",
+      "convertedTooltipUnsupportedStatus": "原生 {{endpoint}} 未提供（HTTP {{status}}），将经 {{upstream}} 协议转换",
+      "convertedTooltipNoEndpoint": "未提供原生接口，使用时将经 {{upstream}} 协议转换"
     },
     "models": {
       "inMenuCount": "放进菜单 {{selected}} / {{total}}",
@@ -4517,6 +4717,8 @@
       "connection": {
         "group": "连接",
         "apiKey": "API key",
+        "route": "线路",
+        "routeCustom": "自定义地址",
         "apiKeyDesc": "加密保存在本机钥匙串中，仅在会话选用该 API 时按需注入。",
         "apiKeyDescLocal": "本机反代可选；如果你的本机反代（如 Magpie、CLIProxy）校验令牌，请在此填写。",
         "keySet": "已设置 · 末四位 {{last4}}",
@@ -4596,6 +4798,7 @@
       "createAtConsole": "去{{console}}创建",
       "keychainNote": "加密保存在本机钥匙串",
       "localKeyOptionalHint": "可选 — 只有本机反代校验令牌时才需要填",
+      "routeLabel": "线路",
       "addressLabel": "地址",
       "addressPlaceholder": "http://127.0.0.1:8317 或 https://api.example.com/v1",
       "addressAutoDetectHint": "只填一个基础地址，测试时自动探测 Anthropic、OpenAI Chat 和 OpenAI Responses。",

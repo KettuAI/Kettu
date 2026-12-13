@@ -17,7 +17,12 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
-import { isKettuDividerEvent, parseAgyInlineWarning, sessionReportFrom } from '@shared/thread'
+import {
+  entryTextLineage,
+  isKettuDividerEvent,
+  parseAgyInlineWarning,
+  sessionReportFrom,
+} from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   Collapsible,
@@ -246,8 +251,11 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   if (writing && !wrote) setWrote(true)
   if (!entry) return null
   // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
+  // Skip while streaming so growing cons-strings are not flattened on every chunk.
   const inlineWarning =
-    entry.attachments.length === 0 ? parseAgyInlineWarning(entry.markdown) : null
+    !entry.streaming && entry.attachments.length === 0
+      ? parseAgyInlineWarning(entry.markdown)
+      : null
   if (inlineWarning) {
     return (
       <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>
@@ -281,7 +289,11 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
         <SessionIdContext value={sessionId}>
           <EntryIdContext value={entryId}>
             <ReplyContext value={sessionId}>
-              <Markdown markdown={entry.markdown} streaming={entry.streaming} />
+              <Markdown
+                markdown={entry.markdown}
+                streaming={entry.streaming}
+                textLineage={entryTextLineage(entry)}
+              />
             </ReplyContext>
           </EntryIdContext>
         </SessionIdContext>
@@ -330,6 +342,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
       entryId={entryId}
       markdown={entry.markdown}
       streaming={entry.streaming}
+      textLineage={entryTextLineage(entry)}
       maxHeight={90}
       defaultOpen={thoughtExpand === 'expanded'}
       resetKey={thoughtExpand}
@@ -532,7 +545,11 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           <div className="mb-1 text-[10px] leading-4 font-medium tracking-[0.5px] uppercase">
             {t('compaction.summary')}
           </div>
-          <Markdown markdown={entry.summary} className="markdown-muted" />
+          <Markdown
+            markdown={entry.summary}
+            textLineage={entryTextLineage(entry)}
+            className="markdown-muted"
+          />
         </div>
       </CollapsibleContent>
     </Collapsible>

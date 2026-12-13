@@ -21,7 +21,7 @@ import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
 import { fenceFileName, fenceLanguage, fenceStartLine, foldLines } from './code-meta'
 import { CommandBar } from './command-bar'
 import { isCommandLanguage, useSessionPlatform } from './command'
-import { LiveContext, ReplyContext } from './live'
+import { ReplyContext, StreamGateContext } from './live'
 import { SvgBlock } from './svg-block'
 
 let loadedMermaidBlock: ComponentType<BlockProps> | null = null
@@ -137,8 +137,8 @@ export function CodeFrame({
   const wrap = wrapOverride ?? defaultWrap
   // A block that arrives while the reply is being written stays open, so it never shrinks under
   // the reader once its fence closes; one loaded with the history follows the expand default.
-  const live = useContext(LiveContext)
-  const [startedLive] = useState(live)
+  const streamGate = useContext(StreamGateContext)
+  const [startedLive] = useState(() => (streamGate?.live ?? false) || isIncomplete)
   const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null)
   const folded = foldedOverride ?? (!startedLive && !defaultExpand)
   const lang = fenceLanguage(language)

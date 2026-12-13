@@ -884,8 +884,9 @@
   contain: paint style;
   isolation: isolate;
 }
-/* 运行态底部状态扫光：隔离绘制边界并同步限帧至 20fps（32 步 / 1.6s），降低高刷屏 WindowServer 重合成频次。 */
+/* Status glint stepped by DotLoopScheduler on the 60 ms dot beat (1620 ms = 27 beats). */
 .ks-status__glint {
+  --ks-glint-progress: 0;
   position: absolute;
   inset: 0;
   contain: paint;
@@ -893,7 +894,7 @@
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
     no-repeat;
-  animation: ks-status-glint calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
+  transform: translateX(calc(var(--ks-glint-progress) * 200% - 100%));
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -903,23 +904,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  animation: ks-status-glint-back calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
-}
-@keyframes ks-status-glint {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
-  }
-}
-@keyframes ks-status-glint-back {
-  from {
-    transform: translateX(100%);
-  }
-  to {
-    transform: translateX(-100%);
-  }
+  transform: translateX(calc(100% - var(--ks-glint-progress) * 200%));
 }
 @media (prefers-reduced-motion: reduce) {
   .ks-status__glint {
@@ -928,6 +913,11 @@
 }
 :root[data-reduce-motion='always'] .ks-status__glint {
   display: none;
+}
+@container style(--motion-none: on) {
+  .ks-status__glint {
+    display: none;
+  }
 }
 @keyframes ks-fade-in {
   from {
@@ -3261,11 +3251,11 @@
 .ks-glide-zone {
   position: relative;
 }
-.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool) {
+.ks-glide-zone :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool) {
   position: relative;
 }
 .ks-glide-zone
-  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .ksw-header-chip, .kp-tool):is(
+  :is(.ks-crumb, .ks-title, .ks-title-more, .ks-chip, .kp-tool):is(
     :hover,
     [aria-expanded='true'],
     [data-popup-open]
@@ -3273,10 +3263,7 @@
   background: transparent;
 }
 /* An item whose popup is open keeps a fill while the highlight is on another one. */
-.ks-glide-zone
-  :is(.ks-crumb, .ks-title-more, .ks-chip, .ksw-header-chip)[data-popup-open]:not(
-    [data-highlighted]
-  ) {
+.ks-glide-zone :is(.ks-crumb, .ks-title-more, .ks-chip)[data-popup-open]:not([data-highlighted]) {
   background: var(--bg-hover);
 }
 /* Rows of these popover lists share one gliding highlight, so they draw no hover fill. */
@@ -3412,17 +3399,6 @@
 .ks-chip--overflow {
   padding: 0 7px;
   font-weight: var(--weight-medium);
-}
-.ks-header-chips .ksw-header-chip {
-  flex: none;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: calc(var(--radius) * 7 / 6);
-  background: transparent;
-  box-shadow: none;
-  font-size: calc(12.5px * var(--type-scale-small));
-  font-weight: var(--weight-normal);
-  color: var(--shell-muted);
 }
 
 /* Narrower bars keep the plan's step only while there is room, then only its ring and count. */

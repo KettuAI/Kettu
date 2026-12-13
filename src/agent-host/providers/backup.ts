@@ -132,27 +132,35 @@ export function normalizeEndpointForMatch(rawUrl: string): string | null {
   }
 }
 
-/** 判断 `rawUrl` 是否与 `endpoints` 中的任意协议地址一致（兼容尾随 `/v1` 差异）。 */
+/** 判断 `rawUrl` 是否与 `endpoints` 中的任意协议地址一致（兼容尾随 `/v1` 与 `/v1beta` 差异）。 */
 export function matchesEndpointMap(rawUrl: string, endpoints: ProviderEndpoints): boolean {
   const target = normalizeEndpointForMatch(rawUrl)
   if (!target) return false
-  for (const candidate of [endpoints.anthropic, endpoints.chat, endpoints.responses]) {
+  for (const candidate of [
+    endpoints.anthropic,
+    endpoints.chat,
+    endpoints.responses,
+    endpoints.gemini,
+  ]) {
     if (!candidate) continue
     const normalized = normalizeEndpointForMatch(candidate)
     if (!normalized) continue
     if (target === normalized) return true
-    if (target.replace(/\/v1$/, '') === normalized.replace(/\/v1$/, '')) return true
+    if (target.replace(/\/v1(?:beta)?$/, '') === normalized.replace(/\/v1(?:beta)?$/, '')) {
+      return true
+    }
   }
   return false
 }
 
-/** 根据发现的上游地址查找匹配的预设服务商。 */
+/** 根据发现的上游地址查找匹配的预设服务商（含预设声明的多条可选线路）。 */
 export function matchPresetByEndpoint(
   rawUrl: string,
   presets: readonly ProviderPresetHint[],
 ): ProviderPresetHint | null {
   for (const preset of presets) {
     if (matchesEndpointMap(rawUrl, preset.endpoints)) return preset
+    if (preset.routes?.some((route) => matchesEndpointMap(rawUrl, route.endpoints))) return preset
   }
   return null
 }

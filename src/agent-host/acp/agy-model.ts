@@ -50,14 +50,18 @@ export function isAgyPoisonedModelError(error: unknown): boolean {
 }
 
 /**
- * 判断 Antigravity 会话返回的配置列表是否表明底层 `agy acp` 子进程的模型表为空：
- * - 返回配置完全为空；
- * - 或包含 `model` 选项但其当前值无效且不存在任何合法的可选模型。
+ * Returns true when an Antigravity config snapshot indicates an empty or poisoned model table:
+ * - the config list is completely empty;
+ * - `requireModelOption` is set (such as on `session/new`) and no `model` option is present;
+ * - or a `model` option exists with an invalid value and no valid fallback choice.
  */
-export function hasEmptyAgyModelTable(config: readonly ConfigOption[]): boolean {
+export function hasEmptyAgyModelTable(
+  config: readonly ConfigOption[],
+  options?: { requireModelOption?: boolean },
+): boolean {
   if (config.length === 0) return true
   const modelOption = agyModelOptionOf(config)
-  if (!modelOption) return false
+  if (!modelOption) return options?.requireModelOption === true
   if (isValidAgyModelId(modelOption.value)) return false
   return pickFallbackAgyModel(modelOption) === null
 }

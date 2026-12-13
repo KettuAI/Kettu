@@ -5,7 +5,7 @@
 
 import { execFile } from 'node:child_process'
 import { glob, readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import {
   MAX_SSH_CONFIG_HOSTS,
@@ -25,16 +25,53 @@ export const RESOLVE_CONCURRENCY = 4
 /** How long one `ssh -G` may take. */
 export const RESOLVE_TIMEOUT_MS = 5_000
 
-/** Code hosts that take SSH logins for Git alone, which no daemon can run on. */
+/** Code hosts that take SSH logins for Git alone, which no daemon or shell can run on. */
 const GIT_HOSTS: ReadonlySet<string> = new Set([
   'github.com',
+  'ssh.github.com',
   'gitlab.com',
+  'altssh.gitlab.com',
   'bitbucket.org',
   'gitee.com',
   'ssh.dev.azure.com',
+  'codeberg.org',
+  'git.sr.ht',
+  'source.developers.google.com',
 ])
 
 export const isGitHost = (hostname: string): boolean => GIT_HOSTS.has(hostname.toLowerCase())
+
+/** True when a resolved SSH target only serves Git (user `git` or a known code hosting domain). */
+export const isGitOnlySshHost = (hostname: string, username: string): boolean =>
+  username.trim().toLowerCase() === 'git' || isGitHost(hostname)
+
+/** Default `~/.ssh/config` path for `home` and `platform`. */
+export function defaultSshConfigFile(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const join = platform === 'win32' ? path.win32 : path.posix
+  return join.join(home, '.ssh', 'config')
+}
+
+/**
+ * Returns `['-F', '<home>/.ssh/config']` only when `home` differs from the OS passwd home
+ * (`userInfo().homedir`), because OpenSSH ignores `$HOME` on POSIX when locating the user config.
+ * When `$HOME` matches `userInfo().homedir`, returns `[]` so `/etc/ssh/ssh_config` still applies.
+ */
+export function customSshConfigArgs(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === 'win32') return []
+  try {
+    const pwHome = userInfo().homedir
+    if (!pwHome || path.resolve(home) === path.resolve(pwHome)) return []
+    return ['-F', defaultSshConfigFile(home, platform)]
+  } catch {
+    return []
+  }
+}
 
 /**
  * A config line's keyword, lowercased, and its arguments, split as OpenSSH splits them: a space
@@ -100,6 +137,15 @@ export function configEntries(
 /** What reading the config gave: its aliases in order, or the file that could not be read. */
 export type ConfigAliases = { aliases: string[] } | { failed: { path: string; detail: string } }
 
+/** One `Host` alias paired with the config file that defined it. */
+export interface ConfigAliasSource {
+  alias: string
+  file: string
+}
+
+export type ConfigAliasesWithSource =
+  { entries: ConfigAliasSource[] } | { failed: { path: string; detail: string } }
+
 interface ReadOptions {
   home: string
   platform?: NodeJS.Platform
@@ -133,15 +179,15 @@ async function matches(pattern: string, platform: NodeJS.Platform): Promise<stri
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException)?.code
 
 /**
- * The aliases of the user's SSH config at `file`, following `Include`: each file read once, so
- * a loop ends, and a missing one skipped as ssh skips it.
+ * The aliases of the user's SSH config at `file`, following `Include`, recording the file that
+ * defined each alias. Each file is read once so an Include loop terminates.
  */
-export async function readConfigAliases(
+export async function readConfigAliasesWithSource(
   file: string,
   options: ReadOptions,
-): Promise<ConfigAliases> {
+): Promise<ConfigAliasesWithSource> {
   const platform = options.platform ?? process.platform
-  const aliases: string[] = []
+  const entries: ConfigAliasSource[] = []
   const seen = new Set<string>()
   const read = new Set<string>()
   const visit = async (
@@ -163,7 +209,7 @@ export async function readConfigAliases(
       if (entry.kind === 'host') {
         if (!seen.has(entry.alias)) {
           seen.add(entry.alias)
-          aliases.push(entry.alias)
+          entries.push({ alias: entry.alias, file: at })
         }
         continue
       }
@@ -177,44 +223,276 @@ export async function readConfigAliases(
     return null
   }
   const failed = await visit(file, 0)
-  return failed ? { failed } : { aliases }
+  return failed ? { failed } : { entries }
+}
+
+/**
+ * The aliases of the user's SSH config at `file`, following `Include`: each file read once, so
+ * a loop ends, and a missing one skipped as ssh skips it.
+ */
+export async function readConfigAliases(
+  file: string,
+  options: ReadOptions,
+): Promise<ConfigAliases> {
+  const result = await readConfigAliasesWithSource(file, options)
+  if ('failed' in result) return result
+  return { aliases: result.entries.map((entry) => entry.alias) }
+}
+
+/** Expanded fields printed by `ssh -G <alias>`. */
+export interface ResolvedSshConfig {
+  user: string
+  hostname: string
+  port: number
+  proxyJump?: string
+  proxyCommand?: string
+  hostKeyAlias?: string
+  userKnownHostsFiles: string[]
+  globalKnownHostsFiles: string[]
+  identityFiles: string[]
+  identityAgent?: string
+  hashKnownHosts: boolean
+}
+
+function expandSshPath(raw: string, home: string, platform: NodeJS.Platform): string {
+  const join = platform === 'win32' ? path.win32 : path.posix
+  if (raw === '~') return home
+  if (raw.startsWith('~/') || (platform === 'win32' && raw.startsWith('~\\'))) {
+    return join.join(home, raw.slice(2))
+  }
+  return raw
+}
+
+/**
+ * Splits a `userknownhostsfile` / `globalknownhostsfile` value from `ssh -G` into paths.
+ * `ssh -G` prints paths separated by spaces without quotes, so spaces inside a path are kept
+ * whenever the next token does not begin a new path (`~/`, `/`, drive letter, or `none`).
+ */
+export function splitSshFileList(
+  raw: string,
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const tokens: string[] = []
+  let i = 0
+  while (i < trimmed.length) {
+    while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i++
+    if (i >= trimmed.length) break
+    if (trimmed[i] === '"' || trimmed[i] === "'") {
+      const quote = trimmed[i++]!
+      let value = ''
+      while (i < trimmed.length && trimmed[i] !== quote) value += trimmed[i++]
+      if (i < trimmed.length) i++
+      if (value) tokens.push(value)
+      continue
+    }
+    const start = i
+    while (i < trimmed.length && trimmed[i] !== ' ' && trimmed[i] !== '\t') i++
+    const word = trimmed.slice(start, i)
+    const startsPath =
+      word === 'none' ||
+      word.startsWith('~/') ||
+      word.startsWith('~\\') ||
+      word.startsWith('/') ||
+      word.startsWith('\\\\') ||
+      /^[A-Za-z]:[/\\]/.test(word)
+    if (tokens.length > 0 && !startsPath) {
+      tokens[tokens.length - 1] = `${tokens[tokens.length - 1]!} ${word}`
+    } else {
+      tokens.push(word)
+    }
+  }
+  const out: string[] = []
+  for (const token of tokens) {
+    if (!token || token.toLowerCase() === 'none') continue
+    const expanded = expandSshPath(token, home, platform)
+    if (!out.includes(expanded)) out.push(expanded)
+  }
+  return out
+}
+
+/** Parses full resolved connection parameters from `ssh -G` output, or null when incomplete. */
+export function parseResolvedConfig(
+  stdout: string,
+  options?: { home?: string; platform?: NodeJS.Platform },
+): ResolvedSshConfig | null {
+  const home = options?.home ?? homedir()
+  const platform = options?.platform ?? process.platform
+  const fields = new Map<string, string>()
+  const identityFiles: string[] = []
+  const userKnownHostsFiles: string[] = []
+  const globalKnownHostsFiles: string[] = []
+
+  for (const line of stdout.replace(/\r/g, '').split('\n')) {
+    const space = line.indexOf(' ')
+    if (space <= 0) continue
+    const key = line.slice(0, space).toLowerCase()
+    const val = line.slice(space + 1).trim()
+    if (key === 'identityfile') {
+      if (val && val.toLowerCase() !== 'none') {
+        identityFiles.push(expandSshPath(val, home, platform))
+      }
+      continue
+    }
+    if (key === 'userknownhostsfile') {
+      for (const filePath of splitSshFileList(val, home, platform)) {
+        if (!userKnownHostsFiles.includes(filePath)) userKnownHostsFiles.push(filePath)
+      }
+      continue
+    }
+    if (key === 'globalknownhostsfile') {
+      for (const filePath of splitSshFileList(val, home, platform)) {
+        if (!globalKnownHostsFiles.includes(filePath)) globalKnownHostsFiles.push(filePath)
+      }
+      continue
+    }
+    if (!fields.has(key)) fields.set(key, val)
+  }
+
+  const hostname = fields.get('hostname')
+  const user = fields.get('user')
+  const port = Number(fields.get('port') ?? '22')
+  if (!hostname || !user || !Number.isSafeInteger(port) || port < 1 || port > 65535) return null
+  const jump = fields.get('proxyjump')
+  const proxyCommand = fields.get('proxycommand')
+  const hostKeyAlias = fields.get('hostkeyalias')
+  const identityAgent = fields.get('identityagent')
+  const hashKnownHosts = fields.get('hashknownhosts')?.toLowerCase() === 'yes'
+
+  return {
+    user,
+    hostname,
+    port,
+    ...(jump && jump.toLowerCase() !== 'none' ? { proxyJump: jump } : {}),
+    ...(proxyCommand && proxyCommand.toLowerCase() !== 'none' ? { proxyCommand } : {}),
+    ...(hostKeyAlias && hostKeyAlias.toLowerCase() !== 'none' ? { hostKeyAlias } : {}),
+    userKnownHostsFiles,
+    globalKnownHostsFiles,
+    identityFiles,
+    ...(identityAgent && identityAgent.toLowerCase() !== 'none'
+      ? { identityAgent: expandSshPath(identityAgent, home, platform) }
+      : {}),
+    hashKnownHosts,
+  }
 }
 
 /** What `ssh -G` printed of a machine, or null when it names no host. */
 export function parseResolved(
   stdout: string,
 ): Pick<SshConfigHost, 'user' | 'hostname' | 'port' | 'proxyJump'> | null {
-  const fields = new Map<string, string>()
-  for (const line of stdout.replace(/\r/g, '').split('\n')) {
-    const space = line.indexOf(' ')
-    if (space <= 0) continue
-    const key = line.slice(0, space).toLowerCase()
-    if (!fields.has(key)) fields.set(key, line.slice(space + 1).trim())
+  const parsed = parseResolvedConfig(stdout)
+  if (!parsed) return null
+  return {
+    user: parsed.user,
+    hostname: parsed.hostname,
+    port: parsed.port,
+    ...(parsed.proxyJump ? { proxyJump: parsed.proxyJump } : {}),
   }
-  const hostname = fields.get('hostname')
-  const user = fields.get('user')
-  const port = Number(fields.get('port') ?? '22')
-  if (!hostname || !user || !Number.isSafeInteger(port) || port < 1 || port > 65535) return null
-  const jump = fields.get('proxyjump')
-  return { user, hostname, port, ...(jump && jump !== 'none' ? { proxyJump: jump } : {}) }
+}
+
+/** Resolves one SSH config alias via `ssh -G` (or an injected resolver in tests). */
+export async function resolveSshConfigAlias(
+  alias: string,
+  options?: { resolve?: Resolve; home?: string; platform?: NodeJS.Platform },
+): Promise<{ ok: true; config: ResolvedSshConfig } | { ok: false; reason: 'missing' | 'failed' }> {
+  const resolve = options?.resolve ?? createSystemResolve(options?.home, options?.platform)
+  const answer = await resolve(alias)
+  if (answer === 'missing' || answer === 'failed') return { ok: false, reason: answer }
+  const config = parseResolvedConfig(answer.stdout, options)
+  if (!config) return { ok: false, reason: 'failed' }
+  return { ok: true, config }
 }
 
 /** Runs `ssh -G` on an alias: what it printed, or why it gave nothing. */
 export type Resolve = (alias: string) => Promise<{ stdout: string } | 'missing' | 'failed'>
 
+/** Creates a resolver running the system `ssh -G`, honoring a custom `$HOME` when overridden. */
+export function createSystemResolve(
+  home?: string,
+  platform: NodeJS.Platform = process.platform,
+): Resolve {
+  const extra = customSshConfigArgs(home, platform)
+  return (alias) =>
+    new Promise((resolve) => {
+      execFile(
+        'ssh',
+        [...extra, '-G', '--', alias],
+        { timeout: RESOLVE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
+        (error, stdout) => {
+          if (errorCode(error) === 'ENOENT') resolve('missing')
+          else resolve(error ? 'failed' : { stdout })
+        },
+      )
+    })
+}
+
 /** The system's `ssh -G`, killed once it takes too long. */
-export const systemResolve: Resolve = (alias) =>
-  new Promise((resolve) => {
-    execFile(
-      'ssh',
-      ['-G', '--', alias],
-      { timeout: RESOLVE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
-      (error, stdout) => {
-        if (errorCode(error) === 'ENOENT') resolve('missing')
-        else resolve(error ? 'failed' : { stdout })
-      },
-    )
-  })
+export const systemResolve: Resolve = (alias) => createSystemResolve()(alias)
+
+/** One resolved entry from `~/.ssh/config` for Managed SSH Server discovery. */
+export interface SshConfigEntry extends ResolvedSshConfig {
+  alias: string
+  configFile: string
+  gitOnly: boolean
+}
+
+export type SshConfigEntriesResult =
+  | { state: 'ok'; entries: SshConfigEntry[] }
+  | { state: 'failed'; reason: 'ssh_missing' }
+  | { state: 'failed'; reason: 'unreadable'; path: string; detail: string }
+
+/**
+ * Resolves all concrete `Host` entries in the user's SSH config (following `Include`), including
+ * Git-only hosts marked with `gitOnly: true` so the Managed SSH import UI can show them unchecked.
+ */
+export async function listSshConfigEntries(
+  options: {
+    home?: string
+    file?: string
+    platform?: NodeJS.Platform
+    resolve?: Resolve
+  } = {},
+): Promise<SshConfigEntriesResult> {
+  const home = options.home ?? homedir()
+  const platform = options.platform ?? process.platform
+  const file = options.file ?? defaultSshConfigFile(home, platform)
+  const read = await readConfigAliasesWithSource(file, { home, platform })
+  if ('failed' in read) return { state: 'failed', reason: 'unreadable', ...read.failed }
+  const sources = read.entries.filter((entry) => parseSshTarget(entry.alias) === entry.alias)
+  const resolve = options.resolve ?? createSystemResolve(home, platform)
+  const found: (SshConfigEntry | null)[] = []
+  let next = 0
+  let kept = 0
+  let missing = false
+  const work = async (): Promise<void> => {
+    while (next < sources.length && kept < MAX_SSH_CONFIG_HOSTS && !missing) {
+      const index = next++
+      const source = sources[index]!
+      const answer = await resolve(source.alias)
+      if (answer === 'missing') missing = true
+      const resolved =
+        typeof answer === 'object' ? parseResolvedConfig(answer.stdout, { home, platform }) : null
+      if (!resolved) continue
+      found[index] = {
+        alias: source.alias,
+        configFile: source.file,
+        gitOnly: isGitOnlySshHost(resolved.hostname, resolved.user),
+        ...resolved,
+      }
+      kept++
+    }
+  }
+  await Promise.all(Array.from({ length: RESOLVE_CONCURRENCY }, work))
+  if (missing) return { state: 'failed', reason: 'ssh_missing' }
+  return {
+    state: 'ok',
+    entries: found
+      .filter((entry): entry is SshConfigEntry => entry != null)
+      .slice(0, MAX_SSH_CONFIG_HOSTS),
+  }
+}
 
 /**
  * The machines of the user's SSH config Add host lists: each alias ssh resolves, in the config's
@@ -228,33 +506,17 @@ export async function listSshConfigHosts(options: {
   platform?: NodeJS.Platform
   resolve?: Resolve
 }): Promise<SshConfigHosts> {
-  const home = options.home ?? homedir()
-  const platform = options.platform ?? process.platform
-  const join = platform === 'win32' ? path.win32 : path.posix
-  const file = options.file ?? join.join(home, '.ssh', 'config')
-  const read = await readConfigAliases(file, { home, platform })
-  if ('failed' in read) return { state: 'failed', reason: 'unreadable', ...read.failed }
-  const aliases = read.aliases.filter((alias) => parseSshTarget(alias) === alias)
-  const resolve = options.resolve ?? systemResolve
-  const found: (SshConfigHost | null)[] = []
-  let next = 0
-  let kept = 0
-  let missing = false
-  const work = async (): Promise<void> => {
-    while (next < aliases.length && kept < MAX_SSH_CONFIG_HOSTS && !missing) {
-      const index = next++
-      const alias = aliases[index]!
-      const answer = await resolve(alias)
-      if (answer === 'missing') missing = true
-      const resolved = typeof answer === 'object' ? parseResolved(answer.stdout) : null
-      if (!resolved || isGitHost(resolved.hostname)) continue
-      found[index] = { alias, ...resolved }
-      kept++
-    }
-  }
-  await Promise.all(Array.from({ length: RESOLVE_CONCURRENCY }, work))
-  if (missing) return { state: 'failed', reason: 'ssh_missing' }
-  const hosts = found.filter((host) => host != null).slice(0, MAX_SSH_CONFIG_HOSTS)
+  const result = await listSshConfigEntries(options)
+  if (result.state !== 'ok') return result
+  const hosts: SshConfigHost[] = result.entries
+    .filter((entry) => !isGitHost(entry.hostname))
+    .map((entry) => ({
+      alias: entry.alias,
+      user: entry.user,
+      hostname: entry.hostname,
+      port: entry.port,
+      ...(entry.proxyJump ? { proxyJump: entry.proxyJump } : {}),
+    }))
   return {
     state: 'ok',
     hosts: hosts.map((host) => {

@@ -39,6 +39,7 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from '../ssh-vault'
 import type { AgentId, HarnessId } from '../thread'
@@ -1014,7 +1015,7 @@ export interface HostAdminContract {
   }
   'sshVault.deleteServers': { params: { ids: string[] }; result: SshVaultSnapshot }
   'sshVault.trustHostKeys': {
-    params: { entries: { serverId: string; algorithm: string; fingerprint: string }[] }
+    params: { entries: SshTrustHostKeyEntry[] }
     result: SshVaultSnapshot
   }
   'sshVault.upsertCredential': {

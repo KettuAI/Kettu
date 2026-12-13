@@ -2926,7 +2926,10 @@ export class AcpConnection implements AgentConnection {
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
       this.config(response.configOptions, response.modes, response._meta),
-      { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
+      {
+        applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
+        requireModelOption: !options.hidden,
+      },
     )
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     return {
@@ -4604,12 +4607,12 @@ export class AcpConnection implements AgentConnection {
   private async ensureAgyModelForSession(
     sessionId: string,
     config: ConfigOption[],
-    options: { applyRemote: boolean; preferredModel?: unknown },
+    options: { applyRemote: boolean; preferredModel?: unknown; requireModelOption?: boolean },
   ): Promise<ConfigOption[]> {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
     const modelOption = agyModelOptionOf(current)
-    if (hasEmptyAgyModelTable(current)) {
+    if (hasEmptyAgyModelTable(current, { requireModelOption: options.requireModelOption })) {
       this.agyPoisonedSessions.add(sessionId)
       this.hooks.log(
         'warn',

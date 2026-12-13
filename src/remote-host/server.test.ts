@@ -72,6 +72,8 @@ async function setup(
     systemName?: string
     /** Eagerly start a full in-process AgentHost for tests that touch `t.agent` directly. */
     withAgent?: boolean
+    /** Wire a stub device-host port that records received requests and acknowledges them. */
+    withDevices?: boolean
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
@@ -116,6 +118,11 @@ async function setup(
   const agentPorts: {
     closed: boolean
     device: Parameters<RemoteServerOptions['openAgentPort']>[0]
+  }[] = []
+  const devicePorts: {
+    closed: boolean
+    device: Parameters<NonNullable<RemoteServerOptions['openDevicePort']>>[0]
+    received: { id: number; method: string; params?: unknown }[]
   }[] = []
   let changes = 0
   const relayKey = await importRelayKey(await newRelaySeed())
@@ -199,6 +206,37 @@ async function setup(
       })
       return remoteEnd
     },
+    ...(options.withDevices
+      ? {
+          openDevicePort: async (device) => {
+            const [remoteEnd, deviceEnd] = memoryPorts()
+            const record = {
+              closed: false,
+              device,
+              received: [] as { id: number; method: string; params?: unknown }[],
+            }
+            devicePorts.push(record)
+            deviceEnd.onClose(() => (record.closed = true))
+            deviceEnd.onMessage((data) => {
+              const req = data as {
+                type?: unknown
+                id?: unknown
+                method?: unknown
+                params?: unknown
+              }
+              if (
+                req?.type === 'request' &&
+                typeof req.id === 'number' &&
+                typeof req.method === 'string'
+              ) {
+                record.received.push({ id: req.id, method: req.method, params: req.params })
+                deviceEnd.send({ type: 'response', id: req.id, result: null })
+              }
+            })
+            return remoteEnd
+          },
+        }
+      : {}),
     changed: () => changes++,
     log,
     account: () => signedIn.account,
@@ -278,6 +316,7 @@ async function setup(
     logs,
     forwarded,
     agentPorts,
+    devicePorts,
     relayKey,
     relayId,
     joined,
@@ -305,6 +344,7 @@ describe('a paired device', () => {
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
+        'device-list-watch',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -560,6 +600,7 @@ describe("a device's notifications", () => {
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
+        'device-list-watch',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -604,6 +645,7 @@ describe("a device's notifications", () => {
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
+        'device-list-watch',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -625,6 +667,7 @@ describe("a device's notifications", () => {
         'structured-diff',
         'session-list-delta',
         'archived-sessions-lazy',
+        'device-list-watch',
         'session-scope',
         'response-stream',
         'data-lane',
@@ -2368,7 +2411,12 @@ describe('control lane file.read and file.archive', () => {
     const device = await t.connect()
     const welcome = (await device.first) as { features?: string[] }
     expect(welcome.features).toEqual(
-      expect.arrayContaining(['file-transfer', 'host-fs', 'archived-sessions-lazy']),
+      expect.arrayContaining([
+        'file-transfer',
+        'host-fs',
+        'archived-sessions-lazy',
+        'device-list-watch',
+      ]),
     )
 
     const testDir = await tempFolder('kettu-file-read-')
@@ -2433,5 +2481,91 @@ describe('structured-diff hello negotiation', () => {
     await modern.first
     expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
     await modern.close()
+  })
+})
+
+describe('device-list-watch negotiation and watch lifecycle', () => {
+  it('forwards deviceListWatch to openDevicePort only when hello advertises device-list-watch', async () => {
+    const t = await setup({ withDevices: true })
+
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    await legacy.first
+    await (legacy.port.request as (m: string, p: unknown) => Promise<unknown>)('devices.list', {})
+    expect(t.devicePorts).toHaveLength(1)
+    expect(t.devicePorts[0]!.device.deviceListWatch).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'device-list-watch'] })
+    await modern.first
+    await (modern.port.request as (m: string, p: unknown) => Promise<unknown>)('devices.list', {})
+    expect(t.devicePorts).toHaveLength(2)
+    expect(t.devicePorts[1]!.device.deviceListWatch).toBe(true)
+    await modern.close()
+  })
+
+  it('suspends device list watching on background pace or disconnect and restores on resume', async () => {
+    const t = await setup({ withDevices: true, resumeMs: 5_000 })
+    const protocol = { min: 2, max: PROTOCOL_VERSION }
+    const client = await t.connect(undefined, { protocol, features: ['device-list-watch'] })
+    const welcome = (await client.first) as { resume?: string }
+    const req = (m: string, p: unknown): Promise<unknown> =>
+      (client.port.request as (m: string, p: unknown) => Promise<unknown>)(m, p)
+
+    // Unwatching before any device request succeeds without opening a device port.
+    await expect(req('devices.unwatchList', {})).resolves.toBeNull()
+    expect(t.devicePorts).toHaveLength(0)
+
+    // Starting watch opens the device port and forwards devices.watchList.
+    await expect(req('devices.watchList', {})).resolves.toBeNull()
+    expect(t.devicePorts).toHaveLength(1)
+    const port = t.devicePorts[0]!
+    expect(port.received.map((item) => item.method)).toEqual(['devices.watchList'])
+
+    // Background pace sends an internal unwatchList; foreground restores watchList.
+    await client.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect
+      .poll(() => port.received.map((item) => item.method))
+      .toEqual(['devices.watchList', 'devices.unwatchList'])
+    await client.send({ type: 'pace', ms: 0 })
+    await expect
+      .poll(() => port.received.map((item) => item.method))
+      .toEqual(['devices.watchList', 'devices.unwatchList', 'devices.watchList'])
+
+    // Dropping the transport (resumable away state) immediately unwatches; resuming restores it.
+    client.close()
+    await expect
+      .poll(() => port.received.map((item) => item.method))
+      .toEqual([
+        'devices.watchList',
+        'devices.unwatchList',
+        'devices.watchList',
+        'devices.unwatchList',
+      ])
+    expect(port.closed).toBe(false)
+
+    const resumed = await t.connect(undefined, {
+      protocol,
+      features: ['device-list-watch'],
+      resume: { token: welcome.resume!, received: client.received() },
+    })
+    await resumed.first
+    await expect
+      .poll(() => port.received.map((item) => item.method))
+      .toEqual([
+        'devices.watchList',
+        'devices.unwatchList',
+        'devices.watchList',
+        'devices.unwatchList',
+        'devices.watchList',
+      ])
+
+    // Explicit unwatch stops watching, and ending the server session closes the device port.
+    await (resumed.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'devices.unwatchList',
+      {},
+    )
+    expect(port.received.at(-1)?.method).toBe('devices.unwatchList')
+    await t.server.stop('stopping')
+    expect(port.closed).toBe(true)
   })
 })

@@ -9,6 +9,7 @@ import {
   type ProviderErrorKind,
   type ProviderModel,
   type ProviderPreset,
+  type ProviderPresetRoute,
   type ProviderProtocol,
 } from '@shared/providers'
 import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
@@ -53,6 +54,40 @@ export function presetConsoleName(
   return preset.consoleName || preset.name
 }
 
+export function presetRouteDisplayName(
+  route: Pick<ProviderPresetRoute, 'name' | 'zhName'>,
+): string {
+  if (isZhLocale() && route.zhName) return route.zhName
+  return route.name
+}
+
+export function resolveActivePresetRoute(
+  preset: Pick<ProviderPreset, 'routes'> | null | undefined,
+  endpoints: ProviderEndpoints,
+  preferredRouteId?: string | null,
+): ProviderPresetRoute | null {
+  const routes = preset?.routes
+  if (!routes || routes.length === 0) return null
+  const matchesExact = (candidate: ProviderEndpoints): boolean => {
+    let compared = 0
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const a = endpoints[proto]?.trim().replace(/\/+$/, '') || ''
+      const b = candidate[proto]?.trim().replace(/\/+$/, '') || ''
+      if (a !== b) return false
+      if (a) compared++
+    }
+    return compared > 0
+  }
+  if (preferredRouteId) {
+    const preferred = routes.find((r) => r.id === preferredRouteId)
+    if (preferred && matchesExact(preferred.endpoints)) return preferred
+  }
+  for (const route of routes) {
+    if (matchesExact(route.endpoints)) return route
+  }
+  return null
+}
+
 export function catalogGroupOf(preset: ProviderPreset): ProviderCatalogGroup {
   if (preset.catalogGroup) return preset.catalogGroup
   if (preset.category === 'partner') return 'partner'
@@ -80,6 +115,9 @@ export function searchCatalogPresets(
 
   for (const preset of presets) {
     const host = hostOfEndpoints(preset.endpoints).toLowerCase()
+    const routeHosts = (preset.routes ?? [])
+      .map((r) => `${r.name} ${r.zhName ?? ''} ${hostOfEndpoints(r.endpoints)}`)
+      .join(' ')
     const haystack = [
       preset.id,
       preset.name,
@@ -87,6 +125,7 @@ export function searchCatalogPresets(
       preset.description ?? '',
       preset.zhDescription ?? '',
       host,
+      routeHosts,
     ]
       .join(' ')
       .toLowerCase()

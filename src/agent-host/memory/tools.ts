@@ -1,6 +1,7 @@
-// The memory tools of the artifacts service: an agent reads Kettu's memory and writes its
-// session's project memory, which the thread shows with Undo. Global memory is about the user, so
-// an agent only proposes a write there and the user decides in the thread.
+// The memory tools of the artifacts service: an agent reads and writes Kettu's memory, which the
+// thread shows with Undo. Global memory writes save directly in interactive user sessions (outside
+// read-only/plan mode) and propose a confirmation card in read-only/plan, delegated, background,
+// or external sessions; external Bot sessions also propose Bot memory writes for confirmation.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentId } from '@shared/agents'
@@ -140,9 +141,9 @@ export const MEMORY_TOOLS: Tool[] = [
     name: REMEMBER_TOOL,
     title: 'Remember',
     description:
-      "Saves one fact that will help a later session, by the rules that come with Kettu's memory " +
-      'index; never secrets or a log of finished work. Project memory is saved at once; a global ' +
-      'write is proposed to the user, who decides.',
+      "Saves one fact that will help a later session, by the rules with Kettu's memory index; " +
+      'never secrets or work logs. Saved at once with Undo in interactive sessions, or proposed ' +
+      'when approval is required.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,8 +162,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: UPDATE_MEMORY_TOOL,
     title: 'Update a memory',
     description:
-      "Changes an entry of Kettu's memory, only with the fact it is about: give only the fields " +
-      'that change. A global entry is changed only once the user accepts.',
+      "Changes an entry of Kettu's memory about the same fact: give only changed fields. Saved " +
+      'with Undo, or proposed when approval is required.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID, title: TITLE, description: DESCRIPTION, body: BODY },
@@ -176,8 +177,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: FORGET_MEMORY_TOOL,
     title: 'Forget a memory',
     description:
-      "Removes an entry of Kettu's memory that no longer holds or that another entry covers; a " +
-      'global one is removed only once the user accepts.',
+      "Removes a stale or duplicate entry of Kettu's memory. Removed with Undo, or proposed when " +
+      'approval is required.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID },
@@ -197,11 +198,16 @@ export interface MemoryToolsDeps {
   botOf?(caller: Caller): string | null
   /** When true (e.g. external IM, GitHub, or Routine trigger), bot memory writes require user confirmation. */
   requiresConfirmation?(caller: Caller): boolean
-  /** A project or bot write happened: the host adds the thread row. */
+  /**
+   * When true (interactive owner-direct session outside read-only/plan mode), global memory writes
+   * apply immediately with inline Undo instead of proposing a confirmation card.
+   */
+  directGlobal?(caller: Caller): boolean
+  /** A direct memory write happened: the host adds the thread row with Undo. */
   written(
     sessionId: string,
     write: {
-      layer: 'project' | 'bot'
+      layer: MemoryLayer
       action: MemoryAction
       memoryId: string
       title: string
@@ -353,14 +359,13 @@ const PROPOSED =
   'nothing is saved unless they accept. Carry on with your task; do not propose it again.'
 
 /** Why a new entry was refused for a full layer, and how the agent makes room. */
-function full(layer: MemoryLayer): MemoryError {
-  const through =
-    layer === 'project'
-      ? 'forget the entries that are wrong, out of date or covered by another, merge entries on ' +
-        `the same fact into one with ${UPDATE_MEMORY_TOOL} and ${FORGET_MEMORY_TOOL}, and ` +
-        'tighten the rest'
-      : 'propose forgetting the entries that no longer hold and merging those on the same fact; ' +
-        `the user decides each, and at most ${MEMORY_PROPOSALS_WAITING} proposals wait at once`
+function full(layer: MemoryLayer, proposes: boolean): MemoryError {
+  const through = !proposes
+    ? 'forget the entries that are wrong, out of date or covered by another, merge entries on ' +
+      `the same fact into one with ${UPDATE_MEMORY_TOOL} and ${FORGET_MEMORY_TOOL}, and ` +
+      'tighten the rest'
+    : 'propose forgetting the entries that no longer hold and merging those on the same fact; ' +
+      `the user decides each, and at most ${MEMORY_PROPOSALS_WAITING} proposals wait at once`
   return new MemoryError(
     'full',
     `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit, so nothing was saved. Go ` +
@@ -374,11 +379,11 @@ function full(layer: MemoryLayer): MemoryError {
 }
 
 /** A new entry's write, whose refusal for a full layer tells the agent how to make room. */
-async function withRoom<T>(layer: MemoryLayer, write: Promise<T>): Promise<T> {
+async function withRoom<T>(layer: MemoryLayer, proposes: boolean, write: Promise<T>): Promise<T> {
   try {
     return await write
   } catch (error) {
-    if (error instanceof MemoryError && error.code === 'full') throw full(layer)
+    if (error instanceof MemoryError && error.code === 'full') throw full(layer, proposes)
     throw error
   }
 }
@@ -536,25 +541,24 @@ export class MemoryTools {
     )
   }
 
+  /** Whether writes to `layer` must wait for a user confirmation proposal card. */
+  private mustPropose(caller: Caller, layer: MemoryLayer): boolean {
+    if (layer === 'global') return Boolean(caller.external) || !this.deps.directGlobal?.(caller)
+    if (layer === 'bot') return Boolean(this.deps.requiresConfirmation?.(caller))
+    return false
+  }
+
   private async remember(
     caller: Caller,
     layer: MemoryLayer,
     draft: MemoryDraft,
   ): Promise<CallToolResult> {
     const scope = this.scope(caller, layer)
-    if (scope.layer === 'global') {
-      const checked = await withRoom(scope.layer, this.deps.service.check(scope, null, draft))
+    const proposes = this.mustPropose(caller, scope.layer)
+    if (proposes && (scope.layer === 'global' || scope.layer === 'bot')) {
+      const checked = await withRoom(scope.layer, true, this.deps.service.check(scope, null, draft))
       return this.propose(caller, {
-        action: 'remember',
-        memoryId: null,
-        title: checked.title,
-        draft: checked,
-      })
-    }
-    if (scope.layer === 'bot' && this.deps.requiresConfirmation?.(caller)) {
-      const checked = await withRoom(scope.layer, this.deps.service.check(scope, null, draft))
-      return this.propose(caller, {
-        layer: 'bot',
+        ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),
         action: 'remember',
         memoryId: null,
         title: checked.title,
@@ -563,6 +567,7 @@ export class MemoryTools {
     }
     const { entry, undo } = await withRoom(
       scope.layer,
+      false,
       this.deps.service.save(scope, null, draft, this.by(caller)),
     )
     this.deps.written(caller.sessionId, {
@@ -597,19 +602,13 @@ export class MemoryTools {
       description: change.description ?? entry.description,
       body: change.body ?? entry.body,
     }
-    if (scope.layer === 'global') {
+    if (
+      this.mustPropose(caller, scope.layer) &&
+      (scope.layer === 'global' || scope.layer === 'bot')
+    ) {
       const checked = await this.deps.service.check(scope, id, draft)
       return this.propose(caller, {
-        action: 'update',
-        memoryId: id,
-        title: checked.title,
-        draft: checked,
-      })
-    }
-    if (scope.layer === 'bot' && this.deps.requiresConfirmation?.(caller)) {
-      const checked = await this.deps.service.check(scope, id, draft)
-      return this.propose(caller, {
-        layer: 'bot',
+        ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),
         action: 'update',
         memoryId: id,
         title: checked.title,
@@ -633,19 +632,13 @@ export class MemoryTools {
     id: string,
   ): Promise<CallToolResult> {
     const scope = this.scope(caller, layer)
-    if (scope.layer === 'global') {
+    if (
+      this.mustPropose(caller, scope.layer) &&
+      (scope.layer === 'global' || scope.layer === 'bot')
+    ) {
       const entry = await this.existing(scope, id)
       return this.propose(caller, {
-        action: 'forget',
-        memoryId: id,
-        title: entry.title,
-        draft: null,
-      })
-    }
-    if (scope.layer === 'bot' && this.deps.requiresConfirmation?.(caller)) {
-      const entry = await this.existing(scope, id)
-      return this.propose(caller, {
-        layer: 'bot',
+        ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),
         action: 'forget',
         memoryId: id,
         title: entry.title,

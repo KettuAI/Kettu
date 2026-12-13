@@ -368,6 +368,7 @@ const api: KettuApi = {
     importServers: (candidates, options) => invoke('ssh-vault:import-servers', candidates, options),
     queryAudit: (query) => invoke('ssh-vault:query-audit', query),
     exportAudit: () => invoke('ssh-vault:export-audit'),
+    openConfig: (serverId) => invoke('ssh-vault:open-config', serverId),
     onChanged: onSshVaultChanged,
   },
   settings: {

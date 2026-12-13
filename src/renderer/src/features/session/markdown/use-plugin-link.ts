@@ -69,17 +69,53 @@ export function useWebPreview(
   return useWebPreviewCard(hostId, url, enabled && seen)
 }
 
+const onScreenListeners = new Map<Element, Set<() => void>>()
+let sharedOnScreenObserver: IntersectionObserver | null = null
+
+function releaseElement(el: Element): void {
+  onScreenListeners.delete(el)
+  sharedOnScreenObserver?.unobserve(el)
+  if (onScreenListeners.size === 0 && sharedOnScreenObserver) {
+    sharedOnScreenObserver.disconnect()
+    sharedOnScreenObserver = null
+  }
+}
+
+function observeOnScreen(el: Element, onVisible: () => void): () => void {
+  if (!sharedOnScreenObserver) {
+    sharedOnScreenObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const listeners = onScreenListeners.get(entry.target)
+        if (!listeners) continue
+        const snapshot = [...listeners]
+        releaseElement(entry.target)
+        for (const notify of snapshot) notify()
+      }
+    })
+  }
+  let listeners = onScreenListeners.get(el)
+  if (!listeners) {
+    listeners = new Set()
+    onScreenListeners.set(el, listeners)
+    sharedOnScreenObserver.observe(el)
+  }
+  listeners.add(onVisible)
+  return () => {
+    const current = onScreenListeners.get(el)
+    if (!current) return
+    current.delete(onVisible)
+    if (current.size === 0) releaseElement(el)
+  }
+}
+
 /** Whether the element has been in view yet, which it stays once it has. */
 export function useOnScreen(target: RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const el = target.current
     if (!enabled || seen || !el) return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setSeen(true)
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
+    return observeOnScreen(el, () => setSeen(true))
   }, [enabled, seen, target])
   return seen
 }

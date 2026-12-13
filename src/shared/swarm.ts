@@ -731,3 +731,770 @@ export function isSwarmSnapshot(value: unknown): value is SwarmSnapshot {
     overview.streams.every(isSwarmWorkstream)
   )
 }
+
+/* ==================== Member Palette, Lanes & Board Derivation ==================== */
+
+/** Semantic palette key for a Swarm member mark across lanes, board, and sidebar. */
+export type SwarmMemberColorKey = 'blue' | 'purple' | 'green' | 'cyan' | 'pink'
+
+/** Join-order color cycle for non-coordinator members (coordinator is fixed blue). */
+export const SWARM_WORKER_COLOR_KEYS: readonly SwarmMemberColorKey[] = [
+  'purple',
+  'green',
+  'cyan',
+  'pink',
+]
+
+/** Pending approval request owned by a Swarm member's Kettu session. */
+export interface SwarmPendingApproval {
+  memberName: string
+  sessionId: string
+  entryId: string
+  requestId: string | null
+  title: string
+  ask?: string
+  requestedAt: number
+  approveOptionId?: string | null
+  rejectOptionId?: string | null
+}
+
+/** Block status on the Swarm member lanes timeline. */
+export type SwarmLaneTaskStatus = 'done' | 'running' | 'waiting' | 'failed'
+
+/** Member lane descriptor with deterministic color key. */
+export interface SwarmLaneAgent {
+  id: string
+  name: string
+  role: SwarmMemberRole
+  model?: string
+  colorKey: SwarmMemberColorKey
+}
+
+/** Single work stretch block derived for a member's lane. */
+export interface SwarmLaneTask {
+  id: string
+  agentId: string
+  title: string
+  status: SwarmLaneTaskStatus
+  start: number
+  end?: number
+  handoffTo?: string | string[]
+  ask?: string
+  summary?: string[]
+  postSeq?: number
+  approval?: SwarmPendingApproval
+}
+
+/** Complete derived lanes model shared by the Swarm panel and top-bar counts. */
+export interface SwarmLanesResult {
+  agents: SwarmLaneAgent[]
+  tasks: SwarmLaneTask[]
+  workingCount: number
+  needsYouCount: number
+  startedAt: number
+  latestActivityAt: number
+  now: number
+}
+
+/** Board message kind matching CollaborationStream. */
+export type SwarmBoardMessageKind = 'ask' | 'reply' | 'handoff' | 'share' | 'question' | 'spawn'
+
+/** Derived board message entry for CollaborationStream. */
+export interface SwarmBoardMessage {
+  id: string
+  seq: number
+  channel: string
+  from: string
+  to: string | string[]
+  kind: SwarmBoardMessageKind
+  text: string
+  at?: string
+  replyTo?: string
+}
+
+const MINUTE_MS = 60_000
+export const SWARM_PANEL_SPAN_MS = 12 * MINUTE_MS
+export const SWARM_MAX_MIN_SPAN_MS = 10 * MINUTE_MS
+export const SWARM_MAX_MAX_SPAN_MS = 120 * MINUTE_MS
+const UNPROMPTED_FALLBACK_MS = MINUTE_MS
+const HANDOFF_CLOCK_SLACK_MS = 1_000
+const MAX_TOOLTIP_SUMMARY_LINES = 3
+
+/**
+ * Assigns each member a stable color key keyed by lowercased member name:
+ * coordinator is fixed blue; other members cycle purple -> green -> cyan -> pink in join order.
+ */
+export function assignSwarmMemberColors(
+  members: readonly Pick<SwarmMember, 'name' | 'role'>[],
+): Record<string, SwarmMemberColorKey> {
+  const colors: Record<string, SwarmMemberColorKey> = {}
+  let workerIndex = 0
+  for (const member of members) {
+    const key = member.name.trim().toLowerCase()
+    if (!key || key in colors) continue
+    if (member.role === 'coordinator') {
+      colors[key] = 'blue'
+    } else {
+      colors[key] = SWARM_WORKER_COLOR_KEYS[workerIndex % SWARM_WORKER_COLOR_KEYS.length]!
+      workerIndex++
+    }
+  }
+  return colors
+}
+
+/** Looks up a member's color key from an assignment map, falling back to purple. */
+export function swarmMemberColorOf(
+  colors: Readonly<Record<string, SwarmMemberColorKey>>,
+  name: string,
+): SwarmMemberColorKey {
+  return colors[name.trim().toLowerCase()] ?? 'purple'
+}
+
+/**
+ * Parses a Swarm timestamp (ISO-8601, `YYYY-MM-DD HH:MM:SS`, or local `HH:MM[:SS]`) into epoch ms.
+ * Returns null when the input cannot be parsed.
+ */
+export function parseSwarmTimestamp(
+  raw: string | null | undefined,
+  referenceMs: number,
+): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  const shortTime = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed)
+  if (shortTime) {
+    const hh = Number.parseInt(shortTime[1]!, 10)
+    const mm = Number.parseInt(shortTime[2]!, 10)
+    const ss = shortTime[3] ? Number.parseInt(shortTime[3], 10) : 0
+    if (hh > 23 || mm > 59 || ss > 59) return null
+    const ref = new Date(referenceMs)
+    const candidate = new Date(
+      ref.getFullYear(),
+      ref.getMonth(),
+      ref.getDate(),
+      hh,
+      mm,
+      ss,
+    ).getTime()
+    // If HH:MM falls far ahead of referenceMs, treat it as previous day.
+    return candidate - referenceMs > 12 * 60 * MINUTE_MS
+      ? candidate - 24 * 60 * MINUTE_MS
+      : candidate
+  }
+
+  let parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed) && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
+    parsed = Date.parse(trimmed.replace(' ', 'T'))
+  }
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/** Cleans inline Markdown formatting and `[done]`/`[stall]` tags from a single line of text. */
+function cleanMarkdownLine(rawLine: string): string {
+  let line = rawLine.trim()
+  if (!line) return ''
+  // Ignore fenced code delimiters.
+  if (/^(?:`{3,}|~{3,})/.test(line)) return ''
+  // Strip heading, blockquote, and list markers.
+  line = line.replace(/^(?:>\s*)+/, '')
+  line = line.replace(/^#{1,6}\s+/, '')
+  line = line.replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+  // Strip [done] / [stall] / [stalled] tags and any separator immediately following them.
+  line = line.replace(/\[(?:done|stall(?:ed)?)\]/gi, ' ')
+  // Replace Markdown links and images with their label text.
+  line = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+  line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  // Unwrap inline code spans and emphasis markers.
+  line = line.replace(/`+([^`]+)`+/g, '$1')
+  line = line.replace(/(\*\*|__|~~)(.*?)\1/g, '$2')
+  line = line.replace(/(?<!\w)(\*|_)(?!\s)(.+?)(?<!\s)\1(?!\w)/g, '$2')
+  line = line.replace(/\s+/g, ' ').trim()
+  // Clean leading punctuation left after removing a leading tag such as "[done]: ..." or "[done] - ...".
+  line = line.replace(/^[:\-—–·]+\s*/, '').trim()
+  return line
+}
+
+/**
+ * Extracts a block's title from a post or summary: the first non-empty line stripped of Markdown
+ * syntax and `[done]` / `[stall]` tags.
+ */
+export function stripSwarmPostTitle(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  for (const raw of lines) {
+    const cleaned = cleanMarkdownLine(raw)
+    if (cleaned) return cleaned
+  }
+  return ''
+}
+
+/** Extracts up to three concise summary lines after the title line for a block's tooltip. */
+function extractSwarmPostSummary(text: string): string[] | undefined {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  let skippedTitle = false
+  const out: string[] = []
+  for (const raw of lines) {
+    const cleaned = cleanMarkdownLine(raw)
+    if (!cleaned) continue
+    if (!skippedTitle) {
+      skippedTitle = true
+      continue
+    }
+    out.push(cleaned)
+    if (out.length >= MAX_TOOLTIP_SUMMARY_LINES) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+interface TimedPost {
+  post: SwarmPost
+  agentKey: string
+  ts: number
+}
+
+function postTargetsMember(
+  post: SwarmPost,
+  memberKey: string,
+  postBySeq: ReadonlyMap<number, SwarmPost>,
+): boolean {
+  if (post.agent.trim().toLowerCase() === memberKey) return false
+  for (const mention of post.mentions) {
+    const target = mention.trim().toLowerCase()
+    if (target === memberKey || target === 'all') return true
+  }
+  for (const seq of post.refs) {
+    const refPost = postBySeq.get(seq)
+    if (refPost && refPost.agent.trim().toLowerCase() === memberKey) return true
+  }
+  return false
+}
+
+/**
+ * Counts active working members and pending approval ("needs you") members with the exact same
+ * semantics used by the lanes header and the top-bar chip.
+ * Members currently blocked on a pending approval count under `needsYouCount`, not `workingCount`.
+ * A member's `state: 'waiting'` (idle on the board) never counts as `needsYouCount`.
+ */
+export function countSwarmActivity(
+  snapshot: SwarmSnapshot | null,
+  pendingApprovals: readonly SwarmPendingApproval[],
+  badge?: SwarmBadgeSummary | null,
+): { workingCount: number; needsYouCount: number } {
+  if (!snapshot) {
+    const needsYouCount = Math.max(pendingApprovals.length, badge?.waitingApprovalCount ?? 0)
+    const rawActive = badge?.activeCount ?? 0
+    return {
+      workingCount: Math.max(0, rawActive - needsYouCount),
+      needsYouCount,
+    }
+  }
+
+  const approvalMembers = new Set<string>()
+  for (const approval of pendingApprovals) {
+    const key = approval.memberName.trim().toLowerCase()
+    if (key) approvalMembers.add(key)
+  }
+
+  let workingCount = 0
+  let matchedApprovals = 0
+  for (const member of snapshot.members) {
+    const key = member.name.trim().toLowerCase()
+    if (approvalMembers.has(key)) {
+      matchedApprovals++
+      continue
+    }
+    if (member.state === 'working') {
+      workingCount++
+    }
+  }
+  // Include any pending approval whose member is not yet listed in snapshot.members.
+  const unmatchedApprovals = Math.max(0, approvalMembers.size - matchedApprovals)
+  return {
+    workingCount,
+    needsYouCount: matchedApprovals + unmatchedApprovals,
+  }
+}
+
+/**
+ * Computes the lanes time window span:
+ * - Side panel: fixed 12 minutes;
+ * - Maximized: covers the runtime from `startedAt` to `now`, clamped to 10 minutes .. 2 hours.
+ */
+export function computeSwarmTimelineSpan(
+  lanes: Pick<SwarmLanesResult, 'startedAt' | 'now'>,
+  maximized: boolean,
+): number {
+  if (!maximized) return SWARM_PANEL_SPAN_MS
+  const runtime = Math.max(0, lanes.now - lanes.startedAt)
+  const rounded = Math.ceil(runtime / MINUTE_MS) * MINUTE_MS
+  return Math.max(SWARM_MAX_MIN_SPAN_MS, Math.min(SWARM_MAX_MAX_SPAN_MS, rounded))
+}
+
+/**
+ * Derives the Swarm member lanes timeline (agents, work blocks, handoff curves, and counts)
+ * purely from `SwarmSnapshot`, per-member pending approval requests, and `now`.
+ */
+export function deriveSwarmLanes(
+  snapshot: SwarmSnapshot,
+  pendingApprovals: readonly SwarmPendingApproval[],
+  now: number,
+  options?: { memberTurnStartedAt?: Readonly<Record<string, number>> },
+): SwarmLanesResult {
+  const sortedPosts = [...snapshot.posts].sort((a, b) => a.seq - b.seq)
+  const postBySeq = new Map<number, SwarmPost>(sortedPosts.map((p) => [p.seq, p]))
+  const createdAtMs = parseSwarmTimestamp(snapshot.createdAt, now)
+
+  const timedPosts: TimedPost[] = []
+  let prevParsedTs: number | null = createdAtMs
+  for (const post of sortedPosts) {
+    const parsed = parseSwarmTimestamp(post.time, now)
+    const ts = parsed ?? prevParsedTs ?? now - UNPROMPTED_FALLBACK_MS
+    prevParsedTs = ts
+    timedPosts.push({
+      post,
+      agentKey: post.agent.trim().toLowerCase(),
+      ts,
+    })
+  }
+
+  const approvalsByMember = new Map<string, SwarmPendingApproval[]>()
+  for (const approval of pendingApprovals) {
+    const key = approval.memberName.trim().toLowerCase()
+    if (!key) continue
+    const list = approvalsByMember.get(key) ?? []
+    list.push(approval)
+    approvalsByMember.set(key, list)
+  }
+  for (const list of approvalsByMember.values()) {
+    list.sort((a, b) => a.requestedAt - b.requestedAt)
+  }
+
+  const speakers = new Set(timedPosts.map((tp) => tp.agentKey))
+  const visibleMembers: SwarmMember[] = []
+  const seenKeys = new Set<string>()
+  for (const member of snapshot.members) {
+    const key = member.name.trim().toLowerCase()
+    if (!key || seenKeys.has(key)) continue
+    if (member.state === 'killed' && !speakers.has(key) && !approvalsByMember.has(key)) {
+      continue
+    }
+    seenKeys.add(key)
+    visibleMembers.push(member)
+  }
+  // Ensure any member with a pending approval who is not yet in snapshot.members still gets a lane.
+  for (const [key, list] of approvalsByMember) {
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const first = list[0]!
+    visibleMembers.push({
+      name: first.memberName,
+      conversationId: '',
+      sessionId: first.sessionId,
+      role: inferSwarmMemberRole(first.memberName),
+      state: 'working',
+      model: null,
+      workspaceMode: 'inherit',
+      channels: [DEFAULT_SWARM_CHANNEL],
+      lastReadSeq: 0,
+      lastPostSeq: 0,
+    })
+  }
+
+  const colorMap = assignSwarmMemberColors(visibleMembers)
+  const agents: SwarmLaneAgent[] = visibleMembers.map((member) => ({
+    id: member.name,
+    name: member.name,
+    role: member.role,
+    ...(member.model ? { model: member.model } : {}),
+    colorKey: swarmMemberColorOf(colorMap, member.name),
+  }))
+  const canonicalNameByKey = new Map(agents.map((a) => [a.id.toLowerCase(), a.id]))
+
+  interface InternalTask extends SwarmLaneTask {
+    agentKey: string
+    endPost?: TimedPost
+  }
+
+  const tasks: InternalTask[] = []
+  let workingCount = 0
+  let needsYouCount = 0
+
+  for (const member of visibleMembers) {
+    const memberKey = member.name.trim().toLowerCase()
+    const ownPosts = timedPosts.filter((tp) => tp.agentKey === memberKey)
+    const turnStartedAt = options?.memberTurnStartedAt?.[memberKey]
+
+    let prevOwnSeq = 0
+    let prevOwnTs: number | null = null
+    let lastBlockEnd: number | null = null
+    let openStall: { tp: TimedPost; task: InternalTask } | null = null
+
+    const findTrigger = (afterSeq: number, beforeSeq: number | null): TimedPost | undefined => {
+      for (const tp of timedPosts) {
+        if (tp.post.seq <= afterSeq) continue
+        if (beforeSeq !== null && tp.post.seq >= beforeSeq) break
+        if (postTargetsMember(tp.post, memberKey, postBySeq)) return tp
+      }
+      return undefined
+    }
+
+    for (const tp of ownPosts) {
+      const { post, ts } = tp
+      if (openStall) {
+        const interveningTrigger = findTrigger(openStall.tp.post.seq, post.seq)
+        if (
+          post.kind !== 'stall' &&
+          interveningTrigger &&
+          interveningTrigger.ts > openStall.tp.ts &&
+          interveningTrigger.ts < ts
+        ) {
+          // Unblocked by a message before posting again: close stall at the trigger, then draw done.
+          openStall.task.end = interveningTrigger.ts
+          lastBlockEnd = interveningTrigger.ts
+          openStall = null
+        } else {
+          // Stalled until this member posts again.
+          const stallEnd = Math.max(openStall.task.start, ts)
+          openStall.task.end = stallEnd
+          lastBlockEnd = stallEnd
+          if (post.kind !== 'stall') {
+            openStall.task.endPost = tp
+            openStall = null
+            prevOwnSeq = post.seq
+            prevOwnTs = ts
+            continue
+          }
+          openStall = null
+        }
+      }
+
+      if (post.kind === 'stall') {
+        const start = lastBlockEnd !== null ? Math.max(lastBlockEnd, ts) : ts
+        const stallTask: InternalTask = {
+          id: `stall-${post.seq}`,
+          agentId: member.name,
+          agentKey: memberKey,
+          title: stripSwarmPostTitle(post.text) || member.name,
+          status: 'failed',
+          start,
+          summary: extractSwarmPostSummary(post.text),
+          postSeq: post.seq,
+        }
+        tasks.push(stallTask)
+        openStall = { tp, task: stallTask }
+        prevOwnSeq = post.seq
+        prevOwnTs = ts
+        continue
+      }
+
+      const trigger = findTrigger(prevOwnSeq, post.seq)
+      let rawStart: number
+      if (trigger) {
+        rawStart = trigger.ts
+      } else if (prevOwnTs !== null) {
+        rawStart = Math.max(prevOwnTs, ts - UNPROMPTED_FALLBACK_MS)
+      } else {
+        rawStart = ts - UNPROMPTED_FALLBACK_MS
+      }
+      let start = lastBlockEnd !== null ? Math.max(lastBlockEnd, rawStart) : rawStart
+      if (start > ts) start = ts
+      const end = Math.max(start, ts)
+
+      tasks.push({
+        id: `p-${post.seq}`,
+        agentId: member.name,
+        agentKey: memberKey,
+        title: stripSwarmPostTitle(post.text) || member.name,
+        status: 'done',
+        start,
+        end,
+        summary: extractSwarmPostSummary(post.text),
+        postSeq: post.seq,
+        endPost: tp,
+      })
+
+      lastBlockEnd = end
+      prevOwnSeq = post.seq
+      prevOwnTs = ts
+    }
+
+    const memberApprovals = approvalsByMember.get(memberKey)
+    const activeApproval = memberApprovals?.[0]
+
+    if (activeApproval) {
+      const requestedAt = Number.isFinite(activeApproval.requestedAt)
+        ? activeApproval.requestedAt
+        : now - UNPROMPTED_FALLBACK_MS
+      if (openStall) {
+        const stallEnd = Math.max(openStall.task.start, Math.min(now, requestedAt))
+        openStall.task.end = stallEnd
+        lastBlockEnd = stallEnd
+      }
+      const rawStart = lastBlockEnd !== null ? Math.max(lastBlockEnd, requestedAt) : requestedAt
+      const start = Math.min(now, rawStart)
+      tasks.push({
+        id: `ask-${activeApproval.sessionId}-${activeApproval.entryId}`,
+        agentId: member.name,
+        agentKey: memberKey,
+        title: activeApproval.title || member.name,
+        status: 'waiting',
+        start,
+        ...(activeApproval.ask ? { ask: activeApproval.ask } : {}),
+        approval: activeApproval,
+      })
+      needsYouCount++
+    } else if (member.state === 'working') {
+      const trigger = findTrigger(prevOwnSeq, null)
+      if (openStall) {
+        const resumeAt = trigger
+          ? Math.max(openStall.task.start, trigger.ts)
+          : turnStartedAt && turnStartedAt > openStall.task.start
+            ? Math.min(now, turnStartedAt)
+            : openStall.task.start
+        openStall.task.end = resumeAt
+        lastBlockEnd = resumeAt
+      }
+      let rawStart: number
+      if (trigger) {
+        rawStart = trigger.ts
+      } else if (prevOwnTs !== null) {
+        rawStart = turnStartedAt && turnStartedAt > prevOwnTs ? turnStartedAt : prevOwnTs
+      } else {
+        rawStart = turnStartedAt ?? createdAtMs ?? now - UNPROMPTED_FALLBACK_MS
+      }
+      const start = Math.min(
+        now,
+        lastBlockEnd !== null ? Math.max(lastBlockEnd, rawStart) : rawStart,
+      )
+      const cleanedSummary = member.summary ? stripSwarmPostTitle(member.summary) : ''
+      tasks.push({
+        id: `run-${member.name}`,
+        agentId: member.name,
+        agentKey: memberKey,
+        title: cleanedSummary || member.name,
+        status: 'running',
+        start,
+      })
+      workingCount++
+    }
+    // Note: if openStall is still non-null here, the member posted [stall] and hasn't posted again
+    // (nor resumed / asked approval), so the red Stalled block stays open until now.
+  }
+
+  // Group tasks per agent sorted by start time for handoff curve resolution.
+  const tasksByAgent = new Map<string, InternalTask[]>()
+  for (const task of tasks) {
+    const list = tasksByAgent.get(task.agentKey) ?? []
+    list.push(task)
+    tasksByAgent.set(task.agentKey, list)
+  }
+  for (const list of tasksByAgent.values()) {
+    list.sort((a, b) => a.start - b.start || (a.postSeq ?? Infinity) - (b.postSeq ?? Infinity))
+  }
+
+  // Handoff curves: a completed block whose ending post @-mentions or #seq-references another
+  // member connects to that member's next block.
+  for (const task of tasks) {
+    if (task.status !== 'done' || !task.endPost) continue
+    const endPost = task.endPost
+    const targetKeys: string[] = []
+    const seenTargets = new Set<string>()
+    const addTarget = (rawKey: string) => {
+      const key = rawKey.trim().toLowerCase()
+      if (!key || key === task.agentKey || seenTargets.has(key)) return
+      if (!canonicalNameByKey.has(key)) return
+      seenTargets.add(key)
+      targetKeys.push(key)
+    }
+
+    for (const mention of endPost.post.mentions) {
+      const normalized = mention.trim().toLowerCase()
+      if (normalized === 'all') {
+        for (const key of canonicalNameByKey.keys()) addTarget(key)
+      } else if (!normalized.startsWith('#')) {
+        addTarget(normalized)
+      }
+    }
+    for (const refSeq of endPost.post.refs) {
+      const refPost = postBySeq.get(refSeq)
+      if (refPost) addTarget(refPost.agent)
+    }
+
+    const handoffIds: string[] = []
+    for (const targetKey of targetKeys) {
+      const candidateTasks = tasksByAgent.get(targetKey)
+      if (!candidateTasks) continue
+      const next = candidateTasks.find((candidate) => {
+        if (candidate.postSeq !== undefined && candidate.postSeq <= endPost.post.seq) return false
+        return candidate.start >= endPost.ts - HANDOFF_CLOCK_SLACK_MS
+      })
+      if (next && !handoffIds.includes(next.id)) {
+        handoffIds.push(next.id)
+      }
+    }
+    if (handoffIds.length === 1) {
+      task.handoffTo = handoffIds[0]
+    } else if (handoffIds.length > 1) {
+      task.handoffTo = handoffIds
+    }
+  }
+
+  let startedAt = createdAtMs ?? Number.POSITIVE_INFINITY
+  let latestActivityAt = createdAtMs ?? 0
+  for (const tp of timedPosts) {
+    if (tp.ts < startedAt) startedAt = tp.ts
+    if (tp.ts > latestActivityAt) latestActivityAt = tp.ts
+  }
+  for (const task of tasks) {
+    if (task.start < startedAt) startedAt = task.start
+    const endTs = task.end ?? now
+    if (endTs > latestActivityAt) latestActivityAt = endTs
+  }
+  if (!Number.isFinite(startedAt)) {
+    startedAt = now - SWARM_PANEL_SPAN_MS
+  }
+  if (latestActivityAt <= 0) {
+    latestActivityAt = now
+  }
+
+  const publicTasks: SwarmLaneTask[] = tasks.map((internal) => {
+    const out: SwarmLaneTask = {
+      id: internal.id,
+      agentId: internal.agentId,
+      title: internal.title,
+      status: internal.status,
+      start: internal.start,
+      ...(internal.end !== undefined ? { end: internal.end } : {}),
+      ...(internal.handoffTo !== undefined ? { handoffTo: internal.handoffTo } : {}),
+      ...(internal.ask !== undefined ? { ask: internal.ask } : {}),
+      ...(internal.summary !== undefined ? { summary: internal.summary } : {}),
+      ...(internal.postSeq !== undefined ? { postSeq: internal.postSeq } : {}),
+      ...(internal.approval !== undefined ? { approval: internal.approval } : {}),
+    }
+    return out
+  })
+
+  return {
+    agents,
+    tasks: publicTasks,
+    workingCount,
+    needsYouCount,
+    startedAt,
+    latestActivityAt,
+    now,
+  }
+}
+
+/**
+ * Formats a Swarm post timestamp compactly as `HH:MM` (or returns an already-short string).
+ */
+function formatBoardClock(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(trimmed)) return trimmed.slice(0, 5)
+  let parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed) && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
+    parsed = Date.parse(trimmed.replace(' ', 'T'))
+  }
+  if (!Number.isFinite(parsed)) return trimmed
+  const date = new Date(parsed)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * Derives `CollaborationStream` messages from `SwarmSnapshot.posts`.
+ * A question addressed to `you` carries `kind: 'question'` (showing the amber "Needs you" badge)
+ * ONLY while the sender has an unanswered pending approval request; once settled, it becomes a
+ * regular `'ask'` message.
+ */
+export function deriveSwarmBoardMessages(
+  snapshot: SwarmSnapshot,
+  pendingApprovals: readonly SwarmPendingApproval[],
+): SwarmBoardMessage[] {
+  const sortedPosts = [...snapshot.posts].sort((a, b) => a.seq - b.seq)
+  const postBySeq = new Map(sortedPosts.map((p) => [p.seq, p]))
+  const canonicalByKey = new Map(
+    snapshot.members.map((m) => [m.name.trim().toLowerCase(), m.name] as const),
+  )
+  const coordinatorName = snapshot.members.find((m) => m.role === 'coordinator')?.name ?? null
+  const pendingMembers = new Set(
+    pendingApprovals.map((a) => a.memberName.trim().toLowerCase()).filter(Boolean),
+  )
+
+  const resolveName = (raw: string): string => {
+    const key = raw.trim().toLowerCase()
+    if (key === 'you' || key === 'user') return 'you'
+    if (key === 'all') return 'all'
+    return canonicalByKey.get(key) ?? raw.trim()
+  }
+
+  return sortedPosts.map((post) => {
+    const from = resolveName(post.agent)
+    const fromKey = from.toLowerCase()
+
+    const recipients: string[] = []
+    let broadcast = false
+    for (const mention of post.mentions) {
+      const mKey = mention.trim().toLowerCase()
+      if (!mKey || mKey.startsWith('#')) continue
+      if (mKey === 'all') {
+        broadcast = true
+        break
+      }
+      const resolved = resolveName(mention)
+      if (resolved.toLowerCase() === fromKey) continue
+      if (!recipients.includes(resolved)) recipients.push(resolved)
+    }
+
+    const firstValidRef = post.refs.find((seq) => postBySeq.has(seq))
+    const refAuthor = firstValidRef ? resolveName(postBySeq.get(firstValidRef)!.agent) : null
+
+    let to: string | string[]
+    if (broadcast) {
+      to = 'all'
+    } else if (recipients.length === 1) {
+      to = recipients[0]!
+    } else if (recipients.length > 1) {
+      to = recipients
+    } else if (refAuthor && refAuthor.toLowerCase() !== fromKey) {
+      to = refAuthor
+    } else if (coordinatorName && fromKey !== coordinatorName.toLowerCase() && fromKey !== 'you') {
+      to = coordinatorName
+    } else {
+      to = 'all'
+    }
+
+    const toArray = Array.isArray(to) ? to : [to]
+    const addressedToYou = toArray.includes('you')
+
+    let kind: SwarmBoardMessageKind
+    if (addressedToYou) {
+      kind = pendingMembers.has(fromKey) ? 'question' : 'ask'
+    } else if (post.kind === 'brief') {
+      kind = 'handoff'
+    } else if (post.kind === 'done') {
+      kind = 'share'
+    } else if (post.kind === 'stall') {
+      kind = 'ask'
+    } else if (firstValidRef !== undefined) {
+      kind = 'reply'
+    } else if (post.text.trim().endsWith('?')) {
+      kind = 'ask'
+    } else {
+      kind = 'reply'
+    }
+
+    const at = formatBoardClock(post.time)
+    return {
+      id: String(post.seq),
+      seq: post.seq,
+      channel: post.channel,
+      from,
+      to,
+      kind,
+      text: post.text,
+      ...(at ? { at } : {}),
+      ...(firstValidRef !== undefined ? { replyTo: String(firstValidRef) } : {}),
+    }
+  })
+}

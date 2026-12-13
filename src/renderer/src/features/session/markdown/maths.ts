@@ -334,6 +334,7 @@ export function fenceBracketMathIncremental(
   markdown: string,
   live: boolean,
   previous?: BracketMathState,
+  trustedAppend = false,
 ): BracketMathState {
   if (previous && previous.input === markdown && previous.live === live) return previous
 
@@ -341,7 +342,7 @@ export function fenceBracketMathIncremental(
     previous &&
     !previous.active &&
     markdown.length >= previous.input.length &&
-    markdown.startsWith(previous.input)
+    (trustedAppend || markdown.startsWith(previous.input))
   ) {
     // Rewind 1 char so `\[` split across chunk boundaries (`\` + `[`) is still caught.
     const probeStart = Math.max(0, previous.input.length - 1)
@@ -363,14 +364,28 @@ export function fenceBracketMathIncremental(
   if (
     previous &&
     previous.active &&
+    previous.settledInput.length > 0 &&
     markdown.length >= previous.settledInput.length &&
-    markdown.startsWith(previous.settledInput)
+    (trustedAppend || markdown.startsWith(previous.settledInput))
   ) {
     const baseOffset = previous.settledInput.length
     const tail = markdown.slice(baseOffset)
     const { tailOut, settledEnd, settledTailOut, settledFence, settledInList, settledBlankBefore } =
       scanBracketMath(tail, live, previous.fence, previous.inList, previous.blankBefore)
     const output = previous.settledOutput + tailOut
+    if (!live) {
+      return {
+        input: markdown,
+        live,
+        output,
+        active: true,
+        settledInput: '',
+        settledOutput: '',
+        fence: null,
+        inList: false,
+        blankBefore: true,
+      }
+    }
     const settledInput =
       settledEnd > 0 ? markdown.slice(0, baseOffset + settledEnd) : previous.settledInput
     const settledOutput =
@@ -409,11 +424,11 @@ export function fenceBracketMathIncremental(
     live,
     output: tailOut,
     active: true,
-    settledInput: settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
-    settledOutput: settledEnd > 0 ? settledTailOut : '',
-    fence: settledEnd > 0 ? settledFence : null,
-    inList: settledEnd > 0 ? settledInList : false,
-    blankBefore: settledEnd > 0 ? settledBlankBefore : true,
+    settledInput: live && settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
+    settledOutput: live && settledEnd > 0 ? settledTailOut : '',
+    fence: live && settledEnd > 0 ? settledFence : null,
+    inList: live && settledEnd > 0 ? settledInList : false,
+    blankBefore: live && settledEnd > 0 ? settledBlankBefore : true,
   }
 }
 

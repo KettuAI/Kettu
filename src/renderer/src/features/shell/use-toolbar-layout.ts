@@ -16,6 +16,15 @@ import { useToolbarStore, visibleToolbarItems } from './toolbar-model'
 
 type MeasureSource = 'layout' | 'side' | 'tools'
 
+interface ToolbarChromeMetrics {
+  fixedLeftWidth: number
+  sidePadRight: number
+  headPadRight: number
+  rightGap: number
+  toolsLeft: number
+  toolsWidth: number
+}
+
 function outerWidth(el: HTMLElement): number {
   const style = getComputedStyle(el)
   const left = parseFloat(style.marginLeft) || 0
@@ -59,6 +68,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const active = narrow ? drawer : !collapsed || peek
 
   const widthCacheRef = useRef(new Map<string, number>())
+  const chromeRef = useRef<ToolbarChromeMetrics | null>(null)
   const moreWidthRef = useRef<number>(0)
   const previousFoldedRef = useRef<number | null>(null)
   const lastZoomRef = useRef(zoom)
@@ -71,6 +81,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     if (lastZoomRef.current !== zoom) {
       lastZoomRef.current = zoom
       widthCacheRef.current.clear()
+      chromeRef.current = null
       moreWidthRef.current = 0
       previousFoldedRef.current = null
       unfoldedForKeyRef.current = null
@@ -78,6 +89,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
     if (lastConfigKeyRef.current !== configKey) {
       lastConfigKeyRef.current = configKey
+      chromeRef.current = null
       previousFoldedRef.current = null
       unfoldedForKeyRef.current = null
     }
@@ -109,46 +121,15 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       })
     }
 
+    chromeRef.current = null
+
     const measure = (source: MeasureSource, sideInlineSize?: number): void => {
       if (isShellResizing(app)) {
         cancelDeferredFold()
         return
       }
       if (source !== 'tools') cancelDeferredFold()
-      const head = side.querySelector<HTMLElement>(':scope > .ui-as-side__head')
-      const acts = head?.querySelector<HTMLElement>('.kettu-side-head-actions') ?? null
       const cache = widthCacheRef.current
-
-      // Measure every currently visible button so widths always come from live layout.
-      let fixedLeftWidth = 0
-      for (const child of Array.from(tools.children)) {
-        if (!(child instanceof HTMLElement)) continue
-        const itemId = child.dataset.toolbarItem
-        const w = outerWidth(child)
-        if (w <= 0) continue
-        if (itemId) cache.set(`left:${itemId}`, w)
-        else fixedLeftWidth += w
-      }
-
-      if (acts) {
-        for (const child of Array.from(acts.children)) {
-          if (!(child instanceof HTMLElement)) continue
-          const w = child.getBoundingClientRect().width
-          if (w <= 0) continue
-          if (child.hasAttribute('data-toolbar-more')) {
-            moreWidthRef.current = w
-          } else if (child.dataset.toolbarItem) {
-            cache.set(`right:${child.dataset.toolbarItem}`, w)
-          }
-        }
-      }
-
-      if (moreWidthRef.current <= 0) {
-        const toggle = tools.querySelector<HTMLElement>('[data-sidebar-toggle]')
-        const fallback = toggle?.getBoundingClientRect().width ?? 0
-        if (fallback > 0) moreWidthRef.current = fallback
-      }
-
       const store = useToolbarStore.getState()
 
       // Track the expanded/peeking sidebar width for the Settings live preview.
@@ -160,55 +141,119 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         }
       }
 
-      // While collapsed, never fold and keep cornerControlsWidth synced to the real left group.
-      if (!active) {
-        if (store.folded.length > 0) {
+      const missingMeasured =
+        leftIds.some((id) => !cache.has(`left:${id}`)) ||
+        rightIds.some((id) => !cache.has(`right:${id}`))
+
+      // Reuse cached button/style measurements when only the sidebar width changed.
+      const canReuseChrome =
+        source === 'side' &&
+        active &&
+        chromeRef.current !== null &&
+        !missingMeasured &&
+        moreWidthRef.current > 0
+
+      let chrome = canReuseChrome ? chromeRef.current : null
+
+      if (!chrome) {
+        const head = side.querySelector<HTMLElement>(':scope > .ui-as-side__head')
+        const acts = head?.querySelector<HTMLElement>('.kettu-side-head-actions') ?? null
+
+        // Measure every currently visible button so widths always come from live layout.
+        let fixedLeftWidth = 0
+        for (const child of Array.from(tools.children)) {
+          if (!(child instanceof HTMLElement)) continue
+          const itemId = child.dataset.toolbarItem
+          const w = outerWidth(child)
+          if (w <= 0) continue
+          if (itemId) cache.set(`left:${itemId}`, w)
+          else fixedLeftWidth += w
+        }
+
+        if (acts) {
+          for (const child of Array.from(acts.children)) {
+            if (!(child instanceof HTMLElement)) continue
+            const w = child.getBoundingClientRect().width
+            if (w <= 0) continue
+            if (child.hasAttribute('data-toolbar-more')) {
+              moreWidthRef.current = w
+            } else if (child.dataset.toolbarItem) {
+              cache.set(`right:${child.dataset.toolbarItem}`, w)
+            }
+          }
+        }
+
+        if (moreWidthRef.current <= 0) {
+          const toggle = tools.querySelector<HTMLElement>('[data-sidebar-toggle]')
+          const fallback = toggle?.getBoundingClientRect().width ?? 0
+          if (fallback > 0) moreWidthRef.current = fallback
+        }
+
+        const toolsRect = tools.getBoundingClientRect()
+
+        // While collapsed, never fold and keep cornerControlsWidth synced to the real left group.
+        if (!active) {
+          if (store.folded.length > 0) {
+            if (source === 'tools') {
+              scheduleDeferredFold()
+              return
+            }
+            previousFoldedRef.current = 0
+            useToolbarStore.setState({ folded: [] })
+            return
+          }
+          previousFoldedRef.current = 0
+          if (toolsRect.width > 0) {
+            const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
+            const nextWidth = Math.ceil(toolsRect.width) + trailing
+            if (store.cornerControlsWidth !== nextWidth) {
+              useToolbarStore.setState({ cornerControlsWidth: nextWidth })
+            }
+          }
+          return
+        }
+
+        // If a newly enabled or moved button has never been measured on its current side, briefly
+        // unfold once for this configuration so this layout pass reads its true width before paint.
+        const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}|${zoom}`
+        const stillMissing =
+          leftIds.some((id) => !cache.has(`left:${id}`)) ||
+          rightIds.some((id) => !cache.has(`right:${id}`))
+        if (stillMissing && store.folded.length > 0 && unfoldedForKeyRef.current !== configKey) {
           if (source === 'tools') {
             scheduleDeferredFold()
             return
           }
-          previousFoldedRef.current = 0
+          unfoldedForKeyRef.current = configKey
+          previousFoldedRef.current = null
           useToolbarStore.setState({ folded: [] })
           return
         }
-        previousFoldedRef.current = 0
-        const toolsWidth = tools.getBoundingClientRect().width
-        if (toolsWidth > 0) {
-          const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
-          const nextWidth = Math.ceil(toolsWidth) + trailing
-          if (store.cornerControlsWidth !== nextWidth) {
-            useToolbarStore.setState({ cornerControlsWidth: nextWidth })
-          }
-        }
-        return
-      }
 
-      // If a newly enabled or moved button has never been measured on its current side, briefly
-      // unfold once for this configuration so this layout pass reads its true width before paint.
-      const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}|${zoom}`
-      const missingMeasured =
-        leftIds.some((id) => !cache.has(`left:${id}`)) ||
-        rightIds.some((id) => !cache.has(`right:${id}`))
-      if (missingMeasured && store.folded.length > 0 && unfoldedForKeyRef.current !== configKey) {
-        if (source === 'tools') {
-          scheduleDeferredFold()
-          return
+        if (moreWidthRef.current <= 0 || measuredSideWidth <= 0) return
+
+        const sideStyle = getComputedStyle(side)
+        const sidePadRight = parseFloat(sideStyle.paddingRight) || 0
+        const headPadRight = head ? parseFloat(getComputedStyle(head).paddingRight) || 0 : 0
+        const rightGap = acts ? parseFloat(getComputedStyle(acts).columnGap) || 0 : 0
+        const toolsLeft = toolsRect.left - app.getBoundingClientRect().left
+
+        chrome = {
+          fixedLeftWidth,
+          sidePadRight,
+          headPadRight,
+          rightGap,
+          toolsLeft,
+          toolsWidth: toolsRect.width,
         }
-        unfoldedForKeyRef.current = configKey
-        previousFoldedRef.current = null
-        useToolbarStore.setState({ folded: [] })
-        return
+        chromeRef.current = chrome
       }
 
       const moreWidth = moreWidthRef.current
       if (moreWidth <= 0 || measuredSideWidth <= 0) return
 
-      const sideStyle = getComputedStyle(side)
-      const sidePadRight = parseFloat(sideStyle.paddingRight) || 0
-      const headPadRight = head ? parseFloat(getComputedStyle(head).paddingRight) || 0 : 0
-      const rightGap = acts ? parseFloat(getComputedStyle(acts).columnGap) || 0 : 0
-      const toolsLeft = tools.getBoundingClientRect().left - app.getBoundingClientRect().left
-      const availableWidth = measuredSideWidth - sidePadRight - headPadRight - toolsLeft
+      const availableWidth =
+        measuredSideWidth - chrome.sidePadRight - chrome.headPadRight - chrome.toolsLeft
 
       const leftItems: ToolbarFoldItem[] = leftIds.map((id) => ({
         id,
@@ -221,11 +266,11 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
       const result = computeToolbarFold({
         availableWidth,
-        fixedLeftWidth,
+        fixedLeftWidth: chrome.fixedLeftWidth,
         leftItems,
         rightItems,
         moreWidth,
-        rightGap,
+        rightGap: chrome.rightGap,
         previousFolded: previousFoldedRef.current,
         active: true,
       })
@@ -246,10 +291,9 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       }
       // Keep cornerControlsWidth warm while unfolded so collapsing starts with zero shift.
       if (result.foldedCount === 0 && store.folded.length === 0) {
-        const toolsWidth = tools.getBoundingClientRect().width
-        if (toolsWidth > 0) {
+        if (chrome.toolsWidth > 0) {
           const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
-          const nextWidth = Math.ceil(toolsWidth) + trailing
+          const nextWidth = Math.ceil(chrome.toolsWidth) + trailing
           if (store.cornerControlsWidth !== nextWidth) {
             nextState.cornerControlsWidth = nextWidth
           }

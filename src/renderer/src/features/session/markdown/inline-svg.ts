@@ -133,6 +133,7 @@ export function fenceInlineSvgIncremental(
   markdown: string,
   live: boolean,
   previous?: InlineSvgState,
+  trustedAppend = false,
 ): InlineSvgState {
   if (previous && previous.input === markdown && previous.live === live) return previous
 
@@ -140,7 +141,7 @@ export function fenceInlineSvgIncremental(
     previous &&
     !previous.active &&
     markdown.length >= previous.input.length &&
-    markdown.startsWith(previous.input)
+    (trustedAppend || markdown.startsWith(previous.input))
   ) {
     // Rewind 4 chars so `<svg` split across chunk boundaries (e.g. `<sv` + `g>`) is still caught.
     const probeStart = Math.max(0, previous.input.length - 4)
@@ -160,8 +161,9 @@ export function fenceInlineSvgIncremental(
   if (
     previous &&
     previous.active &&
+    previous.settledInput.length > 0 &&
     markdown.length >= previous.settledInput.length &&
-    markdown.startsWith(previous.settledInput)
+    (trustedAppend || markdown.startsWith(previous.settledInput))
   ) {
     const baseOffset = previous.settledInput.length
     const tail = markdown.slice(baseOffset)
@@ -171,6 +173,17 @@ export function fenceInlineSvgIncremental(
       previous.fence,
     )
     const output = previous.settledOutput + tailOut
+    if (!live) {
+      return {
+        input: markdown,
+        live,
+        output,
+        active: true,
+        settledInput: '',
+        settledOutput: '',
+        fence: null,
+      }
+    }
     const settledInput =
       settledEnd > 0 ? markdown.slice(0, baseOffset + settledEnd) : previous.settledInput
     const settledOutput =
@@ -197,9 +210,9 @@ export function fenceInlineSvgIncremental(
     live,
     output: tailOut,
     active: true,
-    settledInput: settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
-    settledOutput: settledEnd > 0 ? settledTailOut : '',
-    fence: settledEnd > 0 ? settledFence : null,
+    settledInput: live && settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
+    settledOutput: live && settledEnd > 0 ? settledTailOut : '',
+    fence: live && settledEnd > 0 ? settledFence : null,
   }
 }
 

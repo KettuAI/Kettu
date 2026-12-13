@@ -9,6 +9,8 @@ const DiffImpl = lazy(() => import('./diff-impl'))
 export interface MarkdownProps {
   markdown: string
   streaming?: boolean
+  /** Stable lineage token from the thread store across pure `entry.appendText` updates. */
+  textLineage?: symbol
   className?: string
   components?: import('streamdown').Components
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']
