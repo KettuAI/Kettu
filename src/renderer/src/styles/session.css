@@ -4138,20 +4138,24 @@
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--thread-fox);
 }
+/* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
+   and hairline shadow. */
 .ks-plan-pop {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
   padding: 0;
-  overflow: hidden;
-  border: var(--border-width) solid var(--border-default);
+  overflow: visible;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: none;
 }
-/* The trail sits straight on its popover, which brings its own surface and edge. */
 .ui-atrc.ks-plan-trail {
   max-width: none;
   max-height: min(460px, 70vh);
-  padding: 2px 8px 8px;
   overflow: hidden auto;
+}
+/* Inside the header overflow popover the trail drops its card, since that popover is the panel. */
+.ui-atrc.ks-plan-trail--flat {
+  padding: 2px 8px 8px;
   border-radius: 0;
   background: transparent;
   box-shadow: none;

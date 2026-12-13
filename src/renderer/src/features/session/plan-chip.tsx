@@ -225,6 +225,7 @@ export function PlanChipPopoverContent({
       parentAgentId={parentAgentId}
       tone={tone}
       open={open}
+      flat
       onOpenSubagent={(child) => {
         onClose()
         openSession(child.id, child.projectPath)
@@ -383,7 +384,7 @@ function Chip({
   )
 
   const popoverClassName =
-    'ks-plan-pop app-region-no-drag w-[380px] max-w-[calc(100vw-24px)] overflow-hidden p-0'
+    'ks-plan-pop app-region-no-drag w-[380px] max-w-[calc(100vw-24px)] bg-transparent p-0 shadow-none'
 
   if (tapToOpen) {
     return (
@@ -449,6 +450,7 @@ export function PlanPopoverBody({
   parentAgentId,
   tone,
   open,
+  flat = false,
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
@@ -457,6 +459,8 @@ export function PlanPopoverBody({
   parentAgentId: SessionSummary['agentId'] | null
   tone: Tone
   open: boolean
+  /** Drops the trail's own card when another panel already frames it. */
+  flat?: boolean
   onOpenSubagent: (child: SessionSummary) => void
 }) {
   const { t } = useTranslation('session')
@@ -561,7 +565,9 @@ export function PlanPopoverBody({
         steps={steps}
         title={t('planChip.title')}
         formatTime={shortDuration}
-        className="ks-plan-trail scrollbar-thin"
+        className={
+          flat ? 'ks-plan-trail ks-plan-trail--flat scrollbar-thin' : 'ks-plan-trail scrollbar-thin'
+        }
         labels={{
           title: t('planChip.title'),
           running: t('planChip.trail.running'),
