@@ -588,6 +588,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'restoreLastSession', (file) => file.general.restoreLastSession),
   },
+  'general.auto-resume-after-update': {
+    section: 'general',
+    row: 'auto-resume-after-update',
+    group: 'general.groups.startup',
+    name: 'general.autoResumeAfterUpdate.name',
+    description: 'general.autoResumeAfterUpdate.description',
+    keywords: 'general.autoResumeAfterUpdate.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'autoResumeAfterUpdate', (file) => file.general.autoResumeAfterUpdate),
+  },
   'general.confirm-quit': {
     section: 'general',
     row: 'confirm-quit',

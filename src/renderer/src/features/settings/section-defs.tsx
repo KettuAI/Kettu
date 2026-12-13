@@ -314,6 +314,17 @@ export function useGeneralSection(): SectionDef {
         ),
       },
       {
+        id: 'auto-resume-after-update',
+        setting: 'general.auto-resume-after-update',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="autoResumeAfterUpdate"
+            label={t('general.autoResumeAfterUpdate.name')}
+          />
+        ),
+      },
+      {
         id: 'confirm-quit',
         setting: 'general.confirm-quit',
         group: sessions,

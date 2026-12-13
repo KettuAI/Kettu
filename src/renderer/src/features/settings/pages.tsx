@@ -291,7 +291,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           id: 'startup',
           label: t('general.groups.startup'),
         },
-        take(general, ['open-at-login', 'restore', 'background', 'confirm-quit']),
+        take(general, [
+          'open-at-login',
+          'restore',
+          'auto-resume-after-update',
+          'background',
+          'confirm-quit',
+        ]),
       ),
     ],
   }

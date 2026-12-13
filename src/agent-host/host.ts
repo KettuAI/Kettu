@@ -3251,6 +3251,7 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
       botWorkHasActiveRequest: (sessionId) =>
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
@@ -4246,7 +4247,8 @@ export class AgentHost {
       host.agentOptions.dropModeOption('pi')
     }
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
-    // so every client sees them immediately without auto-rerunning any turn.
+    // so every client sees them immediately; update-interrupted sessions auto-resume below when
+    // enabled once worktree and agent detection finish.
     const interruptedIds = await host.sessions
       .reconcileInterruptedOnStartup(pendingUpdateResume)
       .catch((error: unknown) => {
@@ -4254,11 +4256,7 @@ export class AgentHost {
         return [] as string[]
       })
     if (interruptedIds.length > 0) {
-      writeLog(
-        'info',
-        'host',
-        `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
-      )
+      writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
     }
     const pendingFileAccessReopen = await consumeFileAccessReopen(options.userDataPath, {
       log: (level, message) => writeLog(level, 'host', message),
@@ -4304,7 +4302,7 @@ export class AgentHost {
     host.pushPluginState()
     void host.pluginThemes.sync()
     host.sendFolders()
-    void host.sessions.checkWorktrees()
+    const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
     if (pendingFileAccessReopen && fileAccessReopenGranted) {
       setTimeout(() => {
@@ -4347,13 +4345,17 @@ export class AgentHost {
     host.agents.startLimitReads()
     host.agents.startSignInEndReads()
     void host.agents.removeAntigravityUsageServer()
-    void host.agents.detectAll().then(() => {
+    const agentsDetected = host.agents.detectAll()
+    void agentsDetected.then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
+    if (pendingUpdateResume && interruptedIds.length > 0) {
+      host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
+    }
     return host
   }
 
@@ -4914,6 +4916,11 @@ export class AgentHost {
     }
     if (previous.continueAfterLimit !== next.continueAfterLimit) {
       this.sessions.continueSettingChanged(next.continueAfterLimit)
+    }
+    if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
+      this.sessions.autoResumeAfterUpdateSettingChanged(
+        next.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
+      )
     }
     // A step held for a tool the host lacked may start once it is installed and on.
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
@@ -7125,9 +7132,31 @@ export class AgentHost {
     }
   }
 
-  /** Resolves once startup interrupted-session reconciliation has settled. */
+  /** Resolves once startup post-update auto-resume dispatch has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
+  }
+
+  /**
+   * Schedules throttled post-update auto-resume for sessions freshly reconciled from this launch's
+   * `update-resume.json`, waiting until worktree and agent detection finish first.
+   */
+  private scheduleUpdateAutoResume(
+    interruptedIds: readonly string[],
+    worktreesChecked: Promise<void>,
+    agentsDetected: Promise<void>,
+  ): void {
+    this.updateResumePromise = Promise.all([
+      worktreesChecked.catch(() => {}),
+      agentsDetected.catch(() => {}),
+    ])
+      .then(() => {
+        if (this.stopping) return
+        return this.sessions.autoResumeAfterUpdate(interruptedIds)
+      })
+      .catch((error: unknown) => {
+        this.diagnostics.log('warn', `Post-update auto-resume failed: ${String(error)}`)
+      })
   }
 
   /** The floating label's buttons and the stop shortcut, from main. */

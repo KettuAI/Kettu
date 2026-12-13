@@ -231,6 +231,7 @@ export function GeneralSwitch({
 }: {
   field:
     | 'restoreLastSession'
+    | 'autoResumeAfterUpdate'
     | 'confirmQuitWhileRunning'
     | 'sessionTitles'
     | 'localizeUpstreamTitles'

@@ -107,6 +107,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.sessionTitles',
   'general.promptSuggestions',
   'general.continueAfterLimit',
+  'general.autoResumeAfterUpdate',
   'general.autoSwitchAccountOnLimit',
   'general.autoArchiveFinishedSessions',
   'general.autoArchiveFinishedBotWork',

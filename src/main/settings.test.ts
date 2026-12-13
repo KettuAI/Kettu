@@ -514,6 +514,44 @@ describe('autoArchiveFinishedSessions setting', () => {
   })
 })
 
+describe('autoResumeAfterUpdate setting (#3710)', () => {
+  it('defaults to true, validates/persists false, exposes host settings and catalog entry', async () => {
+    expect(DEFAULT_SETTINGS.general.autoResumeAfterUpdate).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.autoResumeAfterUpdate).toBe(true)
+
+    await save({ version: 1, general: { autoResumeAfterUpdate: false } })
+    expect((await SettingsStore.load(dir)).get().general.autoResumeAfterUpdate).toBe(false)
+
+    const patch = validateSettingsPatch({ general: { autoResumeAfterUpdate: false } })
+    expect(patch).toEqual({ general: { autoResumeAfterUpdate: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.autoResumeAfterUpdate).toBe(false)
+    expect(hostSettings(next, 'zh-CN').autoResumeAfterUpdate).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+
+    const part = hostSettingsPart(next)
+    expect(part.general.autoResumeAfterUpdate).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.autoResumeAfterUpdate).toBe(false)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.autoResumeAfterUpdate
+    expect(withHostSettings(next, olderPart).general.autoResumeAfterUpdate).toBe(true)
+
+    const entry = CATALOG['general.auto-resume-after-update']
+    expect(entry.section).toBe('general')
+    expect(entry.part).toBe('host')
+    expect(entry.kind).toBe('switch')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(entry.patch?.(false, DEFAULT_SETTINGS, null)).toEqual({
+      general: { autoResumeAfterUpdate: false },
+    })
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ general: { autoResumeAfterUpdate: bad } })).toThrow()
+    }
+  })
+})
+
 describe('custom session title naming constraints setting (#3815)', () => {
   const sample = '始终使用简体中文，12 字以内，保留英文技术词'
 
