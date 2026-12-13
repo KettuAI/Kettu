@@ -127,6 +127,7 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     case 'settings_change':
     case 'routine_change':
     case 'mcp_change':
+    case 'extension_change':
     case 'bot_change':
     case 'bot_target_access':
     case 'bot_ssh_access':
@@ -578,6 +579,13 @@ function accessEntryMeta(
       return {
         requestKind: 'access',
         title: entry.server?.name ?? fallback,
+        mono: false,
+      }
+    case 'extension_change':
+      return {
+        requestKind: 'access',
+        title:
+          entry.install?.title ?? (entry.items.map((item) => item.title).join(', ') || fallback),
         mono: false,
       }
     case 'bot_change':

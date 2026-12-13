@@ -87,6 +87,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'settings.answerChange',
   'routines.answerChange',
   'market.answerMcpChange',
+  'market.answerExtensionChange',
   'bots.answerChange',
   'sessions.answerBotTargetAccess',
   'sessions.answerBotSshAccess',

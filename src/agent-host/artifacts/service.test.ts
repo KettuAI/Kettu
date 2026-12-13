@@ -119,6 +119,10 @@ describe('the servers a session attaches with', () => {
       'marketplace_publish',
       'marketplace_unlist',
       'marketplace_delete',
+      'search_marketplace',
+      'list_extensions',
+      'install_extension',
+      'switch_extension',
       'find_settings',
       'open_settings',
       'change_settings',
@@ -574,6 +578,49 @@ describe('the Marketplace tools', () => {
       'marketplace_unlist',
       'marketplace_delete',
     ])
+  })
+
+  it('lists Marketplace extension tools in the marketplace group even while signed out and keeps them lazy-loaded', () => {
+    const signedIn = { current: false }
+    const market = {
+      get on() {
+        return signedIn.current
+      },
+    } as unknown as MarketTools
+    const extensions = {
+      call: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      market,
+      extensions,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    const extSummaries = service
+      .toolSummaries()
+      .filter((tool) =>
+        ['search_marketplace', 'list_extensions', 'install_extension', 'switch_extension'].includes(
+          tool.name,
+        ),
+      )
+    expect(extSummaries.map((t) => t.name)).toEqual([
+      'search_marketplace',
+      'list_extensions',
+      'install_extension',
+      'switch_extension',
+    ])
+    for (const summary of extSummaries) {
+      expect(summary.group).toBe('marketplace')
+      expect(summary.tiered).toBe(true)
+      expect(summary.core).toBeUndefined()
+      expect(summary.alwaysLoad).toBeUndefined()
+    }
+    expect(extSummaries.find((t) => t.name === 'search_marketplace')?.asks).toBe(false)
+    expect(extSummaries.find((t) => t.name === 'list_extensions')?.asks).toBe(false)
+    expect(extSummaries.find((t) => t.name === 'install_extension')?.asks).toBe(true)
+    expect(extSummaries.find((t) => t.name === 'switch_extension')?.asks).toBe(true)
   })
 })
 

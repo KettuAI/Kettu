@@ -1296,6 +1296,7 @@ export type ThreadEntry =
   | SettingsChangeEntry // Kettu's own record of an agent's change to Kettu's settings, and its answer
   | RoutineChangeEntry // Kettu's own record of an agent's change to a Routine, and its answer
   | McpChangeEntry // Kettu's own record of an agent adding or switching an MCP server, and its answer
+  | ExtensionChangeEntry // Kettu's own record of an agent installing or toggling an extension (plugin, skill, theme)
   | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
   | BotTargetAccessEntry // Just-in-time target computer/project authorization card for a Bot
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
@@ -2148,6 +2149,99 @@ export interface McpChangeEntry {
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
+/** Extension kinds manageable by built-in Marketplace extension tools. */
+export type ExtensionKind = 'plugin' | 'skill' | 'theme'
+export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
+export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
+
+/** Preview of a plugin, skill, or theme an agent asks to install or just installed. */
+export interface ExtensionInstallPreview {
+  kind: ExtensionKind
+  /** Installed id once installed (pluginId, skill id, or theme id); null before confirmation. */
+  installedId: string | null
+  /** Marketplace listing id (or catalog skill id); null for external GitHub/local sources. */
+  listingId: string | null
+  name: string
+  title: string
+  /** Publisher handle or display name; null when unattributed. */
+  publisher: string | null
+  trust: ExtensionTrust
+  sourceKind: 'kettu' | 'catalog' | 'github' | 'local'
+  /** Human-readable origin label (e.g. `@kettu-labs/foo`, `github.com/a/b`, `/path/to/dir`). */
+  sourceLabel: string
+  risk: ExtensionRiskLevel
+  /** Theme-only: whether to activate immediately on install. */
+  activate?: boolean
+  /** Skill-only: target agents (`'all'` or explicit agent ids). */
+  agents?: 'all' | AgentId[]
+  /** Plugin runtime tier (1 content-only, 2 sandbox script, 3 native binary). */
+  runtimeTier?: 1 | 2 | 3
+  counts?: {
+    skills?: number
+    servers?: number
+    commands?: number
+    roles?: number
+    workflows?: number
+    themes?: number
+    templates?: number
+  }
+  servers?: { name: string; type: 'stdio' | 'streamable-http' | 'sse'; runs: string }[]
+  hasScript?: boolean
+  permissions?: { permission: string; risk: 'normal' | 'caution' | 'high' }[]
+  hasHooks?: boolean
+  /** Skill allowed-tools list when declared in SKILL.md. */
+  allowedTools?: string[]
+}
+
+/** One atomic change item inside `switch_extension`. */
+export interface ExtensionSwitchItem {
+  kind: ExtensionKind
+  id: string
+  title: string
+  field: 'enabled' | 'agents' | 'theme'
+  from: string | boolean
+  to: string | boolean
+}
+
+/** Snapshot recorded after `install_extension` or `switch_extension` for one-click Undo. */
+export type ExtensionRestore =
+  | { kind: 'uninstall_plugin'; pluginId: string; installedAt: number }
+  | { kind: 'uninstall_skill'; skillId: string; skillName: string; agents: 'all' | AgentId[] }
+  | { kind: 'uninstall_theme'; themeId: string; previousThemeId: string | null }
+  | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
+  | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
+  | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
+  | { kind: 'skill_agents'; skillId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
+  | { kind: 'builtin_skill_enabled'; skillName: string; from: boolean; to: boolean }
+  | { kind: 'theme_active'; from: string; to: string }
+
+/** What became of an extension install or switch entry. */
+export type ExtensionChangeOutcome =
+  | { kind: 'done'; needsSetup?: string[]; undone?: true; stale?: true }
+  | { kind: 'declined' | 'expired' | 'ended' }
+  | { kind: 'failed'; message: string }
+
+/**
+ * An agent's installation or toggle of a Marketplace extension (plugin, skill, or theme): a card
+ * while waiting for user approval (`outcome` null), or a settled inline receipt with Open & Undo.
+ */
+export interface ExtensionChangeEntry {
+  kind: 'extension_change'
+  id: string
+  action: 'install' | 'switch'
+  /** For an install, the extension preview; else null. */
+  install: ExtensionInstallPreview | null
+  /** For switches, each atomic change; else empty. */
+  items: ExtensionSwitchItem[]
+  /** Undo snapshot recorded once applied; else null. */
+  restore: ExtensionRestore[] | null
+  /** When an unanswered card counts as declined, in the host's milliseconds. */
+  expiresAt: number
+  outcome: ExtensionChangeOutcome | null
+  device?: FromDevice
   after: string | null
 }
 
@@ -4077,6 +4171,16 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.outcome === null || isMcpChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'extension_change':
+      return (
+        (value.action === 'install' || value.action === 'switch') &&
+        (value.install === null || isExtensionInstallPreview(value.install)) &&
+        isListOf(value.items, isExtensionSwitchItem) &&
+        (value.restore === null || isListOf(value.restore, isExtensionRestore)) &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isExtensionChangeOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
     case 'bot_change':
       return (
         (value.action === 'create' ||
@@ -4549,6 +4653,180 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
     case 'done':
       return (
         (value.check === undefined || isMcpCheckSummary(value.check)) &&
+        (value.undone === undefined || value.undone === true) &&
+        (value.stale === undefined || value.stale === true)
+      )
+    case 'declined':
+    case 'expired':
+    case 'ended':
+      return true
+    case 'failed':
+      return typeof value.message === 'string'
+    default:
+      return false
+  }
+}
+
+function isExtensionKind(value: unknown): value is ExtensionKind {
+  return value === 'plugin' || value === 'skill' || value === 'theme'
+}
+
+function isExtensionAgents(value: unknown): value is 'all' | AgentId[] {
+  return value === 'all' || (Array.isArray(value) && value.every(isAgentId))
+}
+
+function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPreview {
+  if (!isRecord(value)) return false
+  if (
+    !isExtensionKind(value.kind) ||
+    (value.installedId !== null && typeof value.installedId !== 'string') ||
+    (value.listingId !== null && typeof value.listingId !== 'string') ||
+    typeof value.name !== 'string' ||
+    typeof value.title !== 'string' ||
+    (value.publisher !== null && typeof value.publisher !== 'string') ||
+    !(
+      value.trust === 'official' ||
+      value.trust === 'verified' ||
+      value.trust === 'community' ||
+      value.trust === 'private' ||
+      value.trust === 'external'
+    ) ||
+    !(
+      value.sourceKind === 'kettu' ||
+      value.sourceKind === 'catalog' ||
+      value.sourceKind === 'github' ||
+      value.sourceKind === 'local'
+    ) ||
+    typeof value.sourceLabel !== 'string' ||
+    !(value.risk === 'low' || value.risk === 'caution' || value.risk === 'high')
+  ) {
+    return false
+  }
+  if (value.activate !== undefined && typeof value.activate !== 'boolean') return false
+  if (value.agents !== undefined && !isExtensionAgents(value.agents)) return false
+  if (
+    value.runtimeTier !== undefined &&
+    value.runtimeTier !== 1 &&
+    value.runtimeTier !== 2 &&
+    value.runtimeTier !== 3
+  ) {
+    return false
+  }
+  if (value.counts !== undefined) {
+    if (!isRecord(value.counts)) return false
+    for (const v of Object.values(value.counts)) {
+      if (v !== undefined && typeof v !== 'number') return false
+    }
+  }
+  if (
+    value.servers !== undefined &&
+    (!Array.isArray(value.servers) ||
+      !value.servers.every(
+        (s) =>
+          isRecord(s) &&
+          typeof s.name === 'string' &&
+          (s.type === 'stdio' || s.type === 'streamable-http' || s.type === 'sse') &&
+          typeof s.runs === 'string',
+      ))
+  ) {
+    return false
+  }
+  if (value.hasScript !== undefined && typeof value.hasScript !== 'boolean') return false
+  if (
+    value.permissions !== undefined &&
+    (!Array.isArray(value.permissions) ||
+      !value.permissions.every(
+        (p) =>
+          isRecord(p) &&
+          typeof p.permission === 'string' &&
+          (p.risk === 'normal' || p.risk === 'caution' || p.risk === 'high'),
+      ))
+  ) {
+    return false
+  }
+  if (value.hasHooks !== undefined && typeof value.hasHooks !== 'boolean') return false
+  if (
+    value.allowedTools !== undefined &&
+    (!Array.isArray(value.allowedTools) || !value.allowedTools.every((t) => typeof t === 'string'))
+  ) {
+    return false
+  }
+  return true
+}
+
+function isExtensionSwitchItem(value: unknown): value is ExtensionSwitchItem {
+  return (
+    isRecord(value) &&
+    isExtensionKind(value.kind) &&
+    typeof value.id === 'string' &&
+    typeof value.title === 'string' &&
+    (value.field === 'enabled' || value.field === 'agents' || value.field === 'theme') &&
+    (typeof value.from === 'string' || typeof value.from === 'boolean') &&
+    (typeof value.to === 'string' || typeof value.to === 'boolean')
+  )
+}
+
+function isExtensionRestore(value: unknown): value is ExtensionRestore {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'uninstall_plugin':
+      return typeof value.pluginId === 'string' && typeof value.installedAt === 'number'
+    case 'uninstall_skill':
+      return (
+        typeof value.skillId === 'string' &&
+        typeof value.skillName === 'string' &&
+        isExtensionAgents(value.agents)
+      )
+    case 'uninstall_theme':
+      return (
+        typeof value.themeId === 'string' &&
+        (value.previousThemeId === null || typeof value.previousThemeId === 'string')
+      )
+    case 'plugin_enabled':
+      return (
+        typeof value.pluginId === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'plugin_agents':
+      return (
+        typeof value.pluginId === 'string' &&
+        isExtensionAgents(value.from) &&
+        isExtensionAgents(value.to)
+      )
+    case 'skill_enabled':
+      return (
+        typeof value.skillId === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'skill_agents':
+      return (
+        typeof value.skillId === 'string' &&
+        isExtensionAgents(value.from) &&
+        isExtensionAgents(value.to)
+      )
+    case 'builtin_skill_enabled':
+      return (
+        typeof value.skillName === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'theme_active':
+      return typeof value.from === 'string' && typeof value.to === 'string'
+    default:
+      return false
+  }
+}
+
+function isExtensionChangeOutcome(value: unknown): value is ExtensionChangeOutcome {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'done':
+      return (
+        (value.needsSetup === undefined ||
+          (Array.isArray(value.needsSetup) &&
+            value.needsSetup.every((k) => typeof k === 'string'))) &&
         (value.undone === undefined || value.undone === true) &&
         (value.stale === undefined || value.stale === true)
       )

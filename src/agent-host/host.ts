@@ -114,6 +114,9 @@ import type {
   SettingsCall,
   SettingsCallAnswer,
   SettingsSnapshot,
+  ThemeCall,
+  ThemeCallAnswer,
+  ThemeCallResult,
 } from '@shared/host-control'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
@@ -290,6 +293,11 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
+import {
+  EXTENSION_WAIT_MS,
+  ExtensionStaleUndo,
+  ExtensionTools,
+} from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
@@ -1031,11 +1039,16 @@ export class AgentHost {
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
+  /** Theme calls awaiting main's or the daemon's answer. */
+  private readonly themeCalls = new Map<number, (answer: ThemeCallAnswer) => void>()
+  private nextThemeCall = 1
   /** The settings tools of Kettu's MCP service. */
   private readonly settingsTools: SettingsTools
   private readonly routineTools: RoutineTools
   /** The MCP library tools of Kettu's MCP service. */
   private readonly mcpTools: McpTools
+  /** Built-in Marketplace extension tools (Plugins, Skills, Themes). */
+  private readonly extensionTools: ExtensionTools
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
   private readonly botTools: BotTools
@@ -1632,6 +1645,94 @@ export class AgentHost {
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
         this.sessions.mcpSettled(sessionId, entryId, outcome, restore),
+    })
+    this.extensionTools = new ExtensionTools({
+      searchCommunity: (query) => this.marketCommunity.directory(query),
+      getListing: (id) => this.marketCommunity.listing(id),
+      skillCatalog: async () => {
+        const res = await this.marketSkills.skills(false, true)
+        return { catalog: res.catalog, error: res.error }
+      },
+      searchMcpCatalog: async (query) => {
+        if (query) {
+          const res = await this.marketCatalog.search(query)
+          return { items: res.items, error: res.error }
+        }
+        const catalog = await this.marketCatalog.catalog(false, true)
+        const seen = new Set<string>()
+        const items = catalog.sections.flatMap((section) =>
+          section.items.filter((item) => {
+            if (seen.has(item.id)) return false
+            seen.add(item.id)
+            return true
+          }),
+        )
+        return { items, error: catalog.error }
+      },
+      mcpServers: () => this.settings.marketplace.mcp,
+      listPlugins: () => this.plugins.list(),
+      inspectPlugin: (source) => this.plugins.inspect(source),
+      installPlugin: (token) => this.plugins.install(token),
+      discardPlugin: (token) => this.plugins.discard(token),
+      uninstallPlugin: (id) => this.plugins.uninstall(id),
+      setPluginEnabled: (id, enabled) => this.plugins.setEnabled(id, enabled),
+      setPluginToolAgents: (id, agents) => this.plugins.setToolAgents(id, agents),
+      listSkills: () => this.settings.marketplace.skills,
+      builtinSkills: () => this.marketSkills.builtinSkills().skills,
+      disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
+      previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      addSkill: (source) => this.marketSkills.add(source),
+      putSkills: async (skills) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: skills } } },
+        })
+        await this.marketSkills.sync()
+      },
+      removeSkills: async (ids) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { remove: ids } } },
+        })
+        await this.marketSkills.sync()
+      },
+      setDisabledBuiltinSkills: async (names) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { disabledBuiltinSkills: names } },
+        })
+      },
+      listThemes: async () => {
+        const res = await this.themeCall({ kind: 'list' })
+        if (res.kind !== 'list') throw new Error('Unexpected theme list response.')
+        return { chosen: res.chosen, themes: res.themes }
+      },
+      installMarketplaceTheme: async (listingId, use) => {
+        const res = await this.themeCall({ kind: 'installMarketplace', listingId, use })
+        if (res.kind !== 'installMarketplace') {
+          throw new Error('Unexpected theme install response.')
+        }
+        return { result: res.result, chosen: res.chosen }
+      },
+      removeTheme: async (id) => {
+        const res = await this.themeCall({ kind: 'remove', id })
+        if (res.kind !== 'remove') throw new Error('Unexpected theme remove response.')
+        return res.removed
+      },
+      setActiveTheme: async (id) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { appearance: { colorTheme: id } },
+        })
+      },
+      agents: () => this.agents.statuses(),
+      directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
+      recorded: (sessionId, ask, outcome, restore) =>
+        this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
+      ask: (sessionId, ask) => this.sessions.extensionAsked(sessionId, ask, EXTENSION_WAIT_MS),
+      settle: (sessionId, entryId, outcome, restore, install) =>
+        this.sessions.extensionSettled(sessionId, entryId, outcome, restore, install),
     })
     this.botTools = new BotTools({
       list: () => this.bots.list(),
@@ -2362,6 +2463,7 @@ export class AgentHost {
       sessionFolder: (sessionId) => this.sessions.sessionFolder(sessionId),
       ...(this.computer ? { computer: this.computer } : {}),
       market: this.marketTools,
+      extensions: this.extensionTools,
       settings: this.settingsTools,
       routines: this.routineTools,
       mcp: this.mcpTools,
@@ -3106,6 +3208,7 @@ export class AgentHost {
           this.settingsTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.extensionTools.turnEnded(sessionId)
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.decisionTools.turnEnded(sessionId)
@@ -5673,6 +5776,26 @@ export class AgentHost {
     resolve(answer)
   }
 
+  /** Lists, installs, or undoes themes via main's or the daemon's ThemeStore. */
+  private themeCall(call: ThemeCall): Promise<ThemeCallResult> {
+    const callId = this.nextThemeCall++
+    return new Promise<ThemeCallAnswer>((resolve) => {
+      this.themeCalls.set(callId, resolve)
+      this.options.send({ type: 'host:theme-call', callId, call })
+    }).then((answer) => {
+      if ('error' in answer) throw new Error(answer.error)
+      return answer.result
+    })
+  }
+
+  /** `theme-result`: main's or the daemon's answer to a theme call. */
+  themeResult(callId: number, answer: ThemeCallAnswer): void {
+    const resolve = this.themeCalls.get(callId)
+    if (!resolve) return
+    this.themeCalls.delete(callId)
+    resolve(answer)
+  }
+
   /** What the settings tools read of the host itself: its agents and harnesses, and their facts. */
   private async settingsLocal(): Promise<LocalFacts> {
     const statuses = this.agents
@@ -5814,6 +5937,21 @@ export class AgentHost {
       throw new HostError('unavailable', (error as Error).message)
     }
     this.sessions.mcpSettled(sessionId, entryId, { kind: 'done', undone: true })
+  }
+
+  /** Undo on an extension install or switch line: reverts unless modified externally since. */
+  private async undoExtension(sessionId: string, entryId: string): Promise<void> {
+    const restore = this.sessions.extensionChange(sessionId, entryId)
+    try {
+      await this.extensionTools.undo(restore)
+    } catch (error) {
+      if (error instanceof ExtensionStaleUndo) {
+        this.sessions.extensionSettled(sessionId, entryId, { kind: 'done', stale: true })
+        throw new HostError('conflict', error.message)
+      }
+      throw new HostError('unavailable', (error as Error).message)
+    }
+    this.sessions.extensionSettled(sessionId, entryId, { kind: 'done', undone: true })
   }
 
   private previewMcp(text: string, portId: string): McpDiscoveryRow[] {
@@ -8775,6 +8913,10 @@ export class AgentHost {
       'market.answerMcpChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerMcp(sessionId, entryId, decision, fromDevice(device)),
       'market.undoMcpChange': ({ sessionId, entryId }) => this.undoMcp(sessionId, entryId),
+      'market.answerExtensionChange': ({ sessionId, entryId, decision }, { device }) =>
+        this.sessions.answerExtension(sessionId, entryId, decision, fromDevice(device)),
+      'market.undoExtensionChange': ({ sessionId, entryId }) =>
+        this.undoExtension(sessionId, entryId),
       'market.mcpToolChanges': () =>
         this.settings.marketplace.mcp.flatMap(
           (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)) ?? [],

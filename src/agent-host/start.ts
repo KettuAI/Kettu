@@ -205,6 +205,15 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.settingsResult(message.callId, message.answer))
         }
         break
+      case 'theme-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.answer === 'object' &&
+          message.answer !== null
+        ) {
+          withCreatedHost((h) => h.themeResult(message.callId, message.answer))
+        }
+        break
       case 'mcp-backup-key-result':
         if (
           Number.isSafeInteger(message.callId) &&

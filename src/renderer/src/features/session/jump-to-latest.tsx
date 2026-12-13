@@ -37,6 +37,7 @@ const AFTER_END = new Set([
   'settings_change',
   'routine_change',
   'mcp_change',
+  'extension_change',
   'bot_change',
   'bot_target_access',
   'bot_ssh_access',

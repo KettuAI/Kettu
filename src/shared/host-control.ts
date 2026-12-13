@@ -78,6 +78,7 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
+import type { ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
@@ -297,6 +298,8 @@ export type MainToHost =
     }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
+  // The answer to a host:theme-call.
+  | { type: 'theme-result'; callId: number; answer: ThemeCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
   | { type: 'plugin-secret-result'; callId: number; error: string | null }
   // The answer to a host:bot-webhook-secret: null once the key store holds the change, else why not.
@@ -400,6 +403,30 @@ export type SettingsCall =
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
 export type SettingsCallAnswer = { result: SettingsSnapshot } | { error: string }
+
+/** Summary of an installed theme returned by main/daemon to agent-host extension tools. */
+export interface HostThemeSummary {
+  id: string
+  name: string
+  active: boolean
+  source: 'builtin' | 'marketplace' | 'plugin' | 'file'
+  listingId?: string
+  pluginId?: string
+  handle?: string
+  official?: boolean
+}
+
+export type ThemeCall =
+  | { kind: 'list' }
+  | { kind: 'installMarketplace'; listingId: string; use: boolean }
+  | { kind: 'remove'; id: string }
+
+export type ThemeCallResult =
+  | { kind: 'list'; chosen: string; themes: HostThemeSummary[] }
+  | { kind: 'installMarketplace'; result: ThemeMarketplaceInstallResult; chosen: string }
+  | { kind: 'remove'; removed: boolean }
+
+export type ThemeCallAnswer = { result: ThemeCallResult } | { error: string }
 
 /** A file of an artifact's version: its path in the artifact, and where its bytes lie on disk. */
 export interface ArtifactContentFile {
@@ -729,6 +756,9 @@ export type HostToMain =
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
+  // An agent's extension tools list, install, or undo themes via main or daemon ThemeStore.
+  // Answered by theme-result.
+  | { type: 'host:theme-call'; callId: number; call: ThemeCall }
   // The artifacts service's port (and optional external HTTP MCP port), which browser pages must never reach.
   | { type: 'host:service-port'; port: number | null; externalPort?: number | null }
   // A session's card allowed an app always: main keeps it in the settings, which come back.

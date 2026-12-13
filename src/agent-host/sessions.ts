@@ -340,6 +340,9 @@ import {
   type RoutineChangeOutcome,
   type McpChangeEntry,
   type McpChangeOutcome,
+  type ExtensionChangeEntry,
+  type ExtensionChangeOutcome,
+  type ExtensionInstallPreview,
   type BotChangeEntry,
   type BotChangeOutcome,
   type BotTargetAccessEntry,
@@ -421,6 +424,7 @@ import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
+import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOrigin, quotedDataBlock, type ChatTurnOrigin } from './bots/channel-chats'
 import {
   checksPassed,
@@ -2534,6 +2538,7 @@ const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
   'settings_change',
   'routine_change',
   'mcp_change',
+  'extension_change',
   'bot_target_access',
   'bot_change',
   'bot_ssh_access',
@@ -2921,6 +2926,8 @@ export class SessionManager {
   private readonly routineWaits = new Map<string, (answer: RoutineAnswer) => void>()
   /** MCP library cards that wait for the user, by entry id. */
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
+  /** Extension install/switch cards that wait for the user, by entry id. */
+  private readonly extensionWaits = new Map<string, (answer: ExtensionAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** 同会话并发 `sessions.outputs` 请求单飞去重表，避免短时间内重复穿透全表扫描。 */
@@ -7635,6 +7642,182 @@ export class SessionManager {
         // Confirm is settled by what doing it gives; the card holds until then.
         if (answer.decision !== 'confirm') {
           const outcome: McpChangeOutcome = {
+            kind: answer.decision === 'decline' ? 'declined' : answer.decision,
+          }
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { outcome, ...(device ? { device } : {}) },
+            },
+          ])
+        } else if (device) {
+          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
+        }
+      }
+      this.stopWaiting(live)
+      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
+        this.deps.routine?.current?.waiting(live.id, false)
+      }
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
+  /**
+   * An agent wants to install or switch a Marketplace extension (plugin, skill, or theme): adds a
+   * confirmation card to the thread that waits for the user and settles on answer, expiry, or turn end.
+   */
+  extensionAsked(
+    sessionId: string,
+    ask: ExtensionAsk,
+    waitMs: number,
+  ): { entryId: string; answer: Promise<ExtensionAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: ExtensionChangeEntry = {
+      kind: 'extension_change',
+      id: this.nextId(live),
+      ...ask,
+      restore: null,
+      expiresAt: Date.now() + waitMs,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`extension:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const titles = [...new Set(ask.items.map((item) => item.title))]
+    const body = ask.install
+      ? t('attention.extensionInstall', { name: ask.install.title })
+      : t('attention.extensionSwitch', { name: listOf(titles) })
+    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
+      this.deps.routine?.current?.waiting(live.id, true, body)
+    } else {
+      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    }
+    const answer = new Promise<ExtensionAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleExtension(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.extensionWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  /** An extension install or switch applied directly without asking: inline receipt with Undo. */
+  extensionRecorded(
+    sessionId: string,
+    ask: ExtensionAsk,
+    outcome: ExtensionChangeOutcome,
+    restore: NonNullable<ExtensionChangeEntry['restore']>,
+  ): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: ExtensionChangeEntry = {
+      kind: 'extension_change',
+      id: this.nextId(live),
+      ...ask,
+      restore: restore.length > 0 ? restore : null,
+      expiresAt: 0,
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    return entry.id
+  }
+
+  /** A window's or device's answer to a pending extension card; the first one counts. */
+  answerExtension(
+    sessionId: string,
+    entryId: string,
+    decision: 'confirm' | 'decline',
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'extension_change') {
+      throw notFound(t('session.waiting.extensionChange.gone'))
+    }
+    if (entry.outcome !== null || !this.extensionWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.extensionChange.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    this.settleExtension(sessionId, entryId, { decision }, device)
+  }
+
+  /** Settles a confirmed extension card with its outcome, Undo snapshot, and optional updated preview. */
+  extensionSettled(
+    sessionId: string,
+    entryId: string,
+    outcome: ExtensionChangeOutcome,
+    restore?: ExtensionChangeEntry['restore'],
+    install?: ExtensionInstallPreview,
+  ): void {
+    const live = this.live.get(sessionId)
+    if (live?.thread.byId[entryId]?.kind !== 'extension_change') return
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          outcome,
+          ...(restore !== undefined ? { restore } : {}),
+          ...(install !== undefined ? { install } : {}),
+        },
+      },
+    ])
+  }
+
+  /** Returns the Undo snapshot for a settled extension entry if it can still be undone. */
+  extensionChange(
+    sessionId: string,
+    entryId: string,
+  ): NonNullable<ExtensionChangeEntry['restore']> {
+    this.recordOf(sessionId)
+    const entry = this.live.get(sessionId)?.thread.byId[entryId]
+    if (entry?.kind !== 'extension_change') {
+      throw notFound(t('session.waiting.extensionChange.noChange'))
+    }
+    if (
+      entry.restore === null ||
+      entry.outcome?.kind !== 'done' ||
+      entry.outcome.undone ||
+      entry.outcome.stale
+    ) {
+      throw new HostError('conflict', t('session.waiting.extensionChange.noUndo'))
+    }
+    return entry.restore
+  }
+
+  private settleExtension(
+    sessionId: string,
+    entryId: string,
+    answer: ExtensionAnswer,
+    device?: FromDevice,
+  ): void {
+    const resolve = this.extensionWaits.get(entryId)
+    this.extensionWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`extension:${entryId}`)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'extension_change' && entry.outcome === null) {
+        if (answer.decision !== 'confirm') {
+          const outcome: ExtensionChangeOutcome = {
             kind: answer.decision === 'decline' ? 'declined' : answer.decision,
           }
           this.emit(live, [
@@ -32606,6 +32789,11 @@ export class SessionManager {
       // And an MCP library card.
       if (requestId.startsWith('mcp:')) {
         this.settleMcp(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      // And an extension install/switch card.
+      if (requestId.startsWith('extension:')) {
+        this.settleExtension(live.id, entryId, { decision: 'ended' })
         continue
       }
       // A Bot confirmation card waits its own time past the turn; closing or stopping the
