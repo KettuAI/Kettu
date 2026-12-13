@@ -2134,7 +2134,6 @@
     "where": "Where the session works",
     "local": "Local",
     "new": "New worktree",
-    "localTrigger": "Local · <name>{{branch}}</name>",
     "newTrigger": "Worktree · <name>{{branch}}</name>",
     "newMultiTrigger_one": "New worktree · {{count}} repo",
     "newMultiTrigger_other": "New worktree · {{count}} repos",

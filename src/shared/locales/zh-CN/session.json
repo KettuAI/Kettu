@@ -2051,7 +2051,6 @@
     "where": "会话在哪里工作",
     "local": "本地",
     "new": "新工作树",
-    "localTrigger": "本地 · <name>{{branch}}</name>",
     "newTrigger": "工作树 · <name>{{branch}}</name>",
     "newMultiTrigger_other": "新工作树 · {{count}} 个仓库",
     "reposHeading": "工作树仓库",
