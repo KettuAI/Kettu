@@ -470,14 +470,17 @@ function SessionSortSubMenu({
 export function PinnedSortMenuItems({
   value,
   onChange,
+  label,
 }: {
   value: PinnedSessionSortMode
   onChange: (next: PinnedSessionSortMode) => void
+  /** The group's title, where the menu holds more than this choice. */
+  label?: string
 }) {
   const { t } = useTranslation('sidebar')
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel>{t('project.menu.sortBy')}</DropdownMenuLabel>
+      <DropdownMenuLabel>{label ?? t('project.menu.sortBy')}</DropdownMenuLabel>
       <DropdownMenuRadioGroup
         value={value}
         onValueChange={(next) => onChange(next as PinnedSessionSortMode)}

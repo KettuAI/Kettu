@@ -2164,30 +2164,6 @@ export function toggleBotsGroup(hostId: string | null): void {
   })
 }
 
-/** Generates the `collapsedProjects` persistence key for a host's nested Projects subsection. */
-export function projectsGroupKey(hostId: string | null): string {
-  return `projects:${hostId ?? THIS_COMPUTER}`
-}
-
-/** Whether a host's nested Projects subsection is currently expanded (expanded by default). */
-export function isProjectsGroupOpen(
-  collapsedProjects: Readonly<Record<string, true>>,
-  hostId: string | null,
-): boolean {
-  return !collapsedProjects[projectsGroupKey(hostId)]
-}
-
-/** Toggles a host's nested Projects subsection and persists it in `collapsedProjects`. */
-export function toggleProjectsGroup(hostId: string | null): void {
-  const key = projectsGroupKey(hostId)
-  useViewStore.setState((s) => {
-    const collapsedProjects = { ...s.collapsedProjects }
-    if (collapsedProjects[key]) delete collapsedProjects[key]
-    else collapsedProjects[key] = true
-    return { collapsedProjects }
-  })
-}
-
 /** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
 export function toggleBotExpanded(botId: string): void {
   useViewStore.setState((s) => {
