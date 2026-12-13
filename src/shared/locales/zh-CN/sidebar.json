@@ -677,7 +677,7 @@
     "unknown": "另一台电脑",
     "empty": "这台电脑上还没有会话。",
     "new": "新建",
-    "newOn": "在 {{name}} 上",
+    "newOn": "在{{name, cjkSpaced}}上",
     "foldAll": "折叠全部项目",
     "settings": "电脑设置…"
   },
