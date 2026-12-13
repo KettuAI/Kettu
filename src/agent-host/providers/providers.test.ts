@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderPresetManifest } from '@shared/providers'
 import { readProviderBalance } from './balance'
-import { ProviderLibrary } from './library'
+import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
   loadBundledProviderManifest,
   mergePresetIntoProvider,
@@ -14,6 +14,7 @@ import {
   verifyProviderManifest,
 } from './manifest'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
+import { validateProviderRefreshModels } from './validate'
 
 const tempDirs: string[] = []
 
@@ -1119,5 +1120,224 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     })
     expect(updated.status.protocols?.anthropic?.status).toBe('ok')
     expect(updated.status.protocols?.chat).toBeUndefined()
+  })
+
+  it('refreshes local proxy models live on /v1/models changes, preserves userModified toggles, and throttles within cooldown', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 1_000_000
+    let upstreamModels: Array<{ id: string; context_window?: number }> = [
+      { id: 'claude-sonnet-4-6', context_window: 200_000 },
+      { id: 'gpt-5.4', context_window: 400_000 },
+    ]
+    let fetchCount = 0
+    const seenMethods: string[] = []
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (_input, init) => {
+        fetchCount++
+        seenMethods.push(init?.method ?? 'GET')
+        return new Response(JSON.stringify({ data: upstreamModels }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    })
+    await library.load()
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    const magpie = await library.create({
+      name: 'Magpie',
+      presetId: 'magpie',
+      endpoints: {
+        anthropic: 'http://127.0.0.1:3425',
+        chat: 'http://127.0.0.1:3425/v1',
+        responses: 'http://127.0.0.1:3425/v1',
+      },
+      apiKey: 'local-magpie-token',
+      authKind: 'bearer',
+      models: [
+        {
+          id: 'claude-sonnet-4-6',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'manual-model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    changeEvents = 0
+
+    // First refresh fetches /v1/models only once (deduped across anthropic/chat/responses) with GET only.
+    const first = await library.refreshModels({ providerIds: [magpie.id] })
+    expect(first.updatedIds).toEqual([magpie.id])
+    expect(fetchCount).toBe(1)
+    expect(seenMethods).toEqual(['GET'])
+    expect(changeEvents).toBe(1)
+
+    const afterFirst = library.get(magpie.id)!
+    expect(afterFirst.status.state).toBe('connected')
+    expect(afterFirst.models.find((m) => m.id === 'gpt-5.4')).toMatchObject({
+      enabled: true,
+      contextWindow: 400_000,
+      source: 'synced',
+    })
+    // Manually added custom model missing upstream is flagged rather than deleted.
+    expect(afterFirst.models.find((m) => m.id === 'manual-model')?.missingUpstream).toBe(true)
+
+    // User manually disables gpt-5.4 -> must remain disabled across future refreshes.
+    await library.update(magpie.id, {
+      models: afterFirst.models.map((m) =>
+        m.id === 'gpt-5.4' ? { ...m, enabled: false, userModified: true } : m,
+      ),
+    })
+    changeEvents = 0
+
+    // Within LOCAL_MODELS_FRESH_MS cooldown, non-forced refresh is skipped.
+    nowMs += LOCAL_MODELS_FRESH_MS - 1
+    upstreamModels = [
+      { id: 'gpt-5.4', context_window: 400_000 },
+      { id: 'gemini-3-pro', context_window: 1_048_576 },
+    ]
+    const skipped = await library.refreshModels({ providerIds: [magpie.id] })
+    expect(skipped.updatedIds).toEqual([])
+    expect(fetchCount).toBe(1)
+
+    // After cooldown, refresh removes disappeared synced model (`claude-sonnet-4-6`), adds & enables
+    // `gemini-3-pro`, and preserves user-disabled `gpt-5.4`.
+    nowMs += 2
+    const second = await library.refreshModels({ providerIds: [magpie.id] })
+    expect(second.updatedIds).toEqual([magpie.id])
+    expect(fetchCount).toBe(2)
+    expect(changeEvents).toBe(1)
+
+    const afterSecond = library.get(magpie.id)!
+    expect(afterSecond.models.some((m) => m.id === 'claude-sonnet-4-6')).toBe(false)
+    expect(afterSecond.models.find((m) => m.id === 'gpt-5.4')).toMatchObject({
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterSecond.models.find((m) => m.id === 'gemini-3-pro')).toMatchObject({
+      enabled: true,
+      contextWindow: 1_048_576,
+      source: 'synced',
+    })
+
+    // Unchanged upstream response after cooldown does not emit spurious change notifications.
+    nowMs += LOCAL_MODELS_FRESH_MS + 100
+    changeEvents = 0
+    const unchanged = await library.refreshModels({ providerIds: [magpie.id] })
+    expect(unchanged.updatedIds).toEqual([])
+    expect(fetchCount).toBe(3)
+    expect(changeEvents).toBe(0)
+
+    // Forced refresh bypasses cooldown immediately.
+    upstreamModels = [
+      { id: 'gpt-5.4', context_window: 400_000 },
+      { id: 'gemini-3-pro', context_window: 1_048_576 },
+      { id: 'manual-model', context_window: 128_000 },
+    ]
+    const forced = await library.refreshModels({ providerIds: [magpie.id], force: true })
+    expect(forced.updatedIds).toEqual([magpie.id])
+    expect(fetchCount).toBe(4)
+    expect(
+      library.get(magpie.id)?.models.find((m) => m.id === 'manual-model')?.missingUpstream,
+    ).toBe(undefined)
+  })
+
+  it('respects remote cooldown, keeps curated remote presets clean, and reconciles models on library.test()', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 2_000_000
+    let upstream = ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4']
+    let fetches = 0
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async () => {
+        fetches++
+        return new Response(JSON.stringify({ data: upstream.map((id) => ({ id })) }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    })
+    await library.load()
+
+    const presetProvider = await library.create({
+      name: 'DeepSeek',
+      presetId: 'deepseek',
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+      apiKey: 'sk-ds-secret-1234',
+      models: [
+        {
+          id: 'deepseek-chat',
+          contextWindow: 131_072,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'deepseek-reasoner',
+          contextWindow: 131_072,
+          price: null,
+          enabled: false,
+          source: 'preset',
+        },
+      ],
+    })
+
+    // Curated preset (only 1 of 2 enabled): newly discovered model is added as `isNew` without flooding enabled list.
+    const first = await library.refreshModels({ providerIds: [presetProvider.id] })
+    expect(first.updatedIds).toEqual([presetProvider.id])
+    expect(fetches).toBe(1)
+    expect(
+      library.get(presetProvider.id)?.models.find((m) => m.id === 'deepseek-v4'),
+    ).toMatchObject({
+      enabled: false,
+      isNew: true,
+      source: 'synced',
+    })
+
+    // Within REMOTE_MODELS_FRESH_MS (60s), refresh is throttled.
+    nowMs += REMOTE_MODELS_FRESH_MS - 1
+    upstream = ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4', 'deepseek-v5']
+    expect((await library.refreshModels({ providerIds: [presetProvider.id] })).updatedIds).toEqual(
+      [],
+    )
+    expect(fetches).toBe(1)
+
+    // Calling library.test({ providerId }) reconciles discovered models immediately.
+    const tested = await library.test({ providerId: presetProvider.id })
+    expect(tested.outcome).toBe('ok')
+    expect(library.get(presetProvider.id)?.models.some((m) => m.id === 'deepseek-v5')).toBe(true)
+  })
+
+  it('validates providers.refreshModels RPC parameters strictly', () => {
+    expect(validateProviderRefreshModels(undefined)).toBeUndefined()
+    expect(validateProviderRefreshModels({})).toEqual({})
+    expect(
+      validateProviderRefreshModels({ providerIds: ['magpie', 'magpie', 'deepseek'], force: true }),
+    ).toEqual({
+      providerIds: ['magpie', 'deepseek'],
+      force: true,
+    })
+    expect(() => validateProviderRefreshModels({ providerIds: ['../bad'] })).toThrow()
+    expect(() => validateProviderRefreshModels({ providerIds: 'magpie' })).toThrow()
+    expect(() => validateProviderRefreshModels({ force: 'yes' })).toThrow()
   })
 })

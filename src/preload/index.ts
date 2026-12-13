@@ -633,6 +633,7 @@ const api: KettuApi = {
     refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
     syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
     applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    refreshModels: (input) => requestHost('providers.refreshModels', input),
     discover: (input) => requestHost('providers.discover', input),
     import: (input) => requestHost('providers.import', input),
     onChanged: (listener) =>

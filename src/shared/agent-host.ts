@@ -45,6 +45,8 @@ import type {
   ProviderImportInput,
   ProviderImportResult,
   ProviderPresetsState,
+  ProviderRefreshModelsInput,
+  ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
   ProviderSyncModelsResult,
   ProviderTestInput,
@@ -4110,6 +4112,10 @@ export interface HostContract {
   }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.refreshModels': {
+    params: ProviderRefreshModelsInput | undefined
+    result: ProviderRefreshModelsResult
+  }
   'providers.discover': {
     params: ProviderDiscoverInput | undefined
     result: DiscoveredConfigProvider[]
@@ -4772,6 +4778,7 @@ export const HOST_METHODS = [
   'providers.refreshBalance',
   'providers.syncModels',
   'providers.applyModelSync',
+  'providers.refreshModels',
   'providers.discover',
   'providers.import',
   'agentProviders.listAll',

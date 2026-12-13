@@ -25,6 +25,8 @@ import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
 const PROBE_TIMEOUT_MS = 15_000
+const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000
+const REMOTE_MODELS_REFRESH_TIMEOUT_MS = 10_000
 const MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_ERROR_BODY_BYTES = 4 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -1142,6 +1144,132 @@ export async function testProviderConnection(
       models: [],
       httpStatus: firstForbidden.httpStatus ?? 403,
       message: firstForbidden.error ?? null,
+      protocols,
+    }
+  }
+
+  if (anyNetworkFailed) {
+    return {
+      outcome: 'unreachable',
+      errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
+      isLocal,
+      latencyMs: firstError?.latencyMs ?? null,
+      models: [],
+      httpStatus: null,
+      message: firstError?.error ?? null,
+      protocols,
+    }
+  }
+
+  return {
+    outcome: anyNoModelsOnly ? 'no_models_endpoint' : 'error',
+    errorKind: firstError?.errorKind ?? 'error',
+    isLocal,
+    latencyMs: firstError?.latencyMs ?? null,
+    models: [],
+    httpStatus: firstError?.httpStatus ?? null,
+    message: firstError?.error ?? null,
+    protocols,
+  }
+}
+
+/**
+ * Fetches upstream `/v1/models` (or Gemini `/v1beta/models`) for configured protocol endpoints
+ * without invoking any inference probe. Deduplicates identical model-list URLs once reached or
+ * confirmed unreachable so multi-protocol providers only issue the minimum GET requests needed.
+ */
+export async function fetchProviderModels(
+  options: ProbeProviderOptions,
+): Promise<ProviderTestResult> {
+  const endpoints = options.endpoints ?? {}
+  const isLocal = isLocalEndpoints(endpoints)
+  const target = pickProbeTarget(endpoints)
+  if (!target) {
+    return {
+      outcome: 'error',
+      errorKind: 'invalid_address',
+      isLocal,
+      latencyMs: null,
+      models: [],
+      httpStatus: null,
+      message: 'No protocol endpoint is configured.',
+    }
+  }
+
+  const effectiveOptions: ProbeProviderOptions = {
+    ...options,
+    timeoutMs:
+      options.timeoutMs ??
+      (isLocal ? LOCAL_MODELS_REFRESH_TIMEOUT_MS : REMOTE_MODELS_REFRESH_TIMEOUT_MS),
+  }
+
+  const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
+  let models: ProviderDiscoveredModel[] = []
+  let firstAuthError: ProviderProtocolTestResult | null = null
+  let firstError: ProviderProtocolTestResult | null = null
+  let anyNetworkFailed = false
+  let anyNoModelsOnly = false
+  let bestLatency: number | null = null
+  let okHttpStatus: number | null = null
+  const succeededUrls = new Set<string>()
+  const unreachableUrls = new Set<string>()
+
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl) continue
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
+    if (succeededUrls.has(modelsUrl) || unreachableUrls.has(modelsUrl)) continue
+
+    const probe = await probeModelsRoute(proto, rawUrl, effectiveOptions, isLocal)
+    protocols[proto] = probe.result
+    if (probe.result.status === 'ok') {
+      succeededUrls.add(modelsUrl)
+      models = mergeDiscoveredModels(models, probe.models)
+      if (probe.result.latencyMs !== null) {
+        bestLatency =
+          bestLatency === null
+            ? probe.result.latencyMs
+            : Math.min(bestLatency, probe.result.latencyMs)
+      }
+      if (okHttpStatus === null) okHttpStatus = probe.result.httpStatus ?? 200
+    } else if (probe.networkFailed) {
+      unreachableUrls.add(modelsUrl)
+      anyNetworkFailed = true
+      if (!firstError) firstError = probe.result
+    } else if (
+      probe.result.errorKind === 'auth_invalid' ||
+      probe.result.errorKind === 'auth_forbidden'
+    ) {
+      if (!firstAuthError) firstAuthError = probe.result
+      if (!firstError) firstError = probe.result
+    } else {
+      if (probe.noModelsEndpoint) anyNoModelsOnly = true
+      if (!firstError) firstError = probe.result
+    }
+  }
+
+  if (succeededUrls.size > 0) {
+    return {
+      outcome: 'ok',
+      errorKind: null,
+      isLocal,
+      latencyMs: bestLatency,
+      models,
+      httpStatus: okHttpStatus ?? 200,
+      message: null,
+      protocols,
+    }
+  }
+
+  if (firstAuthError) {
+    return {
+      outcome: 'auth_error',
+      errorKind: firstAuthError.errorKind ?? 'auth_invalid',
+      isLocal,
+      latencyMs: firstAuthError.latencyMs,
+      models: [],
+      httpStatus: firstAuthError.httpStatus ?? null,
+      message: firstAuthError.error ?? null,
       protocols,
     }
   }

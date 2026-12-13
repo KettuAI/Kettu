@@ -1117,6 +1117,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request('providers.applyModelSync', input) as ReturnType<
           KettuApi['providers']['applyModelSync']
         >,
+      refreshModels: (input) =>
+        link.request('providers.refreshModels', input) as ReturnType<
+          KettuApi['providers']['refreshModels']
+        >,
       discover: (input) =>
         link.request('providers.discover', input) as ReturnType<KettuApi['providers']['discover']>,
       import: (input) =>

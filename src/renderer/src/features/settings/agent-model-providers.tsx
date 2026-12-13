@@ -49,6 +49,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import {
+  refreshHostProviderModels,
   reloadAgentProviderConfig,
   reloadHostProvidersList,
   setAgentProviderConfig,
@@ -121,8 +122,9 @@ function terminalCommandName(harnessId: HarnessId): string {
 }
 
 function selectableModelsFor(provider: ModelProvider, currentModel?: string | null): string[] {
-  const enabled = provider.models.filter((m) => m.enabled).map((m) => m.id)
-  const base = enabled.length > 0 ? enabled : provider.models.map((m) => m.id)
+  const available = provider.models.filter((m) => !m.missingUpstream)
+  const enabled = available.filter((m) => m.enabled).map((m) => m.id)
+  const base = enabled.length > 0 ? enabled : available.map((m) => m.id)
   const list = [...base]
   if (currentModel && !list.includes(currentModel)) {
     list.unshift(currentModel)
@@ -169,6 +171,16 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
       void loadHostProviders({ hostId, request })
     }
   }, [hostId, libraryState.loaded, libraryState.loading, request, supported])
+
+  const boundProviderIdsKey = useMemo(
+    () => config.bindings.map((b) => b.providerId).join(','),
+    [config.bindings],
+  )
+
+  useEffect(() => {
+    if (!supported || !boundProviderIdsKey) return
+    void refreshHostProviderModels(hostId, boundProviderIdsKey.split(','))
+  }, [hostId, supported, boundProviderIdsKey])
 
   const refreshDiscovered = useCallback(async () => {
     if (!supported) {
