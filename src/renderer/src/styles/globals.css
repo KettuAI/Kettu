@@ -648,14 +648,23 @@ html[data-window-translucent] .ui-as-side {
   }
 }
 
-/* 侧栏更新卡片不确定进度条的扫光轨道与滑块：隔离合成层并以 20fps 步进限帧，避免高刷屏整窗重绘。 */
-.kettu-update-sheen-track {
-  contain: layout paint style;
-  isolation: isolate;
+/* The sidebar update card's water (features/updates/update-card.tsx), in the plan limit cards'
+   blue. Its paint stays inside the card. */
+.kettu-update-water {
+  --wave-color: var(--plan-wave-safe);
+  --wave-alt: var(--plan-wave-safe-alt);
+  --wave-fill-b: var(--plan-wave-b);
+  --wave-edge-opacity: var(--plan-wave-stroke);
+  contain: strict;
 }
-.kettu-update-sheen {
-  animation: sheen calc(1.4s * var(--motion-scale)) steps(28, end) infinite;
-  will-change: transform;
+/* Once every update installed, the full water holds a moment, then drains away. */
+.kettu-update-water[data-drain] {
+  animation: kettu-update-water-out var(--duration-slower) var(--ease-standard) 1.4s forwards;
+}
+@keyframes kettu-update-water-out {
+  to {
+    opacity: 0;
+  }
 }
 
 /* 运行中状态九点网格（features/session/turn-dots.tsx）：由共享限帧时钟统一驱动，
@@ -723,17 +732,10 @@ span[data-slot='spinner'] {
   .animate-attention,
   .animate-breathe,
   .shimmer,
-  .kettu-update-sheen,
   [data-caret],
   [data-sd-animate],
   [data-sd-animate-marker]::marker {
     animation: none !important;
-  }
-  .kettu-update-sheen {
-    opacity: 0.4;
-  }
-  .kettu-update-sheen > span {
-    width: 100%;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
   [data-jump-dots] circle {
@@ -770,7 +772,6 @@ span[data-slot='spinner'] {
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
-  & .kettu-update-sheen,
   & [data-caret],
   & [data-sd-animate],
   & [data-sd-animate-marker]::marker,
@@ -797,12 +798,6 @@ span[data-slot='spinner'] {
   & .ui-shm::after,
   & .ui-shm-text__glint {
     display: none !important;
-  }
-  & .kettu-update-sheen {
-    opacity: 0.4;
-  }
-  & .kettu-update-sheen > span {
-    width: 100%;
   }
   & [data-jump-dots] circle {
     animation-play-state: paused !important;
@@ -841,7 +836,6 @@ span[data-slot='spinner'] {
   .animate-attention,
   .animate-breathe,
   .shimmer,
-  .kettu-update-sheen,
   [data-caret],
   [data-sd-animate],
   [data-sd-animate-marker]::marker,
@@ -875,7 +869,6 @@ span[data-slot='spinner'] {
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
-  & .kettu-update-sheen,
   & [data-caret],
   & [data-jump-dots] circle,
   &
@@ -915,8 +908,8 @@ span[data-slot='spinner'] {
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
   & .kettu-host-mark__dot[data-state='connecting'],
-  & .kettu-limit__wave-front,
-  & .kettu-limit__wave-back,
+  & .kettu-wave__front,
+  & .kettu-wave__back,
   & .ctl-light__spin,
   & .kp-spin,
   & .kp-load::after,
