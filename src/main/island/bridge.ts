@@ -10,6 +10,7 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
+import type { IslandStyle } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, t } from '../i18n'
@@ -98,6 +99,8 @@ export interface IslandBridgeDeps {
   allowed(kind: HostAttention['kind'] | 'update'): boolean
   windowFocused(): boolean
   colorMode(): ColorMode
+  /** Cutout presentation preference (`auto` / `notch` / `pill`); defaults to `'auto'` when omitted. */
+  style?: () => IslandStyle
   version: string
   locale(): string
   strings(): Record<string, string>
@@ -198,6 +201,7 @@ export class IslandBridge {
   private local: IslandConnection | null = null
   private locale: string
   private colorMode: ColorMode
+  private style: IslandStyle
   private limitView: LimitView
   private quitting = false
   private readonly snapshot: IslandSnapshotWriter | null
@@ -208,6 +212,7 @@ export class IslandBridge {
   constructor(private readonly deps: IslandBridgeDeps) {
     this.locale = deps.locale()
     this.colorMode = deps.colorMode()
+    this.style = deps.style?.() ?? 'auto'
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
     this.localPlatform = deps.localPlatform ?? process.platform
@@ -254,13 +259,18 @@ export class IslandBridge {
     }
   }
 
-  /** The settings changed: the switch, the language, the limit view, or the color mode. */
+  /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
   settingsChanged(): void {
     this.apply()
     const locale = this.deps.locale()
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
     this.limitView = limitView
+    const style = this.deps.style?.() ?? 'auto'
+    if (style !== this.style) {
+      this.style = style
+      if (this.phase === 'running') this.send({ type: 'style', style })
+    }
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
@@ -578,6 +588,7 @@ export class IslandBridge {
       locale: this.locale,
       strings: this.deps.strings(),
       colorMode: this.colorMode,
+      style: this.style,
       stuckAfterMs: STUCK_AFTER_MS,
     })
   }

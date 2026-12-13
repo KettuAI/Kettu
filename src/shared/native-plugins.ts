@@ -93,6 +93,8 @@ export interface NativePluginManifestEntry {
   minProtocolVersion: number
   /** Maximum local IPC protocol version supported by the binary. */
   maxProtocolVersion: number
+  /** Optional minimum Kettu app version required for this plugin release. */
+  minKettuVersion?: string
   /** Optional entry-level Ed25519 signature (base64 or base64url). */
   signature?: string
   /** Optional code-signing identity label. */
@@ -103,9 +105,11 @@ export interface NativePluginManifestEntry {
   notarized?: boolean
   /** Localized title, description, and summary keyed by language tag. */
   locales?: Record<string, NativePluginLocaleText>
+  /** Optional localized release notes for this plugin version. */
+  releaseNotes?: Record<string, string>
 }
 
-/** Ed25519-signed native plugin manifest shipped alongside a Kettu release. */
+/** Ed25519-signed native plugin manifest shipped alongside a Kettu release (legacy v1). */
 export interface SignedReleaseManifest {
   /** Matching Kettu app version; only a manifest matching the running version is trusted. */
   kettuVersion: string
@@ -114,6 +118,22 @@ export interface SignedReleaseManifest {
   /** Tier 3 native plugin entries available for this release. */
   plugins: NativePluginManifestEntry[]
   /** Ed25519 signature over the canonicalized manifest payload (base64 or base64url). */
+  signature: string
+}
+
+/**
+ * Ed25519-signed independent channel manifest for a single Tier 3 native plugin (schema v2).
+ * Decoupled from Kettu's main app version; clients select the newest release matching their
+ * supported IPC protocol window and `minKettuVersion`.
+ */
+export interface SignedNativePluginChannelManifest {
+  schemaVersion: 2
+  pluginId: NativePluginId
+  /** Release timestamp in ISO-8601 format. */
+  releasedAt: string
+  /** Recent releases across compatible protocol windows, newest first. */
+  releases: NativePluginManifestEntry[]
+  /** Ed25519 signature over `kettu-native-plugin-channel-v1\n` + canonical JSON (base64 or base64url). */
   signature: string
 }
 
@@ -198,6 +218,14 @@ export interface NativePluginRecord {
   installedVersion: string | null
   /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
+  /** Latest protocol-compatible version published on this plugin's release channel. */
+  latestVersion?: string | null
+  /** True when `installedVersion` is older than `latestVersion`. */
+  updateAvailable?: boolean
+  /** Localized release notes for `latestVersion`, when available. */
+  updateNotes?: Record<string, string> | null
+  /** True while checking the remote channel manifest for updates. */
+  checkingUpdate?: boolean
   /** Managed binary path on disk, or null when not installed. */
   installedPath: string | null
   /** Disk usage in bytes on this machine, or null when not installed. */
@@ -290,6 +318,42 @@ export function nativePluginLocaleText(
     description: picked?.description ?? '',
     ...(picked?.summary ? { summary: picked.summary } : {}),
   }
+}
+
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?$/
+
+/**
+ * Compares two semver strings (`a` vs `b`); returns `-1`, `0`, or `1`.
+ * Falls back to lexicographical ordering if either string is non-semver.
+ */
+export function compareNativePluginVersions(a: string, b: string): number {
+  const ma = SEMVER_RE.exec(a.trim())
+  const mb = SEMVER_RE.exec(b.trim())
+  if (!ma || !mb) return a === b ? 0 : a < b ? -1 : 1
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(ma[i]) - Number(mb[i])
+    if (diff !== 0) return Math.sign(diff)
+  }
+  const pa = ma[4]
+  const pb = mb[4]
+  if (pa === undefined && pb === undefined) return 0
+  if (pa === undefined) return 1
+  if (pb === undefined) return -1
+  const ia = pa.split('.')
+  const ib = pb.split('.')
+  for (let i = 0; i < Math.max(ia.length, ib.length); i++) {
+    const x = ia[i]
+    const y = ib[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const nx = /^\d+$/.test(x)
+    const ny = /^\d+$/.test(y)
+    if (nx && ny) return Math.sign(Number(x) - Number(y))
+    if (nx !== ny) return nx ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
 }
 
 /** Formats a byte count as a compact label (for example `1.3 MB` or `840 KB`). */

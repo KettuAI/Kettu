@@ -1921,10 +1921,17 @@
     "downloading": "正在下载… {{percent}}%",
     "verifying": "正在校验 SHA-256 与签名…",
     "restart": "重启",
+    "checkUpdates": "检查插件更新",
+    "rollback": "回退至 v{{version}}",
     "retry": "重试",
+    "updateBanner": {
+      "title": "发现插件新版本 v{{version}}",
+      "fallbackBody": "可直接原地更新此插件，无需升级 Kettu 主程序。",
+      "action": "立即更新"
+    },
     "uninstall": "卸载…",
-    "uninstallHint": "卸载将从本机彻底删除 {{size}} 原生二进制文件，并自动恢复系统通知。",
-    "uninstallHintGeneric": "卸载将停止原生进程并从本机彻底删除 {{size}} 二进制文件。",
+    "uninstallHint": "卸载将移除 {{size}} 插件文件，并自动恢复系统通知。",
+    "uninstallHintGeneric": "卸载将停止插件并移除 {{size}} 插件文件。",
     "state": {
       "running": "正在内置显示器上运行",
       "runningGeneric": "正在本机运行",
@@ -1936,19 +1943,20 @@
     },
     "failure": {
       "crashedTitle": "因连续崩溃已自动停用",
-      "crashedBody": "该原生插件在 1 分钟内连续异常退出 3 次，Kettu 已自动将其停用并恢复系统通知兜底，不影响主程序使用。",
-      "protocolTitle": "本地 IPC 协议版本不匹配",
-      "protocolBody": "已安装的原生二进制与当前 Kettu 协议版本不一致，请重新安装以获取匹配版本。",
-      "missingTitle": "受管原生二进制缺失",
-      "missingBody": "磁盘上未找到该插件的可执行文件，重新安装即可恢复；在此期间系统通知照常生效。",
+      "crashedBody": "该插件在 1 分钟内连续异常退出 3 次，Kettu 已自动将其停用并恢复系统通知，不影响主程序使用。",
+      "protocolTitle": "插件版本不兼容",
+      "protocolBody": "已安装的插件版本与当前 Kettu 不兼容，请重新安装以获取匹配版本。",
+      "missingTitle": "插件文件缺失",
+      "missingBody": "磁盘上未找到该插件文件，重新安装即可恢复；在此期间系统通知照常生效。",
       "untrustedTitle": "签名或完整性校验未通过",
-      "untrustedBody": "该二进制未通过 Ed25519 签名或 SHA-256 哈希核验，Kettu 已严格拒绝执行。",
+      "untrustedBody": "该插件未通过签名或完整性校验，Kettu 已拒绝运行。",
       "installErrorTitle": "安装失败"
     },
+    "permissionsFallbackTitle": "仅限受控权限运行",
     "sections": {
       "settings": "设置",
       "where": "出现在哪",
-      "permissions": "原生进程与权限"
+      "permissions": "权限与安全"
     },
     "badge": {
       "active": "运行中",
@@ -1959,6 +1967,13 @@
       "builtin": "内建行为"
     },
     "islandSettings": {
+      "cutoutStyle": "屏幕形态",
+      "cutoutStyleDesc": "默认自动识别贴顶刘海与新款 MacBook Pro 悬空药丸屏，也可按机型或个人偏好手动切换。",
+      "cutoutStyleOptions": {
+        "auto": "自动",
+        "notch": "刘海",
+        "pill": "药丸"
+      },
       "replaceNotifications": "运行中自动替代系统通知",
       "replaceNotificationsDesc": "灵动岛运行时不再重复弹出 macOS 系统通知横幅；关闭或卸载后自动恢复系统通知。",
       "remoteHosts": "包含已配对的远程主机",
@@ -1972,12 +1987,13 @@
       "stuckMinutes": "{{minutes}} 分钟"
     },
     "side": {
-      "runtimeTier": "运行档位",
-      "runtimeTierValue": "Tier 3 · 客户端原生插件",
+      "runtimeTier": "运行方式",
+      "runtimeTierValue": "客户端原生插件",
       "scope": "生效范围",
       "scopeValue": "本机（{{platform}}）",
       "publisher": "发布者",
       "version": "版本",
+      "versionIndependent": "v{{version}}（独立更新）",
       "versionSynced": "{{version}}（随 Kettu 同步）",
       "diskSize": "磁盘占用",
       "signing": "代码签名",
@@ -1987,14 +2003,18 @@
     },
     "remove": {
       "title": "卸载 {{name}}？",
-      "bodyIsland": "卸载会立即停止灵动岛进程，从本机彻底删除 {{size}} 原生二进制文件，并自动恢复 macOS 系统通知。",
-      "bodyGeneric": "卸载会立即停止 {{name}} 进程，并从本机彻底删除 {{size}} 原生二进制文件。",
+      "bodyIsland": "卸载会立即停止灵动岛、移除 {{size}} 插件文件，并自动恢复 macOS 系统通知。",
+      "bodyGeneric": "卸载会立即停止 {{name}} 并移除 {{size}} 插件文件。",
       "confirm": "确认卸载"
     },
     "toast": {
       "installed": "{{name}} 已安装并启用",
-      "uninstalled": "{{name}} 已卸载并清理本机二进制",
+      "uninstalled": "{{name}} 已卸载",
       "restarted": "{{name}} 已重启",
+      "updateFound": "发现 {{name}} 新版本 v{{version}}",
+      "upToDate": "{{name}} 已是当前兼容的最新版本",
+      "updated": "{{name}} 已更新至 v{{version}}",
+      "rolledBack": "{{name}} 已回退至 v{{version}}",
       "failed": "操作失败：{{error}}"
     }
   },
