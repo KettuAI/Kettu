@@ -2398,7 +2398,9 @@ export type BotWorkDeliveryOp =
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
-  { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
+  | { delivery: BotDelivery | null }
+  | { result: 'removed' | 'kept' | 'gone'; merged?: boolean }
+  | Record<string, never>
 
 /** Resolved Bot webhook ingress route (official connectors or self-hosted relay). */
 export interface BotWebhookRoute {

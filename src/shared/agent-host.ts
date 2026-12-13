@@ -4822,6 +4822,12 @@ export type HostEvent =
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
   | { type: 'session.removed'; sessionId: string; rev?: number }
   | { type: 'session.returned'; sessionId: string | null }
+  | {
+      type: 'session.returnedCleared'
+      sessionId: string
+      text?: string
+      attachmentIds?: string[]
+    }
   // To a port that watches the session: the others that have it in front, never the port's own
   // computer or device.
   | { type: 'session.viewers'; sessionId: string; viewers: SessionViewer[] }

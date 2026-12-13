@@ -255,6 +255,7 @@ import {
   deliveryCleaned,
   deliveryContext,
   deliveryFromReport,
+  deliveryMerged,
   deliveryNextText,
   deliveryStopped,
   type BotDeliveryReport,
@@ -481,7 +482,13 @@ export interface BotSessionBridge {
   sendMessage(
     sessionId: string,
     content: UserContent[],
-    options?: { kettu?: true; from?: FromSession; channel?: FromChannel },
+    options?: {
+      kettu?: true
+      from?: FromSession
+      channel?: FromChannel
+      portId?: string
+      device?: FromDevice
+    },
   ): Promise<void>
   /** Reads the latest assistant reply text from a local session. */
   readLatestReply(sessionId: string): Promise<string | null>
@@ -657,11 +664,13 @@ export interface BotSessionBridge {
   pendingTargetAsks?(botId: string): BotGrantAsk[]
   /** The change a local work session made in its worktree; null without a worktree. */
   botWorkChange?(sessionId: string): Promise<BotWorkChange | null>
+  /** Read-only check for whether a local work session's worktree is cleanly merged. */
+  isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
   removeBotWorktree?(
     sessionId: string,
     why: 'merged' | 'discarded',
-  ): Promise<'removed' | 'kept' | 'gone'>
+  ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(
     sessionId: string,
@@ -1474,6 +1483,7 @@ export class BotManager {
   private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
+  private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
   private readonly heldAnswers = new Map<
     string,
@@ -7887,19 +7897,26 @@ export class BotManager {
   }
 
   /** Sends the user's message into one of the Bot's chats, opening its session on the first one. */
-  async sendChat(params: {
-    botId: string
-    chatId: string
-    text: string
-    content?: UserContent[]
-    start?: BotChatStart
-  }): Promise<{ sessionId: string; bot: BotView }> {
+  async sendChat(
+    params: {
+      botId: string
+      chatId: string
+      text: string
+      content?: UserContent[]
+      start?: BotChatStart
+    },
+    sender?: { portId?: string; device?: FromDevice },
+  ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const chat = this.chatOf(bot, params.chatId)
     if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
-      return this.sendMainInternal(params, { trackAsOther: true, start: params.start })
+      return this.sendMainInternal(params, {
+        trackAsOther: true,
+        start: params.start,
+        ...(sender ? { sender } : {}),
+      })
     }
     const { blocks, openingText } = userBlocksOf(params)
     const hadSession = Boolean(chat.sessionId)
@@ -7914,7 +7931,11 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      await this.deps.sessions.sendMessage(sessionId, blocks)
+      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
+        await this.deps.sessions.sendMessage(sessionId, blocks, sender)
+      } else {
+        await this.deps.sessions.sendMessage(sessionId, blocks)
+      }
     } catch (error) {
       if (!hadSession) {
         const latest = this.bots.get(bot.id)
@@ -8493,17 +8514,21 @@ export class BotManager {
   }
 
   /** Sends a user message into the Bot's main conversation (lazily creating & priming it). */
-  async sendMain(params: {
-    botId: string
-    text: string
-    content?: UserContent[]
-    sourceSessionId?: string
-    sourceHostId?: string | null
-    start?: BotChatStart
-  }): Promise<{ sessionId: string; bot: BotView }> {
+  async sendMain(
+    params: {
+      botId: string
+      text: string
+      content?: UserContent[]
+      sourceSessionId?: string
+      sourceHostId?: string | null
+      start?: BotChatStart
+    },
+    sender?: { portId?: string; device?: FromDevice },
+  ): Promise<{ sessionId: string; bot: BotView }> {
     return this.sendMainInternal(params, {
       trackAsOther: true,
       ...(params.start ? { start: params.start } : {}),
+      ...(sender ? { sender } : {}),
     })
   }
 
@@ -8515,7 +8540,11 @@ export class BotManager {
       sourceSessionId?: string
       sourceHostId?: string | null
     },
-    options: { trackAsOther: boolean; start?: BotChatStart },
+    options: {
+      trackAsOther: boolean
+      start?: BotChatStart
+      sender?: { portId?: string; device?: FromDevice }
+    },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -8536,7 +8565,14 @@ export class BotManager {
     }
     this.mainTurnArmed.add(bot.id)
     try {
-      await this.deps.sessions.sendMessage(sessionId, blocks)
+      if (
+        options.sender &&
+        (options.sender.portId !== undefined || options.sender.device !== undefined)
+      ) {
+        await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
+      } else {
+        await this.deps.sessions.sendMessage(sessionId, blocks)
+      }
     } catch (error) {
       if (!hadMain) {
         const latest = this.bots.get(bot.id)
@@ -11364,14 +11400,14 @@ export class BotManager {
           req.worktree &&
           (!req.delivery ||
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
-        let wtResult: 'removed' | 'gone' | 'kept' = 'gone'
+        let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'
         if (shouldDiscardWorktree) {
           wtResult = await this.removeWorkWorktree(req, 'discarded').catch(() => 'kept' as const)
         }
         if (req.delivery && botDeliveryWaits(req.delivery) && req.delivery.choice !== 'discard') {
           const discarded = deliveryAfterAction(req.delivery, 'discard')
           req.delivery =
-            shouldDiscardWorktree && wtResult === 'kept'
+            shouldDiscardWorktree && (wtResult === 'kept' || wtResult === 'merged_kept')
               ? discarded
               : { ...discarded, cleanedAt: now }
           await this.syncRemoteDelivery(req).catch(() => {})
@@ -11461,6 +11497,7 @@ export class BotManager {
     this.folderReported.delete(req.id)
     this.readingWorkReply.delete(req.id)
     this.deliveryCleaning.delete(req.id)
+    this.lastWorkTurnEndedAt.delete(req.id)
     this.requests.delete(req.id)
     return releasedStartupSlot
   }
@@ -14686,6 +14723,33 @@ export class BotManager {
     if (wasTerminalOrArchived) {
       delete request.cutAt
       delete request.reconnectedAt
+      // Reused delivered work sessions (e.g. follow-up `send_message` running a local merge)
+      // never leave terminal status, so recheck delivery convergence when a newer turn ends.
+      if (
+        request.status === 'delivered' &&
+        request.archivedAt === null &&
+        (update.status === 'ready' || update.status === 'closed') &&
+        update.workPending !== true &&
+        update.lastTurnEndedAt != null
+      ) {
+        const prevEnded = this.lastWorkTurnEndedAt.get(request.id) ?? request.endedAt ?? null
+        if (prevEnded === null || update.lastTurnEndedAt > prevEnded) {
+          this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+          if (
+            request.delivery &&
+            request.delivery.cleanedAt === undefined &&
+            request.delivery.choice !== 'discard'
+          ) {
+            void this.cleanUpDelivery(request)
+          } else if (request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+        }
+      }
     } else if (
       (request.cutAt !== undefined || request.reconnectedAt !== undefined) &&
       (await this.settleCut(request, update))
@@ -14854,6 +14918,9 @@ export class BotManager {
       (request.status === 'delivered' || request.status === 'failed') &&
       prevStatus !== request.status
     ) {
+      if (update.lastTurnEndedAt != null) {
+        this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+      }
       await this.finishRequest(bot, request, prevStatus)
       return
     }
@@ -14908,6 +14975,9 @@ export class BotManager {
         request,
         request.status === 'failed' ? 'request-failed' : 'undelivered',
       )
+    }
+    if (request.status === 'delivered' && request.projectPath) {
+      void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
     }
     const latestBot = this.bots.get(request.botId)
     if (
@@ -15061,6 +15131,15 @@ export class BotManager {
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
     this.noteDeliveryStuck(bot, request, waited)
+    if (
+      botDeliveryMerged(delivery) ||
+      (change !== null && change.files === 0 && (change.uncommitted ?? 0) === 0)
+    ) {
+      if (BOT_TERMINAL_STATUSES.has(request.status)) void this.cleanUpDelivery(request)
+      if (request.projectPath) {
+        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
+      }
+    }
     return deliveryNextText(delivery)
   }
 
@@ -15142,11 +15221,11 @@ export class BotManager {
     this.noteDeliveryStuck(bot, latest, waited)
   }
 
-  /** Removes the worktree of work here or on another computer; `kept` when it could not. */
+  /** Removes the worktree of work here or on another computer; `merged_kept` when merged but held/shared; `kept` otherwise. */
   private async removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-  ): Promise<'removed' | 'kept' | 'gone'> {
+  ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     if (request.targetHostId === null) {
       return (await this.deps.sessions.removeBotWorktree?.(request.sessionId, why)) ?? 'kept'
@@ -15158,8 +15237,73 @@ export class BotManager {
       op: 'clean',
       why,
     })
-    const result = answer.ok ? (answer.data as { result?: unknown } | null)?.result : undefined
-    return result === 'removed' || result === 'gone' ? result : 'kept'
+    const data = answer.ok ? (answer.data as { result?: unknown; merged?: unknown } | null) : null
+    const result = data?.result
+    if (result === 'removed' || result === 'gone') return result
+    if (result === 'kept' && data?.merged === true) return 'merged_kept'
+    return 'kept'
+  }
+
+  /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
+  private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
+    if (!request.sessionId || !request.worktree || request.targetHostId !== null) return false
+    return (
+      (await this.deps.sessions.isBotWorktreeMerged?.(request.sessionId).catch(() => false)) ??
+      false
+    )
+  }
+
+  /** Converges a delivery card to merged or cleaned state, syncing storage and chats. */
+  private async convergeDeliveryMerged(
+    requestId: string,
+    outcome: 'removed' | 'merged_kept' | 'gone',
+  ): Promise<boolean> {
+    const latest = this.requests.get(requestId)
+    if (
+      !latest?.delivery ||
+      latest.delivery.cleanedAt !== undefined ||
+      latest.delivery.choice === 'discard'
+    ) {
+      return false
+    }
+    if (outcome === 'merged_kept') {
+      if (botDeliveryMerged(latest.delivery)) return false
+      latest.delivery = deliveryMerged(latest.delivery)
+    } else {
+      latest.delivery = deliveryCleaned(latest.delivery, this.now(), outcome === 'removed')
+    }
+    latest.updatedAt = this.now()
+    await this.persistRequests()
+    await this.syncRemoteDelivery(latest)
+    const bot = this.bots.get(latest.botId)
+    if (bot) this.syncDeliveryCard(bot, latest)
+    this.emitRequest(latest)
+    if (bot) await this.emitBotChanged(bot)
+    return true
+  }
+
+  /** Lightweight local recheck of other uncleaned delivered cards in the same project. */
+  private async recheckProjectDeliveries(
+    projectPath: string,
+    targetHostId: string | null,
+    excludeRequestId?: string,
+  ): Promise<void> {
+    if (this.disposed || !projectPath) return
+    const candidates = [...this.requests.values()].filter(
+      (request) =>
+        request.id !== excludeRequestId &&
+        request.targetHostId === targetHostId &&
+        request.worktree === true &&
+        request.delivery !== undefined &&
+        request.delivery.cleanedAt === undefined &&
+        request.delivery.choice !== 'discard' &&
+        BOT_TERMINAL_STATUSES.has(request.status) &&
+        samePath(request.projectPath, projectPath, this.deps.platform),
+    )
+    for (const candidate of candidates) {
+      if (this.disposed) return
+      await this.cleanUpDelivery(candidate, { recheckSiblings: false })
+    }
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */
@@ -15196,9 +15340,32 @@ export class BotManager {
     if (action === 'discard') {
       const result = await this.removeWorkWorktree(request, 'discarded')
       const discarded = deliveryAfterAction(delivery, 'discard')
-      request.delivery = result === 'kept' ? discarded : { ...discarded, cleanedAt: this.now() }
+      request.delivery =
+        result === 'kept' || result === 'merged_kept'
+          ? discarded
+          : { ...discarded, cleanedAt: this.now() }
       await this.syncRemoteDelivery(request)
     } else {
+      if (action === 'merge' && request.worktree && request.sessionId) {
+        const held = this.workSessionCleanupHold(request)
+        const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
+          held !== null
+            ? (await this.inspectWorkWorktreeMerged(request))
+              ? 'merged_kept'
+              : 'kept'
+            : await this.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+        if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
+          await this.convergeDeliveryMerged(request.id, precheck)
+          if (request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+          return this.requests.get(request.id) ?? request
+        }
+      }
       const next = deliveryAfterAction(delivery, action)
       const text = deliveryActionText(action, next)
       request.delivery = next
@@ -15236,22 +15403,40 @@ export class BotManager {
 
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
-   * and marks its delivery cleaned up. Work still running or discarded is left alone.
+   * and converges its delivery card immediately even when worktree deletion is deferred.
    */
-  private async cleanUpDelivery(request: BotRequest): Promise<void> {
+  private async cleanUpDelivery(
+    request: BotRequest,
+    options?: { recheckSiblings?: boolean },
+  ): Promise<void> {
     const delivery = request.delivery
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
     if (!request.sessionId || !request.worktree) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+    if (this.deliveryCleaning.has(request.id)) return
     const held = this.workSessionCleanupHold(request)
     if (held !== null) {
+      this.deliveryCleaning.add(request.id)
+      try {
+        if (!botDeliveryMerged(delivery) && (await this.inspectWorkWorktreeMerged(request))) {
+          const changed = await this.convergeDeliveryMerged(request.id, 'merged_kept')
+          if (changed && options?.recheckSiblings !== false && request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+        }
+      } finally {
+        this.deliveryCleaning.delete(request.id)
+      }
       this.deps.log(
         'info',
         `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
       )
       return
     }
-    if (this.deliveryCleaning.has(request.id)) return
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
@@ -15261,17 +15446,11 @@ export class BotManager {
           `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
         )
       }
-      if (result !== 'removed' && result !== 'gone') return
-      const latest = this.requests.get(request.id)
-      if (!latest?.delivery || latest.delivery.cleanedAt !== undefined) return
-      latest.delivery = deliveryCleaned(latest.delivery, this.now(), result === 'removed')
-      latest.updatedAt = this.now()
-      await this.persistRequests()
-      await this.syncRemoteDelivery(latest)
-      const bot = this.bots.get(latest.botId)
-      if (bot) this.syncDeliveryCard(bot, latest)
-      this.emitRequest(latest)
-      if (bot) await this.emitBotChanged(bot)
+      if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') return
+      const changed = await this.convergeDeliveryMerged(request.id, result)
+      if (changed && options?.recheckSiblings !== false && request.projectPath) {
+        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
+      }
     } catch (error) {
       this.deps.log(
         'warn',

@@ -14,6 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { nextModelPickerFillState, type ModelPickerFillState } from "@shared/model-picker-fill";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 
@@ -736,10 +737,10 @@ export function ModelPicker({
   const modelIds = models.map((m) => m.id).join("\n");
   const moreIds = more.map((m) => m.id).join("\n");
   const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${modelIds}:${moreIds}`;
-  const [fillState, setFillState] = useState<{ sig: string; count: number; done: boolean }>({
+  const [fillState, setFillState] = useState<ModelPickerFillState>({
     sig: "",
     count: 0,
-    done: false,
+    phase: "done",
   });
   const promoted =
     fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
@@ -876,23 +877,6 @@ export function ModelPicker({
       return;
     }
 
-    if (fillState.sig === fillSig && fillState.done) {
-      if (cardOverflow && promoted > 0) {
-        setFillState({ sig: fillSig, count: promoted - 1, done: false });
-        return;
-      }
-      if (rail) {
-        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
-        openMinHeightRef.current = nextMin;
-        pop.style.minHeight = `${nextMin}px`;
-      }
-      return;
-    }
-
-    const spare = () =>
-      (springRef.current?.offsetHeight ?? 0) +
-      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
-
     if (fillState.sig !== fillSig) {
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
       if (rail) {
@@ -900,22 +884,32 @@ export function ModelPicker({
         pop.style.minHeight = `${base}px`;
       }
       baselineHeightRef.current = pop.offsetHeight;
-      if (!cardOverflow && remainingMore.length > 0 && spare() >= 24) {
-        setFillState({ sig: fillSig, count: 1, done: false });
-      } else {
-        setFillState({ sig: fillSig, count: 0, done: true });
-      }
-      return;
     }
 
-    if (pop.offsetHeight > baselineHeightRef.current || cardOverflow) {
-      setFillState({ sig: fillSig, count: Math.max(0, promoted - 1), done: promoted <= 1 });
-    } else if (remainingMore.length > 0 && spare() >= 24) {
-      setFillState({ sig: fillSig, count: promoted + 1, done: false });
-    } else {
-      setFillState({ sig: fillSig, count: promoted, done: true });
+    const spareHeight =
+      (springRef.current?.offsetHeight ?? 0) +
+      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
+
+    const next = nextModelPickerFillState({
+      state: fillState,
+      sig: fillSig,
+      promoted,
+      remainingMoreCount: remainingMore.length,
+      spareHeight,
+      popHeight: pop.offsetHeight,
+      baselineHeight: baselineHeightRef.current,
+      cardOverflow,
+    });
+    if (next) {
+      setFillState(next);
+      return;
     }
-  }, [isOpen, rail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.done]);
+    if (rail) {
+      const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+      openMinHeightRef.current = nextMin;
+      pop.style.minHeight = `${nextMin}px`;
+    }
+  }, [isOpen, rail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;

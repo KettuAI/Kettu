@@ -8,6 +8,7 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import { botDeliveryMerged, botDeliveryWaits } from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
@@ -21,7 +22,7 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { BotHandoffDispatchRef, FromSession } from '@shared/thread'
+import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import { MemoryService } from '../memory/service'
 import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotStorage } from './storage'
@@ -126,7 +127,14 @@ function fakeAgent(
 
 function makeFakeSessionBridge() {
   let seq = 1
-  const sent: { sessionId: string; text: string; kettu?: true; from?: FromSession }[] = []
+  const sent: {
+    sessionId: string
+    text: string
+    kettu?: true
+    from?: FromSession
+    portId?: string
+    device?: FromDevice
+  }[] = []
   const dispatches: Array<{ sessionId: string; requestId: string; status: string }> = []
   const archived: string[] = []
   const deleted: string[] = []
@@ -197,6 +205,8 @@ function makeFakeSessionBridge() {
         text,
         kettu: options?.kettu,
         ...(options?.from ? { from: options.from } : {}),
+        ...(options?.portId !== undefined ? { portId: options.portId } : {}),
+        ...(options?.device !== undefined ? { device: options.device } : {}),
       })
       const main = mainSessions.get(sessionId)
       if (main) main.nonEmpty = true
@@ -10686,6 +10696,248 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
       expect(listTargetsCalls).toBe(3)
       expect(refreshedPreamble).toContain('wcc-dev')
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards sender portId and device on sendMain and sendChat (#5607)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-sender-'))
+    const localSessions = makeFakeSessionBridge()
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Forward Bot',
+        handle: 'forward-bot',
+        agentId: 'claude-code',
+      })
+      const device: FromDevice = { id: 'win-client-1', name: 'Windows PC' }
+
+      const mainRes = await mgr.sendMain(
+        { botId: bot.id, text: 'First main prompt' },
+        { portId: 'port-mac-1', device },
+      )
+      expect(localSessions.sent.at(-1)).toMatchObject({
+        sessionId: mainRes.sessionId,
+        text: 'First main prompt',
+        portId: 'port-mac-1',
+        device,
+      })
+
+      const { chatId } = await mgr.newChat(bot.id)
+      const chatRes = await mgr.sendChat(
+        { botId: bot.id, chatId, text: 'First chat prompt' },
+        { portId: 'port-win-2', device },
+      )
+      expect(localSessions.sent.at(-1)).toMatchObject({
+        sessionId: chatRes.sessionId,
+        text: 'First chat prompt',
+        portId: 'port-win-2',
+        device,
+      })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('converges locally merged Bot delivery cards on merged_kept, reused turns, sibling merges, and pre-merge clicks (#5613)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-delivery-sync-'))
+    const localSessions = makeFakeSessionBridge()
+    const removeOutcome = new Map<string, 'removed' | 'merged_kept' | 'kept' | 'gone'>()
+    const mergedFlag = new Map<string, boolean>()
+    const heldSessions = new Set<string>()
+    const changesBySession = new Map<
+      string,
+      { base: string; added: number; removed: number; files: number; uncommitted: number }
+    >()
+    const removeCalls: Array<{ sessionId: string; why: string }> = []
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        {
+          path: '/local/repo',
+          name: 'repo',
+          missing: false,
+          lastOpenedAt: 1,
+          archivedAt: null,
+        },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        ...localSessions.bridge,
+        botWorkChange: async (sessionId) =>
+          changesBySession.get(sessionId) ?? {
+            base: 'main',
+            added: 5,
+            removed: 1,
+            files: 1,
+            uncommitted: 0,
+          },
+        isBotWorktreeMerged: async (sessionId) => mergedFlag.get(sessionId) === true,
+        removeBotWorktree: async (sessionId, why) => {
+          removeCalls.push({ sessionId, why })
+          return removeOutcome.get(sessionId) ?? 'kept'
+        },
+        sessionHoldReason: (sessionId) => (heldSessions.has(sessionId) ? 'background' : null),
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Ship Bot',
+        handle: 'ship-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'commands' }],
+      })
+
+      // 1. Work A finishes with rule: null -> waiting delivery card.
+      const workA = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Task A',
+        prompt: 'Implement A',
+      })
+      await mgr.reportDelivery(workA.sessionId!, {
+        summary: 'Implemented A',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+      removeOutcome.set(workA.sessionId!, 'kept')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workA.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_000,
+      })
+      let latestA = (await mgr.workOf(bot.id)).find((w) => w.id === workA.id)!
+      expect(botDeliveryWaits(latestA.delivery)).toBe(true)
+      expect(botDeliveryMerged(latestA.delivery)).toBe(false)
+
+      // 2. Work B runs in the same project, cherry-picks A, merges to main, and reports merge: done.
+      // Work A's worktree is kept due to another open session (`merged_kept`), yet Work A converges immediately!
+      const workB = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Task B',
+        prompt: 'Merge A and B',
+      })
+      removeOutcome.set(workA.sessionId!, 'merged_kept')
+      mergedFlag.set(workA.sessionId!, true)
+      removeOutcome.set(workB.sessionId!, 'removed')
+      changesBySession.set(workB.sessionId!, {
+        base: 'main',
+        added: 0,
+        removed: 0,
+        files: 0,
+        uncommitted: 0,
+      })
+      await mgr.reportDelivery(workB.sessionId!, {
+        summary: 'Merged A and B',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 400,
+        rule: null,
+        steps: [{ kind: 'merge', state: 'done', into: 'main' }],
+      })
+      await vi.waitFor(async () => {
+        latestA = (await mgr.workOf(bot.id)).find((w) => w.id === workA.id)!
+        expect(botDeliveryMerged(latestA.delivery)).toBe(true)
+      })
+      expect(botDeliveryWaits(latestA.delivery)).toBe(false)
+      expect(latestA.delivery?.cleanedAt).toBeUndefined()
+
+      // 3. Reused delivered work session finishes a subsequent turn after local merge -> converges immediately.
+      const workC = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Task C',
+        prompt: 'Implement C',
+      })
+      await mgr.reportDelivery(workC.sessionId!, {
+        summary: 'Implemented C',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      removeOutcome.set(workC.sessionId!, 'kept')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workC.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2_000,
+      })
+      let latestC = (await mgr.workOf(bot.id)).find((w) => w.id === workC.id)!
+      expect(botDeliveryWaits(latestC.delivery)).toBe(true)
+
+      // Follow-up reused turn completes after merging locally (status stays terminal 'delivered').
+      removeOutcome.set(workC.sessionId!, 'removed')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workC.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 3_000,
+      })
+      await vi.waitFor(async () => {
+        latestC = (await mgr.workOf(bot.id)).find((w) => w.id === workC.id)!
+        expect(latestC.delivery?.cleanedAt).toBeDefined()
+      })
+      expect(botDeliveryMerged(latestC.delivery)).toBe(true)
+      expect(botDeliveryWaits(latestC.delivery)).toBe(false)
+
+      // 4. Clicking Merge on a card already merged externally in terminal converges without sending a merge prompt.
+      const workD = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Task D',
+        prompt: 'Implement D',
+      })
+      await mgr.reportDelivery(workD.sessionId!, {
+        summary: 'Implemented D',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      removeOutcome.set(workD.sessionId!, 'kept')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workD.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 4_000,
+      })
+      const sentBeforeMergeClick = localSessions.sent.length
+      // User merged manually in terminal, then clicked Merge on the stale card while session is held.
+      heldSessions.add(workD.sessionId!)
+      mergedFlag.set(workD.sessionId!, true)
+      const afterClick = await mgr.deliveryAction(workD.id, 'merge')
+      expect(botDeliveryMerged(afterClick.delivery)).toBe(true)
+      expect(botDeliveryWaits(afterClick.delivery)).toBe(false)
+      expect(afterClick.delivery?.cleanedAt).toBeUndefined()
+      expect(localSessions.sent.length).toBe(sentBeforeMergeClick)
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

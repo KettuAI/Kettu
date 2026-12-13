@@ -8,6 +8,7 @@ import {
   followShownSession,
   removeEmptySessions,
   sessionRemoved,
+  clearReturnedDraft,
   takeReturnedMessages,
 } from '@renderer/app/actions'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
@@ -286,6 +287,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     }
     case 'session.returned':
       void takeReturnedMessages(event.sessionId, hostId)
+      return
+    case 'session.returnedCleared':
+      clearReturnedDraft(event.sessionId, event.text, event.attachmentIds)
       return
     case 'session.viewers':
       receiveViewers(event.sessionId, event.viewers)
