@@ -1355,10 +1355,10 @@ export class PiConnection implements AgentConnection {
     }
     this.took(session, state)
     const piProvider = session.options.providerLaunch?.piProvider
-    const wantedModel = piProvider?.models[0]
-    if (piProvider && wantedModel) {
+    const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
+    if (piProvider && wantedModelId) {
       const target = session.models.find(
-        (m) => m.provider === piProvider.providerKey && m.id === wantedModel.id,
+        (m) => m.provider === piProvider.providerKey && m.id === wantedModelId,
       )
       if (target) {
         await proc.rpc

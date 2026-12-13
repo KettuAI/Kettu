@@ -4,7 +4,7 @@ import type { BackgroundTaskView, ComputerUseView } from '@shared/thread'
 import { timeLeft } from '@renderer/lib/format'
 
 export type DockPriority = 1 | 2 | 3 | 4 | 5
-export type DockTone = 'amber' | 'computer' | 'neutral'
+export type DockTone = 'agent' | 'asks' | 'you' | 'computer' | 'neutral'
 export type DockGroupKind = 'terminals' | 'devices'
 export type DockPopoverMode = null | 'rest' | 'primary-group'
 
@@ -60,14 +60,14 @@ export type DockEntry =
       key: string
       kind: 'computer-waiting'
       priority: 1
-      tone: 'amber'
+      tone: 'asks'
       app: string
     }
   | {
       key: string
       kind: 'terminal-password'
       priority: 1
-      tone: 'amber'
+      tone: 'asks'
       id: string
       name: string
     }
@@ -75,14 +75,14 @@ export type DockEntry =
       key: string
       kind: 'browser-asks'
       priority: 1
-      tone: 'amber'
+      tone: 'asks'
       ask: ControlAsk
     }
   | {
       key: string
       kind: 'device-asks'
       priority: 1
-      tone: 'amber'
+      tone: 'asks'
       id: string
       name: string
       ask: ControlAsk
@@ -91,7 +91,7 @@ export type DockEntry =
       key: string
       kind: 'terminal-asks'
       priority: 1
-      tone: 'amber'
+      tone: 'asks'
       id: string
       name: string
       ask: ControlAsk
@@ -115,20 +115,20 @@ export type DockEntry =
       key: string
       kind: 'computer-you'
       priority: 3
-      tone: 'neutral'
+      tone: 'you'
       app: string | null
     }
   | {
       key: string
       kind: 'browser-you'
       priority: 3
-      tone: 'neutral'
+      tone: 'you'
     }
   | {
       key: string
       kind: 'device-you'
       priority: 3
-      tone: 'neutral'
+      tone: 'you'
       id: string
       name: string
     }
@@ -136,7 +136,7 @@ export type DockEntry =
       key: string
       kind: 'terminal-you'
       priority: 3
-      tone: 'neutral'
+      tone: 'you'
       id: string
       name: string
     }
@@ -144,14 +144,14 @@ export type DockEntry =
       key: string
       kind: 'browser-agent'
       priority: 4
-      tone: 'neutral'
+      tone: 'agent'
       acting: boolean
     }
   | {
       key: string
       kind: 'device-agent'
       priority: 4
-      tone: 'neutral'
+      tone: 'agent'
       id: string
       name: string
       acting: boolean
@@ -161,14 +161,14 @@ export type DockEntry =
       kind: 'device-group'
       groupKind: 'devices'
       priority: 4
-      tone: 'neutral'
+      tone: 'agent'
       items: DockGroupItem[]
     }
   | {
       key: string
       kind: 'terminal-agent'
       priority: 4
-      tone: 'neutral'
+      tone: 'agent'
       id: string
       name: string
       acting: boolean
@@ -178,7 +178,7 @@ export type DockEntry =
       kind: 'terminal-group'
       groupKind: 'terminals'
       priority: 4
-      tone: 'neutral'
+      tone: 'agent'
       items: DockGroupItem[]
     }
   | {
@@ -352,7 +352,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         key: 'computer:waiting',
         kind: 'computer-waiting',
         priority: 1,
-        tone: 'amber',
+        tone: 'asks',
         app: computerWaitingApp,
       })
     } else if (hasAgent) {
@@ -361,7 +361,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: 'computer:you',
           kind: 'computer-you',
           priority: 3,
-          tone: 'neutral',
+          tone: 'you',
           app: computer.app,
         })
       } else {
@@ -386,17 +386,17 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: 'browser:asks',
           kind: 'browser-asks',
           priority: 1,
-          tone: 'amber',
+          tone: 'asks',
           ask: browser.ask,
         })
       } else if (browser.kind === 'you') {
-        p3.push({ key: 'browser:you', kind: 'browser-you', priority: 3, tone: 'neutral' })
+        p3.push({ key: 'browser:you', kind: 'browser-you', priority: 3, tone: 'you' })
       } else {
         p4.push({
           key: 'browser:agent',
           kind: 'browser-agent',
           priority: 4,
-          tone: 'neutral',
+          tone: 'agent',
           acting: browser.acting,
         })
       }
@@ -410,7 +410,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: `device:asks:${device.id}`,
           kind: 'device-asks',
           priority: 1,
-          tone: 'amber',
+          tone: 'asks',
           id: device.id,
           name: device.name,
           ask: device.control.ask,
@@ -420,7 +420,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: `device:you:${device.id}`,
           kind: 'device-you',
           priority: 3,
-          tone: 'neutral',
+          tone: 'you',
           id: device.id,
           name: device.name,
         })
@@ -439,7 +439,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         key: `device:agent:${only.id}`,
         kind: 'device-agent',
         priority: 4,
-        tone: 'neutral',
+        tone: 'agent',
         id: only.id,
         name: only.name,
         acting: only.acting,
@@ -450,7 +450,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         kind: 'device-group',
         groupKind: 'devices',
         priority: 4,
-        tone: 'neutral',
+        tone: 'agent',
         items: agentDevices,
       })
     }
@@ -463,7 +463,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: `terminal:password:${terminal.id}`,
           kind: 'terminal-password',
           priority: 1,
-          tone: 'amber',
+          tone: 'asks',
           id: terminal.id,
           name: terminal.name,
         })
@@ -475,7 +475,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: `terminal:asks:${terminal.id}`,
           kind: 'terminal-asks',
           priority: 1,
-          tone: 'amber',
+          tone: 'asks',
           id: terminal.id,
           name: terminal.name,
           ask: terminal.control.ask,
@@ -485,7 +485,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           key: `terminal:you:${terminal.id}`,
           kind: 'terminal-you',
           priority: 3,
-          tone: 'neutral',
+          tone: 'you',
           id: terminal.id,
           name: terminal.name,
         })
@@ -504,7 +504,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         key: `terminal:agent:${only.id}`,
         kind: 'terminal-agent',
         priority: 4,
-        tone: 'neutral',
+        tone: 'agent',
         id: only.id,
         name: only.name,
         acting: only.acting,
@@ -515,7 +515,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         kind: 'terminal-group',
         groupKind: 'terminals',
         priority: 4,
-        tone: 'neutral',
+        tone: 'agent',
         items: agentTerminals,
       })
     }

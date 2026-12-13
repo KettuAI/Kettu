@@ -8,7 +8,6 @@ import {
   Add01Icon,
   Alert02Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
@@ -49,7 +48,13 @@ import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@renderer/components/ui/collapsible'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { PANEL } from '@renderer/features/session/entries/helpers'
 import { errorMessage } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -65,11 +70,15 @@ import {
 } from '../settings-dialog'
 import {
   PARTNER_APPLY_URL,
+  balanceSpecToDraft,
   catalogGroupOf,
+  draftToBalanceSpec,
+  emptyBalanceSpecDraft,
   enabledModelsCount,
   formatCurrencyAmount,
   headersToRecord,
   hostOfEndpoints,
+  isBalanceSpecDraftValid,
   openExternalUrl,
   presetConsoleName,
   presetDescription,
@@ -78,7 +87,9 @@ import {
   protocolShortName,
   resolveActivePresetRoute,
   searchCatalogPresets,
+  type BalanceSpecDraft,
 } from './helpers'
+import { BalanceSpecFields } from './balance-fields'
 import { ModelFamilyPicker } from './model-family-picker'
 import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
@@ -100,6 +111,19 @@ interface ImportNoticeState {
 }
 
 type KeyState = 'empty' | 'testing' | 'error' | 'ok'
+
+function defaultBalanceDraftForScreen(screen: ScreenState): BalanceSpecDraft {
+  if (screen.kind === 'custom') {
+    return { ...emptyBalanceSpecDraft(), reader: 'auto' }
+  }
+  if (screen.kind === 'preset') {
+    if (screen.preset.balance) return balanceSpecToDraft(screen.preset.balance)
+    if (!screen.preset.noBalanceApi && screen.preset.category !== 'local') {
+      return { ...emptyBalanceSpecDraft(), reader: 'auto' }
+    }
+  }
+  return emptyBalanceSpecDraft()
+}
 
 function buildInitialModelsFromPreset(preset: ProviderPreset): ProviderModel[] {
   return preset.models.map((m) => ({
@@ -256,6 +280,9 @@ export function AddProviderDialog({
     start.kind === 'preset' ? start.preset.authKind : 'bearer',
   )
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([])
+  const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
+    defaultBalanceDraftForScreen(start.kind === 'import' ? { kind: 'pick' } : start),
+  )
   const [advOpen, setAdvOpen] = useState(false)
 
   const [testing, setTesting] = useState(false)
@@ -299,6 +326,7 @@ export function AddProviderDialog({
     )
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
+    setBalanceDraft(defaultBalanceDraftForScreen(next))
     setAdvOpen(false)
     setTesting(false)
     setTestResult(null)
@@ -339,6 +367,7 @@ export function AddProviderDialog({
       setOverrideEndpoints({ ...initialEndpoints })
       setAuthKind(resolved.preset.authKind)
       setHeaders(headerRows)
+      setBalanceDraft(defaultBalanceDraftForScreen({ kind: 'preset', preset: resolved.preset }))
       setAdvOpen(headerRows.length > 0)
       setModels(buildInitialModelsFromPreset(resolved.preset))
       setImportNotice({
@@ -367,8 +396,18 @@ export function AddProviderDialog({
     setOverrideEndpoints({ ...resolved.endpoints })
     setAuthKind(resolved.authKind)
     setHeaders(headerRows)
+    setBalanceDraft(
+      resolved.balanceSpec
+        ? balanceSpecToDraft(resolved.balanceSpec)
+        : defaultBalanceDraftForScreen({ kind: 'custom' }),
+    )
     setApiKey(resolved.apiKey ?? '')
-    setAdvOpen(hasExplicitEndpoints || resolved.authKind !== 'bearer' || headerRows.length > 0)
+    setAdvOpen(
+      hasExplicitEndpoints ||
+        resolved.authKind !== 'bearer' ||
+        headerRows.length > 0 ||
+        Boolean(resolved.balanceSpec),
+    )
     setModels(
       resolved.models.map((id) => ({
         id,
@@ -504,6 +543,10 @@ export function AddProviderDialog({
     setTesting(true)
     setSaveError(null)
     try {
+      const testBalanceSpec =
+        !isLocalTarget && isBalanceSpecDraftValid(balanceDraft)
+          ? draftToBalanceSpec(balanceDraft)
+          : null
       let input: ProviderTestInput
       if (screen.kind === 'custom') {
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
@@ -520,6 +563,7 @@ export function AddProviderDialog({
               : authKind,
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
+          balanceSpec: testBalanceSpec,
         }
       } else {
         input = {
@@ -534,11 +578,14 @@ export function AddProviderDialog({
               : authKind,
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
-          balanceSpec: screen.preset.balance ?? null,
+          balanceSpec: testBalanceSpec,
         }
       }
       const res = await onTest(input)
       setTestResult(res)
+      if (res.detectedBalanceSpec) {
+        setBalanceDraft(balanceSpecToDraft(res.detectedBalanceSpec))
+      }
       if (res.outcome === 'ok' || res.outcome === 'no_models_endpoint') {
         setModels((prev) => {
           if (screen.kind === 'preset') {
@@ -612,15 +659,17 @@ export function AddProviderDialog({
         ? summarizeImportTargetHosts(
             effectiveEndpoints,
             screen.kind === 'custom' ? customAddress.trim() || undefined : undefined,
+            screen.kind === 'custom' ? balanceDraft.url.trim() || undefined : undefined,
           )
         : [],
-    [importNotice, effectiveEndpoints, screen.kind, customAddress],
+    [importNotice, effectiveEndpoints, screen.kind, customAddress, balanceDraft.url],
   )
 
   const canSaveAfterTest = testPassed || errorKind === 'insufficient_balance'
+  const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
 
   const canSubmit = (() => {
-    if (saving || testing || screen.kind === 'pick') return false
+    if (saving || testing || screen.kind === 'pick' || !balanceValid) return false
     if (screen.kind === 'preset') {
       if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
@@ -654,6 +703,15 @@ export function AddProviderDialog({
           ? 'none'
           : authKind
       const customHdrs = headersToRecord(headers)
+      const finalBalanceSpec = isLocalTarget
+        ? null
+        : balanceDraft.reader === 'auto'
+          ? testResult?.detectedBalanceSpec
+            ? testResult.detectedBalanceSpec
+            : testResult?.outcome === 'ok' || testResult?.outcome === 'no_models_endpoint'
+              ? null
+              : draftToBalanceSpec(balanceDraft)
+          : draftToBalanceSpec(balanceDraft)
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {
@@ -666,7 +724,7 @@ export function AddProviderDialog({
               ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
               apiKey: trimmedKey,
               currency: importNotice?.currency ?? screen.preset.currency ?? null,
-              balanceSpec: screen.preset.balance ?? null,
+              balanceSpec: finalBalanceSpec,
               models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
             }
           : {
@@ -677,6 +735,7 @@ export function AddProviderDialog({
               ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
               apiKey: trimmedKey,
               ...(importNotice?.currency ? { currency: importNotice.currency } : {}),
+              balanceSpec: finalBalanceSpec,
               models,
             }
       await onCreate(input)
@@ -768,12 +827,14 @@ export function AddProviderDialog({
       if (models.length > 0) {
         parts.push(t('providers.test.summaryModels', { count: models.length }))
       }
-      if (testResult.balance && testResult.balance.total !== null) {
-        parts.push(
-          t('providers.test.summaryBalance', {
-            amount: formatCurrencyAmount(testResult.balance.total, testResult.balance.currency),
-          }),
-        )
+      if (
+        testResult.balance &&
+        (testResult.balance.unlimited || testResult.balance.total !== null)
+      ) {
+        const amount = testResult.balance.unlimited
+          ? t('providers.detail.balance.unlimited')
+          : formatCurrencyAmount(testResult.balance.total!, testResult.balance.currency)
+        parts.push(t('providers.test.summaryBalance', { amount }))
       }
       return (
         <span className="kmp-sum kmp-sum--ok">
@@ -1390,23 +1451,18 @@ export function AddProviderDialog({
               )}
 
               {/* Collapsible Advanced: per-protocol endpoint overrides, authKind, custom headers */}
-              <div className="kmp-m5-adv-wrap">
-                <button
-                  type="button"
-                  className="kmp-m5-adv"
-                  aria-expanded={advOpen}
-                  onClick={() => setAdvOpen((prev) => !prev)}
-                >
-                  <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+              <Collapsible className="kmp-m5-adv-wrap" open={advOpen} onOpenChange={setAdvOpen}>
+                <CollapsibleTrigger className="kmp-m5-adv">
+                  <Icon icon={ArrowDown01Icon} size={12} />
                   {t('providers.add.advancedToggle')}
                   <span>
                     {screen.kind === 'custom'
                       ? t('providers.add.advancedHintCustom')
                       : t('providers.add.advancedHintPreset')}
                   </span>
-                </button>
+                </CollapsibleTrigger>
 
-                {advOpen && (
+                <CollapsibleContent className={PANEL}>
                   <div className="kmp-m5-adv-body">
                     {PROVIDER_PROTOCOLS.map((proto) => (
                       <div key={proto} className="kmp-m5-addr">
@@ -1507,9 +1563,24 @@ export function AddProviderDialog({
                         ))}
                       </div>
                     )}
+
+                    {!isLocalTarget && (
+                      <BalanceSpecFields
+                        draft={balanceDraft}
+                        endpoints={effectiveEndpoints}
+                        baseUrl={screen.kind === 'custom' ? customAddress : undefined}
+                        presetReader={
+                          screen.kind === 'preset' ? (screen.preset.balance?.reader ?? null) : null
+                        }
+                        onChange={(next) => {
+                          setBalanceDraft(next)
+                          if (testResult) setTestResult(null)
+                        }}
+                      />
+                    )}
                   </div>
-                )}
-              </div>
+                </CollapsibleContent>
+              </Collapsible>
 
               {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
               {testPassed && (

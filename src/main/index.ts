@@ -217,6 +217,7 @@ import { devicePlatformForRun, systemReleaseForRun } from './system-name'
 import { rendererPage } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
+import { answerThemeCall } from './theme-call'
 import { effectiveDirect, hostSettings, reachesHost, terminalSettings } from './settings-schema'
 import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
@@ -1423,11 +1424,17 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
-            request.allowTarget || request.allowUpload || request.isolated
+            request.allowTarget ||
+              request.allowUpload ||
+              request.isolated ||
+              request.strictOrigins !== undefined
               ? {
                   allowTarget: request.allowTarget,
                   allowUpload: request.allowUpload,
                   isolated: request.isolated,
+                  ...(request.strictOrigins !== undefined
+                    ? { strictOrigins: request.strictOrigins }
+                    : {}),
                 }
               : undefined,
           )
@@ -1440,6 +1447,11 @@ async function start(): Promise<void> {
         desktop: true,
         facts: () => settingsFacts(),
         changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
+      }),
+    themeCall: (call) =>
+      answerThemeCall(call, {
+        themes,
+        chosenId: () => settings.get().appearance.colorTheme,
       }),
     resolveSystemProxy: async (url) => {
       await systemProxyReady

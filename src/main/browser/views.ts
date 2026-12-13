@@ -526,6 +526,9 @@ export class BrowserViews {
         const browser = this.browsers.get(sessionId)
         if (browser) this.emit(browser)
       },
+      ...(deps.settings
+        ? { strictPermissions: () => deps.settings!().general.strictPermissions === true }
+        : {}),
       ...(deps.originWaitMs !== undefined ? { waitMs: deps.originWaitMs } : {}),
     })
     this.overlay = new PageOverlay({
@@ -549,6 +552,11 @@ export class BrowserViews {
   /** The project a session's browser belongs to, from the agent's call that drives it. */
   setProject(sessionId: string, projectPath: string): void {
     this.origins.setProject(sessionId, projectPath)
+  }
+
+  /** Updates whether external `http(s)` origins require per-site confirmation cards for `sessionId`. */
+  setStrictOrigins(sessionId: string, strict: boolean): void {
+    this.origins.setStrictOrigins(sessionId, strict)
   }
 
   /**

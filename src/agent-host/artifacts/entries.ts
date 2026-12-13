@@ -31,6 +31,7 @@ type OwnKindEntry = Extract<
       | 'settings_change'
       | 'routine_change'
       | 'mcp_change'
+      | 'extension_change'
       | 'bot_change'
       | 'bot_target_access'
       | 'bot_ssh_access'
@@ -193,6 +194,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'settings_change':
     case 'routine_change':
     case 'mcp_change':
+    case 'extension_change':
     case 'bot_change':
     case 'bot_target_access':
     case 'bot_ssh_access':

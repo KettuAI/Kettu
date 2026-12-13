@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Add01Icon, Edit02Icon, QrCodeIcon, UserSwitchIcon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
-import { DEFAULT_SETTINGS } from '@shared/settings'
+import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -14,6 +14,7 @@ import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { useApply } from './use-apply'
 import { AddHostDialog } from './host-add'
 import {
   connectionText,
@@ -32,7 +33,7 @@ import { closeRequest } from './pair-close'
 import { relayLatencyTier } from './relay-latency'
 import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { ControlError, IconAction, Pill, SetButton, SettingSwitch } from './controls'
+import { ControlError, IconAction, Pill, Segmented, SetButton, SettingSwitch } from './controls'
 import { GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
 import {
   SettingsDialogBody,
@@ -555,6 +556,34 @@ export function AutoUpdateSshDaemonsSwitch({ label }: { label: string }) {
     <>
       <ControlError error={error} />
       <SettingSwitch label={label} checked={checked} onChange={toggle} />
+    </>
+  )
+}
+
+/**
+ * What Kettu calls this computer without a custom name: "This computer" or its system name. A
+ * custom name wins either way, so the choice waits while one is set.
+ */
+export function ThisComputerNameChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettingsStore((s) => s.settings.appearance.thisComputerName)
+  const named = useSettingsStore((s) => !!s.settings.remote.name?.trim())
+  const systemName = useHostsStore((s) => s.status?.self.systemName?.trim() ?? '')
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<ThisComputerName>
+        label={label}
+        size="md"
+        value={value}
+        disabled={named}
+        options={[
+          { value: 'thisComputer', label: t('hosts.naming.thisComputer') },
+          { value: 'systemName', label: systemName || t('hosts.naming.systemName') },
+        ]}
+        onChange={(next) => apply({ appearance: { thisComputerName: next } })}
+      />
     </>
   )
 }

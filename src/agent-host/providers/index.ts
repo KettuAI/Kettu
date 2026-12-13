@@ -6,6 +6,8 @@ import type {
   ProviderBalance,
   ProviderCreateInput,
   ProviderPresetsState,
+  ProviderRefreshModelsInput,
+  ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
   ProviderSyncModelsResult,
   ProviderTestInput,
@@ -25,8 +27,13 @@ export {
   type ProviderManifestResult,
   type SignedProviderManifest,
 } from './manifest'
-export { readProviderBalance, hasBalanceReader } from './balance'
-export { testProviderConnection, modelsEndpointUrl, buildProviderAuthHeaders } from './probe'
+export { detectProviderBalance, readProviderBalance, hasBalanceReader } from './balance'
+export {
+  testProviderConnection,
+  fetchProviderModels,
+  modelsEndpointUrl,
+  buildProviderAuthHeaders,
+} from './probe'
 
 export interface ProviderLibraryService {
   list(): ModelProvider[]
@@ -41,6 +48,7 @@ export interface ProviderLibraryService {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
   /** Internal host-only secret lookup; never exposed over RPC. */
   getSecretKey(providerId: string): string | null
   /** Internal price lookup for usage cost calculation. */

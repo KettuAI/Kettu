@@ -1,6 +1,6 @@
 {
-  "sequence": 6,
-  "updatedAt": "2026-12-13T15:00:00Z",
+  "sequence": 7,
+  "updatedAt": "2026-12-14T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -48,7 +48,9 @@
         }
       ],
       "authKind": "bearer",
-      "balance": null,
+      "balance": {
+        "reader": "new-api"
+      },
       "modelKeywords": [
         "claude",
         "gpt",

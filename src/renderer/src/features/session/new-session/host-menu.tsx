@@ -26,6 +26,7 @@ export function HostMenu({
   onChoose: (hostId: string | null) => void
 }) {
   const { t } = useTranslation('session')
+  const { t: ts } = useTranslation('settings')
   const hosts = useOtherHosts()
   const here = useHostInfo(null)
   const chosen = useHostInfo(hostId)
@@ -45,26 +46,42 @@ export function HostMenu({
         <HostIcon platform={chosen.platform} className="size-3.5" />
         <span className="kettu-tray-link__text">{chosen.name}</span>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={8} className="min-w-56">
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        restOnChecked
+        className="k-host-menu"
+      >
+        <div className="k-host-menu__head" aria-hidden>
+          <span className="k-host-menu__title">{t('newSession.hostsHeader')}</span>
+          <span className="k-load-menu">
+            <span className="k-load-menu__value">{ts('hosts.load.cpu')}</span>
+            <span className="k-load-menu__value">{ts('hosts.load.mem')}</span>
+          </span>
+        </div>
         <DropdownMenuRadioGroup
           value={hostId ?? THIS_COMPUTER}
           onValueChange={(value) => onChoose(value === THIS_COMPUTER ? null : String(value))}
         >
-          <DropdownMenuRadioItem value={THIS_COMPUTER}>
+          <DropdownMenuRadioItem value={THIS_COMPUTER} check={false}>
             <HostIcon platform={here.platform} />
-            <span className="min-w-0 flex-1 truncate">{here.name}</span>
+            <span className="k-host-menu__name">{here.name}</span>
             <HostMenuLoad hostId={null} />
           </DropdownMenuRadioItem>
           {hosts.map((host) => (
-            <DropdownMenuRadioItem key={host.id} value={host.id} disabled={isAway(host.connection)}>
+            <DropdownMenuRadioItem
+              key={host.id}
+              value={host.id}
+              disabled={isAway(host.connection)}
+              check={false}
+            >
               <HostIcon platform={host.platform} />
-              <span className="min-w-0 flex-1 truncate">{host.name}</span>
+              <span className="k-host-menu__name">{host.name}</span>
               {isAway(host.connection) ? (
-                <span className="shrink-0 pr-1 text-xs text-muted-foreground">
-                  {t('newSession.hostOffline')}
-                </span>
+                <span className="k-host-menu__offline">{t('newSession.hostOffline')}</span>
               ) : (
-                host.connection.state === 'online' && <HostMenuLoad hostId={host.id} />
+                <HostMenuLoad hostId={host.id} watch={host.connection.state === 'online'} />
               )}
             </DropdownMenuRadioItem>
           ))}

@@ -49,6 +49,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import {
+  refreshHostProviderModels,
   reloadAgentProviderConfig,
   reloadHostProvidersList,
   setAgentProviderConfig,
@@ -121,8 +122,9 @@ function terminalCommandName(harnessId: HarnessId): string {
 }
 
 function selectableModelsFor(provider: ModelProvider, currentModel?: string | null): string[] {
-  const enabled = provider.models.filter((m) => m.enabled).map((m) => m.id)
-  const base = enabled.length > 0 ? enabled : provider.models.map((m) => m.id)
+  const available = provider.models.filter((m) => !m.missingUpstream)
+  const enabled = available.filter((m) => m.enabled).map((m) => m.id)
+  const base = enabled.length > 0 ? enabled : available.map((m) => m.id)
   const list = [...base]
   if (currentModel && !list.includes(currentModel)) {
     list.unshift(currentModel)
@@ -169,6 +171,16 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
       void loadHostProviders({ hostId, request })
     }
   }, [hostId, libraryState.loaded, libraryState.loading, request, supported])
+
+  const boundProviderIdsKey = useMemo(
+    () => config.bindings.map((b) => b.providerId).join(','),
+    [config.bindings],
+  )
+
+  useEffect(() => {
+    if (!supported || !boundProviderIdsKey) return
+    void refreshHostProviderModels(hostId, boundProviderIdsKey.split(','))
+  }, [hostId, supported, boundProviderIdsKey])
 
   const refreshDiscovered = useCallback(async () => {
     if (!supported) {
@@ -489,7 +501,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                   totalCount === 0
                     ? t('agents.modelProviders.noModelsHint')
                     : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
-                const balance = provider.isLocal ? null : formatProviderBalance(provider.balance)
+                const balance = provider.isLocal
+                  ? null
+                  : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))
                 const isAuthBad = provider.status.state === 'auth_error'
                 const isDown = provider.status.state === 'unreachable'
                 const isErr = provider.status.state === 'error'
@@ -896,6 +910,13 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             await reloadAgentProviderConfig(hostId, status.id)
           }
           toast(t('providers.toast.providerAdded'))
+          void providerActions
+            .test({
+              providerId: added.id,
+              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
+            })
+            .then(() => providerActions.refresh())
+            .catch(() => {})
           return added
         }}
       />

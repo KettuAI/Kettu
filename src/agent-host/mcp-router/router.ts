@@ -897,7 +897,9 @@ function sharingOf(server: MarketServer): Sharing {
  * it.
  */
 export function routingHeaders(headers: Headers, payload: unknown): void {
-  if (typeof payload !== 'string' || !payload.includes(MODERN_VERSION)) return
+  if (typeof payload !== 'string') return
+  const modernHeader = headers.get('mcp-protocol-version') === MODERN_VERSION
+  if (!modernHeader && !payload.includes(MODERN_VERSION)) return
   let message: Message | null
   try {
     message = readMessage(JSON.parse(payload))
@@ -905,7 +907,8 @@ export function routingHeaders(headers: Headers, payload: unknown): void {
     return
   }
   if (!message || !('method' in message)) return
-  if (isRequest(message) && metaOf(message.params)[META_VERSION] !== MODERN_VERSION) return
+  const isModern = modernHeader || metaOf(message.params)[META_VERSION] === MODERN_VERSION
+  if (!isModern) return
   headers.set('Mcp-Method', message.method)
   const name = message.params?.name ?? message.params?.uri
   if (

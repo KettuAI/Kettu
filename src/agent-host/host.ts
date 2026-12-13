@@ -114,6 +114,9 @@ import type {
   SettingsCall,
   SettingsCallAnswer,
   SettingsSnapshot,
+  ThemeCall,
+  ThemeCallAnswer,
+  ThemeCallResult,
 } from '@shared/host-control'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
@@ -290,6 +293,11 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
+import {
+  EXTENSION_WAIT_MS,
+  ExtensionStaleUndo,
+  ExtensionTools,
+} from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
@@ -1031,11 +1039,16 @@ export class AgentHost {
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
+  /** Theme calls awaiting main's or the daemon's answer. */
+  private readonly themeCalls = new Map<number, (answer: ThemeCallAnswer) => void>()
+  private nextThemeCall = 1
   /** The settings tools of Kettu's MCP service. */
   private readonly settingsTools: SettingsTools
   private readonly routineTools: RoutineTools
   /** The MCP library tools of Kettu's MCP service. */
   private readonly mcpTools: McpTools
+  /** Built-in Marketplace extension tools (Plugins, Skills, Themes). */
+  private readonly extensionTools: ExtensionTools
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
   private readonly botTools: BotTools
@@ -1588,6 +1601,9 @@ export class AgentHost {
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
+      directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      recordApplied: (sessionId, ask, outcome) =>
+        this.sessions.routineApplied(sessionId, ask, outcome),
     })
     this.mcpTools = new McpTools({
       servers: () => this.settings.marketplace.mcp,
@@ -1629,6 +1645,94 @@ export class AgentHost {
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
         this.sessions.mcpSettled(sessionId, entryId, outcome, restore),
+    })
+    this.extensionTools = new ExtensionTools({
+      searchCommunity: (query) => this.marketCommunity.directory(query),
+      getListing: (id) => this.marketCommunity.listing(id),
+      skillCatalog: async () => {
+        const res = await this.marketSkills.skills(false, true)
+        return { catalog: res.catalog, error: res.error }
+      },
+      searchMcpCatalog: async (query) => {
+        if (query) {
+          const res = await this.marketCatalog.search(query)
+          return { items: res.items, error: res.error }
+        }
+        const catalog = await this.marketCatalog.catalog(false, true)
+        const seen = new Set<string>()
+        const items = catalog.sections.flatMap((section) =>
+          section.items.filter((item) => {
+            if (seen.has(item.id)) return false
+            seen.add(item.id)
+            return true
+          }),
+        )
+        return { items, error: catalog.error }
+      },
+      mcpServers: () => this.settings.marketplace.mcp,
+      listPlugins: () => this.plugins.list(),
+      inspectPlugin: (source) => this.plugins.inspect(source),
+      installPlugin: (token) => this.plugins.install(token),
+      discardPlugin: (token) => this.plugins.discard(token),
+      uninstallPlugin: (id) => this.plugins.uninstall(id),
+      setPluginEnabled: (id, enabled) => this.plugins.setEnabled(id, enabled),
+      setPluginToolAgents: (id, agents) => this.plugins.setToolAgents(id, agents),
+      listSkills: () => this.settings.marketplace.skills,
+      builtinSkills: () => this.marketSkills.builtinSkills().skills,
+      disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
+      previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      addSkill: (source) => this.marketSkills.add(source),
+      putSkills: async (skills) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: skills } } },
+        })
+        await this.marketSkills.sync()
+      },
+      removeSkills: async (ids) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { remove: ids } } },
+        })
+        await this.marketSkills.sync()
+      },
+      setDisabledBuiltinSkills: async (names) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { disabledBuiltinSkills: names } },
+        })
+      },
+      listThemes: async () => {
+        const res = await this.themeCall({ kind: 'list' })
+        if (res.kind !== 'list') throw new Error('Unexpected theme list response.')
+        return { chosen: res.chosen, themes: res.themes }
+      },
+      installMarketplaceTheme: async (listingId, use) => {
+        const res = await this.themeCall({ kind: 'installMarketplace', listingId, use })
+        if (res.kind !== 'installMarketplace') {
+          throw new Error('Unexpected theme install response.')
+        }
+        return { result: res.result, chosen: res.chosen }
+      },
+      removeTheme: async (id) => {
+        const res = await this.themeCall({ kind: 'remove', id })
+        if (res.kind !== 'remove') throw new Error('Unexpected theme remove response.')
+        return res.removed
+      },
+      setActiveTheme: async (id) => {
+        await this.settingsCall({
+          kind: 'change',
+          patch: { appearance: { colorTheme: id } },
+        })
+      },
+      agents: () => this.agents.statuses(),
+      directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
+      recorded: (sessionId, ask, outcome, restore) =>
+        this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
+      ask: (sessionId, ask) => this.sessions.extensionAsked(sessionId, ask, EXTENSION_WAIT_MS),
+      settle: (sessionId, entryId, outcome, restore, install) =>
+        this.sessions.extensionSettled(sessionId, entryId, outcome, restore, install),
     })
     this.botTools = new BotTools({
       list: () => this.bots.list(),
@@ -1679,10 +1783,20 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
-        this.sessions.isOwnerDirectBotMain(sessionId) && this.sessions.starterRank(sessionId) === 4,
+        this.settings.strictPermissions !== true &&
+        this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.starterRank(sessionId) === 4,
       recordApplied: (sessionId, ask, outcome) => {
         this.sessions.botChangeApplied(sessionId, ask, outcome)
+      },
+      canAutoApproveTargetAccess: (sessionId) =>
+        this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.directConfigAccess(sessionId) &&
+        !this.bots.isHandoffMainTurn(sessionId),
+      recordTargetAccessApplied: (sessionId, ask, outcome) => {
+        this.sessions.botTargetAccessApplied(sessionId, ask, outcome)
       },
       askTargetAccess: (sessionId, ask, waitMs) => {
         const asked = this.sessions.botTargetAccessAsked(sessionId, ask, waitMs)
@@ -2055,6 +2169,7 @@ export class AgentHost {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
+          allowAppsDirectly: (sessionId) => this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>
@@ -2264,7 +2379,8 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+              this.sessions.relaxedSurfaceAccess(sessionId),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2310,7 +2426,8 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+              this.sessions.relaxedSurfaceAccess(sessionId),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -2322,10 +2439,14 @@ export class AgentHost {
           isExternalStarter(sessionId)
             ? (this.settings.defaultAgent ?? 'claude-code')
             : this.sessions.sessionAgent(sessionId),
-        accessOf: (sessionId) =>
-          isExternalStarter(sessionId)
-            ? { planning: false, fullAccess: false }
-            : this.sessions.surfaceAccessOf(sessionId),
+        accessOf: (sessionId) => {
+          if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
+          const access = this.sessions.surfaceAccessOf(sessionId)
+          if (!access.planning && this.sessions.relaxedSurfaceAccess(sessionId)) {
+            return { planning: false, fullAccess: true }
+          }
+          return access
+        },
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2342,6 +2463,7 @@ export class AgentHost {
       sessionFolder: (sessionId) => this.sessions.sessionFolder(sessionId),
       ...(this.computer ? { computer: this.computer } : {}),
       market: this.marketTools,
+      extensions: this.extensionTools,
       settings: this.settingsTools,
       routines: this.routineTools,
       mcp: this.mcpTools,
@@ -2391,7 +2513,6 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
-        isShowing: (sessionId) => this.sessions.isShowingSubtree(sessionId),
         autoArchiveSettings: () => ({
           finishedSessions:
             this.settings.autoArchiveFinishedSessions ??
@@ -2749,9 +2870,7 @@ export class AgentHost {
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
       },
-      onOpenCodeEnvChanged: (agentId) => {
-        void this.agents.agentEnvChanged(agentId).catch(() => {})
-      },
+      onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
     })
     this.sessions = new SessionManager({
       platform,
@@ -3089,6 +3208,7 @@ export class AgentHost {
           this.settingsTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.extensionTools.turnEnded(sessionId)
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.decisionTools.turnEnded(sessionId)
@@ -3253,6 +3373,7 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
       botWorkHasActiveRequest: (sessionId) =>
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
@@ -4248,7 +4369,8 @@ export class AgentHost {
       host.agentOptions.dropModeOption('pi')
     }
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
-    // so every client sees them immediately without auto-rerunning any turn.
+    // so every client sees them immediately; update-interrupted sessions auto-resume below when
+    // enabled once worktree and agent detection finish.
     const interruptedIds = await host.sessions
       .reconcileInterruptedOnStartup(pendingUpdateResume)
       .catch((error: unknown) => {
@@ -4256,11 +4378,7 @@ export class AgentHost {
         return [] as string[]
       })
     if (interruptedIds.length > 0) {
-      writeLog(
-        'info',
-        'host',
-        `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
-      )
+      writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
     }
     const pendingFileAccessReopen = await consumeFileAccessReopen(options.userDataPath, {
       log: (level, message) => writeLog(level, 'host', message),
@@ -4306,7 +4424,7 @@ export class AgentHost {
     host.pushPluginState()
     void host.pluginThemes.sync()
     host.sendFolders()
-    void host.sessions.checkWorktrees()
+    const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
     if (pendingFileAccessReopen && fileAccessReopenGranted) {
       setTimeout(() => {
@@ -4349,13 +4467,17 @@ export class AgentHost {
     host.agents.startLimitReads()
     host.agents.startSignInEndReads()
     void host.agents.removeAntigravityUsageServer()
-    void host.agents.detectAll().then(() => {
+    const agentsDetected = host.agents.detectAll()
+    void agentsDetected.then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
+    if (pendingUpdateResume && interruptedIds.length > 0) {
+      host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
+    }
     return host
   }
 
@@ -4916,6 +5038,11 @@ export class AgentHost {
     }
     if (previous.continueAfterLimit !== next.continueAfterLimit) {
       this.sessions.continueSettingChanged(next.continueAfterLimit)
+    }
+    if (previous.autoResumeAfterUpdate !== next.autoResumeAfterUpdate) {
+      this.sessions.autoResumeAfterUpdateSettingChanged(
+        next.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
+      )
     }
     // A step held for a tool the host lacked may start once it is installed and on.
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
@@ -5649,6 +5776,26 @@ export class AgentHost {
     resolve(answer)
   }
 
+  /** Lists, installs, or undoes themes via main's or the daemon's ThemeStore. */
+  private themeCall(call: ThemeCall): Promise<ThemeCallResult> {
+    const callId = this.nextThemeCall++
+    return new Promise<ThemeCallAnswer>((resolve) => {
+      this.themeCalls.set(callId, resolve)
+      this.options.send({ type: 'host:theme-call', callId, call })
+    }).then((answer) => {
+      if ('error' in answer) throw new Error(answer.error)
+      return answer.result
+    })
+  }
+
+  /** `theme-result`: main's or the daemon's answer to a theme call. */
+  themeResult(callId: number, answer: ThemeCallAnswer): void {
+    const resolve = this.themeCalls.get(callId)
+    if (!resolve) return
+    this.themeCalls.delete(callId)
+    resolve(answer)
+  }
+
   /** What the settings tools read of the host itself: its agents and harnesses, and their facts. */
   private async settingsLocal(): Promise<LocalFacts> {
     const statuses = this.agents
@@ -5790,6 +5937,21 @@ export class AgentHost {
       throw new HostError('unavailable', (error as Error).message)
     }
     this.sessions.mcpSettled(sessionId, entryId, { kind: 'done', undone: true })
+  }
+
+  /** Undo on an extension install or switch line: reverts unless modified externally since. */
+  private async undoExtension(sessionId: string, entryId: string): Promise<void> {
+    const restore = this.sessions.extensionChange(sessionId, entryId)
+    try {
+      await this.extensionTools.undo(restore)
+    } catch (error) {
+      if (error instanceof ExtensionStaleUndo) {
+        this.sessions.extensionSettled(sessionId, entryId, { kind: 'done', stale: true })
+        throw new HostError('conflict', error.message)
+      }
+      throw new HostError('unavailable', (error as Error).message)
+    }
+    this.sessions.extensionSettled(sessionId, entryId, { kind: 'done', undone: true })
   }
 
   private previewMcp(text: string, portId: string): McpDiscoveryRow[] {
@@ -7127,9 +7289,31 @@ export class AgentHost {
     }
   }
 
-  /** Resolves once startup interrupted-session reconciliation has settled. */
+  /** Resolves once startup post-update auto-resume dispatch has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
+  }
+
+  /**
+   * Schedules throttled post-update auto-resume for sessions freshly reconciled from this launch's
+   * `update-resume.json`, waiting until worktree and agent detection finish first.
+   */
+  private scheduleUpdateAutoResume(
+    interruptedIds: readonly string[],
+    worktreesChecked: Promise<void>,
+    agentsDetected: Promise<void>,
+  ): void {
+    this.updateResumePromise = Promise.all([
+      worktreesChecked.catch(() => {}),
+      agentsDetected.catch(() => {}),
+    ])
+      .then(() => {
+        if (this.stopping) return
+        return this.sessions.autoResumeAfterUpdate(interruptedIds)
+      })
+      .catch((error: unknown) => {
+        this.diagnostics.log('warn', `Post-update auto-resume failed: ${String(error)}`)
+      })
   }
 
   /** The floating label's buttons and the stop shortcut, from main. */
@@ -7803,10 +7987,15 @@ export class AgentHost {
         reason: typeof reason === 'string' ? reason : '',
       })
     }
+    const strictOrigins =
+      this.settings.strictPermissions === true ||
+      isExternalStarter(page) ||
+      this.sessions.requiresStrictBrowserOrigins(page)
+    const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     const answer =
       target.kind === 'device'
-        ? await this.deviceBrowser.call(target.portId, request)
-        : await this.mainBrowserCall(request)
+        ? await this.deviceBrowser.call(target.portId, enrichedRequest)
+        : await this.mainBrowserCall(enrichedRequest)
     if ('result' in answer) {
       const site = siteOf(answer.result.value.url)
       if (site) this.browserSites.set(page, site)
@@ -7840,6 +8029,7 @@ export class AgentHost {
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
         ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),
+        ...(request.strictOrigins !== undefined ? { strictOrigins: request.strictOrigins } : {}),
       })
     })
   }
@@ -8723,6 +8913,10 @@ export class AgentHost {
       'market.answerMcpChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerMcp(sessionId, entryId, decision, fromDevice(device)),
       'market.undoMcpChange': ({ sessionId, entryId }) => this.undoMcp(sessionId, entryId),
+      'market.answerExtensionChange': ({ sessionId, entryId, decision }, { device }) =>
+        this.sessions.answerExtension(sessionId, entryId, decision, fromDevice(device)),
+      'market.undoExtensionChange': ({ sessionId, entryId }) =>
+        this.undoExtension(sessionId, entryId),
       'market.mcpToolChanges': () =>
         this.settings.marketplace.mcp.flatMap(
           (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)) ?? [],
@@ -10563,6 +10757,7 @@ export class AgentHost {
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
       'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
+      'providers.refreshModels': (input) => this.providers.refreshModels(input ?? undefined),
       'providers.discover': (input) =>
         input?.agentId
           ? this.agentProviders.discoverForAgent(input.agentId)
@@ -10570,6 +10765,9 @@ export class AgentHost {
       'providers.import': async (input) => {
         const result = await this.agentProviders.importDiscoveredProvider(input)
         this.hub.broadcast({ type: 'providers.changed' })
+        void this.providers
+          .refreshModels({ providerIds: [result.provider.id], force: true })
+          .catch(() => {})
         return { provider: result.provider, agentId: input.agentId }
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
@@ -10588,7 +10786,13 @@ export class AgentHost {
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
-      'agentProviders.import': (params) => this.agentProviders.importDiscoveredProvider(params),
+      'agentProviders.import': async (params) => {
+        const result = await this.agentProviders.importDiscoveredProvider(params)
+        void this.providers
+          .refreshModels({ providerIds: [result.provider.id], force: true })
+          .catch(() => {})
+        return result
+      },
       'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)

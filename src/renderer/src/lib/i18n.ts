@@ -1,6 +1,12 @@
 import i18next, { type Resource } from 'i18next'
 import { initReactI18next } from 'react-i18next'
-import { i18nOptions, resolveLocale, type LanguageSetting, type Locale } from '@shared/locale'
+import {
+  addLocaleFormats,
+  i18nOptions,
+  resolveLocale,
+  type LanguageSetting,
+  type Locale,
+} from '@shared/locale'
 
 // Both languages are bundled: together they are small, and loading one on demand would hold the
 // first paint. Main, the hosts, the artifact type viewers and the menu bar panel translate their
@@ -23,6 +29,7 @@ function resources(): Resource {
 export const systemLocale: Locale = globalThis.window?.kettu?.systemLocale ?? 'en'
 
 void i18next.use(initReactI18next).init(i18nOptions(systemLocale, resources(), 'common'))
+addLocaleFormats(i18next)
 
 export const i18n = i18next
 

@@ -109,6 +109,8 @@ export interface ComputerUseDeps {
   agent(sessionId: string): { id: string; name: string }
   /** The hold changed in any way main draws, or ended. */
   held(hold: ComputerHold | null): void
+  /** Whether the session may access non-blocked desktop apps without per-app confirmation cards. */
+  allowAppsDirectly?(sessionId: string): boolean
   log: LogFn
 }
 
@@ -802,6 +804,12 @@ export class ComputerUse {
     if (this.deps.settings().allowedApps.some((allowed) => allowed.id === app.id)) return
     if (this.granted.get(sessionId)?.has(app.id)) return
     if (this.denied.get(sessionId)?.has(app.id)) throw notAllowed(app, 'deny')
+    if (this.deps.allowAppsDirectly?.(sessionId)) {
+      const apps = this.granted.get(sessionId) ?? new Set<string>()
+      apps.add(app.id)
+      this.granted.set(sessionId, apps)
+      return
+    }
     const key = `${sessionId}\n${app.id}`
     let asking = this.asking.get(key)
     if (!asking) {

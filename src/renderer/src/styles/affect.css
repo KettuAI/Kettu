@@ -1124,9 +1124,6 @@
   .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-side-label__arrow,
-  .kettu-host-label--computer,
-  .kettu-host-sub__btn,
-  .kettu-host-sub__new,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
   .kettu-pg-head__status,
@@ -1153,9 +1150,6 @@
     .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-side-label__arrow,
-    .kettu-host-label--computer,
-    .kettu-host-sub__btn,
-    .kettu-host-sub__new,
     .kettu-pg-head,
     .kettu-pg-head__arrow,
     .kettu-pg-head__status,
@@ -1236,9 +1230,33 @@ li[data-row-exit='dust'] > * {
 .kettu-side-list li > .ui-as-chat-row + ul,
 .kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
 .kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
+.kettu-side-list .kettu-host-pins > * + ul:not(:empty),
 .kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
 .kettu-side-list .kettu-pg-project-slot + .kettu-pg-project-slot {
   margin-top: var(--kettu-side-row-gap);
+}
+/* One fill glides to the row under the pointer (lib/glide-fill.ts), as the model picker's does;
+   the row it covers leaves its own hover fill to it. Rows with a fill of their own (the current
+   one, one with its menu open) keep theirs and the glide fill waits unseen. */
+.kettu-glide-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  background: var(--glide-fill-bg, var(--sidebar-item-hover-bg));
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--duration-base) var(--ease-out-expo),
+    width var(--duration-base) var(--ease-out-expo),
+    height var(--duration-base) var(--ease-out-expo),
+    opacity var(--duration-md) ease-out;
+}
+.kettu-glide-fill[data-glide='false'] {
+  transition: opacity var(--duration-md) ease-out;
+}
+[data-glide-fill] [data-glide-covered] {
+  background: transparent !important;
 }
 /* Bridge the 2 px inter-row gap from above so nested tree connectors stay continuous without
    double-blending on sibling boundaries. */
@@ -1359,7 +1377,6 @@ li[data-row-exit='dust'] > * {
     color var(--duration-fast) ease;
 }
 .kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
-.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
 .kettu-projects-sort[data-active] {
   opacity: 1;
 }
@@ -1396,20 +1413,23 @@ li[data-row-exit='dust'] > * {
   background: var(--border-subtle);
   pointer-events: none;
 }
-.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label {
-  padding: 4px 6px;
-  border-radius: calc(var(--radius) * 7 / 6);
+/* A host's heading in the all-hosts view: a row like a project's, a step bolder, its system's mark
+   in the icon column. */
+.ui-as.ui-as .kettu-host-row > .ui-as-side__item.kettu-host-row__item {
   font-size: calc(12.5px * var(--type-scale-small));
   font-weight: var(--weight-semibold);
   color: var(--ink);
-  transition: background-color var(--duration-fast) ease;
 }
-.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label:hover {
-  background: var(--hover);
-  color: var(--ink);
+/* A folded host keeps its arrow, so the fold is seen without pointing at it. */
+.kettu-host-row > .kettu-host-row__item[aria-expanded='false'] .ui-as-chat-folder__arrow {
+  opacity: 1;
 }
-.kettu-host-label--computer .kettu-host-label__name {
-  color: var(--ink);
+.kettu-host-row__logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
 }
 .kettu-host-label__state {
   display: inline-flex;
@@ -1419,107 +1439,19 @@ li[data-row-exit='dust'] > * {
   font-weight: 450;
   color: var(--faint);
 }
+/* Under the heading its Bots, pins and projects stand as blocks, a little apart. */
 .kettu-host-body {
   display: flex;
   flex-direction: column;
-  margin-top: 2px;
+  margin-top: var(--kettu-side-row-gap);
 }
-.kettu-host-sub {
-  display: flex;
-  flex-direction: column;
-}
-.kettu-host-sub + .kettu-host-sub {
+.kettu-host-body > * + * {
   margin-top: 6px;
 }
-.kettu-host-sub__head {
-  position: relative;
+.kettu-host-pins,
+.kettu-host-projects {
   display: flex;
-  align-items: center;
-  min-height: 24px;
-  padding-right: 4px;
-}
-.kettu-host-sub__btn {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  gap: calc(5px * var(--spacing-scale));
-  min-width: 0;
-  min-height: 24px;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  font-weight: var(--weight-medium);
-  line-height: 1.45;
-  text-align: left;
-  color: var(--faint);
-  transition: color var(--duration-fast) ease;
-}
-button.kettu-host-sub__btn:hover {
-  color: var(--muted);
-}
-.kettu-host-sub__btn--static {
-  cursor: default;
-}
-.kettu-host-sub__title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kettu-host-sub__count {
-  flex: none;
-  font-size: var(--text-caption);
-  font-weight: 450;
-  opacity: 0.85;
-}
-.kettu-host-sub__empty {
-  flex: none;
-  font-size: var(--text-caption);
-  font-weight: var(--weight-normal);
-  opacity: 0.72;
-}
-.kettu-host-sub__tools {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: calc(1px * var(--spacing-scale));
-}
-.kettu-host-sub__tools > .ui-as-chat-row__tool {
-  width: 22px;
-  height: 22px;
-  margin: 0;
-}
-.kettu-host-sub__add {
-  flex: none;
-  color: var(--faint);
-}
-.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-host-sub__add {
-  color: var(--muted);
-}
-.kettu-host-sub__add:hover {
-  color: var(--ink);
-}
-.kettu-host-sub__new {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
-  height: 22px;
-  padding: 0 6px;
-  border-radius: calc(var(--radius) * 5 / 6);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
-  color: var(--faint);
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.kettu-host-sub__head:is(:hover, :has(:focus-visible)) .kettu-host-sub__new {
-  color: var(--muted);
-}
-.kettu-host-sub__new:hover {
-  background: var(--hover);
-  color: var(--ink);
+  flex-direction: column;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   .kettu-projects-sort {
@@ -1531,10 +1463,6 @@ button.kettu-host-sub__btn:hover {
 }
 .kettu-side-list .ui-as-side__group > .kettu-host-head:first-child {
   margin-top: 6px;
-}
-.kettu-host-head.kettu-host-head--computer,
-.kettu-side-list .ui-as-side__group > .kettu-host-head.kettu-host-head--computer:first-child {
-  margin: 0;
 }
 .kettu-host-head > .kettu-host-label {
   flex: 1 1 0;
@@ -1554,9 +1482,7 @@ button.kettu-host-sub__btn:hover {
     opacity var(--duration-fast) ease;
 }
 .kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu])
-  .kettu-locate-session:not([data-disabled]),
-.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu])
-  .kettu-locate-session--nested:not([data-disabled]) {
+  .kettu-locate-session:not([data-disabled]) {
   color: var(--muted);
 }
 .kettu-locate-session:not([data-disabled]):hover {
@@ -1618,7 +1544,6 @@ button.kettu-host-sub__btn:hover {
 .ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
-.ui-as-app[data-collapsed] .kettu-host-sub__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats,
 .ui-as-app[data-collapsed] .kettu-pg-head-row,
@@ -1626,7 +1551,7 @@ button.kettu-host-sub__btn:hover {
 .ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
 }
-.ui-as-app[data-collapsed] .kettu-host-sub + .kettu-host-sub {
+.ui-as-app[data-collapsed] .kettu-host-body > * + * {
   margin-top: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-body {
@@ -1656,8 +1581,7 @@ button.kettu-host-sub__btn:hover {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool,
-.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
+.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
   opacity: 1;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
@@ -2258,11 +2182,29 @@ button.kettu-host-sub__btn:hover {
   width: 11px;
   height: 11px;
 }
-/* The host menu: as wide as the sidebar, each host on two lines; the rows without the check keep
-   its room, so the shortcuts line up; adding a host is a step quieter. */
+/* The host menu: as wide as the sidebar, each host on two lines; adding a host is a step quieter.
+   No check: the chosen host's row rests under the menu's glide fill, which follows the pointer and
+   the arrows there and dims the other hosts, as the model picker does. */
 .kettu-host-menu.ui-as-menu {
   width: 100%;
   min-width: 240px;
+}
+.kettu-host-menu .ui-as-menu__list {
+  --glide-fill-bg: var(--shell-select);
+  isolation: isolate;
+}
+.kettu-host-menu .ui-as-menu__item[aria-checked='true'] > svg:last-child:not(:first-child) {
+  display: none;
+}
+.kettu-host-menu .ui-as-menu__item {
+  transition:
+    color var(--duration-xs) ease,
+    opacity var(--duration-md) ease-out;
+}
+.kettu-host-menu
+  .ui-as-menu__list[data-pointing]
+  .ui-as-menu__item[role='menuitemradio']:not([data-glide-active]) {
+  opacity: 0.55;
 }
 .kettu-host-menu .ui-as-menu__logo {
   width: 20px;
@@ -2275,9 +2217,6 @@ button.kettu-host-sub__btn:hover {
   box-shadow:
     0 0 0 1.5px var(--hover),
     0 0 0 1.5px var(--card);
-}
-.kettu-host-menu .ui-as-menu__item[aria-checked='false'] > .ui-as-menu__kbd {
-  margin-right: 22px;
 }
 .kettu-host-menu .ui-as-menu__item:has(.kettu-host-tile[data-away]) .ui-as-menu__text {
   opacity: 0.5;
@@ -12672,7 +12611,9 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-as-start.kettu-start {
   flex-shrink: 0;
   justify-content: flex-start;
+  min-height: 0;
   padding-top: max(56px, calc(22vh - 8px));
+  padding-bottom: 32px;
 }
 .ui-as-start.kettu-start > .ui-as-start__composer {
   flex-shrink: 0;
@@ -12792,20 +12733,37 @@ button.kettu-ctx__part-row:focus-visible {
   border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
 }
 .kettu-pickup {
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--spacing-scale));
+  display: grid;
+  grid-template-rows: 1fr;
   width: 100%;
   max-width: 640px;
   margin-top: 28px;
   animation: ui-as-cmd-in var(--duration-open) ease both var(--duration-xs);
   transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
     opacity var(--duration-base) ease,
-    visibility 0s linear var(--duration-base);
+    visibility 0s linear 0s;
+}
+.kettu-pickup__body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  min-height: 0;
+  overflow: hidden;
 }
 .kettu-pickup[data-hidden] {
+  grid-template-rows: 0fr;
+  margin-top: 0;
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
+  animation: none;
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-standard),
+    margin-top var(--duration-base) var(--ease-standard),
+    opacity var(--duration-base) ease,
+    visibility 0s linear var(--duration-base);
 }
 .kettu-pickup__label {
   margin: 0;
@@ -14396,37 +14354,111 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   height: 14px;
 }
 
-/* New session's host menu: a host's CPU and memory at the end of its row while the menu is open. */
+/* New session's host menu: one header row names the columns, and each row keeps CPU and memory in
+   two fixed columns from the first frame, a placeholder until the first reading, so the menu never
+   widens. The highlight rests on the chosen row (no check), and the others dim while the pointer
+   is on a row. */
+.k-host-menu {
+  width: calc(248px * var(--spacing-scale));
+}
+.k-host-menu__head {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  height: calc(24px * var(--spacing-scale));
+  padding: 2px calc(8px * var(--spacing-scale)) 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.k-host-menu__title {
+  flex: 1;
+  min-width: 0;
+}
+.k-host-menu__head > .k-load-menu {
+  color: inherit;
+}
+.k-host-menu__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-host-menu [data-checked] .k-host-menu__name {
+  font-weight: var(--weight-medium);
+}
+.k-host-menu [data-slot='dropdown-menu-radio-item'] > * {
+  transition: opacity var(--duration-md) var(--ease-standard);
+}
+.k-host-menu:hover:has([data-highlighted])
+  [data-slot='dropdown-menu-radio-item']:not([data-highlighted])
+  > * {
+  opacity: 0.55;
+}
+.k-host-menu__offline {
+  flex: none;
+  width: calc(74px * var(--spacing-scale));
+  text-align: right;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
 .k-load-menu {
   display: inline-flex;
   flex: none;
   align-items: center;
-  padding-right: 4px;
+  gap: calc(6px * var(--spacing-scale));
   font-size: var(--text-small);
-  color: var(--foreground);
+  color: var(--text-secondary);
 }
-.k-load-menu__label {
-  margin: 0 4px 0 10px;
-  color: var(--muted-foreground);
-}
-.k-load-menu__label:first-child {
-  margin-left: 0;
+.k-load-menu > .k-load-battery {
+  margin-right: calc(4px * var(--spacing-scale));
 }
 .k-load-menu__value {
-  min-width: 4ch;
+  position: relative;
+  width: calc(34px * var(--spacing-scale));
   text-align: right;
+  white-space: nowrap;
 }
-.k-load-menu__value[data-level='warn'] {
+.k-load-menu__value[data-wait]::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  width: 13px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  animation: k-load-wait calc(1100ms * var(--motion-scale)) ease-in-out infinite;
+}
+.k-load-menu__figure {
+  animation: k-load-figure-in calc(200ms * var(--motion-scale)) var(--ease-standard) both;
+}
+.k-load-menu__unit {
+  margin-left: 1px;
+  font-size: 0.875em;
+  color: var(--text-tertiary);
+}
+.k-load-menu__value[data-level='warn'],
+.k-load-menu__value[data-level='warn'] > .k-load-menu__unit {
   color: var(--settings-warn-ink);
 }
-.k-load-menu__value[data-level='bad'] {
+.k-load-menu__value[data-level='bad'],
+.k-load-menu__value[data-level='bad'] > .k-load-menu__unit {
   color: var(--danger);
 }
-.k-load-menu > .k-load-battery-slot {
-  display: inline-flex;
-  justify-content: flex-end;
-  width: 44px;
-  margin-left: 6px;
+@keyframes k-load-wait {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes k-load-figure-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
 }
 
 /* Settings > Archived sessions: wider column aligned with other pages' left edge, toolbar,
@@ -18083,4 +18115,23 @@ button.kettu-wf-node.is-selected {
 :root[data-reduce-motion='always'] .ui-crsc *::after {
   animation: none !important;
   transition: none !important;
+}
+
+/* Agent Trail keeps the palette, card and dark mode it ships with; only its font hook takes the
+   app's interface face. */
+.ui-atrc {
+  --aui-font: var(--font-sans);
+}
+:root[data-reduce-motion='always'] .ui-atrc *,
+:root[data-reduce-motion='always'] .ui-atrc *::before,
+:root[data-reduce-motion='always'] .ui-atrc *::after {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
+  display: none;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
+  background: none;
+  color: var(--ui-atrc-accent);
 }

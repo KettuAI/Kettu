@@ -1,9 +1,11 @@
 import { create } from 'zustand'
 
-/** Non-persisted Swarm panel UI state (shared member focus, one-shot approval open, auto-reveal guards). */
+/** Non-persisted Swarm panel UI state (shared member focus, board disclosure, one-shot approval open, auto-reveal guards). */
 interface SwarmUiState {
   /** Shared "who am I looking at" member id per Swarm (lanes highlight + board focusAgent). */
   focusBySwarm: Record<string, string | null>
+  /** Whether the shared message board below the lanes timeline is expanded per Swarm (collapsed by default). */
+  boardOpenBySwarm: Record<string, boolean>
   /** One-shot request from the thread's approval row to pop open a specific waiting approval block. */
   approvalOpenRequest: {
     swarmId: string
@@ -21,6 +23,7 @@ let openNonce = 0
 
 export const useSwarmUiStore = create<SwarmUiState>()(() => ({
   focusBySwarm: {},
+  boardOpenBySwarm: {},
   approvalOpenRequest: null,
   autoRevealed: {},
   dismissedAutoOpen: {},
@@ -33,6 +36,23 @@ export function setSwarmFocus(swarmId: string, memberId: string | null): void {
       ? s
       : { focusBySwarm: { ...s.focusBySwarm, [swarmId]: memberId } },
   )
+}
+
+/** Sets whether the shared message board is expanded for a Swarm. */
+export function setSwarmBoardOpen(swarmId: string, open: boolean): void {
+  useSwarmUiStore.setState((s) =>
+    (s.boardOpenBySwarm[swarmId] ?? false) === open
+      ? s
+      : { boardOpenBySwarm: { ...s.boardOpenBySwarm, [swarmId]: open } },
+  )
+}
+
+/** Toggles whether the shared message board is expanded for a Swarm. */
+export function toggleSwarmBoard(swarmId: string): void {
+  useSwarmUiStore.setState((s) => {
+    const next = !(s.boardOpenBySwarm[swarmId] ?? false)
+    return { boardOpenBySwarm: { ...s.boardOpenBySwarm, [swarmId]: next } }
+  })
 }
 
 /** Requests opening the inline Approve/Reject popover for a pending member approval in the Swarm pane. */

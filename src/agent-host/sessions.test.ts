@@ -126,6 +126,8 @@ function manager(
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
+    botPaused?: SessionManagerDeps['botPaused']
+    updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
     commands?: SessionManagerDeps['commands']
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
@@ -201,6 +203,10 @@ function manager(
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.botWorkSuperseded ? { botWorkSuperseded: extra.botWorkSuperseded } : {}),
     ...(extra.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
+    ...(extra.botPaused ? { botPaused: extra.botPaused } : {}),
+    ...(extra.updateAutoResumeConcurrency !== undefined
+      ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
+      : {}),
     ...(extra.commands ? { commands: extra.commands } : {}),
     ...(extra.botChatAutoTitleEligible
       ? { botChatAutoTitleEligible: extra.botChatAutoTitleEligible }
@@ -23673,7 +23679,39 @@ describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
       text: '优先排查 token 刷新',
     })
 
-    // 5. Worker 被标记 killed 后，再次私信必须立即拒绝。
+    // 4b. Queued direct messages while the worker is running drain automatically once it becomes idle.
+    coordTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    const queued = await sessions.queue(activeWorker.id, [
+      { type: 'text', text: 'queued follow-up' },
+    ])
+    expect(queued.itemId).toBeTruthy()
+    expect(promptedCalls).toHaveLength(1)
+    coordTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'agy-worker-a',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(promptedCalls).toHaveLength(2))
+    expect(promptedCalls[1]).toEqual({
+      sessionId: 'agy-worker-a',
+      text: 'queued follow-up',
+    })
+
+    // 5. Worker 被标记 killed 后，再次私信与恢复队列必须立即拒绝。
     coordTarget.apply({
       patches: [],
       effects: [
@@ -23695,6 +23733,7 @@ describe('Swarm 摘要聚合与 Worker 直连私信安全放行', () => {
     await expect(
       sessions.prompt(activeWorker.id, [{ type: 'text', text: 'killed 后再发' }]),
     ).rejects.toThrow(HostError)
+    await expect(sessions.resumeQueue(activeWorker.id)).rejects.toThrow(HostError)
   })
 })
 
@@ -30248,5 +30287,433 @@ describe('Non-interactive startup option failures and agy session/new self-heali
     const opened = await sessions.open(interactive.id)
     expect(opened.session.queuePaused).toBe(true)
     expect(opened.session.queue).toHaveLength(1)
+  })
+})
+
+describe('post-update auto-resume with startup concurrency throttling (#3710)', () => {
+  type PromptResolver = (result: { stopReason: StopReason; tokens: null; models: [] }) => void
+
+  async function seedSessions(records: SessionRecord[]) {
+    const initialUser: ThreadEntry = {
+      kind: 'user',
+      id: 'u:1',
+      content: [{ type: 'text', text: 'Original task' }],
+    }
+    const storedById = new Map<string, StoredThread>()
+    for (const rec of records) {
+      storedById.set(rec.id, {
+        head: { agentId: rec.agentId, acpSessionId: rec.acpSessionId },
+        session: EMPTY_SESSION,
+        entries: [{ pos: 0, entry: initialUser }],
+        setAside: [],
+      })
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async (id) => {
+        const stored = storedById.get(id)!
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: [initialUser],
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      load: async (id) => storedById.get(id)!,
+      write: async () => undefined,
+      putOrigin: async () => undefined,
+    }
+    const seed = manager({}, { threads })
+    seed.file.save({ version: 1, sessions: records })
+    await seed.file.flush()
+    return { threads }
+  }
+
+  function makeRecord(
+    id: string,
+    projectPath: string,
+    overrides: Partial<SessionRecord> = {},
+  ): SessionRecord {
+    const now = Date.now()
+    return {
+      id,
+      agentId: 'antigravity',
+      acpSessionId: `acp-${id}`,
+      projectPath,
+      title: id,
+      createdAt: now - 10_000,
+      updatedAt: now - 1_000,
+      lastViewedAt: now - 1_000,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...overrides,
+    }
+  }
+
+  function makeControllableAgents(opts?: {
+    disabledAgents?: Set<string>
+    signInRequiredAgents?: Set<string>
+    failResumeAcpIds?: Set<string>
+    autoFinish?: boolean
+  }) {
+    const startedAcpIds: string[] = []
+    const promptPayloads = new Map<string, unknown>()
+    const pendingTurns = new Map<string, PromptResolver>()
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: async (acpId: string) => {
+        if (opts?.failResumeAcpIds?.has(acpId)) {
+          throw new Error(`resume failed for ${acpId}`)
+        }
+        return { config: [] }
+      },
+      prompt: async (acpId: string, prompt: unknown) => {
+        startedAcpIds.push(acpId)
+        promptPayloads.set(acpId, prompt)
+        if (opts?.autoFinish) {
+          return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+        }
+        return await new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
+          (resolve) => {
+            pendingTurns.set(acpId, resolve)
+          },
+        )
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: (id: string) => id,
+      has: () => true,
+      isDisabled: (id: string) => opts?.disabledAgents?.has(id) === true,
+      status: (id: string) => ({
+        state: 'ready',
+        signIn: opts?.signInRequiredAgents?.has(id) ? 'required' : 'signed-in',
+        capabilities: runtime.init.capabilities,
+        limits: [],
+      }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
+      const resolve = pendingTurns.get(acpId)
+      expect(resolve).toBeDefined()
+      pendingTurns.delete(acpId)
+      resolve!({ stopReason, tokens: null, models: [] })
+    }
+    return { agents, startedAcpIds, promptPayloads, pendingTurns, finishTurn }
+  }
+
+  it('auto-resumes eligible update-interrupted sessions by default and skips waitingForUser, non-update reasons, bot_work, paused bots, and unsafe sessions', async () => {
+    const repo = path.join(dir, 'repo-auto-resume-scope')
+    await mkdir(repo, { recursive: true })
+    const missingRepo = path.join(dir, 'repo-does-not-exist')
+    const now = Date.now()
+
+    const records: SessionRecord[] = [
+      makeRecord('user-update', repo, {
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-update-bg', repo, {
+        interrupted: { at: now, reason: 'update', waitingBackground: true, fromVersion: '0.1.57' },
+      }),
+      makeRecord('bot-main-active', repo, {
+        origin: 'bot_main',
+        bot: { botId: 'bot-active', role: 'main' },
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('bot-main-paused', repo, {
+        origin: 'bot_main',
+        bot: { botId: 'bot-paused', role: 'main' },
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('bot-work-update', repo, {
+        origin: 'bot_work',
+        bot: { botId: 'bot-active', role: 'work' },
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-waiting-approval', repo, {
+        interrupted: { at: now, reason: 'update', waitingForUser: true, fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-restart', repo, {
+        interrupted: { at: now, reason: 'restart' },
+      }),
+      makeRecord('user-crash', repo, {
+        interrupted: { at: now, reason: 'crash' },
+      }),
+      makeRecord('user-missing-dir', missingRepo, {
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-gone-worktree', repo, {
+        worktree: {
+          path: path.join(dir, 'gone-wt'),
+          branch: 'feat/gone',
+          base: 'dev',
+          baseOid: '0000000000000000000000000000000000000000',
+          removed: 'branch',
+        },
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-disabled-agent', repo, {
+        agentId: 'codex',
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-signin-agent', repo, {
+        agentId: 'claude-code',
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+      makeRecord('user-attach-fail', repo, {
+        interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' },
+      }),
+    ]
+
+    const { threads } = await seedSessions(records)
+    const harness = makeControllableAgents({
+      disabledAgents: new Set(['codex']),
+      signInRequiredAgents: new Set(['claude-code']),
+      failResumeAcpIds: new Set(['acp-user-attach-fail']),
+      autoFinish: true,
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        appVersion: '0.1.58',
+        threads,
+        agents: harness.agents,
+        botPaused: (botId) => botId === 'bot-paused',
+        updateAutoResumeConcurrency: 4,
+      },
+    )
+    await sessions.load()
+    await sessions.autoResumeAfterUpdate(records.map((r) => r.id))
+
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toHaveLength(3)
+    })
+    expect(new Set(harness.startedAcpIds)).toEqual(
+      new Set(['acp-user-update', 'acp-user-update-bg', 'acp-bot-main-active']),
+    )
+
+    // Eligible sessions cleared `interrupted` and recorded the Kettu resumed divider.
+    for (const id of ['user-update', 'user-update-bg', 'bot-main-active']) {
+      expect(sessions.summary(id).interrupted).toBeUndefined()
+      const snap = await sessions.open(id)
+      const divider = snap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+          entry.kind === 'user' && entry.id !== 'u:1',
+      )
+      expect(divider?.from?.event).toMatchObject({
+        kind: 'resumed',
+        reason: 'update',
+        version: '0.1.58',
+      })
+    }
+
+    // Skipped or failed sessions keep `interrupted` intact with no bogus divider written.
+    for (const id of [
+      'bot-main-paused',
+      'bot-work-update',
+      'user-waiting-approval',
+      'user-restart',
+      'user-crash',
+      'user-missing-dir',
+      'user-gone-worktree',
+      'user-disabled-agent',
+      'user-signin-agent',
+      'user-attach-fail',
+    ]) {
+      expect(sessions.summary(id).interrupted).toBeDefined()
+    }
+    const failedSnap = await sessions.open('user-attach-fail')
+    expect(failedSnap.entries).toHaveLength(1)
+  })
+
+  it('respects autoResumeAfterUpdate: false and preserves manual recovery', async () => {
+    const repo = path.join(dir, 'repo-auto-resume-off')
+    await mkdir(repo, { recursive: true })
+    const now = Date.now()
+    const records = [
+      makeRecord('s1', repo, { interrupted: { at: now, reason: 'update', fromVersion: '0.1.57' } }),
+    ]
+    const { threads } = await seedSessions(records)
+    const harness = makeControllableAgents({ autoFinish: true })
+
+    const { sessions } = manager(
+      {},
+      {
+        appVersion: '0.1.58',
+        threads,
+        agents: harness.agents,
+        settings: { autoResumeAfterUpdate: false },
+      },
+    )
+    await sessions.load()
+    await sessions.autoResumeAfterUpdate(['s1'])
+
+    expect(harness.startedAcpIds).toEqual([])
+    expect(sessions.summary('s1').interrupted?.reason).toBe('update')
+
+    // Manual recovery still works when auto-resume is disabled.
+    const manual = await sessions.resumeInterrupted('s1')
+    expect(manual).toEqual({ resumed: true })
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toEqual(['acp-s1'])
+    })
+  })
+
+  it('throttles concurrency by recency, drains on turn end, backfills skipped waves, and lets manual actions preempt or cancel queued sessions', async () => {
+    const repo = path.join(dir, 'repo-auto-resume-throttle')
+    await mkdir(repo, { recursive: true })
+    const now = Date.now()
+
+    // Order by updatedAt desc: s-disabled (skip/backfill), s-newest, s-second, s-third, s-fourth, s-dismiss
+    const records = [
+      makeRecord('s-dismiss', repo, {
+        updatedAt: now - 5_000,
+        interrupted: { at: now - 5_000, reason: 'update' },
+      }),
+      makeRecord('s-fourth', repo, {
+        updatedAt: now - 4_000,
+        interrupted: { at: now - 4_000, reason: 'update' },
+      }),
+      makeRecord('s-third', repo, {
+        updatedAt: now - 3_000,
+        interrupted: { at: now - 3_000, reason: 'update' },
+      }),
+      makeRecord('s-second', repo, {
+        updatedAt: now - 2_000,
+        interrupted: { at: now - 2_000, reason: 'update' },
+      }),
+      makeRecord('s-newest', repo, {
+        updatedAt: now - 1_000,
+        interrupted: { at: now - 1_000, reason: 'update' },
+      }),
+      makeRecord('s-disabled', repo, {
+        agentId: 'codex',
+        updatedAt: now - 500,
+        interrupted: { at: now - 500, reason: 'update' },
+      }),
+    ]
+    const { threads } = await seedSessions(records)
+    const harness = makeControllableAgents({ disabledAgents: new Set(['codex']) })
+    const settingsState: Record<string, unknown> = { autoResumeAfterUpdate: true }
+
+    const { sessions } = manager(
+      {},
+      {
+        appVersion: '0.1.58',
+        threads,
+        agents: harness.agents,
+        settings: settingsState,
+        updateAutoResumeConcurrency: 2,
+      },
+    )
+    await sessions.load()
+    await sessions.autoResumeAfterUpdate(records.map((r) => r.id))
+
+    // Wave 1 skips `s-disabled` and immediately backfills so the top 2 healthy sessions run.
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toHaveLength(2)
+    })
+    expect(harness.startedAcpIds).toEqual(['acp-s-newest', 'acp-s-second'])
+    expect(sessions.summary('s-disabled').interrupted?.reason).toBe('update')
+    expect(sessions.summary('s-third').interrupted?.reason).toBe('update')
+    expect(sessions.summary('s-fourth').interrupted?.reason).toBe('update')
+    expect(sessions.summary('s-dismiss').interrupted?.reason).toBe('update')
+
+    // Dismissing a queued session cancels its queued auto-resume.
+    sessions.dismissInterrupted('s-dismiss')
+    expect(sessions.summary('s-dismiss').interrupted).toBeUndefined()
+
+    // Manually resuming a queued session bypasses startup throttling immediately.
+    const manual = await sessions.resumeInterrupted('s-fourth')
+    expect(manual).toEqual({ resumed: true })
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toEqual(['acp-s-newest', 'acp-s-second', 'acp-s-fourth'])
+    })
+
+    // Finishing one throttled turn immediately drains `s-third` (and never re-sends `s-fourth` or `s-dismiss`).
+    harness.finishTurn('acp-s-newest')
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toEqual([
+        'acp-s-newest',
+        'acp-s-second',
+        'acp-s-fourth',
+        'acp-s-third',
+      ])
+    })
+
+    // Finish remaining active turns cleanly.
+    harness.finishTurn('acp-s-second')
+    harness.finishTurn('acp-s-fourth')
+    harness.finishTurn('acp-s-third')
+  })
+
+  it('cancels still-queued startup auto-resumes when autoResumeAfterUpdate is turned off live', async () => {
+    const repo = path.join(dir, 'repo-auto-resume-toggle-off')
+    await mkdir(repo, { recursive: true })
+    const now = Date.now()
+    const records = [
+      makeRecord('s-first', repo, {
+        updatedAt: now - 1_000,
+        interrupted: { at: now - 1_000, reason: 'update' },
+      }),
+      makeRecord('s-queued', repo, {
+        updatedAt: now - 2_000,
+        interrupted: { at: now - 2_000, reason: 'update' },
+      }),
+    ]
+    const { threads } = await seedSessions(records)
+    const harness = makeControllableAgents()
+    const settingsState: Record<string, unknown> = { autoResumeAfterUpdate: true }
+
+    const { sessions } = manager(
+      {},
+      {
+        appVersion: '0.1.58',
+        threads,
+        agents: harness.agents,
+        settings: settingsState,
+        updateAutoResumeConcurrency: 1,
+      },
+    )
+    await sessions.load()
+    await sessions.autoResumeAfterUpdate(['s-first', 's-queued'])
+
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toEqual(['acp-s-first'])
+    })
+
+    // User turns the setting off before `s-first` finishes.
+    settingsState.autoResumeAfterUpdate = false
+    sessions.autoResumeAfterUpdateSettingChanged(false)
+    harness.finishTurn('acp-s-first')
+
+    // Give any microtasks a chance to settle; `s-queued` must NOT start.
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(harness.startedAcpIds).toEqual(['acp-s-first'])
+    expect(sessions.summary('s-queued').interrupted?.reason).toBe('update')
   })
 })

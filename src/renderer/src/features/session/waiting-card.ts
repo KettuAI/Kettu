@@ -22,6 +22,7 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'settings_change' && entry.outcome === null) ||
       (entry?.kind === 'routine_change' && entry.outcome === null) ||
       (entry?.kind === 'mcp_change' && entry.outcome === null) ||
+      (entry?.kind === 'extension_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
       (entry?.kind === 'bot_ssh_access' && entry.outcome === null) ||

@@ -6296,6 +6296,233 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     }
   })
 
+  it('converges running swarm workers on disk killed: true and mid-session server restart notices (#5490)', async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-swarm-kill-restart-'))
+    let swarmDir = ''
+    let activeClient: AgentContext | null = null
+    let activeSessionId = ''
+    const storeRows: Array<{
+      id: string
+      parentId: string
+      status: string
+      killed: boolean
+      agent: string
+      title: string
+    }> = []
+    try {
+      const { connection } = connect(
+        '1.5.30',
+        async (client, sessionId) => {
+          activeClient = client
+          activeSessionId = sessionId
+          swarmDir = agySwarmDir(sessionId, fakeHome, DEFAULT_AGY_APP_DATA_DIR)!
+          await mkdir(swarmDir, { recursive: true })
+          await writeFile(
+            path.join(swarmDir, 'swarm.json'),
+            JSON.stringify({
+              version: 1,
+              backend: 'local',
+              swarm_id: sessionId,
+              created_at: '2026-12-13T04:00:00Z',
+            }),
+          )
+          await writeFile(
+            path.join(swarmDir, 'members.json'),
+            JSON.stringify({
+              title: 'Kill & Restart Test',
+              members: {
+                coordinator: {
+                  conversation_id: sessionId,
+                  role: 'coordinator',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'inherit',
+                  killed: false,
+                },
+                'audit-core': {
+                  conversation_id: 'worker-share-core',
+                  role: 'worker',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'share',
+                  killed: false,
+                },
+                'audit-ui': {
+                  conversation_id: 'worker-share-ui',
+                  role: 'worker',
+                  phase: 'RUNNING',
+                  model: 'gemini-4-neon',
+                  workspace_mode: 'share',
+                  killed: false,
+                },
+              },
+            }),
+          )
+          storeRows.push(
+            {
+              id: 'worker-share-core',
+              parentId: sessionId,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              killed: false,
+              agent: 'audit-core',
+              title: 'Audit core',
+            },
+            {
+              id: 'worker-share-ui',
+              parentId: sessionId,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              killed: false,
+              agent: 'audit-ui',
+              title: 'Audit UI',
+            },
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-swarm-add-core',
+              name: 'swarm',
+              title: 'Run swarm',
+              kind: 'other',
+              rawInput: { action: 'add', name: 'audit-core', workspace: 'share' },
+              status: 'completed',
+            }),
+          )
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-swarm-add-ui',
+              name: 'swarm',
+              title: 'Run swarm',
+              kind: 'other',
+              rawInput: { action: 'add', name: 'audit-ui', workspace: 'share' },
+              status: 'completed',
+            }),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          agySwarmDebounceMs: 20,
+          agySwarmPollMs: 50,
+          agyStore: async (parents) => storeRows.filter((row) => parents.includes(row.parentId)),
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/tmp/agy-probe')
+      const thread = threadTarget()
+      const subagentEffects: Array<Extract<MapperEffect, { kind: 'subagent' }>> = []
+      const origApply = thread.target.apply
+      thread.target.apply = (output) => {
+        for (const effect of output.effects) {
+          if (effect.kind === 'subagent') subagentEffects.push(effect)
+        }
+        origApply(output)
+      }
+      connection.register(sessionId, thread.target)
+
+      await connection.prompt(sessionId, [{ type: 'text', text: '/swarm start workers' }])
+
+      await vi.waitFor(
+        () => {
+          expect(
+            subagentEffects.some(
+              (e) => e.sessionId === 'worker-share-core' && e.state?.kind === 'running',
+            ),
+          ).toBe(true)
+          expect(
+            subagentEffects.some(
+              (e) => e.sessionId === 'worker-share-ui' && e.state?.kind === 'running',
+            ),
+          ).toBe(true)
+        },
+        { timeout: 2_000 },
+      )
+
+      // 1. Disk members.json marks audit-core killed while SQLite still holds CASCADE_RUN_STATUS_RUNNING.
+      await writeFile(
+        path.join(swarmDir, 'members.json'),
+        JSON.stringify({
+          title: 'Kill & Restart Test',
+          members: {
+            coordinator: {
+              conversation_id: activeSessionId,
+              role: 'coordinator',
+              phase: 'RUNNING',
+              model: 'gemini-4-neon',
+              workspace_mode: 'inherit',
+              killed: false,
+            },
+            'audit-core': {
+              conversation_id: 'worker-share-core',
+              role: 'worker',
+              phase: 'KILLED',
+              model: 'gemini-4-neon',
+              workspace_mode: 'share',
+              killed: true,
+            },
+            'audit-ui': {
+              conversation_id: 'worker-share-ui',
+              role: 'worker',
+              phase: 'RUNNING',
+              model: 'gemini-4-neon',
+              workspace_mode: 'share',
+              killed: false,
+            },
+          },
+        }),
+      )
+
+      await vi.waitFor(
+        () => {
+          expect(
+            subagentEffects.some(
+              (e) =>
+                e.sessionId === 'worker-share-core' &&
+                e.state?.kind === 'idle' &&
+                e.state.stopReason === 'cancelled' &&
+                e.swarmMember?.killed === true,
+            ),
+          ).toBe(true)
+        },
+        { timeout: 2_000 },
+      )
+
+      // 2. Unexpected mid-session server restart notice stops the remaining running worker even
+      //    though SQLite still reports CASCADE_RUN_STATUS_RUNNING.
+      await activeClient!.notify(
+        methods.client.session.update,
+        update(activeSessionId, {
+          sessionUpdate: 'notice',
+          severity: 'info',
+          title: 'All your subagents and background tasks have been stopped due to server restart.',
+        }),
+      )
+
+      await vi.waitFor(
+        () => {
+          expect(
+            subagentEffects.some(
+              (e) =>
+                e.sessionId === 'worker-share-ui' &&
+                e.state?.kind === 'idle' &&
+                e.state.stopReason === 'cancelled',
+            ),
+          ).toBe(true)
+        },
+        { timeout: 2_000 },
+      )
+
+      connection.close()
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+
   it('探测 ACP v1 fork 能力、兼容多账号实例，并对旧版与 -32601 提供优雅降级提示 (#4296)', async () => {
     // 1. 旧版 agy 1.5.22 不声明 sessionCapabilities.fork，initialize 准确关闭 forkSession 与 forkAtMessage。
     const legacyApp = agent({ name: 'agy-1.5.22' }).onRequest(methods.agent.initialize, () => ({

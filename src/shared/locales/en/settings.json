@@ -87,6 +87,11 @@
       "name": "Restore the last session on launch",
       "description": "A split view comes back with its panes."
     },
+    "autoResumeAfterUpdate": {
+      "name": "Auto-resume sessions after update restart",
+      "description": "On by default. Automatically resumes running sessions interrupted by an update restart, skipping sessions waiting for your approval or input. Turn off to flag them for manual continuation instead.",
+      "keywords": "update restart interrupt auto resume continue recover session"
+    },
     "confirmQuit": {
       "name": "Ask before quitting",
       "keywords": "quit confirm",
@@ -106,6 +111,11 @@
       "name": "Suggest the next message",
       "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
+    },
+    "strictPermissions": {
+      "name": "Strict permissions",
+      "description": "Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.",
+      "keywords": "strict permissions tighten guardrail confirm card approval bot website browser origin"
     },
     "agentPasswords": {
       "name": "Let agents type passwords",
@@ -323,12 +333,12 @@
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
-      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions. Sessions currently open in view are never auto-archived.",
+      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions.",
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
       "name": "Allow agents to archive sessions",
-      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions; sessions currently open in view are never archived even when turned on.",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     }
   },
@@ -2778,6 +2788,14 @@
         "standby": "Standing by"
       }
     },
+    "naming": {
+      "group": "Name",
+      "name": "Call this computer",
+      "description": "How the sidebar, New session and menus name this computer. A name you give it in the list above wins.",
+      "keywords": "this computer name hostname system name label local",
+      "thisComputer": "This computer",
+      "systemName": "Computer name"
+    },
     "sshUpdates": {
       "group": "SSH daemons",
       "autoUpdate": {
@@ -4142,6 +4160,7 @@
       "cloud": "Kettu’s account, relay, push, sharing to Kettu and problem reports go on or off with it.",
       "computer": "Agents will be able to read and operate the apps on this computer.",
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",
+      "strictPermissions": "Changes whether Kettu asks for confirmation before non-dangerous actions or lets them proceed directly.",
       "agentOff": "A turned-off agent stops its running turns and starts no more sessions.",
       "startMode": "New sessions of this agent will start in this mode without asking.",
       "piPermissionModes": "Changes whether Kettu injects its permission modes and tool gate into Pi’s interactive sessions.",
@@ -4816,6 +4835,9 @@
         "recharge": "Recharge balance",
         "bonus": "Bonus balance",
         "total": "Available balance",
+        "unlimited": "Unlimited",
+        "notConfigured": "Balance query not configured",
+        "configure": "Configure",
         "noBalanceApi": "{{name}} does not provide a balance API.",
         "openDashboard": "Open {{name}}"
       },
@@ -4880,8 +4902,20 @@
       "localPresetAddressHint": "Changing the host or port updates the protocol endpoints below; adjust individual protocols in Advanced.",
       "customNamePlaceholder": "Magpie / Company gateway",
       "advancedToggle": "Advanced",
-      "advancedHintPreset": "Override endpoints, auth mode, or headers",
-      "advancedHintCustom": "Override per-protocol addresses, auth mode, or headers",
+      "advancedHintPreset": "Override endpoints, auth mode, headers, or balance query",
+      "advancedHintCustom": "Override per-protocol addresses, auth mode, headers, or balance query",
+      "balanceLabel": "Balance query",
+      "balanceReaderNone": "Off",
+      "balanceReaderAuto": "Auto-detect (Sub2API / New-API)",
+      "balanceReaderPreset": "Preset default",
+      "balanceReaderCustom": "Custom JSON",
+      "balanceCurrencyAuto": "Auto",
+      "balanceUrlLabel": "Balance URL",
+      "balanceUrlPlaceholder": "https://api.example.com/v1/usage",
+      "balanceUrlAutoHint": "Leave blank to derive from the provider address",
+      "balancePathLabel": "Balance field path",
+      "balancePathPlaceholder": "data.balance",
+      "balanceScaleLabel": "Divisor (optional)",
       "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
       "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
@@ -4975,7 +5009,7 @@
       "clearKey": "Clear key",
       "save": "Save",
       "editEndpointsTitle": "Edit connection for {{name}}",
-      "editEndpointsDesc": "Update per-protocol base URLs, authentication and extra request headers.",
+      "editEndpointsDesc": "Update per-protocol base URLs, authentication, extra headers and balance query.",
       "baseAddressLabel": "Base address",
       "baseAddressHint": "Changing the host or port updates all protocol endpoints below.",
       "modelMetaAddTitle": "Add model",

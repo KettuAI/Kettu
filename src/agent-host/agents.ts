@@ -392,6 +392,7 @@ import type {
   RememberedInit,
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
+import { neutralCodexCwd } from './codex/neutral-cwd'
 import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
 
 /** The process a process driver speaks over. */
@@ -415,11 +416,11 @@ export interface AgentLauncher {
  */
 export function processLauncher(platform: Platform, timings?: StopTimings): AgentLauncher {
   return {
-    launch: (_def, spec, env, output) =>
+    launch: (def, spec, env, output) =>
       spawnAgent(spec, {
         platform,
         env,
-        cwd: os.homedir(),
+        cwd: def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir(),
         onStderr: output.stderr,
         onEvent: output.event,
         ...(timings ? { timings } : {}),
@@ -10040,6 +10041,21 @@ export class AgentManager {
     if (slot.keySignInPending) slot.answeredSignIn = null
     if (slot.def.id === 'antigravity') this.decideSignIn(slot)
     await this.credentialsChanged(slot)
+    if (slot.def.id === 'opencode' && slot.runtime) {
+      const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+      if (activeCount === 0) {
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) === 0) {
+          await this.stopProcess(slot)
+        } else {
+          slot.openCodeRestartPending = true
+        }
+      } else {
+        slot.openCodeRestartPending = true
+      }
+    }
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }

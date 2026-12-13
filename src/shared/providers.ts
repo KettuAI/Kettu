@@ -102,16 +102,24 @@ export interface ProviderBalancePart {
 export interface ProviderBalance {
   total: number | null
   currency: string
+  /** True when the upstream reports unlimited quota for this API key. */
+  unlimited?: boolean
   parts?: readonly ProviderBalancePart[]
   fetchedAt: number
   error: string | null
 }
 
 export interface ProviderBalanceSpec {
-  /** Built-in balance reader identifier, e.g. `deepseek`, `openrouter`, `siliconflow`. */
+  /** Built-in balance reader id (`auto`, `deepseek`, `openrouter`, `siliconflow`, `moonshot`, `sub2api`, `new-api`, `custom`). */
   reader: string
-  /** Optional balance endpoint override. */
+  /** Optional balance endpoint override (required for `custom`). */
   url?: string
+  /** Dot-separated JSON field path for `custom` reader (e.g. `data.balance` or `items.0.remaining`). */
+  jsonPath?: string
+  /** Optional ISO 4217 currency override (e.g. `USD`, `CNY`). */
+  currency?: string
+  /** Optional positive divisor for raw numeric balance values (e.g. `100` for cents, `500000` for quota points). */
+  scale?: number
 }
 
 export type ProviderConnectionState =
@@ -281,6 +289,7 @@ export interface ProviderUpdatePatch {
   authKind?: ProviderAuthKind
   headers?: Record<string, string>
   currency?: string | null
+  balanceSpec?: ProviderBalanceSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
 }
@@ -328,6 +337,8 @@ export interface ProviderTestResult {
   protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
   detectedEndpoints?: ProviderEndpoints
   balance?: ProviderBalance | null
+  /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
+  detectedBalanceSpec?: ProviderBalanceSpec | null
 }
 
 export interface ProviderSyncModelsResult {
@@ -342,6 +353,17 @@ export interface ProviderSyncApplyInput {
   providerId: string
   add?: readonly ProviderModel[]
   remove?: readonly string[]
+}
+
+export interface ProviderRefreshModelsInput {
+  /** Specific provider ids to refresh; omit to refresh all configured providers. */
+  providerIds?: readonly string[]
+  /** Bypass freshness cooldown and query upstream `/v1/models` immediately. */
+  force?: boolean
+}
+
+export interface ProviderRefreshModelsResult {
+  updatedIds: readonly string[]
 }
 
 /** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */
@@ -417,6 +439,7 @@ export interface ProvidersApi {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
   discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
   import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
@@ -433,6 +456,110 @@ export const PROVIDER_MAX_KEY_BYTES = 8192
 export const PROVIDER_MAX_HEADER_NAME_CHARS = 128
 export const PROVIDER_MAX_HEADER_VALUE_CHARS = 4096
 export const PROVIDER_MIN_MASKED_KEY_LEN = 8
+export const PROVIDER_MAX_BALANCE_JSON_PATH_CHARS = 128
+export const PROVIDER_MAX_BALANCE_JSON_PATH_DEPTH = 16
+export const PROVIDER_MAX_BALANCE_SCALE = 1e12
+
+export type CustomBalanceReaderId = 'auto' | 'sub2api' | 'new-api' | 'custom'
+
+export const CUSTOM_BALANCE_READERS: readonly CustomBalanceReaderId[] = [
+  'auto',
+  'sub2api',
+  'new-api',
+  'custom',
+]
+
+const BALANCE_JSON_PATH_SEGMENT_RE = /^[A-Za-z0-9_$-]+$/
+const BALANCE_JSON_PATH_FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor'])
+
+/**
+ * Validates and splits a dot-separated JSON field path for custom balance readers.
+ * Rejects prototype keys, empty segments, and excessive depth.
+ */
+export function parseBalanceJsonPath(raw: string): string[] | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > PROVIDER_MAX_BALANCE_JSON_PATH_CHARS) return null
+  const segments = trimmed.split('.')
+  if (segments.length === 0 || segments.length > PROVIDER_MAX_BALANCE_JSON_PATH_DEPTH) return null
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      BALANCE_JSON_PATH_FORBIDDEN.has(segment) ||
+      !BALANCE_JSON_PATH_SEGMENT_RE.test(segment)
+    ) {
+      return null
+    }
+  }
+  return segments
+}
+
+const BALANCE_BASE_SUFFIX_RE =
+  /\/(?:v\d+(?:beta\d*)?(?:\/(?:openai|messages|chat\/completions|responses|models))?|anthropic|openai|messages|chat\/completions|responses|models)$/i
+
+/**
+ * Extracts a clean origin + optional subpath prefix for deriving gateway balance endpoints
+ * (e.g. `https://relay.example.com/v1` -> `https://relay.example.com`).
+ */
+export function deriveProviderOriginBase(
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  const candidates: string[] = []
+  const shared = sharedEndpointsBaseAddress(endpoints)
+  if (shared) candidates.push(shared)
+  if (fallbackBaseUrl?.trim()) candidates.push(fallbackBaseUrl.trim())
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const val = endpoints[proto]?.trim()
+    if (val) candidates.push(val)
+  }
+
+  for (const candidate of candidates) {
+    let clean = candidate.trim().replace(/\/+$/, '')
+    try {
+      const parsed = new URL(clean)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+      if (parsed.username || parsed.password) continue
+      clean = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`
+    } catch {
+      continue
+    }
+    let prev = ''
+    while (clean !== prev) {
+      prev = clean
+      clean = clean.replace(BALANCE_BASE_SUFFIX_RE, '').replace(/\/+$/, '')
+    }
+    if (clean) return clean
+  }
+  return null
+}
+
+/** Derives the default balance query URL for a reader from endpoints or a base URL. */
+export function deriveBalanceEndpointUrl(
+  reader: string,
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  switch (reader) {
+    case 'deepseek':
+      return 'https://api.deepseek.com/user/balance'
+    case 'openrouter':
+      return 'https://openrouter.ai/api/v1/credits'
+    case 'siliconflow':
+      return 'https://api.siliconflow.cn/v1/user/info'
+    case 'moonshot':
+      return 'https://api.moonshot.cn/v1/users/me/balance'
+    case 'sub2api': {
+      const base = deriveProviderOriginBase(endpoints, fallbackBaseUrl)
+      return base ? `${base}/v1/usage` : null
+    }
+    case 'new-api': {
+      const base = deriveProviderOriginBase(endpoints, fallbackBaseUrl)
+      return base ? `${base}/v1/dashboard/billing/subscription` : null
+    }
+    default:
+      return null
+  }
+}
 
 export function isProviderProtocol(value: unknown): value is ProviderProtocol {
   return value === 'anthropic' || value === 'chat' || value === 'responses' || value === 'gemini'

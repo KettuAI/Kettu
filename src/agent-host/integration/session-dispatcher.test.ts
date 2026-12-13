@@ -384,17 +384,17 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     })
     expect(stoppedB.isError).toBeUndefined()
 
-    // existingB 仍在 Host B 打开视野内，即使默认允许自动归档已完成会话，跨机 archive_session 也必须拒绝归档 (#4923)。
-    const blockedExistingB = await callSessionMcpTool(
+    // existingB 仍在 Host B 打开视野内，默认允许智能体归档会话时，跨机 archive_session 可直接归档。
+    const archivedExistingB = await callSessionMcpTool(
       hostA,
       originA.id,
       hostA.project,
       'archive_session',
       { host: REMOTE_HOST_ID, id: existingB.id },
     )
-    expect(blockedExistingB.isError).toBe(true)
-    const listAfterBlockedArchive = await portB.request('sessions.list', {})
-    expect(listAfterBlockedArchive.find((s) => s.id === existingB.id)?.archivedAt).toBeNull()
+    expect(archivedExistingB.isError).toBeUndefined()
+    const listAfterExistingArchive = await portB.request('sessions.list', {})
+    expect(listAfterExistingArchive.find((s) => s.id === existingB.id)?.archivedAt).not.toBeNull()
 
     // 跨机归档并取消归档由 Host A 发起的远端派生子会话并验证幂等 (#4647 / #4923)。
     const archivedB = await callSessionMcpTool(

@@ -2707,6 +2707,66 @@
         "submit": "Export package",
         "exportedToast": "Saved {{name}} ({{count}} files)"
       }
+    },
+    "configure": "Configure",
+    "configuredBadge": "Configured",
+    "optionsCount_one": "{{count}} option",
+    "optionsCount_other": "{{count}} options",
+    "builtInDescription": "Default neutral light and charcoal appearance designed to feel native.",
+    "home": {
+      "backToThemes": "Themes",
+      "useTheme": "Use theme",
+      "resetDefaults": "Reset to defaults",
+      "resetToast": "Reset \"{{name}}\" to defaults",
+      "legacyNotice_one": "This theme still has {{count}} legacy advanced style override that remains active.",
+      "legacyNotice_other": "This theme still has {{count}} legacy advanced style overrides that remain active.",
+      "clearLegacy": "Clear legacy tweaks",
+      "legacyClearedToast": "Cleared legacy tweaks for \"{{name}}\"",
+      "optionsTitle": "Theme options",
+      "overridesTitle": "Personal overrides",
+      "background": {
+        "title": "Background image",
+        "emptyDesc": "Set your own background image or silent video for this theme.",
+        "activeDesc": "Custom background active for this theme only.",
+        "choose": "Choose image…",
+        "replace": "Replace…",
+        "region": "Region",
+        "blur": "Blur",
+        "overlay": "Overlay color",
+        "overlayOpacity": "Overlay opacity"
+      },
+      "readingFont": {
+        "title": "Reading font",
+        "desc": "Overrides reply and document typography; font size stays in Settings › Appearance."
+      },
+      "codeTheme": {
+        "title": "Code colors",
+        "desc": "Overrides syntax highlighting for code blocks and file previews in {{mode}} mode."
+      },
+      "themeIcons": {
+        "title": "Allow theme app & menu bar icons",
+        "desc": "This theme bundles icon assets; turn off to keep your choices from Settings › Appearance."
+      },
+      "customizeTitle": "Customize & export",
+      "agent": {
+        "title": "Customize with Agent",
+        "desc": "Describe any color, spacing, or component changes in plain language to build a validated theme package.",
+        "action": "Customize with Agent",
+        "prompt": "Help me customize the \"{{name}}\" theme (id: {{id}}) into a new Kettu format 2 theme package. Ask what visual changes I want, and make sure the resulting theme.json and optional theme.css pass Kettu theme validation and contrast checks."
+      },
+      "export": {
+        "title": "Export or edit source files",
+        "desc": "Save your current configuration as a standalone theme package ready to share or publish.",
+        "savePackage": "Save as theme package…"
+      },
+      "css": {
+        "title": "Custom CSS",
+        "optional": "Optional",
+        "filled": "Active",
+        "desc": "Additional stylesheet checked before saving; never affects permission prompts or recovery notices.",
+        "hint": "Only assets under assets/ may be referenced; external URLs and CSS content text are blocked.",
+        "appliedToast": "Custom CSS validated and applied"
+      }
     }
   }
 }

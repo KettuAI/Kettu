@@ -195,7 +195,7 @@ async function setup(
   closers.push(() => service.stop())
   const access = service.routerAccess('s1', dir, null)!
   access.allow(given.map((server) => server.id))
-  return { dir, access, refused, router, calls }
+  return { dir, access, refused, router, calls, service }
 }
 
 async function agentClient(url: string, token: string): Promise<Client> {
@@ -530,6 +530,68 @@ describe('a remote server that needs sign-in', () => {
   })
 })
 
+describe('revoked session DELETE cleanup on /servers/* (#5536)', () => {
+  it('returns 204 for DELETE with a recently revoked token, while refusing POST/GET and unknown tokens with 401', async () => {
+    const { access, service } = await setup([echo])
+    const url = `${access.origin}${serverPath(echo.id)}`
+    const initRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${access.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INIT }),
+    })
+    expect(initRes.status).toBe(200)
+    const mcpSessionId = initRes.headers.get('mcp-session-id')
+    expect(mcpSessionId).toBeTruthy()
+    await initRes.body?.cancel()
+
+    service.revoke('s1')
+
+    const postAfterRevoke = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${access.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    })
+    expect(postAfterRevoke.status).toBe(401)
+
+    const getAfterRevoke = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${access.token}`,
+        Accept: 'text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+    })
+    expect(getAfterRevoke.status).toBe(401)
+
+    const deleteAfterRevoke = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${access.token}`,
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+    })
+    expect(deleteAfterRevoke.status).toBe(204)
+
+    const deleteUnknown = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: 'Bearer unknown-token-000000',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+    })
+    expect(deleteUnknown.status).toBe(401)
+  })
+})
+
 describe('routingHeaders', () => {
   it("names a stateless request's method and target, and nothing for a legacy one", () => {
     const modern = new Headers()
@@ -550,6 +612,31 @@ describe('routingHeaders', () => {
     const legacy = new Headers()
     routingHeaders(legacy, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))
     expect(legacy.get('mcp-method')).toBeNull()
+
+    // Modern notifications carry Mcp-Protocol-Version: 2026-07-28 on the HTTP headers even without
+    // repeating protocolVersion in _meta; they still require Mcp-Method (#5552).
+    const notification = new Headers({ 'Mcp-Protocol-Version': '2026-07-28' })
+    routingHeaders(
+      notification,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/cancelled',
+        params: { requestId: 42 },
+      }),
+    )
+    expect(notification.get('mcp-method')).toBe('notifications/cancelled')
+
+    // A legacy notification whose params happen to contain the version string still gets no header.
+    const legacyNotif = new Headers()
+    routingHeaders(
+      legacyNotif,
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/message',
+        params: { data: '2026-07-28' },
+      }),
+    )
+    expect(legacyNotif.get('mcp-method')).toBeNull()
   })
 })
 

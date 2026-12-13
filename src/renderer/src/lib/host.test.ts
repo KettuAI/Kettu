@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { PortRequestError } from '@shared/port-rpc'
 import {
   agentInboxHost,
   artifactHost,
@@ -6,6 +7,7 @@ import {
   botHost,
   botWorkspaceHost,
   dispatchShowOnHosts,
+  errorLogSummary,
   forgetHostSessions,
   fromHost,
   fromHostEvent,
@@ -1238,5 +1240,63 @@ describe('remote lazy archived session qualification and routing', () => {
     expect(sessionHost('remote-arch-1')).toBeNull()
     expect(sessionHost('remote-arch-child')).toBeNull()
     expect(sessionHost('remote-arch-hit')).toBeNull()
+  })
+})
+
+describe('errorLogSummary', () => {
+  it('formats structured port rejections with safe code and concise reason without dumping data', () => {
+    const out = errorLogSummary({
+      name: 'PortRequestError',
+      code: 'agent_error',
+      message: 'Not logged in.\n  Please run /login',
+      data: { prompt: 'private user input', requestParams: { sessionId: 'sess-secret' } },
+    })
+    expect(out).toBe('agent_error: Not logged in. Please run /login')
+    expect(out).not.toContain('[object Object]')
+    expect(out).not.toContain('private user input')
+    expect(out).not.toContain('sess-secret')
+
+    const instance = new PortRequestError({
+      code: 'auth_required',
+      message: 'Sign in required',
+      data: { token: 'sk-secret' },
+    })
+    expect(errorLogSummary(instance)).toBe('auth_required: Sign in required')
+  })
+
+  it('never stringifies raw objects or leaks arbitrary properties when message is missing', () => {
+    expect(errorLogSummary({ code: 'agent_error' })).toBe('agent_error')
+    expect(errorLogSummary({ code: 'agent_error', message: '   ' })).toBe('agent_error')
+    expect(errorLogSummary({ code: 'agent_error', message: { nested: 'secret' } })).toBe(
+      'agent_error',
+    )
+    expect(errorLogSummary({ code: 'agent_error', message: 'agent_error' })).toBe('agent_error')
+
+    expect(errorLogSummary({ prompt: 'private text', params: { a: 1 } })).toBe('unknown_error')
+    expect(errorLogSummary(Object.create(null))).toBe('unknown_error')
+    expect(errorLogSummary(null)).toBe('unknown_error')
+    expect(errorLogSummary(undefined)).toBe('unknown_error')
+    expect(errorLogSummary(42)).toBe('unknown_error')
+  })
+
+  it('translates known port codes, rejects unsafe codes, and truncates overly long reasons', () => {
+    const timedOut = errorLogSummary({ code: 'timeout' })
+    expect(timedOut.startsWith('timeout: ')).toBe(true)
+    expect(timedOut).not.toContain('[object Object]')
+
+    expect(errorLogSummary({ code: 'bad code\ninjected', message: 'Draft failed' })).toBe(
+      'Draft failed',
+    )
+    expect(errorLogSummary({ code: 'x'.repeat(65), message: 'Too long code' })).toBe(
+      'Too long code',
+    )
+
+    const longReason = 'a'.repeat(250)
+    const truncated = errorLogSummary({ code: 'agent_error', message: longReason })
+    expect(truncated).toBe(`agent_error: ${'a'.repeat(200)}…`)
+
+    expect(errorLogSummary(new Error('Connection closed'))).toBe('Connection closed')
+    expect(errorLogSummary(new Error('[object Object]'))).toBe('unknown_error')
+    expect(errorLogSummary('Plain failure')).toBe('Plain failure')
   })
 })

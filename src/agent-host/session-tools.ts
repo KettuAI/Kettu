@@ -186,8 +186,6 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
-  /** Whether the session (or any descendant) is currently open in a client view. */
-  isShowing?(sessionId: string): boolean
   /** User auto-archive preferences from Settings › Conversation. */
   autoArchiveSettings?(): AutoArchiveSettings
   /** Restores an archived session back to the active session list (idempotent when unarchived). */
@@ -3099,7 +3097,7 @@ export class SessionTools {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         targetId = session.id
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
-        const remotePolicy = this.checkAutoArchiveAllowed(session, false)
+        const remotePolicy = this.checkAutoArchiveAllowed(session)
         if (!remotePolicy.allowed) {
           throw notAllowed(autoArchiveRefusalMessage(remotePolicy.reason, titleOf(session)))
         }
@@ -3125,10 +3123,7 @@ export class SessionTools {
     const session = this.localTarget(caller, id(o))
     this.ensureExternalOwnership(caller, session, 'archive')
     if (session.id === caller.sessionId) {
-      const policy = this.checkAutoArchiveAllowed(
-        session,
-        this.deps.isShowing?.(session.id) ?? false,
-      )
+      const policy = this.checkAutoArchiveAllowed(session)
       if (!policy.allowed) {
         throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
       }
@@ -3147,7 +3142,7 @@ export class SessionTools {
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
-    const policy = this.checkAutoArchiveAllowed(session, this.deps.isShowing?.(session.id) ?? false)
+    const policy = this.checkAutoArchiveAllowed(session)
     if (!policy.allowed) {
       throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
     }
@@ -3166,7 +3161,7 @@ export class SessionTools {
   }
 
   /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
-  private checkAutoArchiveAllowed(session: ToolSession, inView: boolean) {
+  private checkAutoArchiveAllowed(session: ToolSession) {
     const settings: AutoArchiveSettings = this.deps.autoArchiveSettings?.() ?? {
       finishedSessions: true,
       finishedBotWork: true,
@@ -3175,7 +3170,6 @@ export class SessionTools {
       origin: session.origin,
       parentId: session.parentId,
       startedBy: session.startedBy,
-      inView,
       settings,
     })
   }

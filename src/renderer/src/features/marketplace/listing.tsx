@@ -68,6 +68,7 @@ import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
 import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
 import { SkillListing } from './skills'
+import { ThemeHome } from './theme-home'
 import { useListingWorkflow } from './workflow-actions'
 import { WorkflowListing } from './workflow-listing'
 import { serverSubject } from './tile-art'
@@ -150,6 +151,7 @@ export function ListingPage({
   }
   if (ref?.kind === 'skill') return <SkillListing id={ref.id} tab={tab} back={back} />
   if (ref?.kind === 'workflow') return <WorkflowListing id={ref.id} tab={tab} back={back} />
+  if (ref?.kind === 'theme') return <ThemeHome id={ref.id} tab={tab} back={back} />
   if (ref?.kind === 'community') return <CommunityPage id={ref.id} tab={tab} back={back} />
   if (ref?.kind === 'mcp') return <McpListing id={ref.id} tab={tab} back={back} />
   return (

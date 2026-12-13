@@ -36,6 +36,7 @@ export const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
 export const META_CLIENT = 'io.modelcontextprotocol/clientInfo'
 export const META_SERVER = 'io.modelcontextprotocol/serverInfo'
 export const META_SUBSCRIPTION = 'io.modelcontextprotocol/subscriptionId'
+export const META_LOG_LEVEL = 'io.modelcontextprotocol/logLevel'
 
 export const METHOD_NOT_FOUND = -32601
 export const INVALID_PARAMS = -32602
@@ -97,6 +98,29 @@ export function resultResponse(id: Id, result: Record<string, unknown>): Respons
 export function metaOf(params: Record<string, unknown> | undefined): Record<string, unknown> {
   const meta = params?._meta
   return isRecord(meta) ? meta : {}
+}
+
+const MODERN_REQUEST_META = new Set([META_VERSION, META_CAPABILITIES, META_CLIENT, META_LOG_LEVEL])
+
+/** Params without the stateless 2026-07-28 per-request envelope keys, for a legacy upstream. */
+export function stripModernMeta(
+  params: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!params || !isRecord(params._meta)) return params
+  let changed = false
+  const meta: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params._meta)) {
+    if (MODERN_REQUEST_META.has(key)) {
+      changed = true
+      continue
+    }
+    meta[key] = value
+  }
+  if (!changed) return params
+  if (Object.keys(meta).length > 0) return { ...params, _meta: meta }
+  const rest = { ...params }
+  delete rest._meta
+  return Object.keys(rest).length > 0 ? rest : undefined
 }
 
 /** The era a client's request speaks: `initialize` opens the old one, `_meta` names the new. */

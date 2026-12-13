@@ -252,6 +252,7 @@ describe('the handshake', () => {
         env: { HOME: '/home', CODEX_MANAGED_BY_NPM: '1' },
       }),
     ])
+    expect(runs[0]!.cwd).not.toBe(os.homedir())
     expect(server.requests.some((r) => r.method.startsWith('account/logout'))).toBe(false)
   })
 })
@@ -6192,5 +6193,206 @@ describe('rewindSession', () => {
         occurrence: 1,
       }),
     ).rejects.toThrow('rollout storage corrupted')
+  })
+})
+
+describe('autonomous turns and dynamic MCP approvals', () => {
+  it('emits agentTurn lifecycle for autonomous /goal continuation turns and routes cancel/steer to them (#5472)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(opened.sessionId, t.target)
+    const agentTurns = () =>
+      t.effects.filter(
+        (effect): effect is Extract<MapperEffect, { kind: 'agentTurn' }> =>
+          effect.kind === 'agentTurn',
+      )
+
+    // Initial prompt turn B must NOT emit agentTurn.
+    const promptDone = connection.prompt(opened.sessionId, [{ type: 'text', text: 'start' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    // Turn C starts autonomously immediately after B completes (even before promptDone is awaited).
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-c', 'inProgress'),
+    })
+    await promptDone
+
+    expect(agentTurns()).toEqual([{ kind: 'agentTurn', phase: 'started' }])
+
+    // Steering and cancellation while autonomous turn C is active target turn-c.
+    await expect(
+      connection.steer(opened.sessionId, [{ type: 'text', text: 'adjust' }]),
+    ).resolves.toBe('injected')
+    expect(server.sent('turn/steer')).toEqual([
+      expect.objectContaining({ threadId: opened.sessionId, expectedTurnId: 'turn-c' }),
+    ])
+
+    await connection.cancel(opened.sessionId)
+    expect(server.sent('turn/interrupt')).toEqual([
+      { threadId: opened.sessionId, turnId: 'turn-c' },
+    ])
+
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-c', 'interrupted'),
+    })
+    await until(() => agentTurns().length === 2)
+    expect(agentTurns()).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: { stopReason: 'cancelled', tokens: null, models: [], turnId: 'turn-c' },
+      },
+    ])
+
+    // A subsequent autonomous turn D after host is idle emits started -> ended once on completion.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-d', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-d', 'completed'),
+    })
+    await until(() => agentTurns().length === 4)
+    expect(agentTurns().slice(2)).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: { stopReason: 'end_turn', tokens: null, models: [], turnId: 'turn-d' },
+      },
+    ])
+
+    // Failed autonomous turn emits failed.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-e', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: {
+        ...turn('turn-e', 'failed'),
+        error: { message: 'boom', codexErrorInfo: null, additionalDetails: null },
+      },
+    })
+    await until(() => agentTurns().length === 6)
+    expect(agentTurns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
+
+    // Connection close fails an active autonomous turn cleanly.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-f', 'inProgress'),
+    })
+    await until(() => agentTurns().length === 7)
+    connection.close()
+    await connection.closed
+    await until(() => agentTurns().length === 8)
+    expect(agentTurns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
+  })
+
+  it('does not emit agentTurn for subagent threads or hidden threads (#5472)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(opened.sessionId, t.target)
+
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-1').thread,
+        parentThreadId: opened.sessionId,
+        source: { subAgent: { thread_spawn: { parent_thread_id: opened.sessionId, depth: 1 } } },
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-1', turn: turn('child-turn-1', 'inProgress') })
+    server.notify('turn/completed', {
+      threadId: 'child-1',
+      turn: turn('child-turn-1', 'completed'),
+    })
+
+    expect(t.effects.filter((effect) => effect.kind === 'agentTurn')).toEqual([])
+  })
+
+  it('omits allow_always for dynamically thread-injected MCP servers while keeping it for configured servers (#5551)', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: { mcp_servers: { linear: { url: 'https://mcp.linear.app' } } },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: { mcp_servers: { linear: { url: 'https://mcp.linear.app' } } },
+        },
+      ],
+    }))
+    const opened = await connection.newSession('/project', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:4321/mcp',
+          headers: [],
+        },
+        {
+          type: 'http',
+          name: 'linear',
+          url: 'http://127.0.0.1:4321/linear',
+          headers: [],
+        },
+      ],
+    })
+    const t = threadTarget(() => ({ optionId: 'allow_session' }))
+    connection.register(opened.sessionId, t.target)
+
+    const approvalFor = (serverName: string) => ({
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      serverName,
+      mode: 'form',
+      message: `Allow ${serverName}?`,
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'terminal_run',
+      },
+    })
+
+    // Dynamically injected `kettu` must NOT offer `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('kettu')).answer
+    expect(t.requests[0]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'decline',
+      'dismiss',
+    ])
+
+    // Dynamically renamed colliding server `linear-kettu` must NOT offer `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('linear-kettu')).answer
+    expect(t.requests[1]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'decline',
+      'dismiss',
+    ])
+
+    // Server configured in `config.toml` (`linear`) retains `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('linear')).answer
+    expect(t.requests[2]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'allow_always',
+      'decline',
+      'dismiss',
+    ])
   })
 })

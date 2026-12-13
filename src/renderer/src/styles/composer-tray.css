@@ -128,7 +128,41 @@ button.ks-row:focus-visible {
   gap: var(--space-1);
 }
 
-/* What needs the user, the whole computer, the user holding something. */
+/* Operator tones (same palette as side panel tabs), state notices, and whole-computer control. */
+.ks-row[data-tone='agent'] {
+  --ks-row-color: var(--pane-agent);
+  --ks-row-ink: var(--pane-agent-ink);
+}
+.ks-row[data-tone='asks'] {
+  --ks-row-color: var(--pane-asks);
+  --ks-row-ink: var(--pane-asks-ink);
+}
+.ks-row[data-tone='you'] {
+  --ks-row-color: var(--pane-you);
+  --ks-row-ink: var(--pane-you-ink);
+}
+.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']) {
+  background: color-mix(in srgb, var(--ks-row-color) var(--pane-row-tint), var(--ui-ccc-tray));
+  box-shadow: inset 0 0 0 var(--hairline)
+    color-mix(in srgb, var(--ks-row-color) var(--pane-row-edge), transparent);
+}
+button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hover,
+.ks-row[data-item]:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hover {
+  background: color-mix(
+    in srgb,
+    var(--ks-row-color) var(--pane-row-tint-hover),
+    var(--ui-ccc-tray)
+  );
+}
+.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']) .ks-row__mark {
+  color: var(--ks-row-color);
+}
+.ks-row:is([data-tone='agent'], [data-tone='asks']) .ks-row__mark > [data-turn-dots] {
+  color: inherit;
+}
+.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']) .ks-row__text b {
+  color: var(--ks-row-ink);
+}
 .ks-row[data-tone='amber'] {
   background: var(--tone-amber-fill);
 }
@@ -149,9 +183,6 @@ button.ks-row:focus-visible {
 .ks-row[data-tone='computer'] .ks-row__error {
   color: var(--on-fill);
   font-weight: var(--weight-medium);
-}
-.ks-row[data-you] .ks-row__mark {
-  color: var(--ui-ccc-ink);
 }
 
 /* ---------- Buttons ---------- */
@@ -212,6 +243,23 @@ button.ks-row:focus-visible {
 }
 .ks-tray-btn--ink:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ui-ccc-solid) 86%, var(--ui-ccc-on-solid));
+}
+.ks-tray-btn--agent {
+  background: var(--ui-ccc-card);
+  color: var(--pane-agent-ink);
+  box-shadow:
+    0 0 0 var(--hairline) color-mix(in srgb, var(--pane-agent) 34%, transparent),
+    0 1px 2px color-mix(in srgb, var(--pane-agent) 14%, transparent);
+}
+.ks-tray-btn--agent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pane-agent) 6%, var(--ui-ccc-card));
+}
+.ks-tray-btn--asks {
+  background: var(--pane-asks);
+  color: var(--pane-asks-on);
+}
+.ks-tray-btn--asks:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pane-asks) 80%, var(--pane-asks-ink));
 }
 .ks-tray-btn--amber {
   background: var(--tone-amber-halo);
@@ -938,6 +986,7 @@ button.ks-row:focus-visible {
   .ks-tray__section {
     animation: none;
   }
+  .ks-row,
   .ks-row__chev,
   .ks-tray-btn {
     transition: none;
@@ -951,6 +1000,7 @@ button.ks-row:focus-visible {
   & .ks-tray__section {
     animation: none;
   }
+  & .ks-row,
   & .ks-row__chev,
   & .ks-tray-btn {
     transition: none;

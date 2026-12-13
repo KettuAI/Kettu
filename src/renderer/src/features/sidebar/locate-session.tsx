@@ -13,14 +13,7 @@ import {
  * Restrained icon button in the sidebar Projects section header that reveals and scrolls to the
  * currently active session row, even when Auto-follow is disabled.
  */
-export function LocateCurrentSessionButton({
-  variant = 'default',
-  className,
-}: {
-  /** `'default'` matches single-host Projects header tools; `'nested'` matches multi-host subsections. */
-  variant?: 'default' | 'nested'
-  className?: string
-}) {
+export function LocateCurrentSessionButton({ className }: { className?: string }) {
   const { t } = useTranslation('sidebar')
   const { availability } = useActiveSessionLocateState()
   const enabled = availability === 'ok'
@@ -41,15 +34,11 @@ export function LocateCurrentSessionButton({
               if (!enabled) return
               locateCurrentSession()
             }}
-            className={cn(
-              'ui-as-chat-row__tool kettu-locate-session',
-              variant === 'nested' && 'kettu-locate-session--nested',
-              className,
-            )}
+            className={cn('ui-as-chat-row__tool kettu-locate-session', className)}
           />
         }
       >
-        <Glyph icon={Gps01Icon} size={variant === 'nested' ? 13.5 : 14} />
+        <Glyph icon={Gps01Icon} size={14} />
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>

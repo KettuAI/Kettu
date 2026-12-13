@@ -131,6 +131,7 @@ import {
   HostsNote,
   OtherAccountHosts,
   SelfRow,
+  ThisComputerNameChoice,
 } from './hosts-section'
 import { ClientRelayNodesSummary } from './client-relay-nodes'
 import {
@@ -311,6 +312,17 @@ export function useGeneralSection(): SectionDef {
         group: sessions,
         render: () => (
           <GeneralSwitch field="restoreLastSession" label={t('general.restore.name')} />
+        ),
+      },
+      {
+        id: 'auto-resume-after-update',
+        setting: 'general.auto-resume-after-update',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="autoResumeAfterUpdate"
+            label={t('general.autoResumeAfterUpdate.name')}
+          />
         ),
       },
       {
@@ -1056,6 +1068,14 @@ export function useAgentsSection(): SectionDef {
       group: sessions,
       render: () => (
         <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
+      ),
+    },
+    {
+      id: 'strict-permissions',
+      setting: 'general.strict-permissions',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
       ),
     },
     {
@@ -1848,6 +1868,12 @@ function useDesktopHostsSection(): SectionDef {
       ),
     })
   }
+  rows.push({
+    id: 'this-computer-name',
+    setting: 'hosts.this-computer-name',
+    group: group('naming', t('hosts.naming.group')),
+    render: () => <ThisComputerNameChoice label={t('hosts.naming.name')} />,
+  })
   // Only render the SSH daemon auto-update switch when at least one SSH host exists.
   if (hasSshHosts) {
     const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))

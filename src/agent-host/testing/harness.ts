@@ -436,6 +436,22 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           }),
         )
       }
+      if (message.type === 'host:theme-call') {
+        const { callId, call } = message
+        queueMicrotask(() => {
+          if (call.kind === 'list') {
+            started?.themeResult(callId, {
+              result: {
+                kind: 'list',
+                chosen: 'kettu',
+                themes: [{ id: 'kettu', name: 'Kettu', active: true, source: 'builtin' }],
+              },
+            })
+          } else {
+            started?.themeResult(callId, { error: 'No themes store in test harness.' })
+          }
+        })
+      }
       // Single-host tests have no paired remote computers unless a test injects a bridge.
       if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
         const { callId } = message

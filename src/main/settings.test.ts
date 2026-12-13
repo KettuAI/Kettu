@@ -514,6 +514,44 @@ describe('autoArchiveFinishedSessions setting', () => {
   })
 })
 
+describe('autoResumeAfterUpdate setting (#3710)', () => {
+  it('defaults to true, validates/persists false, exposes host settings and catalog entry', async () => {
+    expect(DEFAULT_SETTINGS.general.autoResumeAfterUpdate).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.autoResumeAfterUpdate).toBe(true)
+
+    await save({ version: 1, general: { autoResumeAfterUpdate: false } })
+    expect((await SettingsStore.load(dir)).get().general.autoResumeAfterUpdate).toBe(false)
+
+    const patch = validateSettingsPatch({ general: { autoResumeAfterUpdate: false } })
+    expect(patch).toEqual({ general: { autoResumeAfterUpdate: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.autoResumeAfterUpdate).toBe(false)
+    expect(hostSettings(next, 'zh-CN').autoResumeAfterUpdate).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+
+    const part = hostSettingsPart(next)
+    expect(part.general.autoResumeAfterUpdate).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.autoResumeAfterUpdate).toBe(false)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.autoResumeAfterUpdate
+    expect(withHostSettings(next, olderPart).general.autoResumeAfterUpdate).toBe(true)
+
+    const entry = CATALOG['general.auto-resume-after-update']
+    expect(entry.section).toBe('general')
+    expect(entry.part).toBe('host')
+    expect(entry.kind).toBe('switch')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(entry.patch?.(false, DEFAULT_SETTINGS, null)).toEqual({
+      general: { autoResumeAfterUpdate: false },
+    })
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ general: { autoResumeAfterUpdate: bad } })).toThrow()
+    }
+  })
+})
+
 describe('custom session title naming constraints setting (#3815)', () => {
   const sample = '始终使用简体中文，12 字以内，保留英文技术词'
 
@@ -826,6 +864,24 @@ describe('workflow default step agent (#3466)', () => {
         workflow: { customModelTiers: { 'codex:foo': 'invalid' as never } },
       }),
     ).toThrow()
+  })
+})
+
+describe('strict permissions', () => {
+  it('defaults to false, stays host-scoped, and requires confirmation to change via agent settings', () => {
+    expect(DEFAULT_SETTINGS.general.strictPermissions).toBe(false)
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').strictPermissions).toBe(false)
+    expect(splitSettingsPatch({ general: { strictPermissions: true } })).toEqual({
+      host: { general: { strictPermissions: true } },
+      client: null,
+    })
+    const updated = mergeSettings(DEFAULT_SETTINGS, { general: { strictPermissions: true } })
+    expect(hostSettingsPart(updated).general.strictPermissions).toBe(true)
+    expect(hostSettings(updated, 'en').strictPermissions).toBe(true)
+    const entry = CATALOG['general.strict-permissions']
+    expect(entry.section).toBe('permissions')
+    expect(entry.row).toBe('strict-permissions')
+    expect(entry.access).toBe('ask')
   })
 })
 
@@ -2181,6 +2237,38 @@ describe('closing the side panel with its last tab', () => {
       expect(() =>
         validateSettingsPatch({ appearance: { closeSidePanelWithLastTab: bad } }),
       ).toThrow()
+    }
+  })
+})
+
+describe('what this computer is called', () => {
+  it('defaults to thisComputer and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('thisComputer')
+    await save({ version: 1, appearance: { thisComputerName: 'systemName' } })
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('systemName')
+    for (const bad of ['hostname', true, null, {}]) {
+      await save({ version: 1, appearance: { thisComputerName: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('thisComputer')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { thisComputerName: 'systemName' } })
+    expect(patch).toEqual({ appearance: { thisComputerName: 'systemName' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.thisComputerName).toBe('systemName')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.thisComputerName,
+    ).toBe('systemName')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('systemName')
+
+    for (const bad of ['hostname', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { thisComputerName: bad } })).toThrow()
     }
   })
 })

@@ -117,6 +117,13 @@ import {
   type McpTools,
 } from '../marketplace/mcp-tools'
 import {
+  EXTENSION_ASKING_TOOLS,
+  EXTENSION_TOOL_NAMES,
+  EXTENSION_TOOLS,
+  isExtensionToolName,
+  type ExtensionTools,
+} from '../marketplace/extension-tools'
+import {
   BOT_ASKING_TOOLS,
   BOT_TOOL_NAMES,
   BOT_TOOLS,
@@ -244,6 +251,8 @@ export const SERVICE_PATH = '/mcp'
 /** A call may carry several files of up to 5 MiB of text each, escaped as JSON. */
 export const BODY_BYTES = 16 * 1024 * 1024
 const TOKEN_BYTES = 32
+const REVOKED_DELETE_GRACE_MS = 60_000
+const REVOKED_GRANTS_MAX = 256
 /** Most stateful MCP sessions kept per grant before evicting the oldest one. */
 const SESSIONS_PER_GRANT = 8
 /** A tool's description in Settings: its first sentence, at most this many characters. */
@@ -276,6 +285,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   (
     [
       [MARKET_TOOLS, 'marketplace'],
+      [EXTENSION_TOOLS, 'marketplace'],
       [SESSION_TOOLS, 'sessions'],
       [PLAN_TOOLS, 'plan'],
       [SUGGEST_TOOLS, 'sessions'],
@@ -309,6 +319,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
  */
 const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...MARKET_AUTO_ALLOW,
+  ...EXTENSION_TOOL_NAMES,
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
@@ -336,6 +347,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
   MARKET_DELETE,
+  ...EXTENSION_ASKING_TOOLS,
   CHANGE_SETTINGS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
@@ -473,6 +485,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
    * services on; without them none.
    */
   market?: MarketTools
+  /** Built-in Marketplace extension tools (search, list, install, switch); available even signed out. */
+  extensions?: ExtensionTools
   /** Kettu's settings tools; without them the service lists none. */
   settings?: SettingsTools
   /** The Routine tools of the host's Routines; without them the service lists none. */
@@ -675,6 +689,7 @@ function entry(
         ...SESSION_TOOLS.map((tool) => tool.name),
         ...WORKFLOW_TOOL_NAMES,
         ...MARKET_AUTO_ALLOW,
+        ...EXTENSION_TOOL_NAMES,
         ...SETTINGS_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
@@ -730,6 +745,12 @@ export class ArtifactService {
   private port: number | null = null
   /** The live tokens by their SHA-256, so a lookup compares no secret byte by byte. */
   private readonly grants = new Map<string, Grant>()
+  /**
+   * Recently revoked grant digests kept briefly so asynchronous HTTP `DELETE` cleanup requests
+   * (for example, Codex `rmcp` tearing down a session right after Kettu releases it) receive an
+   * idempotent `204 No Content` instead of `401 Unauthorized`.
+   */
+  private readonly revokedGrants = new Map<string, number>()
   /** The token each session attached with, by its digest. */
   private readonly sessions = new Map<string, string>()
   /** Each agent process's folder tokens by folder, kept until the process exits. */
@@ -889,6 +910,7 @@ export class ArtifactService {
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
     this.grants.clear()
+    this.revokedGrants.clear()
     this.sessions.clear()
     this.folders.clear()
     if (!server) return
@@ -1023,6 +1045,7 @@ export class ArtifactService {
       ...this.serviceTools,
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...(this.workflowTools?.enabled !== false ? WORKFLOW_TOOLS : []),
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
@@ -1193,6 +1216,7 @@ export class ArtifactService {
     return {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
+      ...(this.deps.extensions !== undefined ? { extensions: true } : {}),
       suggest: this.workflowTools?.suggests ?? false,
       workflows: this.workflowTools?.enabled ?? true,
       memory: this.memoryOn,
@@ -1373,6 +1397,7 @@ export class ArtifactService {
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
@@ -1669,6 +1694,7 @@ export class ArtifactService {
     if (!grant) return
     if ('sessionId' in grant) {
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       return
@@ -1684,6 +1710,7 @@ export class ArtifactService {
       return
     }
     this.grants.delete(key)
+    this.rememberRevoked(key)
     this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
@@ -1698,6 +1725,7 @@ export class ArtifactService {
     for (const key of byFolder.values()) {
       const grant = this.grants.get(key)
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       if (!grant || 'sessionId' in grant) continue
@@ -1754,6 +1782,31 @@ export class ArtifactService {
     if (!key || !match) return false
     const given = createHash('sha256').update(match[1]!).digest()
     return timingSafeEqual(given, createHash('sha256').update(key).digest())
+  }
+
+  private rememberRevoked(key: string): void {
+    const now = Date.now()
+    for (const [oldKey, at] of this.revokedGrants) {
+      if (now - at > REVOKED_DELETE_GRACE_MS) this.revokedGrants.delete(oldKey)
+    }
+    this.revokedGrants.delete(key)
+    this.revokedGrants.set(key, now)
+    while (this.revokedGrants.size > REVOKED_GRANTS_MAX) {
+      this.revokedGrants.delete(this.revokedGrants.keys().next().value!)
+    }
+  }
+
+  private isRecentlyRevoked(header: string | undefined): boolean {
+    const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
+    if (!match) return false
+    const key = digest(match[1]!)
+    const at = this.revokedGrants.get(key)
+    if (at === undefined) return false
+    if (Date.now() - at > REVOKED_DELETE_GRACE_MS) {
+      this.revokedGrants.delete(key)
+      return false
+    }
+    return true
   }
 
   private grantEntryOf(header: string | undefined): { key: string; grant: Grant } | null {
@@ -2230,6 +2283,11 @@ export class ArtifactService {
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {
+        if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+          res.writeHead(204)
+          res.end()
+          return
+        }
         return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
       }
       return this.deps.router.handle(req, res, caller, path)
@@ -2237,6 +2295,11 @@ export class ArtifactService {
     if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     const entry = this.grantEntryOf(req.headers.authorization)
     if (!entry) {
+      if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
     const { key: grantKey, grant } = entry
@@ -2733,6 +2796,15 @@ export class ArtifactService {
       // While signed out they are not listed, and a call answers why.
       try {
         return await market.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const extensions = this.deps.extensions
+    if (extensions && isExtensionToolName(name)) {
+      try {
+        return await extensions.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

@@ -1172,7 +1172,7 @@ export function BotSpacePreview({
 
   return (
     <>
-      <div className="kbp-subhead">
+      <div className="kbp-subhead app-region-no-drag">
         <button type="button" className="kbp-subhead__back" onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
           <span className="truncate">{backLabel}</span>
