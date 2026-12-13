@@ -125,28 +125,47 @@ export interface Chunks {
   chunks: string[]
   /** 活跃尾部再次尝试切块时的目标文本长度。 */
   retryAt: number
+  /** Combined length of all settled chunks (excluding the active tail). */
+  settledLength?: number
 }
 
 /**
  * 按块边界将长 Markdown 拆分为已稳定块 + 活跃尾部，使流式增量渲染只需处理尾部而非整条消息。
  * 当文本相对 `previous` 仅向后追加时，直接复用已稳定块，并按块长间隔延迟重新切分尾部。
  */
-export function splitIntoChunks(text: string, previous?: Chunks): Chunks {
+export function splitIntoChunks(text: string, previous?: Chunks, trustedAppend = false): Chunks {
   const chunks: string[] = []
   let offset = 0
-  for (const chunk of previous?.chunks.slice(0, -1) ?? []) {
-    if (!text.startsWith(chunk, offset)) break
-    chunks.push(chunk)
-    offset += chunk.length
+  const prevSettledCount = previous ? Math.max(0, previous.chunks.length - 1) : 0
+  if (
+    trustedAppend &&
+    previous &&
+    prevSettledCount > 0 &&
+    previous.settledLength !== undefined &&
+    text.length >= previous.settledLength
+  ) {
+    for (let i = 0; i < prevSettledCount; i++) chunks.push(previous.chunks[i]!)
+    offset = previous.settledLength
+  } else if (previous && prevSettledCount > 0) {
+    for (let i = 0; i < prevSettledCount; i++) {
+      const chunk = previous.chunks[i]!
+      if (!text.startsWith(chunk, offset)) break
+      chunks.push(chunk)
+      offset += chunk.length
+    }
   }
-  const kept = previous !== undefined && chunks.length === previous.chunks.length - 1
+  const kept = previous !== undefined && chunks.length === prevSettledCount
   // 已稳定块中必然不含脚注定义或链接定义，只需检查尚未稳定的剩余部分。
   const rest = text.slice(offset)
   if (hasFootnoteDefinition(rest) || hasLinkDefinition(rest)) {
-    return { chunks: [text], retryAt: 0 }
+    return { chunks: [text], retryAt: 0, settledLength: 0 }
   }
   if (kept && text.length < previous.retryAt)
-    return { chunks: [...chunks, rest], retryAt: previous.retryAt }
+    return {
+      chunks: [...chunks, rest],
+      retryAt: previous.retryAt,
+      settledLength: offset,
+    }
   for (;;) {
     const length = settledLength(text, offset)
     if (length === 0) break
@@ -158,6 +177,7 @@ export function splitIntoChunks(text: string, previous?: Chunks): Chunks {
     chunks: [...chunks, text.slice(offset)],
     // 若尾部超过 CHUNK_SIZE 仍无法稳定（例如单个超长代码块仍在输出），每增加半块再尝试一次。
     retryAt: tail > CHUNK_SIZE ? text.length + CHUNK_SIZE / 2 : offset + CHUNK_SIZE + 1,
+    settledLength: offset,
   }
 }
 

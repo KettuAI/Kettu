@@ -110,9 +110,7 @@ export function prefersReducedMotion(): boolean {
     useSettingsStore.getState().settings.appearance.reduceMotion === 'always' ||
     (typeof document !== 'undefined' &&
       document.documentElement?.dataset?.reduceMotion === 'always') ||
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
+    getOsReducedMotion() ||
     themeNoMotion()
   )
 }
