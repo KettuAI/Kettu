@@ -622,6 +622,192 @@ describe('deriveFleetCombinedView & self restart holding', () => {
     expect(dismissed.shouldShowSettingsCard).toBe(true)
   })
 
+  it('allows dismissing attention and self_ready sidebar banners and resurfaces on new issues', () => {
+    const failedRemote = deriveFleetNode({
+      id: 'h1',
+      name: 'JJJJdesktop',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.66',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.66',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        state: { kind: 'error', message: 'download timed out', manual: false },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.67',
+      inBatch: true,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const attentionClients = deriveFleetSummary([failedRemote], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    const emptyHarnesses = deriveFleetHarnessSummary({
+      hosts: [],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+
+    const shown = deriveFleetCombinedView(attentionClients, emptyHarnesses, {
+      dismissedKey: null,
+      batchActive: true,
+    })
+    expect(shown.overallPhase).toBe('attention')
+    expect(shown.shouldShowSidebar).toBe(true)
+    expect(shown.dismissKey).toBeTruthy()
+
+    const hidden = deriveFleetCombinedView(attentionClients, emptyHarnesses, {
+      dismissedKey: shown.dismissKey,
+      batchActive: true,
+    })
+    expect(hidden.shouldShowSidebar).toBe(false)
+    expect(hidden.shouldShowSettingsCard).toBe(true)
+
+    // A new failure produces a different dismissKey so the banner reappears.
+    const nextFailedRemote = deriveFleetNode({
+      id: 'h1',
+      name: 'JJJJdesktop',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.66',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.66',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        state: { kind: 'error', message: 'checksum mismatch', manual: false },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.67',
+      inBatch: true,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const nextAttentionClients = deriveFleetSummary([nextFailedRemote], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    const resurfaced = deriveFleetCombinedView(nextAttentionClients, emptyHarnesses, {
+      dismissedKey: shown.dismissKey,
+      batchActive: true,
+    })
+    expect(resurfaced.dismissKey).not.toBe(shown.dismissKey)
+    expect(resurfaced.shouldShowSidebar).toBe(true)
+  })
+
+  it('allows dismissing a done-phase sidebar banner that still has a manual/old_daemon task', () => {
+    const updatedRemote = deriveFleetNode({
+      id: 'h1',
+      name: 'MacBook',
+      platform: 'darwin',
+      isSelf: false,
+      currentVersion: '0.1.67',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.67',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: '0.1.66',
+        restartWhenIdle: null,
+        state: { kind: 'idle', checkedAt: 1_700_000_000_000 },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: '0.1.66',
+      completedToVersion: '0.1.67',
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.67',
+      inBatch: true,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const manualRemote = deriveFleetNode({
+      id: 'h2',
+      name: 'JJJJdesktop',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.66',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.66',
+        mode: 'link',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        state: { kind: 'available', version: '0.1.67', mode: 'link' },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.67',
+      inBatch: false,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const summary = deriveFleetSummary([updatedRemote, manualRemote], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    const emptyHarnesses = deriveFleetHarnessSummary({
+      hosts: [],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+
+    const shown = deriveFleetCombinedView(summary, emptyHarnesses, {
+      dismissedKey: null,
+      batchActive: true,
+    })
+    expect(shown.overallPhase).toBe('done')
+    expect(shown.shouldShowSidebar).toBe(true)
+    expect(shown.dismissKey).toContain('s:h2:link_only:0.1.67')
+
+    const hidden = deriveFleetCombinedView(summary, emptyHarnesses, {
+      dismissedKey: shown.dismissKey,
+      batchActive: true,
+    })
+    expect(hidden.shouldShowSidebar).toBe(false)
+    expect(hidden.shouldShowSettingsCard).toBe(true)
+  })
+
   it('holds local self restart while remote harness updates are actively installing', () => {
     const selfReadyNode = deriveFleetNode({
       id: null,

@@ -158,6 +158,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           {t('fleet.openComputers')}
         </Button>
       )
+      onClose = () => dismissFleetBanner(fleet.combined.dismissKey, true)
       break
 
     default:
@@ -215,8 +216,11 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
                     variant="outline"
                     size="icon-xs"
                     aria-label={t('close')}
-                    onClick={onClose}
-                    className="absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onClose()
+                    }}
+                    className="absolute -top-1.5 -right-1.5 z-10 size-4.5 rounded-full bg-(--shell-card) text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
                   />
                 }
               >

@@ -606,7 +606,11 @@ export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): Flee
 export function deriveFleetCombinedView(
   clients: FleetSummary,
   harnesses: FleetHarnessSummary,
-  options: { dismissedKey: string | null; batchActive: boolean },
+  options: {
+    dismissedKey: string | null
+    batchActive: boolean
+    pendingConfirmKeys?: readonly string[]
+  },
 ): FleetCombinedView {
   const hasRemoteClients = clients.primaryNodes.some((node) => !node.isSelf)
   const hasRemoteParticipation =
@@ -650,12 +654,6 @@ export function deriveFleetCombinedView(
     progressPercent = Math.round((clientWeight + harnessWeight) / totalScope)
   }
 
-  const clientParts = [
-    clients.highestTargetVersion ? `c:${clients.highestTargetVersion}` : null,
-    harnesses.fingerprint ? `h:${harnesses.fingerprint}` : null,
-  ].filter((part): part is string => part !== null)
-  const dismissKey = clientParts.length > 0 ? clientParts.join('||') : null
-
   const allHarnessesDone =
     trackedHarnesses.length > 0 &&
     trackedHarnesses.every((item) => item.phase === 'updated') &&
@@ -682,8 +680,56 @@ export function deriveFleetCombinedView(
     overallPhase = 'available'
   }
 
+  const attentionParts: string[] = []
+  for (const node of clients.primaryNodes) {
+    if (
+      node.phase === 'failed' ||
+      node.phase === 'awaiting_confirmation' ||
+      node.phase === 'awaiting_host' ||
+      node.phase === 'ready_self_hold' ||
+      node.phase === 'ready' ||
+      (node.phase === 'restarting' && node.restartTimedOut)
+    ) {
+      attentionParts.push(
+        `n:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.phase}:${node.targetVersion ?? ''}:${node.confirmation?.requestId ?? ''}:${node.error ?? ''}`,
+      )
+    }
+  }
+  for (const node of clients.skippedNodes) {
+    if (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') {
+      attentionParts.push(
+        `s:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.skipReason}:${node.targetVersion ?? ''}`,
+      )
+    }
+  }
+  for (const item of harnesses.items) {
+    if (item.phase === 'failed' || item.phase === 'manual') {
+      attentionParts.push(`h:${item.key}:${item.phase}:${item.to}:${item.failure?.error ?? ''}`)
+    }
+  }
+  for (const key of options.pendingConfirmKeys ?? []) {
+    attentionParts.push(`p:${key}`)
+  }
+  attentionParts.sort()
+
+  const clientParts = [
+    clients.highestTargetVersion ? `c:${clients.highestTargetVersion}` : null,
+    harnesses.fingerprint ? `h:${harnesses.fingerprint}` : null,
+    attentionParts.length > 0
+      ? `a:${attentionParts.join(',')}`
+      : overallPhase === 'attention' || overallPhase === 'self_ready' || overallPhase === 'done'
+        ? `a:${overallPhase}`
+        : null,
+  ].filter((part): part is string => part !== null)
+  const dismissKey = clientParts.length > 0 ? clientParts.join('||') : null
+
+  const isDismissible =
+    overallPhase === 'available' ||
+    overallPhase === 'attention' ||
+    overallPhase === 'self_ready' ||
+    overallPhase === 'done'
   const isDismissed =
-    overallPhase === 'available' &&
+    isDismissible &&
     options.dismissedKey !== null &&
     dismissKey !== null &&
     options.dismissedKey === dismissKey
