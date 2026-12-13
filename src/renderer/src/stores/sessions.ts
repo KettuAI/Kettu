@@ -48,13 +48,7 @@ import {
   projectSessionSort,
 } from './projects'
 import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
-import {
-  NO_PROJECT_GROUP,
-  PINNED_GROUP,
-  THIS_COMPUTER,
-  projectsGroupKey,
-  type MainView,
-} from './view'
+import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
 interface SessionsStore {
   byId: Record<string, SessionSummary>
@@ -2140,10 +2134,15 @@ export function visibleOrder(
         byActivity,
       ),
     pinnedFolders: () => pinnedFolders(visibleProjects, noProjects, hosts),
-    pinnedRows: () =>
+    pinnedRows: (hostId) =>
       sortedSidebarRows(
-        pinnedTree(byId).filter(shown),
-        pinnedTasks(tasks).filter(shownTask),
+        pinnedTree(byId).filter(
+          (node) => shown(node) && (hostId === undefined || hostOfSession(node.summary) === hostId),
+        ),
+        pinnedTasks(tasks).filter(
+          (task) =>
+            shownTask(task) && (hostId === undefined || hostOfPath(task.projectPath) === hostId),
+        ),
         pinnedSessionSort(noProjects),
         pinnedSessionOrder(noProjects),
         'bottom',
@@ -2198,7 +2197,6 @@ export function visibleOrder(
       pinnedGroup: PINNED_GROUP,
       noProjectGroup,
       hostGroup,
-      projectsGroup: projectsGroupKey,
     },
   })
 }
@@ -2233,34 +2231,22 @@ function isFastVisibleSession(
   for (const key in tasks) {
     if (tasks[key]?.from?.sessionId === sessionId) return false
   }
+  // With host headings, pins sit under their host's heading and there is no Pinned group.
+  const hostHidden = hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
+  const pinsHidden = hasHostHeadings(view) ? hostHidden : !!view.collapsedProjects[PINNED_GROUP]
   if (isGloballyPinned(s)) {
-    return !isSessionInArchivedProject(s, projects) && !view.collapsedProjects[PINNED_GROUP]
+    return !isSessionInArchivedProject(s, projects) && !pinsHidden
   }
   if (s.scratch) {
-    const pinned = noProjectPinned(noProjects, hostId)
-    if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
-    if (
-      !pinned &&
-      hasHostHeadings(view) &&
-      (view.collapsedProjects[hostGroup(hostId)] ||
-        view.collapsedProjects[projectsGroupKey(hostId)])
-    ) {
-      return false
-    }
+    if (noProjectPinned(noProjects, hostId) ? pinsHidden : hostHidden) return false
     return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
   if (project.pinnedAt != null) {
-    if (view.collapsedProjects[PINNED_GROUP]) return false
+    if (pinsHidden) return false
   } else {
-    if (
-      hasHostHeadings(view) &&
-      (view.collapsedProjects[hostGroup(hostId)] ||
-        view.collapsedProjects[projectsGroupKey(hostId)])
-    ) {
-      return false
-    }
+    if (hostHidden) return false
     if (
       project.groupId &&
       hostProjectGroups(projectGroups, hostId).some((group) => group.id === project.groupId) &&
@@ -2318,18 +2304,17 @@ export function sidebarTabStop(
   const shownTask = (task: TaskSummary) =>
     hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
   // A pinned No project shows only while it has sessions; a pinned project shows without.
-  if (
-    pinnedFolders(visibleProjects, noProjects, hosts).some(
+  const hasPins = (on: readonly (string | null)[]) =>
+    pinnedFolders(visibleProjects, noProjects, on).some(
       (folder) => folder.project || sessionTree(byId, null, folder.hostId).length > 0,
     ) ||
-    pinnedTree(byId).some(shown) ||
-    pinnedTasks(tasks).some(shownTask)
-  ) {
-    return { kind: 'group', key: PINNED_GROUP }
-  }
+    pinnedTree(byId).some((node) => shown(node) && on.includes(hostOfSession(node.summary))) ||
+    pinnedTasks(tasks).some((task) => shownTask(task) && on.includes(hostOfPath(task.projectPath)))
+  // With host headings a host's pins sit under its heading, which takes the stop for them.
+  if (!hasHostHeadings(view) && hasPins(hosts)) return { kind: 'group', key: PINNED_GROUP }
   let firstStopKey: string | undefined
   for (const hostId of hosts) {
-    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
+    if (hasHostHeadings(view) && (view.collapsedProjects[hostGroup(hostId)] || hasPins([hostId]))) {
       return { kind: 'group', key: hostGroup(hostId) }
     }
     const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
@@ -2346,10 +2331,6 @@ export function sidebarTabStop(
       tasks,
       shownBotIds: view.shownBotIds,
     })
-    if (hasHostHeadings(view) && view.collapsedProjects[projectsGroupKey(hostId)]) {
-      if (entries.length > 0) return { kind: 'group', key: projectsGroupKey(hostId) }
-      continue
-    }
     for (const entry of entries) {
       if (entry.kind === 'no-project') {
         return { kind: 'group', key: entry.key }

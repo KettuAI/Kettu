@@ -33,10 +33,6 @@ export function hostGroupKey(hostId: string | null): string {
   return `host:${hostId ?? SIDEBAR_THIS_COMPUTER}`
 }
 
-export function projectsSubgroupKey(hostId: string | null): string {
-  return `projects:${hostId ?? SIDEBAR_THIS_COMPUTER}`
-}
-
 export function noProjectStoreKey(hostId: string | null): string {
   return hostId ?? ''
 }
@@ -73,7 +69,6 @@ export interface SidebarRevealKeyBuilders {
   pinnedGroup?: string
   noProjectGroup?: (hostId: string | null) => string
   hostGroup?: (hostId: string | null) => string
-  projectsGroup?: (hostId: string | null) => string
   noProjectKey?: (hostId: string | null) => string
 }
 
@@ -681,7 +676,6 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const pinnedGroup = input.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
-  const getProjectsGroup = input.keys?.projectsGroup ?? projectsSubgroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
   const hasHostHeadings = (input.hosts?.length ?? 0) > 1
 
@@ -689,14 +683,19 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const expandParentIds: string[] = []
   let showAllRowsKey: string | null = null
 
+  const openHost = (hostId: string | null) => {
+    if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
+  }
+  // With host headings each host lists its own pins, so there is no Pinned group to open.
+  const openPins = (hostId: string | null) => {
+    pushUnique(expandCollapsedKeys, hasHostHeadings ? getHostGroup(hostId) : pinnedGroup)
+  }
+
   const expandProjectFolder = (project: Project, hostId: string | null) => {
     if (project.pinnedAt != null) {
-      pushUnique(expandCollapsedKeys, pinnedGroup)
+      openPins(hostId)
     } else {
-      if (hasHostHeadings) {
-        pushUnique(expandCollapsedKeys, getHostGroup(hostId))
-        pushUnique(expandCollapsedKeys, getProjectsGroup(hostId))
-      }
+      openHost(hostId)
       if (project.groupId) {
         const groups = projectGroups[getNoProjectKey(hostId)] ?? []
         if (groups.some((group) => group.id === project.groupId)) {
@@ -711,7 +710,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     case 'task-step': {
       pushUnique(expandParentIds, resolved.task.id)
       if (resolved.task.pinnedAt != null) {
-        pushUnique(expandCollapsedKeys, pinnedGroup)
+        openPins(resolved.hostId)
       } else if (resolved.project) {
         expandProjectFolder(resolved.project, resolved.hostId)
         if (
@@ -733,7 +732,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       break
     }
     case 'pinned-session': {
-      pushUnique(expandCollapsedKeys, pinnedGroup)
+      openPins(resolved.hostId)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       break
@@ -741,12 +740,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     case 'scratch-session': {
       const noProject = noProjects[getNoProjectKey(resolved.hostId)]
       const groupKey = getNoProjectGroup(resolved.hostId)
-      if (noProject?.pinnedAt != null) {
-        pushUnique(expandCollapsedKeys, pinnedGroup)
-      } else if (hasHostHeadings) {
-        pushUnique(expandCollapsedKeys, getHostGroup(resolved.hostId))
-        pushUnique(expandCollapsedKeys, getProjectsGroup(resolved.hostId))
-      }
+      if (noProject?.pinnedAt != null) openPins(resolved.hostId)
+      else openHost(resolved.hostId)
       pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       if (

@@ -1,0 +1,147 @@
+import { prefersReducedMotionDom } from '@renderer/components/control/motion'
+
+/** How a glide fill finds what it covers inside its container. */
+export interface GlideFillOptions {
+  /** What a pointer or focus target lies in: the element to cover, null to hide, undefined to stay. */
+  resolve: (target: Element) => Element | null | undefined
+  /** Elements that paint their own fill, such as the current row: the glide fill steps aside. */
+  ownsFill?: (element: Element) => boolean
+  /** Where the fill rests while nothing is pointed at, such as a menu's chosen row. */
+  rest?: () => Element | null
+  /** Follow keyboard focus as well, as a menu's arrow keys move it. */
+  followFocus?: boolean
+}
+
+// A row gains or loses its own fill without moving, such as when a click makes it the current one.
+const WATCH: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributeFilter: ['aria-current', 'aria-checked', 'data-popup-open', 'data-multi-selected'],
+}
+
+/**
+ * One fill behind the rows of `container` that glides to the row under the pointer, as the model
+ * picker's does, and follows it while the container scrolls. The container must hold absolutely
+ * positioned children and be a stacking context, so the fill sits under the rows; it is marked
+ * `data-glide-fill`, and `data-pointing` while something is pointed at. The element the fill is on
+ * is marked `data-glide-active`, and `data-glide-covered` while the fill shows there, so its own
+ * hover fill can give way. Returns the cleanup.
+ */
+export function attachGlideFill(container: HTMLElement, options: GlideFillOptions): () => void {
+  const fill = document.createElement('span')
+  fill.className = 'kettu-glide-fill'
+  fill.setAttribute('aria-hidden', 'true')
+  container.append(fill)
+  container.setAttribute('data-glide-fill', '')
+
+  let current: Element | null = null
+  let shown = false
+  let pointer: { x: number; y: number } | null = null
+  let frame = 0
+
+  const mark = (next: Element | null, pointing: boolean, covered: boolean) => {
+    if (current !== next) {
+      current?.removeAttribute('data-glide-active')
+      current?.removeAttribute('data-glide-covered')
+      next?.setAttribute('data-glide-active', '')
+      current = next
+    }
+    next?.toggleAttribute('data-glide-covered', covered)
+    container.toggleAttribute('data-pointing', pointing)
+  }
+
+  const place = (target: Element | null, pointing: boolean) => {
+    if (!target?.isConnected) {
+      mark(null, pointing, false)
+      fill.style.opacity = '0'
+      shown = false
+      return
+    }
+    // Over a row with its own fill it waits there unseen, so the next row is reached by a glide.
+    const covered = !options.ownsFill?.(target)
+    mark(target, pointing, covered)
+    const box = container.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
+    // A menu opening with a scale is measured in its own, unscaled pixels.
+    const scale = container.offsetWidth > 0 ? box.width / container.offsetWidth : 1
+    const x = (rect.left - box.left) / scale - container.clientLeft + container.scrollLeft
+    const y = (rect.top - box.top) / scale - container.clientTop + container.scrollTop
+    fill.dataset.glide = String(shown && !prefersReducedMotionDom())
+    fill.style.transform = `translate(${x}px, ${y}px)`
+    fill.style.width = `${rect.width / scale}px`
+    fill.style.height = `${rect.height / scale}px`
+    fill.style.borderRadius = getComputedStyle(target).borderRadius
+    fill.style.opacity = covered ? '1' : '0'
+    shown = true
+  }
+
+  const atPointer = () => {
+    if (!pointer) return
+    const target = document.elementFromPoint(pointer.x, pointer.y)
+    if (!target || !container.contains(target)) return place(options.rest?.() ?? null, false)
+    const row = options.resolve(target)
+    if (row !== undefined) place(row ?? options.rest?.() ?? null, row !== null)
+  }
+
+  const resync = () => {
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      if (pointer) atPointer()
+      else if (current?.isConnected) place(current, container.hasAttribute('data-pointing'))
+      else place(options.rest?.() ?? null, false)
+    })
+  }
+  const observer = new MutationObserver(resync)
+
+  const onMove = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') return
+    if (!pointer) observer.observe(container, WATCH)
+    pointer = { x: event.clientX, y: event.clientY }
+    if (!(event.target instanceof Element)) return
+    const row = options.resolve(event.target)
+    if (row !== undefined) place(row ?? options.rest?.() ?? null, row !== null)
+  }
+  const onLeave = () => {
+    pointer = null
+    if (!options.rest) observer.disconnect()
+    place(options.rest?.() ?? null, false)
+  }
+  const onScroll = () => {
+    if (pointer) resync()
+  }
+  const onFocus = (event: FocusEvent) => {
+    if (!(event.target instanceof Element)) return
+    const row = options.resolve(event.target)
+    // A menu focuses its chosen row as it opens, which is not someone pointing yet.
+    if (row) place(row, row !== options.rest?.())
+  }
+
+  container.addEventListener('pointermove', onMove, { passive: true })
+  container.addEventListener('pointerleave', onLeave)
+  container.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  // A row's menu opening on a click gives it its own fill.
+  container.addEventListener('click', resync)
+  container.addEventListener('contextmenu', resync)
+  if (options.followFocus) container.addEventListener('focusin', onFocus)
+  if (options.rest) {
+    // A menu keeps watching while open: its chosen row can change under the fill.
+    observer.observe(container, WATCH)
+    place(options.rest(), false)
+  }
+
+  return () => {
+    cancelAnimationFrame(frame)
+    observer.disconnect()
+    container.removeEventListener('pointermove', onMove)
+    container.removeEventListener('pointerleave', onLeave)
+    container.removeEventListener('scroll', onScroll, { capture: true })
+    container.removeEventListener('focusin', onFocus)
+    container.removeEventListener('click', resync)
+    container.removeEventListener('contextmenu', resync)
+    current?.removeAttribute('data-glide-active')
+    current?.removeAttribute('data-glide-covered')
+    container.removeAttribute('data-glide-fill')
+    container.removeAttribute('data-pointing')
+    fill.remove()
+  }
+}

@@ -12,12 +12,7 @@ import {
   type VisibleOrderPinnedFolder,
   type VisibleOrderView,
 } from './sidebar-collapsed'
-import {
-  hostGroupKey,
-  noProjectGroupKey,
-  projectsSubgroupKey,
-  SIDEBAR_PINNED_GROUP,
-} from './sidebar-reveal'
+import { hostGroupKey, noProjectGroupKey, SIDEBAR_PINNED_GROUP } from './sidebar-reveal'
 import type { TaskStepSummary, TaskSummary } from './workflow'
 
 const REMOTE_HOST_ID = '0123456789abcdef0123456789abcdef'
@@ -338,6 +333,7 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     needsYou?: readonly CollapsedSidebarRow[]
     pinnedFolders?: readonly VisibleOrderPinnedFolder<Project>[]
     pinnedRows?: readonly CollapsedSidebarRow[]
+    pinnedRowsByHost?: Readonly<Record<string, readonly CollapsedSidebarRow[]>>
     hostEntries?: Readonly<Record<string, readonly VisibleOrderHostEntry<Project>[]>>
     byProject?: Readonly<Record<string, readonly CollapsedSidebarRow[]>>
     noProject?: Readonly<Record<string, readonly CollapsedSidebarRow[]>>
@@ -348,7 +344,10 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
       {
         needsYouRows: () => params.needsYou ?? [],
         pinnedFolders: () => params.pinnedFolders ?? [],
-        pinnedRows: () => params.pinnedRows ?? [],
+        pinnedRows: (hostId) =>
+          hostId === undefined
+            ? [...(params.pinnedRows ?? []), ...Object.values(params.pinnedRowsByHost ?? {}).flat()]
+            : (params.pinnedRowsByHost?.[hostId ?? ''] ?? []),
         hostEntries: (hostId) => params.hostEntries?.[hostId ?? ''] ?? [],
         projectRows: (project) => params.byProject?.[project.path] ?? [],
         noProjectRows: (hostId) => params.noProject?.[hostId ?? ''] ?? [],
@@ -395,7 +394,7 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     expect(order).toEqual(['b-idle'])
   })
 
-  it('hides contents under collapsed Pinned, named project group, host heading, Projects subgroup, and pinned folders', () => {
+  it('hides contents under collapsed Pinned, named project group, host heading, and pinned folders', () => {
     const localProj = makeProject({ path: '/work/local' })
     const groupedProj = makeProject({ path: '/work/grouped', groupId: 'g1' })
     const pinnedProj = makeProject({ path: '/work/pinned', pinnedAt: 100 })
@@ -404,7 +403,7 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
 
     const baseSources = {
       pinnedFolders: [{ project: pinnedProj, hostId: null }],
-      pinnedRows: [sessionRow(makeNode({ id: 'pin-s', pinnedAt: 200 }))],
+      pinnedRowsByHost: { '': [sessionRow(makeNode({ id: 'pin-s', pinnedAt: 200 }))] },
       hostEntries: {
         '': [
           { kind: 'no-project' as const, key: noProjectGroupKey(null) },
@@ -449,15 +448,69 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
         ...baseSources,
         view: {
           main: { kind: 'launch' },
-          hosts: [null, REMOTE_HOST_ID],
-          collapsedProjects: {
-            [SIDEBAR_PINNED_GROUP]: true,
-            [projectsSubgroupKey(null)]: true,
-          },
+          collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true },
           expandedParents: {},
         },
       }),
-    ).toEqual(['remote-run'])
+    ).toEqual(['scratch-run', 'local-run', 'grouped-run'])
+  })
+
+  it('lists each host pins under its own heading in multi-host view', () => {
+    const pinnedLocal = makeProject({ path: '/work/pinned', pinnedAt: 100 })
+    const localProj = makeProject({ path: '/work/local' })
+    const remoteProj = makeProject({ path: onRemoteHost('/srv/app') })
+    const sources = {
+      pinnedFolders: [{ project: pinnedLocal, hostId: null }],
+      pinnedRowsByHost: {
+        '': [sessionRow(makeNode({ id: 'pin-local', pinnedAt: 200 }))],
+        [REMOTE_HOST_ID]: [
+          sessionRow(makeNode({ id: 'pin-remote', projectPath: remoteProj.path, pinnedAt: 300 })),
+        ],
+      },
+      hostEntries: {
+        '': [{ kind: 'project' as const, key: localProj.path, project: localProj }],
+        [REMOTE_HOST_ID]: [{ kind: 'project' as const, key: remoteProj.path, project: remoteProj }],
+      },
+      byProject: {
+        [pinnedLocal.path]: [sessionRow(makeNode({ id: 'pinned-proj-run', status: 'running' }))],
+        [localProj.path]: [sessionRow(makeNode({ id: 'local-run', status: 'running' }))],
+        [remoteProj.path]: [
+          sessionRow(makeNode({ id: 'remote-run', projectPath: remoteProj.path })),
+        ],
+      },
+    }
+
+    // A Pinned group folded before the hosts showed together no longer hides anything there.
+    expect(
+      runOrder({
+        ...sources,
+        view: {
+          main: { kind: 'launch' },
+          hosts: [null, REMOTE_HOST_ID],
+          collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true },
+          expandedParents: {},
+        },
+      }),
+    ).toEqual(['pinned-proj-run', 'pin-local', 'local-run', 'pin-remote', 'remote-run'])
+
+    expect(
+      runOrder({
+        ...sources,
+        view: {
+          main: { kind: 'launch' },
+          hosts: [null, REMOTE_HOST_ID],
+          collapsedProjects: { [hostGroupKey(null)]: true },
+          expandedParents: {},
+        },
+      }),
+    ).toEqual(['pin-remote', 'remote-run'])
+
+    expect(
+      runOrder({
+        ...sources,
+        view: { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      }),
+    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
   })
 
   it('flattens expanded sub-sessions and workflow tasks in open projects and deduplicates Needs you', () => {
