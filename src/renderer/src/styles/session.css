@@ -358,12 +358,27 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   max-width: 100%;
+  min-width: 0;
   margin: -4px -6px 0 0;
   font-size: var(--text-small);
   color: var(--thread-faint);
   white-space: nowrap;
   opacity: 0;
   transition: opacity var(--duration-sm) ease;
+}
+.ks-user__meta-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.ks-user__device {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ks-user__sep {
+  flex: none;
+  white-space: pre;
 }
 /* Message Actions is a size container, so it takes no width from its one button on its own. */
 .ks-user__meta .ui-mac {
@@ -382,6 +397,7 @@
   justify-content: flex-end;
   gap: var(--space-2);
   max-width: 100%;
+  min-width: 0;
   margin-top: -4px;
 }
 .ks-user__foot > .ks-user__meta {
@@ -406,6 +422,7 @@
 }
 /* A turn cancelled before any reply: Edit stays in view after its end, lifting into primary on hover. */
 .ks-user__edit {
+  flex: none;
   height: 24px;
   margin-left: -4px;
   padding: 0 8px;
