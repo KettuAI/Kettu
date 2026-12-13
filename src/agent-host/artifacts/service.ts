@@ -117,6 +117,13 @@ import {
   type McpTools,
 } from '../marketplace/mcp-tools'
 import {
+  EXTENSION_ASKING_TOOLS,
+  EXTENSION_TOOL_NAMES,
+  EXTENSION_TOOLS,
+  isExtensionToolName,
+  type ExtensionTools,
+} from '../marketplace/extension-tools'
+import {
   BOT_ASKING_TOOLS,
   BOT_TOOL_NAMES,
   BOT_TOOLS,
@@ -276,6 +283,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   (
     [
       [MARKET_TOOLS, 'marketplace'],
+      [EXTENSION_TOOLS, 'marketplace'],
       [SESSION_TOOLS, 'sessions'],
       [PLAN_TOOLS, 'plan'],
       [SUGGEST_TOOLS, 'sessions'],
@@ -309,6 +317,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
  */
 const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...MARKET_AUTO_ALLOW,
+  ...EXTENSION_TOOL_NAMES,
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
@@ -336,6 +345,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
   MARKET_DELETE,
+  ...EXTENSION_ASKING_TOOLS,
   CHANGE_SETTINGS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
@@ -473,6 +483,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
    * services on; without them none.
    */
   market?: MarketTools
+  /** Built-in Marketplace extension tools (search, list, install, switch); available even signed out. */
+  extensions?: ExtensionTools
   /** Kettu's settings tools; without them the service lists none. */
   settings?: SettingsTools
   /** The Routine tools of the host's Routines; without them the service lists none. */
@@ -675,6 +687,7 @@ function entry(
         ...SESSION_TOOLS.map((tool) => tool.name),
         ...WORKFLOW_TOOL_NAMES,
         ...MARKET_AUTO_ALLOW,
+        ...EXTENSION_TOOL_NAMES,
         ...SETTINGS_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
@@ -1023,6 +1036,7 @@ export class ArtifactService {
       ...this.serviceTools,
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...(this.workflowTools?.enabled !== false ? WORKFLOW_TOOLS : []),
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
@@ -1193,6 +1207,7 @@ export class ArtifactService {
     return {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
+      ...(this.deps.extensions !== undefined ? { extensions: true } : {}),
       suggest: this.workflowTools?.suggests ?? false,
       workflows: this.workflowTools?.enabled ?? true,
       memory: this.memoryOn,
@@ -1373,6 +1388,7 @@ export class ArtifactService {
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
@@ -2733,6 +2749,15 @@ export class ArtifactService {
       // While signed out they are not listed, and a call answers why.
       try {
         return await market.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const extensions = this.deps.extensions
+    if (extensions && isExtensionToolName(name)) {
+      try {
+        return await extensions.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

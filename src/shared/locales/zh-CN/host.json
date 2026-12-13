@@ -177,6 +177,12 @@
         "noChange": "找不到这次对 MCP 服务器的更改",
         "noUndo": "这次更改不能撤销"
       },
+      "extensionChange": {
+        "gone": "这张扩展卡片已不再等待回答",
+        "answered": "这张扩展卡片已经回答过了",
+        "noChange": "找不到这次对扩展的更改",
+        "noUndo": "这次更改不能撤销"
+      },
       "bot": {
         "gone": "这张 Bot 确认卡片已不再等待回答",
         "answered": "这张 Bot 确认卡片已经回答过了"
@@ -416,6 +422,8 @@
     "mcpAdd": "想添加 MCP 服务器「{{name}}」",
     "mcpOn": "想开启 MCP 服务器「{{name}}」",
     "mcpOff": "想关闭 MCP 服务器「{{name}}」",
+    "extensionInstall": "想安装扩展「{{name}}」",
+    "extensionSwitch": "想调整扩展「{{name}}」",
     "botCreate": "想新建 Bot「{{name}}」",
     "botUpdate": "想修改 Bot「{{name}}」",
     "botDelete": "想删除 Bot「{{name}}」",

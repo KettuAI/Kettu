@@ -49,6 +49,7 @@ import type {
   HostToMain,
   MainToHost,
   SettingsCallAnswer,
+  ThemeCallAnswer,
 } from '@shared/host-control'
 import {
   isComputerApp,
@@ -201,6 +202,8 @@ export interface AgentHostDeps {
   reopenForFileAccess?: () => boolean
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
+  /** An agent's extension tools list, install, or undo themes via ThemeStore. */
+  themeCall?: (call: unknown) => Promise<ThemeCallAnswer>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
   installMcp?(entries: McpInstallEntry[]): Promise<string | null>
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
@@ -1589,6 +1592,19 @@ export class AgentHost {
           callId,
           answer: run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
         })
+        break
+      }
+      case 'host:theme-call': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.themeCall
+        void (
+          run
+            ? run(message.call)
+            : Promise.resolve<ThemeCallAnswer>({
+                error: 'This build keeps no themes for agents.',
+              })
+        ).then((answer) => this.host.post({ type: 'theme-result', callId, answer }))
         break
       }
       case 'host:market-call': {

@@ -433,6 +433,7 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'routine_change':
     case 'mcp_change':
+    case 'extension_change':
       // A card still waiting ended with the turn that asked, and did nothing.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'bot_change':

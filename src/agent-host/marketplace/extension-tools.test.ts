@@ -1,0 +1,1046 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { AgentStatus } from '@shared/agent-host'
+import type { HostThemeSummary } from '@shared/host-control'
+import type { CommunityDirectory, CommunityListing } from '@shared/market-community'
+import type { MarketListing } from '@shared/market-publish'
+import type { BuiltinSkillInfo, CatalogSkill, MarketSkill } from '@shared/marketplace'
+import type { InstalledKettuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
+import type {
+  ExtensionChangeOutcome,
+  ExtensionInstallPreview,
+  ExtensionRestore,
+} from '@shared/thread'
+import {
+  ExtensionStaleUndo,
+  ExtensionTools,
+  INSTALL_EXTENSION,
+  LIST_EXTENSIONS,
+  SEARCH_MARKETPLACE,
+  SWITCH_EXTENSION,
+  type ExtensionAnswer,
+  type ExtensionAsk,
+  type ExtensionToolsDeps,
+} from './extension-tools'
+
+const CALLER = { sessionId: 'sess-1', project: '/repo' }
+
+function makeContents(overrides: Partial<PluginContents> = {}): PluginContents {
+  return {
+    name: 'demo-plugin',
+    title: 'Demo Plugin',
+    description: 'A demo plugin',
+    version: '1.0.0',
+    author: 'Kettu Labs',
+    homepage: null,
+    repository: null,
+    license: 'MIT',
+    titles: {},
+    descriptions: {},
+    kettu: null,
+    icon: null,
+    skills: [],
+    servers: [],
+    commands: [],
+    roles: [],
+    workflows: [],
+    themes: [],
+    templates: [],
+    script: null,
+    permissions: [],
+    events: [],
+    settings: [],
+    tools: [],
+    views: [],
+    mentions: [],
+    links: [],
+    hooks: false,
+    warnings: [],
+    ...overrides,
+  }
+}
+
+function makeListing(overrides: Partial<MarketListing> = {}): MarketListing {
+  return {
+    id: 'abcdefgh23',
+    handle: 'kettu-labs',
+    slug: 'demo-plugin',
+    name: 'Demo Plugin',
+    kind: 'agent-plugin',
+    description: 'Official demo plugin',
+    visibility: 'public',
+    official: true,
+    mine: false,
+    version: '1.0.0',
+    versions: ['1.0.0'],
+    installs: 42,
+    updatedAt: '2026-12-14T00:00:00Z',
+    ...overrides,
+  }
+}
+
+function makeInstalledPlugin(overrides: Partial<InstalledKettuPlugin> = {}): InstalledKettuPlugin {
+  return {
+    id: 'p111111111111',
+    source: { kind: 'kettu', id: 'abcdefgh23' },
+    development: false,
+    enabled: true,
+    installedAt: 1_000,
+    updatedAt: 1_000,
+    revision: '1.0.0',
+    origin: '@kettu-labs/demo-plugin',
+    contents: makeContents(),
+    kept: { skills: [], servers: [], workflows: [] },
+    previous: null,
+    held: null,
+    updateError: null,
+    toolAgents: 'all',
+    ...overrides,
+  }
+}
+
+function makeAgent(id: 'claude-code' | 'codex', name: string): AgentStatus {
+  return {
+    id,
+    name,
+    harnessId: id,
+    harnessName: name,
+    installed: true,
+    registered: true,
+  } as unknown as AgentStatus
+}
+
+function createHarness(
+  options: {
+    directAccess?: boolean
+    isBotWork?: boolean
+    plugins?: InstalledKettuPlugin[]
+    skills?: MarketSkill[]
+    builtinSkills?: BuiltinSkillInfo[]
+    disabledBuiltin?: string[]
+    themes?: HostThemeSummary[]
+    chosenTheme?: string
+    listings?: Record<string, CommunityListing>
+    directory?: CommunityDirectory
+    skillCatalog?: CatalogSkill[]
+    inspectPlan?: (source: PluginPlan['source']) => PluginPlan
+    decision?: ExtensionAnswer['decision']
+  } = {},
+) {
+  let plugins = [...(options.plugins ?? [])]
+  let skills = [...(options.skills ?? [])]
+  let disabledBuiltin = [...(options.disabledBuiltin ?? [])]
+  let themes: HostThemeSummary[] = [
+    ...(options.themes ?? [{ id: 'kettu', name: 'Kettu', active: true, source: 'builtin' }]),
+  ]
+  let chosenTheme = options.chosenTheme ?? 'kettu'
+
+  const recorded: {
+    ask: ExtensionAsk
+    outcome: ExtensionChangeOutcome
+    restore: ExtensionRestore[]
+  }[] = []
+  const asked: {
+    ask: ExtensionAsk
+    settled?: {
+      outcome: ExtensionChangeOutcome
+      restore?: ExtensionRestore[]
+      install?: ExtensionInstallPreview
+    }
+  }[] = []
+  const discarded: string[] = []
+  let nextPluginSeq = 1
+  const plans = new Map<string, PluginPlan>()
+
+  const deps: ExtensionToolsDeps = {
+    searchCommunity: async () =>
+      options.directory ?? {
+        signedIn: true,
+        items: [],
+        next: null,
+        yours: [],
+        error: null,
+      },
+    getListing: async (id) => options.listings?.[id] ?? { state: 'gone' },
+    skillCatalog: async () => ({
+      catalog: options.skillCatalog ?? [],
+      error: null,
+    }),
+    searchMcpCatalog: async () => ({ items: [], error: null }),
+    mcpServers: () => [],
+    listPlugins: async () => plugins.map((p) => ({ ...p })),
+    inspectPlugin: async (source) => {
+      const plan = options.inspectPlan
+        ? options.inspectPlan(source)
+        : {
+            token: `tok-${nextPluginSeq++}`,
+            source,
+            contents: makeContents(),
+            replaces: null,
+            blocked: null,
+            skipped: [],
+          }
+      plans.set(plan.token, plan)
+      return plan
+    },
+    installPlugin: async (token) => {
+      const plan = plans.get(token)
+      if (!plan) throw new Error('Plan expired or discarded')
+      plans.delete(token)
+      const installed = makeInstalledPlugin({
+        id: `p${String(nextPluginSeq++).padStart(12, '0')}`,
+        source: plan.source,
+        contents: plan.contents,
+        installedAt: 2_000,
+        updatedAt: 2_000,
+      })
+      plugins.push(installed)
+      return installed
+    },
+    discardPlugin: (token) => {
+      discarded.push(token)
+      plans.delete(token)
+    },
+    uninstallPlugin: async (id) => {
+      plugins = plugins.filter((p) => p.id !== id)
+    },
+    setPluginEnabled: async (id, enabled) => {
+      const target = plugins.find((p) => p.id === id)
+      if (!target) throw new Error('Plugin not found')
+      target.enabled = enabled
+      target.updatedAt += 10
+      return { ...target }
+    },
+    setPluginToolAgents: async (id, agents) => {
+      const target = plugins.find((p) => p.id === id)
+      if (!target) throw new Error('Plugin not found')
+      target.toolAgents = agents === 'all' ? 'all' : [...agents]
+      target.updatedAt += 10
+      return { ...target }
+    },
+    listSkills: () => skills.map((s) => ({ ...s })),
+    builtinSkills: () => options.builtinSkills ?? [],
+    disabledBuiltinSkills: () => [...disabledBuiltin],
+    previewLocalSkill: async (folder) => ({
+      path: folder,
+      name: 'local-helper',
+      description: 'Local helper skill',
+      license: null,
+      allowedTools: ['Bash'],
+      skillMd: '# local-helper',
+      files: [{ path: 'SKILL.md', size: 14 }],
+      conflict: skills.find((s) => s.name === 'local-helper')
+        ? {
+            id: skills.find((s) => s.name === 'local-helper')!.id,
+            name: 'local-helper',
+            origin: '/existing',
+            description: 'Existing',
+            skillMd: '',
+          }
+        : null,
+    }),
+    addSkill: async (source) => {
+      if (source.kind === 'catalog') {
+        const name = source.id.split(':')[1] ?? 'pdf'
+        return {
+          id: source.id,
+          name,
+          description: 'Catalog skill',
+          source: 'catalog',
+          origin: 'https://github.com/anthropics/skills',
+          version: 'abc123',
+          agents: 'all',
+          on: true,
+        }
+      }
+      if (source.kind === 'kettu') {
+        return {
+          id: `kettu:${source.id}`,
+          name: 'market-skill',
+          description: 'Marketplace skill',
+          source: 'kettu',
+          origin: '@kettu-labs/market-skill',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+        }
+      }
+      if (source.kind === 'github') {
+        return {
+          id: 'github:acme/skills/my-skill',
+          name: 'my-skill',
+          description: 'GitHub skill',
+          source: 'github',
+          origin: 'https://github.com/acme/skills',
+          version: 'main',
+          agents: 'all',
+          on: true,
+        }
+      }
+      return {
+        id: 'local:001',
+        name: 'local-helper',
+        description: 'Local helper skill',
+        source: 'local',
+        origin: source.path,
+        version: null,
+        agents: 'all',
+        on: true,
+      }
+    },
+    putSkills: async (put) => {
+      for (const item of put) {
+        const idx = skills.findIndex((s) => s.id === item.id)
+        if (idx >= 0) skills[idx] = { ...item }
+        else skills.push({ ...item })
+      }
+    },
+    removeSkills: async (ids) => {
+      const drop = new Set(ids)
+      skills = skills.filter((s) => !drop.has(s.id))
+    },
+    setDisabledBuiltinSkills: async (names) => {
+      disabledBuiltin = [...names]
+    },
+    listThemes: async () => ({
+      chosen: chosenTheme,
+      themes: themes.map((t) => ({ ...t, active: t.id === chosenTheme })),
+    }),
+    installMarketplaceTheme: async (listingId, use) => {
+      const id = 'midnight-fox'
+      themes = [
+        ...themes.filter((t) => t.id !== id),
+        {
+          id,
+          name: 'Midnight Fox',
+          active: use,
+          source: 'marketplace',
+          listingId,
+          handle: 'kettu-labs',
+          official: true,
+        },
+      ]
+      if (use) chosenTheme = id
+      return { result: { status: 'installed', id, ignored: [] }, chosen: chosenTheme }
+    },
+    removeTheme: async (id) => {
+      const before = themes.length
+      themes = themes.filter((t) => t.id !== id)
+      return themes.length < before
+    },
+    setActiveTheme: async (id) => {
+      chosenTheme = id
+    },
+    agents: () => [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
+    directAccess: () => options.directAccess ?? true,
+    isBotWork: () => options.isBotWork ?? false,
+    recorded: (_sid, ask, outcome, restore) => {
+      recorded.push({ ask, outcome, restore })
+      return `rec-${recorded.length}`
+    },
+    ask: (_sid, ask) => {
+      const entry = { ask }
+      asked.push(entry)
+      const decision = options.decision ?? 'confirm'
+      return {
+        entryId: `ask-${asked.length}`,
+        answer: Promise.resolve({ decision } as ExtensionAnswer),
+      }
+    },
+    settle: (_sid, entryId, outcome, restore, install) => {
+      const idx = Number(entryId.replace('ask-', '')) - 1
+      if (asked[idx]) {
+        asked[idx]!.settled = { outcome, restore, install }
+      }
+    },
+  }
+
+  return {
+    tools: new ExtensionTools(deps),
+    recorded,
+    asked,
+    discarded,
+    getPlugins: () => plugins,
+    getSkills: () => skills,
+    getDisabledBuiltin: () => disabledBuiltin,
+    getThemes: () => ({ chosen: chosenTheme, themes }),
+  }
+}
+
+describe('ExtensionTools: search_marketplace & list_extensions', () => {
+  it('merges community, built-in skill catalog, and MCP results with offline fallback', async () => {
+    const pluginListingId = 'abcdefgh23'
+    const h = createHarness({
+      plugins: [makeInstalledPlugin()],
+      directory: {
+        signedIn: false,
+        items: [],
+        next: null,
+        yours: [],
+        error: 'Cloud services are off',
+      },
+      skillCatalog: [
+        {
+          id: 'anthropics/skills:pdf',
+          name: 'pdf',
+          description: 'Work with PDF files',
+          publisher: 'Anthropic',
+          official: true,
+          trust: 'official',
+          category: 'documents',
+          repository: 'https://github.com/anthropics/skills',
+          path: 'skills/pdf',
+          version: 'abc',
+          license: 'MIT',
+          allowedTools: [],
+        },
+      ],
+    })
+
+    const res = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { query: 'pdf', kind: 'skill' })
+    expect(res.isError).toBeUndefined()
+    const sc = res.structuredContent as { items: Array<Record<string, unknown>>; notes: string[] }
+    expect(sc.items).toHaveLength(1)
+    expect(sc.items[0]).toMatchObject({
+      id: 'anthropics/skills:pdf',
+      kind: 'skill',
+      trust: 'official',
+      installed: false,
+      riskSummary: 'content-only',
+    })
+    expect(sc.notes[0]).toContain('Cloud services are off')
+
+    // Also verify installed flag + riskSummary for community plugins & MCP hint
+    const h2 = createHarness({
+      plugins: [makeInstalledPlugin()],
+      directory: {
+        signedIn: true,
+        items: [
+          {
+            id: pluginListingId,
+            handle: 'kettu-labs',
+            slug: 'demo-plugin',
+            name: 'Demo Plugin',
+            kind: 'agent-plugin',
+            description: 'Demo',
+            visibility: 'public',
+            official: true,
+            version: '1.0.0',
+            installs: 10,
+            updatedAt: '2026-12-14T00:00:00Z',
+            runtimeTier: 2,
+          },
+          {
+            id: 'bcdefghj24',
+            handle: 'acme',
+            slug: 'acme-mcp',
+            name: 'Acme MCP',
+            kind: 'mcp-server',
+            description: 'Acme tools',
+            visibility: 'public',
+            official: false,
+            version: '1.0.0',
+            installs: 5,
+            updatedAt: '2026-12-14T00:00:00Z',
+          },
+        ],
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+    const res2 = await h2.tools.call(CALLER, SEARCH_MARKETPLACE, {})
+    const sc2 = res2.structuredContent as { items: Array<Record<string, unknown>> }
+    const plug = sc2.items.find((i) => i.id === pluginListingId)
+    expect(plug).toMatchObject({
+      installed: true,
+      riskSummary: 'sandbox-script',
+      trust: 'official',
+    })
+    const mcp = sc2.items.find((i) => i.kind === 'mcp')
+    expect(mcp?.note).toContain('add_mcp_server')
+  })
+
+  it('lists installed plugins, skills, and themes without exposing secret values', async () => {
+    const plugin = makeInstalledPlugin({
+      contents: makeContents({
+        script: { entry: 'dist/index.js', api: 1 },
+        settings: [
+          { key: 'apiToken', type: 'secret', title: 'API Token', required: true },
+          { key: 'endpoint', type: 'url', title: 'Endpoint', required: true },
+        ],
+      }),
+      values: { endpoint: 'https://api.example.com' },
+      secretsSet: [],
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: ['sessions.content'],
+        foundAt: 1_500,
+      },
+    })
+    const h = createHarness({
+      plugins: [plugin],
+      skills: [
+        {
+          id: 'anthropics/skills:pdf',
+          name: 'pdf',
+          description: 'PDF skill',
+          source: 'catalog',
+          origin: 'https://github.com/anthropics/skills',
+          version: 'abc',
+          agents: ['claude-code'],
+          on: true,
+        },
+      ],
+      builtinSkills: [
+        {
+          name: 'kettu-marketplace',
+          description: 'Marketplace skill',
+          enabled: true,
+          skillMd: '',
+          files: [],
+        },
+      ],
+    })
+
+    const res = await h.tools.call(CALLER, LIST_EXTENSIONS, {})
+    expect(res.isError).toBeUndefined()
+    const sc = res.structuredContent as {
+      plugins: Array<Record<string, unknown>>
+      skills: Array<Record<string, unknown>>
+      themes: Array<Record<string, unknown>>
+    }
+    expect(sc.plugins[0]).toMatchObject({
+      id: plugin.id,
+      runtimeTier: 2,
+      status: 'needsSetup',
+      needsSetup: ['apiToken'],
+      hasHeldUpdate: true,
+    })
+    expect(JSON.stringify(res)).not.toContain('secret-value')
+    expect(sc.skills).toHaveLength(2)
+    expect(sc.themes).toHaveLength(1)
+  })
+})
+
+describe('ExtensionTools: install_extension security matrix', () => {
+  const PLUGIN_ID = 'abcdefgh23'
+  const SKILL_ID = 'bcdefghj24'
+  const THEME_ID = 'cdefghjk25'
+
+  it('installs Marketplace theme directly + Undo when directAccess is true, and restores on Undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [THEME_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: THEME_ID,
+            kind: 'theme',
+            slug: 'midnight-fox',
+            name: 'Midnight Fox',
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'theme', id: THEME_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getThemes().chosen).toBe('midnight-fox')
+
+    // Undo restores previous theme and removes newly installed theme
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getThemes().chosen).toBe('kettu')
+    expect(h.getThemes().themes.some((t) => t.id === 'midnight-fox')).toBe(false)
+  })
+
+  it('installs trusted built-in catalog skill and Marketplace skill directly + Undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      skillCatalog: [
+        {
+          id: 'anthropics/skills:pdf',
+          name: 'pdf',
+          description: 'PDF skill',
+          publisher: 'Anthropic',
+          official: true,
+          trust: 'official',
+          category: 'documents',
+          repository: 'https://github.com/anthropics/skills',
+          path: 'skills/pdf',
+          version: 'abc',
+          license: 'MIT',
+          allowedTools: [],
+        },
+      ],
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: SKILL_ID,
+            kind: 'skill',
+            slug: 'market-skill',
+            name: 'Market Skill',
+            official: false,
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    const res1 = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'skill',
+      id: 'anthropics/skills:pdf',
+      agents: ['claude-code'],
+    })
+    expect(res1.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getSkills()[0]).toMatchObject({ id: 'anthropics/skills:pdf', agents: ['claude-code'] })
+
+    const res2 = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: SKILL_ID })
+    expect(res2.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(2)
+
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getSkills().some((s) => s.id === 'anthropics/skills:pdf')).toBe(false)
+  })
+
+  it('ALWAYS pops confirmation card for external GitHub URL and local folder skills', async () => {
+    const h = createHarness({ directAccess: true, decision: 'confirm' })
+    const gh = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'skill',
+      source: 'https://github.com/acme/skills/tree/main/my-skill',
+    })
+    expect(gh.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+
+    const local = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'skill',
+      source: '/tmp/my-local-skill',
+    })
+    expect(local.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(2)
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('installs Tier 1 content-only Marketplace plugin directly + Undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-tier1',
+        source,
+        contents: makeContents({
+          commands: [{ name: 'hello', description: 'hi', path: 'sh.kettu/commands/hello.md' }],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getPlugins()).toHaveLength(1)
+
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getPlugins()).toHaveLength(0)
+  })
+
+  it('ALWAYS asks for Tier 1 plugin containing MCP server and discards plan on decline', async () => {
+    const h = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-mcp',
+        source,
+        contents: makeContents({
+          servers: [{ name: 'srv', type: 'stdio', runs: 'npx demo-mcp' }],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getPlugins()).toHaveLength(0)
+    expect(h.discarded).toContain('tok-mcp')
+  })
+
+  it('installs Official Tier 2 sandbox script plugin with only normal permissions directly + Undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-t2-normal',
+        source,
+        contents: makeContents({
+          script: { entry: 'dist/index.js', api: 1 },
+          permissions: ['sessions.summary', 'tools', 'network:api.linear.app'],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getPlugins()).toHaveLength(1)
+  })
+
+  it('ALWAYS asks for Official Tier 2 plugin with caution/high permission OR community Tier 2 script', async () => {
+    // Official + high permission
+    const hHigh = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-t2-high',
+        source,
+        contents: makeContents({
+          script: { entry: 'dist/index.js', api: 1 },
+          permissions: ['sessions.summary', 'sessions.content'],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    await hHigh.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(hHigh.asked).toHaveLength(1)
+    expect(hHigh.discarded).toContain('tok-t2-high')
+
+    // Official + caution permission
+    const hCaution = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-t2-caution',
+        source,
+        contents: makeContents({
+          script: { entry: 'dist/index.js', api: 1 },
+          permissions: ['prompt.attach'],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    await hCaution.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(hCaution.asked).toHaveLength(1)
+    expect(hCaution.discarded).toContain('tok-t2-caution')
+
+    // Community + normal-only permissions -> STILL asks!
+    const hComm = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-t2-community',
+        source,
+        contents: makeContents({
+          script: { entry: 'dist/index.js', api: 1 },
+          permissions: ['sessions.summary'],
+        }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    await hComm.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(hComm.asked).toHaveLength(1)
+    expect(hComm.discarded).toContain('tok-t2-community')
+  })
+
+  it('ALWAYS asks for Tier 3 native plugin and external plugin sources', async () => {
+    const hNative = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-t3',
+        source,
+        contents: makeContents({ native: true }),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    await hNative.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(hNative.asked).toHaveLength(1)
+    expect(hNative.discarded).toContain('tok-t3')
+
+    const hExt = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      inspectPlan: (source) => ({
+        token: 'tok-gh',
+        source,
+        contents: makeContents(),
+        replaces: null,
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    await hExt.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      source: 'https://github.com/acme/demo-plugin',
+    })
+    expect(hExt.asked).toHaveLength(1)
+    expect(hExt.discarded).toContain('tok-gh')
+  })
+
+  it('forces confirmation card when directAccess is false (Strict permissions / read-only / plan)', async () => {
+    const h = createHarness({
+      directAccess: false,
+      decision: 'confirm',
+      listings: {
+        [THEME_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: THEME_ID,
+            kind: 'theme',
+            slug: 'midnight-fox',
+            name: 'Midnight Fox',
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'theme', id: THEME_ID })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.asked[0]!.settled?.outcome).toEqual({ kind: 'done' })
+  })
+
+  it('refuses install_extension and switch_extension from bot_work sessions', async () => {
+    const h = createHarness({ directAccess: false, isBotWork: true })
+    const r1 = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'theme', id: THEME_ID })
+    expect(r1.isError).toBe(true)
+    expect(h.asked).toHaveLength(0)
+
+    const r2 = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'theme', id: 'kettu', use: true }],
+    })
+    expect(r2.isError).toBe(true)
+    expect(h.asked).toHaveLength(0)
+  })
+
+  it('refuses idempotently when already installed and discards staged plugin plan', async () => {
+    const h = createHarness({
+      directAccess: true,
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID, official: true }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+      inspectPlan: (source) => ({
+        token: 'tok-dup',
+        source,
+        contents: makeContents(),
+        replaces: 'p111111111111',
+        blocked: null,
+        skipped: [],
+      }),
+    })
+
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
+    expect(res.isError).toBe(true)
+    expect(h.discarded).toContain('tok-dup')
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
+  })
+})
+
+describe('ExtensionTools: switch_extension & Undo staleness', () => {
+  it('applies atomic batch switches directly + Undo, skips no-ops, and respects held updates', async () => {
+    const heldPlugin = makeInstalledPlugin({
+      id: 'p111111111111',
+      enabled: false,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: true,
+        permissions: ['sessions.content'],
+        foundAt: 1_000,
+      },
+    })
+    const h = createHarness({
+      directAccess: true,
+      plugins: [heldPlugin],
+      skills: [
+        {
+          id: 'anthropics/skills:pdf',
+          name: 'pdf',
+          description: 'PDF',
+          source: 'catalog',
+          origin: 'https://github.com/anthropics/skills',
+          version: 'abc',
+          agents: 'all',
+          on: true,
+        },
+      ],
+      themes: [
+        { id: 'kettu', name: 'Kettu', active: true, source: 'builtin' },
+        { id: 'nord', name: 'Nord', active: false, source: 'marketplace', listingId: 'defghjkm26' },
+      ],
+      chosenTheme: 'kettu',
+    })
+
+    const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: 'p111111111111', enabled: true, agents: ['claude-code'] },
+        { kind: 'skill', id: 'pdf', enabled: false },
+        { kind: 'theme', id: 'nord', use: true },
+      ],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.recorded).toHaveLength(1)
+    expect((res.content[0] as { text: string }).text).toContain('held permission update')
+    expect(h.getPlugins()[0]).toMatchObject({ enabled: true, toolAgents: ['claude-code'] })
+    expect(h.getSkills()[0]!.on).toBe(false)
+    expect(h.getThemes().chosen).toBe('nord')
+
+    // Repeating same state is a clean no-op
+    const noop = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'theme', id: 'nord', use: true }],
+    })
+    expect(noop.isError).toBeUndefined()
+    expect((noop.structuredContent as { changed: boolean }).changed).toBe(false)
+    expect(h.recorded).toHaveLength(1)
+
+    // Undo reverts all changes cleanly
+    await h.tools.undo(h.recorded[0]!.restore)
+    expect(h.getPlugins()[0]).toMatchObject({ enabled: false, toolAgents: 'all' })
+    expect(h.getSkills()[0]!.on).toBe(true)
+    expect(h.getThemes().chosen).toBe('kettu')
+  })
+
+  it('rejects Undo with ExtensionStaleUndo if modified externally since', async () => {
+    const h = createHarness({
+      directAccess: true,
+      themes: [
+        { id: 'kettu', name: 'Kettu', active: true, source: 'builtin' },
+        { id: 'nord', name: 'Nord', active: false, source: 'file' },
+        { id: 'solar', name: 'Solar', active: false, source: 'file' },
+      ],
+      chosenTheme: 'kettu',
+    })
+    await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'theme', id: 'nord', use: true }],
+    })
+    const restore = h.recorded[0]!.restore
+    // Simulate external change to another theme
+    await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'theme', id: 'solar', use: true }],
+    })
+    await expect(h.tools.undo(restore)).rejects.toBeInstanceOf(ExtensionStaleUndo)
+    expect(h.getThemes().chosen).toBe('solar')
+  })
+
+  it('asks in confirmation card when directAccess is false', async () => {
+    const spy = vi.fn()
+    const h = createHarness({
+      directAccess: false,
+      decision: 'confirm',
+      themes: [
+        { id: 'kettu', name: 'Kettu', active: true, source: 'builtin' },
+        { id: 'nord', name: 'Nord', active: false, source: 'file' },
+      ],
+      chosenTheme: 'kettu',
+    })
+    const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [{ kind: 'theme', id: 'nord', use: true }],
+    })
+    spy(res)
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getThemes().chosen).toBe('nord')
+  })
+})

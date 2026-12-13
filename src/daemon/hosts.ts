@@ -46,6 +46,7 @@ import type {
   RemoteSyncPeerNotificationWire,
   SettingsCallAnswer,
   TerminalHostToMain,
+  ThemeCallAnswer,
 } from '@shared/host-control'
 import { pushedAttention } from '@shared/attention'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
@@ -230,6 +231,8 @@ export interface HostsOptions {
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the daemon's settings. */
   settingsCall?(call: unknown): SettingsCallAnswer
+  /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
+  themeCall?(call: unknown): Promise<ThemeCallAnswer>
   /** The installed protocol converter's binary, downloaded first when missing. */
   ensureProtocolBridge?(onProgress: (percent: number) => void): Promise<string>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -2462,6 +2465,24 @@ export class Hosts {
             callId: message.callId,
             answer: run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
           })
+        }
+        break
+      case 'host:theme-call':
+        if (Number.isSafeInteger(message.callId)) {
+          const run = this.options.themeCall
+          void (
+            run
+              ? run(message.call)
+              : Promise.resolve<ThemeCallAnswer>({
+                  error: 'The daemon keeps no themes for agents.',
+                })
+          ).then((answer) =>
+            this.agent.post({
+              type: 'theme-result',
+              callId: message.callId,
+              answer,
+            }),
+          )
         }
         break
       case 'host:resolve-proxy': {

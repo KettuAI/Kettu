@@ -95,7 +95,7 @@ export function isGuideGroupEnabled(group: KettuBuiltinGroup, flags: GuideFlags)
     case 'devices':
       return flags.devices !== false
     case 'marketplace':
-      return flags.market
+      return Boolean(flags.market || flags.extensions)
     case 'workflows':
       return flags.workflows !== false
     case 'memory':
@@ -239,6 +239,9 @@ export function guidePrompt(
   }
   if (topicVisible('mcp')) {
     uses.push(['add, check or turn on or off an MCP server', ['mcp']])
+  }
+  if (flags.extensions && topicVisible('marketplace')) {
+    uses.push(['search, install or toggle Marketplace extensions', ['marketplace']])
   }
   if (topicVisible('bots')) {
     uses.push(['work with or manage Kettu Bots across computers', ['bots']])
@@ -436,8 +439,16 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('marketplace', flags)
       ? [
-          "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
-            'Marketplace only when asked, always waiting for a card. Topic marketplace.',
+          flags.extensions && flags.market
+            ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+              'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+              'always ask); marketplace_* publishes only when asked. Topic marketplace.'
+            : flags.extensions
+              ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+                'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+                'always ask). Topic marketplace.'
+              : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
+                'Marketplace only when asked, always waiting for a card. Topic marketplace.',
         ]
       : []),
     ...(isGuideGroupEnabled('settings', flags)
@@ -491,7 +502,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['devices', 'devices'],
   ['terminals', 'terminals'],
   ['computer', 'computer (the user’s desktop apps)'],
-  ['marketplace', 'marketplace (publishing)'],
+  ['marketplace', 'marketplace (extensions and publishing)'],
   ['settings', "settings (Kettu's settings)"],
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],
