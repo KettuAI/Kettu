@@ -467,8 +467,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(manifest.presets.length).toBe(44)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
-    expect(yuyu?.keyUrl).toBe('https://www.anzhiyu.com/console/token')
-    expect(yuyu?.dashboardUrl).toBe('https://www.anzhiyu.com/console')
+    expect(yuyu?.keyUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
+    expect(yuyu?.dashboardUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
     expect(yuyu?.endpoints).toEqual({
       anthropic: 'https://www.anzhiyu.com',
       chat: 'https://www.anzhiyu.com/v1',

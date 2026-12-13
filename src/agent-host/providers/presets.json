@@ -1,6 +1,6 @@
 {
-  "sequence": 5,
-  "updatedAt": "2026-12-13T00:00:00Z",
+  "sequence": 6,
+  "updatedAt": "2026-12-13T15:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -13,10 +13,10 @@
       "description": "Unified LLM API",
       "zhDescription": "多模型统一 API",
       "currency": "USD",
-      "keyUrl": "https://www.anzhiyu.com/console/token",
+      "keyUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "consoleName": "YUYU.API",
       "zhConsoleName": "鱼鱼API",
-      "dashboardUrl": "https://www.anzhiyu.com/console",
+      "dashboardUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "endpoints": {
         "anthropic": "https://www.anzhiyu.com",
         "chat": "https://www.anzhiyu.com/v1",
