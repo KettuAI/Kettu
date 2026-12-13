@@ -3596,6 +3596,10 @@
 .mx-theme-set-row .ui-ss-select {
   min-width: 164px;
 }
+.mx-theme-set-row .ui-as-menu,
+.mx-mix-row .ui-as-menu {
+  min-width: 210px;
+}
 .mx-theme-choice-pills {
   display: flex;
   flex-wrap: wrap;
@@ -3712,6 +3716,12 @@
 }
 .mx-theme-css-disclosure__trigger:hover {
   background: var(--bg-hover);
+}
+.mx-list
+  > .mx-theme-css-disclosure:last-child
+  .mx-theme-css-disclosure__trigger[aria-expanded='false'] {
+  border-bottom-left-radius: var(--radius-card);
+  border-bottom-right-radius: var(--radius-card);
 }
 .mx-theme-css-tag {
   font-size: 11.5px;
