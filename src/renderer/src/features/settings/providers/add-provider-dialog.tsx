@@ -8,7 +8,6 @@ import {
   Add01Icon,
   Alert02Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
@@ -49,7 +48,13 @@ import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@renderer/components/ui/collapsible'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { PANEL } from '@renderer/features/session/entries/helpers'
 import { errorMessage } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -1390,23 +1395,18 @@ export function AddProviderDialog({
               )}
 
               {/* Collapsible Advanced: per-protocol endpoint overrides, authKind, custom headers */}
-              <div className="kmp-m5-adv-wrap">
-                <button
-                  type="button"
-                  className="kmp-m5-adv"
-                  aria-expanded={advOpen}
-                  onClick={() => setAdvOpen((prev) => !prev)}
-                >
-                  <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+              <Collapsible className="kmp-m5-adv-wrap" open={advOpen} onOpenChange={setAdvOpen}>
+                <CollapsibleTrigger className="kmp-m5-adv">
+                  <Icon icon={ArrowDown01Icon} size={12} />
                   {t('providers.add.advancedToggle')}
                   <span>
                     {screen.kind === 'custom'
                       ? t('providers.add.advancedHintCustom')
                       : t('providers.add.advancedHintPreset')}
                   </span>
-                </button>
+                </CollapsibleTrigger>
 
-                {advOpen && (
+                <CollapsibleContent className={PANEL}>
                   <div className="kmp-m5-adv-body">
                     {PROVIDER_PROTOCOLS.map((proto) => (
                       <div key={proto} className="kmp-m5-addr">
@@ -1508,8 +1508,8 @@ export function AddProviderDialog({
                       </div>
                     )}
                   </div>
-                )}
-              </div>
+                </CollapsibleContent>
+              </Collapsible>
 
               {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
               {testPassed && (
