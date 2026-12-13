@@ -511,6 +511,47 @@
         "show": "重新显示"
       }
     },
+    "effortStyle": {
+      "name": "思考强度样式",
+      "description": "选择模型选择器内思考强度档位的视觉样式与交互手感。",
+      "keywords": "思考强度 推理强度 力度 模型选择器 棱镜 胶囊 游标 推子 光谱 谐波 经典 effort style",
+      "defaultBadge": "默认",
+      "previewBadge": "实时交互预览 · 可点击或拖动",
+      "previewModel": "Gemini 4 Neon",
+      "previewModelDesc": "旗舰级推理与系统代码架构",
+      "previewEffortLabel": "思考强度",
+      "previewFastMode": "快速模式",
+      "previewLevels": {
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "extra": "极高"
+      },
+      "options": {
+        "morph": "单行棱镜",
+        "vernier": "游标推子",
+        "spectrum": "光谱轨道",
+        "harmonic": "谐波脉冲",
+        "classic": "经典分段"
+      },
+      "subtitles": {
+        "morph": "36px 紧凑单行，悬停展开",
+        "vernier": "全档直观，刻度横拖落档",
+        "spectrum": "渐进能量带，阶梯微柱",
+        "harmonic": "驻波弦腔，脉冲换档",
+        "classic": "双行纯文字分段滑块"
+      }
+    },
+    "effortGlow": {
+      "name": "卡片底部氛围光",
+      "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
+      "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
+    },
+    "effortTriggerBars": {
+      "name": "触发按钮阶梯柱",
+      "description": "在输入框模型按钮的思考强度旁显示对应档数的微缩阶梯竖条。",
+      "keywords": "阶梯柱 微柱 竖条 触发按钮 模型按钮 思考强度 bars"
+    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",
@@ -617,6 +658,7 @@
     },
     "groups": {
       "theme": "主题",
+      "modelPicker": "模型选择器",
       "appIcon": "应用图标",
       "trayIconMac": "菜单栏图标",
       "trayIconWindows": "通知区域图标",

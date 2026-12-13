@@ -512,6 +512,47 @@
         "show": "Show again"
       }
     },
+    "effortStyle": {
+      "name": "Thinking effort style",
+      "description": "Choose how adjustable thinking effort levels appear and respond inside the model picker.",
+      "keywords": "thinking level effort reasoning picker morph prism vernier spectrum harmonic classic slider",
+      "defaultBadge": "Default",
+      "previewBadge": "Live preview · click or drag",
+      "previewModel": "Gemini 4 Neon",
+      "previewModelDesc": "Flagship reasoning and code architecture",
+      "previewEffortLabel": "Thinking Level",
+      "previewFastMode": "Fast mode",
+      "previewLevels": {
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "extra": "Extra"
+      },
+      "options": {
+        "morph": "Prism Capsule",
+        "vernier": "Vernier Fader",
+        "spectrum": "Spectrum Rail",
+        "harmonic": "Harmonic String",
+        "classic": "Classic Segments"
+      },
+      "subtitles": {
+        "morph": "Compact single row, unfurls on hover",
+        "vernier": "Calibrated micro-ticks & drag scrub",
+        "spectrum": "Cumulative energy trail & sheen",
+        "harmonic": "Standing-wave chamber & soliton",
+        "classic": "Minimal two-row plain segments"
+      }
+    },
+    "effortGlow": {
+      "name": "Card ambient glow",
+      "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
+      "keywords": "effort ambient glow bottom light model picker blue violet"
+    },
+    "effortTriggerBars": {
+      "name": "Trigger depth bars",
+      "description": "Show ascending micro depth bars next to the effort label on the composer model button.",
+      "keywords": "effort trigger bars pips equalizer composer model button"
+    },
     "textSize": {
       "name": "Text size",
       "description": "Thread messages and the composer.",
@@ -618,6 +659,7 @@
     },
     "groups": {
       "theme": "Theme",
+      "modelPicker": "Model picker",
       "appIcon": "App icon",
       "trayIconMac": "Menu bar icon",
       "trayIconWindows": "Notification area icon",

@@ -4,7 +4,7 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
-import { prefersReducedMotion } from '@renderer/stores/settings'
+import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import {
   useCallback,
   useEffect,
@@ -64,6 +64,12 @@ import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
+import {
+  EffortAmbientGlow,
+  EffortControl,
+  EffortTriggerBars,
+} from '@renderer/features/agents/effort-control'
+import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
@@ -354,6 +360,9 @@ export function AgentModelPicker({
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
+  const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
+  const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
+  const effortTriggerBars = useSettingsStore((s) => s.settings.appearance.effortTriggerBars)
 
   const isBotMode = botChoice !== undefined && botChoice !== null
   const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
@@ -624,12 +633,18 @@ export function AgentModelPicker({
     return currentLists?.chosen?.name ?? activeStatus?.name ?? nameOf(activeAgentId)
   })()
 
+  const triggerDial = isBotMode ? botOwnDial : currentDial
   const triggerEffortLabel = (() => {
-    const dial = isBotMode ? botOwnDial : currentDial
-    if (!dial) return null
-    const stop = dial.stops.find((s) => s.value === dial.shown)
+    if (!triggerDial) return null
+    const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
     return stop && !stop.isDefault ? stop.name : null
   })()
+  const triggerEffortDepth = useMemo(() => {
+    if (!triggerDial || !triggerEffortLabel) return null
+    const levels = triggerDial.stops.filter((s) => !s.isDefault)
+    const idx = levels.findIndex((s) => s.value === triggerDial.shown)
+    return idx >= 0 ? { total: levels.length, activeIndex: idx } : null
+  }, [triggerDial, triggerEffortLabel])
 
   const triggerFlags = useMemo(
     () =>
@@ -718,6 +733,7 @@ export function AgentModelPicker({
     activeProvider?.providerId ?? '',
     triggerModelName,
     triggerEffortLabel ?? '',
+    effortTriggerBars ? 'bars' : '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
     triggerBadges.map((b) => (b.active ? `${b.id}:${b.label}` : '')).join(','),
     triggerIndicators.map((i) => (i.on ? i.id : '')).join(','),
@@ -1840,7 +1856,13 @@ export function AgentModelPicker({
                   </span>
                 ))}
                 {triggerEffortLabel && (
-                  <span className="ui-mdpc__detail">
+                  <span className="ui-mdpc__detail k-ef-trig-detail">
+                    {effortTriggerBars && triggerEffortDepth && (
+                      <EffortTriggerBars
+                        total={triggerEffortDepth.total}
+                        activeIndex={triggerEffortDepth.activeIndex}
+                      />
+                    )}
                     <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
                   </span>
                 )}
@@ -1935,6 +1957,49 @@ export function AgentModelPicker({
           effortUnavailableHint={
             effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
           }
+          effortSlot={
+            !isRolesView &&
+            !reading &&
+            !cardBody &&
+            (shownEfforts.length > 0 || effortUnsupported) ? (
+              <EffortControl
+                levels={shownEfforts}
+                value={shownDial?.shown ?? ''}
+                onChange={handleEffortChange}
+                label={
+                  shownPreviewProvider
+                    ? t('controls.effort')
+                    : shownEffortOpt?.name || t('controls.effort')
+                }
+                style={effortStyle}
+                onStyleChange={(next) => {
+                  void useSettingsStore.getState().update({ appearance: { effortStyle: next } })
+                }}
+                unavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
+                unavailableHint={
+                  effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
+                }
+                disabled={
+                  viewingCurrent && shownEffortOpt ? lockedNow(shownEffortOpt, running) : false
+                }
+              />
+            ) : undefined
+          }
+          ambientEffect={(() => {
+            if (
+              !effortGlow ||
+              isRolesView ||
+              reading ||
+              Boolean(cardBody) ||
+              effortUnsupported ||
+              shownEfforts.length === 0
+            ) {
+              return undefined
+            }
+            const idx = shownEfforts.findIndex((e) => e.id === (shownDial?.shown ?? ''))
+            const rank = effortGlowRank(idx >= 0 ? idx : shownEfforts.length - 1, shownEfforts)
+            return rank > 0 ? <EffortAmbientGlow rank={rank} /> : undefined
+          })()}
           selects={shownSelects}
           toggles={shownToggles}
           onToggle={(id, on) => {

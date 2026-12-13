@@ -121,6 +121,9 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.appIcon',
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
+  'appearance.effortStyle',
+  'appearance.effortGlow',
+  'appearance.effortTriggerBars',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',
@@ -556,6 +559,9 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.theme',
   'appearance.colorTheme',
   'appearance.themeMix',
+  'appearance.effortStyle',
+  'appearance.effortGlow',
+  'appearance.effortTriggerBars',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',
