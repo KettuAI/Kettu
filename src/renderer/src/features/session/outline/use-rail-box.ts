@@ -45,7 +45,36 @@ export function useRailBox(
     }
     measure()
     const resizeDefer = createShellResizeDeferrer(view, measure)
-    const observer = new ResizeObserver(() => {
+    let lastColumnBorderW = -1
+    let lastColumnContentW = -1
+    let lastSlotBorderW = -1
+    let lastSlotContentW = -1
+    const observer = new ResizeObserver((entries) => {
+      // Streaming only grows column/slot height; only viewport resizes or horizontal geometry
+      // changes affect rail height and density.
+      let relevant = false
+      for (const entry of entries) {
+        if (entry.target === view) {
+          relevant = true
+          break
+        }
+        const borderW = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+        const contentW = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+        if (entry.target === column) {
+          if (borderW !== lastColumnBorderW || contentW !== lastColumnContentW) {
+            lastColumnBorderW = borderW
+            lastColumnContentW = contentW
+            relevant = true
+          }
+        } else if (entry.target === slot) {
+          if (borderW !== lastSlotBorderW || contentW !== lastSlotContentW) {
+            lastSlotBorderW = borderW
+            lastSlotContentW = contentW
+            relevant = true
+          }
+        }
+      }
+      if (!relevant) return
       if (resizeDefer.defer()) return
       measure()
     })

@@ -417,19 +417,59 @@ const linkSafety = { enabled: false }
 const controls = false
 
 /** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath`), reusing settled prefixes while streaming. */
-function usePreprocessedMarkdown(markdown: string, live: boolean): string {
-  const [state, setState] = useState(() => preprocessMarkdown(markdown, live))
-  if (state.markdown === markdown && state.live === live) return state.output
-  const next = preprocessMarkdown(markdown, live, state)
-  setState(next)
-  return next.output
+function usePreprocessedMarkdown(
+  markdown: string,
+  live: boolean,
+  appendEpoch: number,
+): { output: string; appendEpoch: number } {
+  const [state, setState] = useState(() => ({
+    inputEpoch: appendEpoch,
+    outputEpoch: 0,
+    result: preprocessMarkdown(markdown, live),
+  }))
+  if (
+    state.result.markdown === markdown &&
+    state.result.live === live &&
+    state.inputEpoch === appendEpoch
+  ) {
+    return { output: state.result.output, appendEpoch: state.outputEpoch }
+  }
+  const trustedAppend =
+    state.inputEpoch === appendEpoch && markdown.length >= state.result.markdown.length
+  const result = preprocessMarkdown(
+    markdown,
+    live,
+    trustedAppend ? state.result : undefined,
+    trustedAppend,
+  )
+  const outputEpoch =
+    trustedAppend &&
+    result.live === state.result.live &&
+    !result.svg.active &&
+    !result.math.active &&
+    !state.result.svg.active &&
+    !state.result.math.active
+      ? state.outputEpoch
+      : state.outputEpoch + 1
+  setState({ inputEpoch: appendEpoch, outputEpoch, result })
+  return { output: result.output, appendEpoch: outputEpoch }
 }
 
 /** The text's chunks, kept from the previous render while the text only grows. */
-function useChunks(markdown: string): string[] {
-  const [split, setSplit] = useState(() => ({ markdown, ...splitIntoChunks(markdown) }))
-  if (split.markdown === markdown) return split.chunks
-  const next = { markdown, ...splitIntoChunks(markdown, split) }
+function useChunks(markdown: string, appendEpoch: number): string[] {
+  const [split, setSplit] = useState(() => ({
+    markdown,
+    appendEpoch,
+    ...splitIntoChunks(markdown),
+  }))
+  if (split.markdown === markdown && split.appendEpoch === appendEpoch) return split.chunks
+  const trustedAppend =
+    split.appendEpoch === appendEpoch && markdown.length >= split.markdown.length
+  const next = {
+    markdown,
+    appendEpoch,
+    ...splitIntoChunks(markdown, split, trustedAppend),
+  }
   setSplit(next)
   return next.chunks
 }
@@ -457,21 +497,28 @@ const DISPLAY_MATH_RE = /\$\$|(?:`{3,}|~{3,})\s*math\b/
 function MarkdownImpl({
   markdown,
   streaming = false,
+  textLineage,
   className,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
 }: MarkdownProps) {
-  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~31Hz 均匀水流，消除整段跳行与高速特效脱节。
-  const { text: smoothText, draining, pace } = useSmoothStream(markdown, streaming)
-  const activeStreaming = streaming || draining
   const reducedMotion = usePrefersReducedMotion()
+  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~31Hz 均匀水流，消除整段跳行与高速特效脱节。
+  const {
+    text: smoothText,
+    draining,
+    pace,
+    appendEpoch,
+  } = useSmoothStream(markdown, streaming, { textLineage, reducedMotion })
+  const activeStreaming = streaming || draining
   const multiStreaming = useConcurrentStreaming(activeStreaming)
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
   const projectPath = useContext(ProjectPathContext)
-  const chunks = useChunks(usePreprocessedMarkdown(smoothText, live))
+  const preprocessed = usePreprocessedMarkdown(smoothText, live, appendEpoch)
+  const chunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)

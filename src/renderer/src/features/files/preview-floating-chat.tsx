@@ -661,7 +661,11 @@ function FeedItemRow({ item, hostId }: { item: PreviewChatFeedItem; hostId: stri
     return (
       <div className="kfc-msg--agent">
         <GitHostContext value={hostId}>
-          <Markdown markdown={item.markdown} streaming={item.streaming} />
+          <Markdown
+            markdown={item.markdown}
+            streaming={item.streaming}
+            textLineage={item.textLineage}
+          />
         </GitHostContext>
       </div>
     )

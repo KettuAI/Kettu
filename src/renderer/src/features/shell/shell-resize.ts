@@ -11,13 +11,16 @@ interface SharedWatcher {
 
 const watchers = new WeakMap<Element, SharedWatcher>()
 const activeDrags = new WeakMap<Element, number>()
+let cachedAppRoot: Element | null = null
 
 function resolveAppRoot(element: Element | null | undefined): Element | null {
   if (element) {
     return element.closest(SHELL_APP_SELECTOR)
   }
+  if (cachedAppRoot?.isConnected) return cachedAppRoot
   if (typeof document === 'undefined') return null
-  return document.querySelector(SHELL_APP_SELECTOR)
+  cachedAppRoot = document.querySelector(SHELL_APP_SELECTOR)
+  return cachedAppRoot
 }
 
 /**
@@ -50,8 +53,8 @@ export function beginShellResize(element?: Element | null): () => void {
 /** Whether `element` sits inside (or the document currently has) an actively resizing AppShell. */
 export function isShellResizing(element?: Pick<Element, 'closest'> | null): boolean {
   if (element) return element.closest(SHELL_RESIZE_SELECTOR) !== null
-  if (typeof document === 'undefined') return false
-  return document.querySelector(SHELL_RESIZE_SELECTOR) !== null
+  const app = resolveAppRoot(null)
+  return app !== null && app.hasAttribute('data-resizing')
 }
 
 /**

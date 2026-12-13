@@ -133,6 +133,7 @@ export function fenceInlineSvgIncremental(
   markdown: string,
   live: boolean,
   previous?: InlineSvgState,
+  trustedAppend = false,
 ): InlineSvgState {
   if (previous && previous.input === markdown && previous.live === live) return previous
 
@@ -140,7 +141,7 @@ export function fenceInlineSvgIncremental(
     previous &&
     !previous.active &&
     markdown.length >= previous.input.length &&
-    markdown.startsWith(previous.input)
+    (trustedAppend || markdown.startsWith(previous.input))
   ) {
     // Rewind 4 chars so `<svg` split across chunk boundaries (e.g. `<sv` + `g>`) is still caught.
     const probeStart = Math.max(0, previous.input.length - 4)
@@ -161,7 +162,7 @@ export function fenceInlineSvgIncremental(
     previous &&
     previous.active &&
     markdown.length >= previous.settledInput.length &&
-    markdown.startsWith(previous.settledInput)
+    (trustedAppend || markdown.startsWith(previous.settledInput))
   ) {
     const baseOffset = previous.settledInput.length
     const tail = markdown.slice(baseOffset)

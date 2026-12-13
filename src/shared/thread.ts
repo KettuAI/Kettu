@@ -3307,6 +3307,7 @@ export function applyPatches(
         ) {
           delete merged.rawInputDigest
         }
+        preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
       }
@@ -3364,7 +3365,9 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
     case 'entry.update': {
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
-      state.byId[patch.id] = { ...entry, ...patch.changes } as ThreadEntry
+      const merged = { ...entry, ...patch.changes } as ThreadEntry
+      preserveUnchangedTextLineage(entry, merged, patch.changes)
+      state.byId[patch.id] = merged
       return state
     }
     case 'session.update':
@@ -3459,16 +3462,55 @@ export function appendToolOutput(entry: ThreadEntry, text: string): ThreadEntry 
   return { ...entry, content: [...entry.content, item] }
 }
 
+const textLineages = new WeakMap<ThreadEntry, symbol>()
+
+/**
+ * Returns a token shared across consecutive `entry.appendText` updates of the same entry.
+ * Replacements (`entry.update` changing text, `entry.add`, or snapshots) produce a new token.
+ */
+export function entryTextLineage(entry: ThreadEntry): symbol {
+  let token = textLineages.get(entry)
+  if (!token) {
+    token = Symbol('entry-text-lineage')
+    textLineages.set(entry, token)
+  }
+  return token
+}
+
+function preserveUnchangedTextLineage(
+  prev: ThreadEntry,
+  next: ThreadEntry,
+  changes: EntryChanges,
+): void {
+  if (
+    (prev.kind === 'agent' || prev.kind === 'thought') &&
+    (!('markdown' in changes) || changes.markdown === prev.markdown)
+  ) {
+    textLineages.set(next, entryTextLineage(prev))
+  } else if (
+    prev.kind === 'compaction' &&
+    (!('summary' in changes) || changes.summary === prev.summary)
+  ) {
+    textLineages.set(next, entryTextLineage(prev))
+  }
+}
+
 function appendText(entry: ThreadEntry, text: string): ThreadEntry {
+  const lineage = entryTextLineage(entry)
+  let next: ThreadEntry
   switch (entry.kind) {
     case 'agent':
     case 'thought':
-      return { ...entry, markdown: entry.markdown + text }
+      next = { ...entry, markdown: entry.markdown + text }
+      break
     case 'compaction':
-      return { ...entry, summary: entry.summary + text }
+      next = { ...entry, summary: entry.summary + text }
+      break
     default:
       throw new Error(`entry.appendText does not apply to ${entry.kind} entries`)
   }
+  textLineages.set(next, lineage)
+  return next
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

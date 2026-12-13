@@ -334,6 +334,7 @@ export function fenceBracketMathIncremental(
   markdown: string,
   live: boolean,
   previous?: BracketMathState,
+  trustedAppend = false,
 ): BracketMathState {
   if (previous && previous.input === markdown && previous.live === live) return previous
 
@@ -341,7 +342,7 @@ export function fenceBracketMathIncremental(
     previous &&
     !previous.active &&
     markdown.length >= previous.input.length &&
-    markdown.startsWith(previous.input)
+    (trustedAppend || markdown.startsWith(previous.input))
   ) {
     // Rewind 1 char so `\[` split across chunk boundaries (`\` + `[`) is still caught.
     const probeStart = Math.max(0, previous.input.length - 1)
@@ -364,7 +365,7 @@ export function fenceBracketMathIncremental(
     previous &&
     previous.active &&
     markdown.length >= previous.settledInput.length &&
-    markdown.startsWith(previous.settledInput)
+    (trustedAppend || markdown.startsWith(previous.settledInput))
   ) {
     const baseOffset = previous.settledInput.length
     const tail = markdown.slice(baseOffset)

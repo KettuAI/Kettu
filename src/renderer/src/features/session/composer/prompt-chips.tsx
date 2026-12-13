@@ -437,7 +437,11 @@ export function usePromptChips({
   // 右侧面板打开时将悬停预览和粘贴气泡约束在左侧会话列内，避免越界覆盖浏览器原生视图触发冻结。
   const contextBoundary = useOverlayBoundary()
   const hoverBoundary = resolveHoverCollisionBoundary(null, contextBoundary, hover?.element)
-  const pastedBoundary = resolveHoverCollisionBoundary(null, contextBoundary, anchor.current)
+  const pastedBoundary = resolveHoverCollisionBoundary(
+    null,
+    contextBoundary,
+    pasted ? anchor.current : null,
+  )
   const collisionPadding = hoverCollisionPadding()
 
   const scrollableFileHover =
