@@ -62,10 +62,9 @@ import { PaneIcon } from './panel-button'
 import { NoDrag } from './top-bar'
 import {
   computeTopBarToolSlots,
-  measureTopBarOuterMetrics,
-  observeTopBarOuterContainer,
+  subscribeTopBarOuterMetrics,
+  type TopBarOuterMetrics,
 } from './top-bar-layout'
-import { createShellResizeDeferrer } from './shell-resize'
 
 function useShownVisiblePane(panel: string, projectPath: string | null): SidePane | undefined {
   const sessionId = panelSession(panel)
@@ -173,40 +172,27 @@ interface Tool {
 /** 计算顶栏在保证标题可读的前提下最多可容纳的快捷按钮数量（基于不受 `compactBar` 内边距影响的外层容器宽度）。 */
 function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): number {
   const [slots, setSlots] = useState(Number.POSITIVE_INFINITY)
+  const metricsRef = useRef<TopBarOuterMetrics | null>(null)
+  const fixedSlotsRef = useRef(fixedSlots)
+
+  useLayoutEffect(() => {
+    fixedSlotsRef.current = fixedSlots
+    const metrics = metricsRef.current
+    if (!metrics || metrics.outerWidth <= 0) return
+    const next = computeTopBarToolSlots(metrics, fixedSlots)
+    setSlots((prev) => (prev === next ? prev : next))
+  }, [fixedSlots])
+
   useLayoutEffect(() => {
     const bar = ref.current?.closest('header')
     if (!bar) return
-    let observer: ResizeObserver | null = null
-    let observedCorner: HTMLElement | null = null
-    const syncCornerObserver = () => {
-      if (!observer) return
-      const nextCorner = bar.querySelector<HTMLElement>('[data-corner-space]')
-      if (nextCorner === observedCorner) return
-      if (observedCorner) observer.unobserve(observedCorner)
-      if (nextCorner) observer.observe(nextCorner)
-      observedCorner = nextCorner
-    }
-    const measure = () => {
-      syncCornerObserver()
-      const metrics = measureTopBarOuterMetrics(bar)
+    return subscribeTopBarOuterMetrics(bar, (metrics) => {
+      metricsRef.current = metrics
       if (metrics.outerWidth <= 0) return
-      const next = computeTopBarToolSlots(metrics, fixedSlots)
+      const next = computeTopBarToolSlots(metrics, fixedSlotsRef.current)
       setSlots((prev) => (prev === next ? prev : next))
-    }
-    const resizeDefer = createShellResizeDeferrer(bar, measure)
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => {
-        if (resizeDefer.defer()) return
-        measure()
-      })
-      observeTopBarOuterContainer(observer, bar)
-    }
-    measure()
-    return () => {
-      resizeDefer.dispose()
-      observer?.disconnect()
-    }
-  }, [ref, fixedSlots])
+    })
+  }, [ref])
   return slots
 }
 

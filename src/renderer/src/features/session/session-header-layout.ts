@@ -1,8 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import {
-  measureTopBarOuterMetrics,
-  observeTopBarOuterContainer,
+  subscribeTopBarOuterMetrics,
   TOP_BAR_CHROME_GAP,
   type TopBarOuterMetrics,
 } from '@renderer/features/shell/top-bar-layout'
@@ -313,54 +311,28 @@ export function useSessionHeaderLayout(
     const bar = group?.closest('header')
     if (!bar) return
 
-    let observer: ResizeObserver | null = null
-    let observedCorner: HTMLElement | null = null
-
-    const syncCornerObserver = () => {
-      if (!observer) return
-      const nextCorner = bar.querySelector<HTMLElement>('[data-corner-space]')
-      if (nextCorner === observedCorner) return
-      if (observedCorner) observer.unobserve(observedCorner)
-      if (nextCorner) observer.observe(nextCorner)
-      observedCorner = nextCorner
-    }
-
-    const measure = () => {
-      syncCornerObserver()
-      const metrics = measureTopBarOuterMetrics(bar)
-      // 忽略主列折叠或最大化隐藏期间的 0 宽度测量，避免误将滞回档位污染为 `xs`。
-      if (metrics.outerWidth <= 0) return
-      const nextWidth = computeTopBarContentWidth(metrics)
-      const prev = measuredRef.current
-      const nextTier = nextWidth > 0 ? resolveNonWideTier(nextWidth, prev.nonWideTier) : null
-      if (prev.contentWidth === nextWidth && prev.nonWideTier === nextTier) return
-      measuredRef.current = { contentWidth: nextWidth, nonWideTier: nextTier }
-      const { hasCrumb: curCrumb, hasRoundBadge: curBadge, chips: curChips } = inputsRef.current
-      const next = computeSessionHeaderLayout({
-        contentWidth: nextWidth,
-        hasCrumb: curCrumb,
-        hasRoundBadge: curBadge,
-        chips: curChips,
-        previousTier: nextTier,
-      })
-      setLayout((current) => (sameHeaderLayout(current, next) ? current : next))
-    }
-
-    const resizeDefer = createShellResizeDeferrer(bar, measure)
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => {
-        if (resizeDefer.defer()) return
-        measure()
-      })
-      observeTopBarOuterContainer(observer, bar)
-      const tools = bar.querySelector<HTMLElement>('.kp-bar-tools')
-      if (tools) observer.observe(tools)
-    }
-    measure()
-    return () => {
-      resizeDefer.dispose()
-      observer?.disconnect()
-    }
+    return subscribeTopBarOuterMetrics(
+      bar,
+      (metrics) => {
+        // 忽略主列折叠或最大化隐藏期间的 0 宽度测量，避免误将滞回档位污染为 `xs`。
+        if (metrics.outerWidth <= 0) return
+        const nextWidth = computeTopBarContentWidth(metrics)
+        const prev = measuredRef.current
+        const nextTier = nextWidth > 0 ? resolveNonWideTier(nextWidth, prev.nonWideTier) : null
+        if (prev.contentWidth === nextWidth && prev.nonWideTier === nextTier) return
+        measuredRef.current = { contentWidth: nextWidth, nonWideTier: nextTier }
+        const { hasCrumb: curCrumb, hasRoundBadge: curBadge, chips: curChips } = inputsRef.current
+        const next = computeSessionHeaderLayout({
+          contentWidth: nextWidth,
+          hasCrumb: curCrumb,
+          hasRoundBadge: curBadge,
+          chips: curChips,
+          previousTier: nextTier,
+        })
+        setLayout((current) => (sameHeaderLayout(current, next) ? current : next))
+      },
+      { observeTools: true },
+    )
   }, [groupRef])
 
   return layout
