@@ -12182,7 +12182,7 @@ button.kettu-ctx__part-row:focus-visible {
   box-shadow: inset 0 0 0 0.5px
     color-mix(in srgb, var(--wave-color) var(--plan-wave-ring), transparent);
 }
-.kettu-limit__wave {
+.kettu-wave {
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -12191,22 +12191,25 @@ button.kettu-ctx__part-row:focus-visible {
   overflow: hidden;
   pointer-events: none;
 }
-/* Horizontal level wrapper: animates only compositor transform/opacity when switching Left/Used. */
-.kettu-limit__wave-level {
+/* Horizontal level wrapper: animates only compositor transform/opacity when the level changes.
+   A card may set --wave-level-duration and --wave-level-ease for how its level moves. */
+.kettu-wave__level {
   position: absolute;
   inset: 0;
   opacity: 1;
   transition:
-    transform var(--duration-open) var(--ease-out-quint),
+    transform var(--wave-level-duration, var(--duration-open))
+      var(--wave-level-ease, var(--ease-out-quint)),
     opacity var(--duration-slow) var(--ease-standard);
 }
-.kettu-limit__wave[data-state='empty'] > .kettu-limit__wave-level {
+.kettu-wave[data-state='empty'] > .kettu-wave__level {
   opacity: 0;
   transition:
-    transform var(--duration-open) var(--ease-out-quint),
+    transform var(--wave-level-duration, var(--duration-open))
+      var(--wave-level-ease, var(--ease-out-quint)),
     opacity var(--duration-base) var(--ease-standard) var(--duration-sm);
 }
-.kettu-limit__wave-glint {
+.kettu-wave__glint {
   position: absolute;
   top: 0;
   right: 0;
@@ -12216,11 +12219,11 @@ button.kettu-ctx__part-row:focus-visible {
   opacity: 0;
   transition: opacity var(--duration-sm) var(--ease-standard);
 }
-.kettu-limit__wave[data-state='full'] > .kettu-limit__wave-glint {
+.kettu-wave[data-state='full'] > .kettu-wave__glint {
   opacity: 0.65;
   transition: opacity var(--duration-frame-rise) var(--ease-standard) var(--duration-xs);
 }
-.kettu-limit__wave-edge {
+.kettu-wave__edge {
   fill: none;
   stroke: var(--wave-color);
   stroke-opacity: var(--wave-edge-opacity);
@@ -12228,20 +12231,20 @@ button.kettu-ctx__part-row:focus-visible {
   stroke-linejoin: round;
 }
 /* A layer's edge repeats every --wave-length, and the wrapper span slides by that far per loop. */
-.kettu-limit__wave-front,
-.kettu-limit__wave-back {
+.kettu-wave__front,
+.kettu-wave__back {
   position: absolute;
   top: 0;
   animation: kettu-wave-flow var(--wave-seconds) linear infinite;
 }
-.kettu-limit__wave-back {
+.kettu-wave__back {
   animation-direction: reverse;
 }
-.kettu-limit__wave[data-settled] :is(.kettu-limit__wave-front, .kettu-limit__wave-back) {
+.kettu-wave[data-settled] :is(.kettu-wave__front, .kettu-wave__back) {
   animation: none;
 }
-.kettu-limit__wave-front > svg,
-.kettu-limit__wave-back > svg {
+.kettu-wave__front > svg,
+.kettu-wave__back > svg {
   display: block;
   width: 100%;
   height: 100%;
@@ -12261,12 +12264,12 @@ button.kettu-ctx__part-row:focus-visible {
   .kettu-ctx__mcp-chevron,
   .kettu-ctx__plan-thumb,
   .kettu-ctx__plan-opt,
-  .kettu-limit__wave-level,
-  .kettu-limit__wave-glint {
+  .kettu-wave__level,
+  .kettu-wave__glint {
     transition: none;
   }
-  .kettu-limit__wave-front,
-  .kettu-limit__wave-back {
+  .kettu-wave__front,
+  .kettu-wave__back {
     animation: none;
   }
 }
@@ -12281,12 +12284,12 @@ button.kettu-ctx__part-row:focus-visible {
     .kettu-ctx__mcp-chevron,
     .kettu-ctx__plan-thumb,
     .kettu-ctx__plan-opt,
-    .kettu-limit__wave-level,
-    .kettu-limit__wave-glint
+    .kettu-wave__level,
+    .kettu-wave__glint
   ) {
   transition: none;
 }
-:root[data-reduce-motion='always'] :is(.kettu-limit__wave-front, .kettu-limit__wave-back) {
+:root[data-reduce-motion='always'] :is(.kettu-wave__front, .kettu-wave__back) {
   animation: none;
 }
 .kettu-limit__row {
