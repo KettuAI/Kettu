@@ -4150,10 +4150,10 @@
   stroke-linecap: round;
 }
 .ks-plan-ring [data-status='completed'] {
-  stroke: var(--thread-done);
+  stroke: var(--thread-trail);
 }
 .ks-plan-ring [data-status='in_progress'] {
-  stroke: var(--thread-fox);
+  stroke: color-mix(in srgb, var(--thread-trail) 45%, transparent);
 }
 /* The popover itself is invisible: the Agent Trail card is the panel, with its own surface, radius
    and hairline shadow. */
