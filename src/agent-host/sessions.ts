@@ -2032,6 +2032,8 @@ const CACHE_TTL_MS = 5 * MINUTE
 const OUTSIDE_WINDOW_MS = 60 * MINUTE
 /** How often a shown Claude Code session is looked at for a program outside Kettu holding it. */
 const FOLLOW_MS = 3_000
+/** Slower outside-session follow interval while every port showing one is unfocused. */
+const FOLLOW_UNFOCUSED_MS = 10_000
 
 /** How long after a window resets Kettu waits before it carries a session on. */
 const CONTINUE_AFTER_RESET_MS = 30_000
@@ -3076,8 +3078,12 @@ export class SessionManager {
   /** Transcript reads waiting to run, by session id. */
   private readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
   /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
+  private readonly unfocusedPorts = new Set<string>()
   private followTimer: ReturnType<typeof setInterval> | null = null
+  private followIntervalMs: number | null = null
   private following = false
+  private followPending = false
+  private followPendingEntered: Set<string> | null = null
   private readonly timings: SessionTimings
   private readonly now: () => number
   private requestCounter = 0
@@ -15637,19 +15643,32 @@ export class SessionManager {
    * seen until now. An id the host does not know is skipped, since a session can go between the
    * renderer's call and this answer.
    */
-  show(sessionIds: readonly string[], portId: string): void {
+  show(sessionIds: readonly string[], portId: string, focused?: boolean): void {
     const previous = this.shown.get(portId)
     const next = new Set<string>()
     for (const id of sessionIds) {
       if (this.records.has(id)) next.add(this.recordOf(id).id)
     }
-    if (previous && previous.size === next.size && [...next].every((id) => previous.has(id))) {
+    const wasPortFocused = !this.unfocusedPorts.has(portId)
+    const nextPortFocused = focused !== false
+    if (next.size > 0 && !nextPortFocused) this.unfocusedPorts.add(portId)
+    else this.unfocusedPorts.delete(portId)
+    const refocused = !wasPortFocused && nextPortFocused && next.size > 0
+
+    const sameShown =
+      (previous === undefined && next.size === 0) ||
+      (previous !== undefined &&
+        previous.size === next.size &&
+        [...next].every((id) => previous.has(id)))
+    if (sameShown) {
       for (const id of next) {
         const record = this.recordOf(id)
         if (this.persistedUnread(record) || this.live.get(id)?.unread) {
           this.syncShown(id, { markRead: true })
         }
       }
+      if (refocused) this.followShown([...next])
+      else this.syncFollowTimer()
       return
     }
     const hadShown = this.shown.size > 0
@@ -15672,7 +15691,8 @@ export class SessionManager {
         if (!changed.has(live.id)) this.syncPromptSuggestionsPaused(live)
       }
     }
-    this.followShown([...next].filter((id) => !previous?.has(id)))
+    const entered = refocused ? [...next] : [...next].filter((id) => !previous?.has(id))
+    this.followShown(entered)
   }
 
   /** Updates viewers, read timestamp, and idle timers when who shows `sessionId` changes. */
@@ -15726,23 +15746,52 @@ export class SessionManager {
     return [...ids]
   }
 
+  /** Whether any focused port currently shows a session that an outside program may share. */
+  private hasFocusedSharedShown(): boolean {
+    for (const [portId, shown] of this.shown) {
+      if (this.unfocusedPorts.has(portId)) continue
+      for (const id of shown) {
+        const record = this.records.get(id)
+        if (record && this.sharedOutside(record)) return true
+      }
+    }
+    return false
+  }
+
+  private syncFollowTimer(): void {
+    if (this.stopped || this.sharedShown().length === 0) {
+      if (this.followTimer) clearInterval(this.followTimer)
+      this.followTimer = null
+      this.followIntervalMs = null
+      return
+    }
+    const intervalMs = this.hasFocusedSharedShown() ? FOLLOW_MS : FOLLOW_UNFOCUSED_MS
+    if (this.followTimer && this.followIntervalMs === intervalMs) return
+    if (this.followTimer) clearInterval(this.followTimer)
+    this.followIntervalMs = intervalMs
+    this.followTimer = setInterval(() => void this.followPass(), intervalMs)
+  }
+
   /**
    * Keeps an eye on the Claude Code sessions in front while any is: a pass looks for a program
    * outside Kettu that holds one, and the sessions just shown also for what such a program wrote.
    */
   private followShown(entered: readonly string[]): void {
-    const shown = this.sharedShown()
-    if (shown.length === 0) {
-      if (this.followTimer) clearInterval(this.followTimer)
-      this.followTimer = null
-      return
-    }
-    this.followTimer ??= setInterval(() => void this.followPass(), FOLLOW_MS)
+    this.syncFollowTimer()
+    if (this.sharedShown().length === 0) return
     void this.followPass(new Set(entered))
   }
 
   private async followPass(entered: ReadonlySet<string> = new Set()): Promise<void> {
-    if (this.following || this.stopped) return
+    if (this.stopped) return
+    if (this.following) {
+      if (entered.size > 0) {
+        this.followPending = true
+        this.followPendingEntered ??= new Set()
+        for (const id of entered) this.followPendingEntered.add(id)
+      }
+      return
+    }
     this.following = true
     try {
       for (const id of this.sharedShown()) {
@@ -15755,6 +15804,12 @@ export class SessionManager {
       }
     } finally {
       this.following = false
+      if (this.followPending && !this.stopped) {
+        const nextEntered = this.followPendingEntered ?? new Set<string>()
+        this.followPending = false
+        this.followPendingEntered = null
+        if (this.sharedShown().length > 0) void this.followPass(nextEntered)
+      }
     }
   }
 
@@ -15800,7 +15855,9 @@ export class SessionManager {
     const shown = this.shown.get(portId)
     const hadShown = this.shown.size > 0
     this.shown.delete(portId)
+    this.unfocusedPorts.delete(portId)
     const hasShown = this.shown.size > 0
+    this.syncFollowTimer()
     for (const [sessionId, ports] of this.watchers) {
       if (ports.delete(portId) && ports.size === 0) this.watchers.delete(sessionId)
     }
@@ -38299,6 +38356,9 @@ export class SessionManager {
     this.suggestRuns.clear()
     if (this.followTimer) clearInterval(this.followTimer)
     this.followTimer = null
+    this.followIntervalMs = null
+    this.followPending = false
+    this.followPendingEntered = null
     if (this.promptPrefixSweepTimer) clearTimeout(this.promptPrefixSweepTimer)
     this.promptPrefixSweepTimer = null
     for (const unsubscribe of this.fileWatchers.splice(0)) unsubscribe()

@@ -3194,6 +3194,7 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv(agentId)
           },
+          ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
           log,
         }),
       idleRelease: this.idleRelease,
@@ -9017,7 +9018,8 @@ export class AgentHost {
         }
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
-      'sessions.show': ({ sessionIds }, { portId }) => sessions.show(sessionIds, portId),
+      'sessions.show': ({ sessionIds, focused }, { portId }) =>
+        sessions.show(sessionIds, portId, focused),
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)

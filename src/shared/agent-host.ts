@@ -2959,7 +2959,8 @@ export interface HostContract {
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
-  'sessions.show': { params: { sessionIds: string[] }; result: void }
+  // `focused` reports whether that window has OS focus (defaults to true when omitted).
+  'sessions.show': { params: { sessionIds: string[]; focused?: boolean }; result: void }
   'sessions.prompt': {
     params: { sessionId: string; content: UserContent[]; language?: string }
     result: void

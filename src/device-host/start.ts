@@ -58,13 +58,14 @@ export function startDeviceHost(
   let manager: DeviceManager | null = null
   let actions: AgentActions | null = null
   const running = new Map<string, AbortController>()
-  // 记录当前有设备界面可见的本地连接端口；仅在存在观察者或远端配对设备时开启轮询。
-  const listWatchers = new Set<string>()
+  // Local and remote ports currently watching the device list; local watchers pause when hidden.
+  const localListWatchers = new Set<string>()
+  const remoteListWatchers = new Set<string>()
   let windowsVisible = true
 
   function syncPolling(): void {
-    const local = !!server && windowsVisible && listWatchers.size > 0
-    const remote = !!server && server.servesDevices
+    const local = !!server && windowsVisible && localListWatchers.size > 0
+    const remote = !!server && (remoteListWatchers.size > 0 || server.servesLegacyDevices)
     manager?.setPolling(local || remote)
   }
 
@@ -118,11 +119,13 @@ export function startDeviceHost(
         'devices.environment': () => devices.environment(),
         'devices.list': () => devices.list(),
         'devices.watchList': (port) => {
-          listWatchers.add(port)
+          if (server?.isDevice(port)) remoteListWatchers.add(port)
+          else localListWatchers.add(port)
           syncPolling()
         },
         'devices.unwatchList': (port) => {
-          listWatchers.delete(port)
+          localListWatchers.delete(port)
+          remoteListWatchers.delete(port)
           syncPolling()
         },
         'devices.open': (_, params) => devices.open(params.deviceId, params.sessionId),
@@ -169,7 +172,8 @@ export function startDeviceHost(
       },
       syncPolling,
       (port) => {
-        listWatchers.delete(port)
+        localListWatchers.delete(port)
+        remoteListWatchers.delete(port)
         devices.portClosed(port)
         syncPolling()
       },
@@ -314,8 +318,8 @@ export function startDeviceHost(
       case 'device-host:windows-visible':
         windowsVisible = message.visible === true
         syncPolling()
-        // 仅在有设备列表界面处于可见态时，窗口恢复显示才立即补刷一次。
-        if (windowsVisible && listWatchers.size > 0) void manager?.list().catch(() => undefined)
+        if (windowsVisible && localListWatchers.size > 0)
+          void manager?.list().catch(() => undefined)
         break
       case 'device-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)

@@ -29508,3 +29508,96 @@ describe('lazy archived sessions metadata, bots, and multi-folder projects', () 
     ])
   })
 })
+
+describe('outside-session follow interval and window focus (#5571)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('slows follow pass to 10s when unfocused, catches up immediately on refocus, and respects multi-port focus', async () => {
+    vi.useFakeTimers()
+    const repo = path.join(dir, 'repo-5571-follow')
+    await mkdir(repo, { recursive: true })
+
+    let held = false
+    let holderCalls = 0
+    let tailCalls = 0
+    const outside: OutsideReader = {
+      lastRequest: async () => null,
+      holder: async () => {
+        holderCalls += 1
+        return held ? { pid: 9999, entrypoint: 'cli', busy: true } : null
+      },
+      tail: async () => {
+        tailCalls += 1
+        return null
+      },
+    }
+
+    const { sessions } = manager({}, { outside, agents: lists(['cli-1']) })
+    try {
+      const imported = await sessions.importSession({
+        agentId: 'claude-code',
+        projectPath: repo,
+        acpSessionId: 'cli-1',
+      })
+      const sid = imported.id
+      const snap = await sessions.open(sid)
+      expect(snap.session.heldOutside).toBeFalsy()
+      holderCalls = 0
+      tailCalls = 0
+
+      // Showing while focused (default) runs immediately and polls every 3s.
+      sessions.show([sid], 'win-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(1)
+      expect(tailCalls).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(2)
+
+      // Blurring the window slows the interval to 10s without an immediate extra pass.
+      sessions.show([sid], 'win-1', false)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(holderCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(holderCalls).toBe(3)
+
+      // A second focused port showing the session restores 3s cadence immediately.
+      sessions.show([sid], 'win-2', true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(4)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(5)
+
+      // Closing the focused port falls back to 10s while win-1 remains unfocused.
+      sessions.portClosed('win-2')
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(holderCalls).toBe(5)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(holderCalls).toBe(6)
+
+      // Refocusing win-1 runs an immediate catch-up pass (detecting outside takeover) and restores 3s.
+      held = true
+      sessions.show([sid], 'win-1', true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(holderCalls).toBe(7)
+      expect((await sessions.open(sid)).session.heldOutside).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(holderCalls).toBe(8)
+
+      // Closing the last port stops the timer cleanly.
+      sessions.portClosed('win-1')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(holderCalls).toBe(8)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+})
