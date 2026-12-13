@@ -15821,9 +15821,16 @@ export class SessionManager {
               this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
             }
           }
-          // 全 harness 统一在 applySubagent 完成 update/persist 后触发落盘与按需卸载。
+          // Flush and either drain queued direct messages for active Swarm workers or schedule unload.
           queueMicrotask(() => {
             if (this.live.get(child.id) !== child) return
+            if (
+              child.thread.session.queue.length > 0 &&
+              !child.thread.session.queuePaused &&
+              this.isLiveDirectPromptableSwarmWorker(child.id)
+            ) {
+              this.drainQueue(child)
+            }
             this.checkpoint(child, { final: true })
             this.scheduleSubagentUnload(child)
           })
@@ -15905,8 +15912,11 @@ export class SessionManager {
     if (!child.saved || child.closing || child.replaying || child.partial) return false
     if (child.childRunning || child.permissions.size > 0) return false
     if (child.turn && !child.turn.ended) return false
-    const { status } = child.thread.session
+    const { status, queue, queuePaused } = child.thread.session
     if (status === 'running' || status === 'starting' || status === 'awaiting_permission') {
+      return false
+    }
+    if (queue.length > 0 && !queuePaused && this.isLiveDirectPromptableSwarmWorker(child.id)) {
       return false
     }
     // Claude Code 在父会话 turn 结束时才会通过 resized() 补发子代理的上下文窗口大小，避免提前卸载丢掉窗口信息。
@@ -24833,6 +24843,7 @@ export class SessionManager {
 
   async resumeQueue(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
+    await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
     if (live.applyingPendingSwitch) {
@@ -24855,6 +24866,9 @@ export class SessionManager {
    */
   private drainQueue(live: Live, chosen = false): void {
     if (live.applyingPendingSwitch) return
+    if (live.record.origin === 'subagent' && !this.isLiveDirectPromptableSwarmWorker(live.id)) {
+      return
+    }
     if (
       !this.deps.agents.has(live.record.agentId) ||
       this.deps.agents.isDisabled(live.record.agentId)

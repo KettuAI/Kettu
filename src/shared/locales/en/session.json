@@ -3391,12 +3391,12 @@
       "backToCoordinator": "Back to Coordinator",
       "dmBadge": "Direct message · @{{name}}",
       "privateHint": "Visible only to this member, not posted to the shared board",
-      "askSwitchModel": "Request model switch",
-      "placeholder": "Direct message @{{name}} (Enter to send, Shift+Enter for new line)…",
+      "askSwitchModel": "Ask Coordinator to switch model",
+      "modelManagedHint": "Swarm member @{{name}}'s model is managed by the Coordinator. Choosing below prefills a switch request in the Coordinator composer.",
+      "modelMenuLabel": "@{{name}} current model: {{model}}",
+      "placeholder": "Direct message @{{name}}…",
       "inputLabel": "Send direct message to @{{name}}",
-      "defaultModel": "Default model",
-      "acpDirect": "ACP direct",
-      "send": "Send"
+      "defaultModel": "Default model"
     },
     "toast": {
       "switchModelPrefilled": "Switched to Coordinator and prefilled model switch request for @{{name}} — review and send",
