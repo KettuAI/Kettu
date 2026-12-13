@@ -22,8 +22,10 @@ import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { countSwarmActivity } from '@shared/swarm'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
+import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -161,9 +163,12 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   )
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
   const swarm = useSwarmContext(sessionId)
-  const swarmActive = swarm.snapshot
-    ? swarm.snapshot.members.some((member) => member.state === 'working')
-    : (swarm.badge?.activeCount ?? 0) > 0
+  const { approvals: swarmApprovals } = useSwarmApprovals(
+    swarm.coordinatorSessionId,
+    swarm.snapshot,
+  )
+  const swarmCounts = countSwarmActivity(swarm.snapshot, swarmApprovals, swarm.badge)
+  const swarmActive = swarmCounts.workingCount > 0 || swarmCounts.needsYouCount > 0
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.

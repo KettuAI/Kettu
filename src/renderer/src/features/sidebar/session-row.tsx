@@ -30,8 +30,8 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
-import '@renderer/features/swarm/swarm.css'
+import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
+import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sidebar-members'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
@@ -55,6 +55,7 @@ import { useSessionDragSource } from '@renderer/features/split/session-drag-mode
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
@@ -154,8 +155,32 @@ export const SessionRow = memo(function SessionRow({
     remoteHost: otherHost,
     away,
   })
-  // A sub-agent has no row, so its parent's stands for it while it shows. Selecting a boolean
-  // directly avoids re-rendering every sidebar row whenever the active session changes.
+  const swarmSnapshot = useThreadsStore((s) => s.replicas[summary.id]?.state?.session.swarm ?? null)
+  const hasSwarm = !away && Boolean(summary.swarm || swarmSnapshot)
+  const swarmMembers = useSwarmSidebarMembers(hasSwarm, swarmSnapshot, node.subagents)
+  const hasSwarmRows = swarmMembers.length > 0
+  const swarmSessionIds = useMemo(() => {
+    if (!hasSwarmRows) return null
+    const set = new Set<string>()
+    for (const member of swarmMembers) {
+      if (member.sessionId) set.add(member.sessionId)
+    }
+    return set
+  }, [hasSwarmRows, swarmMembers])
+  const nonSwarmSubagents = useMemo(
+    () =>
+      swarmSessionIds
+        ? node.subagents.filter((agent) => !swarmSessionIds.has(agent.id))
+        : node.subagents,
+    [swarmSessionIds, node.subagents],
+  )
+  const userExpanded = useViewStore((s) => s.expandedParents[summary.id])
+  const hasChildren = children.length > 0 || hasSwarmRows
+  const childActive = children.some((c) => c.running || c.permissionCount > 0)
+  const expanded = hasChildren && (userExpanded ?? (hasSwarmRows || childActive))
+  const nestedCount = children.length + swarmMembers.length
+  // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
+  // rows highlight themselves instead of their coordinator.
   const botMainId = summary.origin === 'bot_main' ? (summary.bot?.botId ?? null) : null
   const viewingBot = useViewStore((s) => {
     if (s.settings.open) return false
@@ -168,7 +193,9 @@ export const SessionRow = memo(function SessionRow({
   const currentSession = useViewStore((s) => {
     if (s.settings.open || botMainId || s.main.kind !== 'session') return false
     const shownId = s.main.sessionId
-    return shownId === summary.id || node.subagents.some((agent) => agent.id === shownId)
+    if (shownId === summary.id) return true
+    if (expanded && swarmSessionIds?.has(shownId)) return false
+    return node.subagents.some((agent) => agent.id === shownId)
   })
   const current = botMainId
     ? viewingBot && (shownBotSession === null || shownBotSession === summary.id)
@@ -191,10 +218,6 @@ export const SessionRow = memo(function SessionRow({
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
   const marked = useSessionSelection((s) => s.ids.includes(summary.id))
-  const userExpanded = useViewStore((s) => s.expandedParents[summary.id])
-  const hasChildren = children.length > 0
-  const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const expanded = hasChildren && (userExpanded ?? childActive)
 
   // A parent expands by itself the first time a sub-session needs attention, then stays as left.
   useEffect(() => {
@@ -260,10 +283,26 @@ export const SessionRow = memo(function SessionRow({
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
-  // Collapsed, a parent speaks for its sub-sessions: their count and the loudest status.
-  const computedStatus = rowStatus(node, hasChildren && !expanded)
+  // Collapsed, a parent speaks for its sub-sessions and Swarm members: their count and loudest status.
+  const rawStatus = rowStatus(node, children.length > 0 && !expanded)
+  const swarmWaitingShown =
+    expanded && hasSwarmRows
+      ? swarmMembers.reduce((sum, member) => sum + (member.summary?.permissionCount ?? 0), 0)
+      : 0
+  const swarmRunningCollapsed =
+    !expanded && hasSwarmRows && swarmMembers.some((member) => member.working)
+  const computedStatus =
+    swarmWaitingShown > 0 || swarmRunningCollapsed
+      ? {
+          ...rawStatus,
+          waiting: Math.max(0, rawStatus.waiting - swarmWaitingShown),
+          running: rawStatus.running || swarmRunningCollapsed,
+        }
+      : rawStatus
   const childWaiting =
-    hasChildren && !expanded ? Math.max(0, node.permissionCount - node.own.permissionCount) : 0
+    children.length > 0 && !expanded
+      ? Math.max(0, node.permissionCount - node.own.permissionCount)
+      : 0
   // Bot work sessions are read-only in the project sidebar; Bot-handled permissions show as running instead of a yellow user-approval dot.
   const baseStatus =
     summary.origin === 'bot_work' &&
@@ -308,11 +347,10 @@ export const SessionRow = memo(function SessionRow({
   const hasSubagentBadge = useViewStore(
     (s) =>
       !away &&
-      node.subagents.length > 0 &&
-      (s.showFinishedSubagents || node.subagents.some(subagentRunning)),
+      nonSwarmSubagents.length > 0 &&
+      (s.showFinishedSubagents || nonSwarmSubagents.some(subagentRunning)),
   )
-  const swarmBadge = !away ? (summary.swarm ?? null) : null
-  const hasBadges = hasWorktreeBadge || hasPrBadge || hasSubagentBadge || Boolean(swarmBadge)
+  const hasBadges = hasWorktreeBadge || hasPrBadge || hasSubagentBadge
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
     (hasPrBadge ? BADGE_PR : 0) |
@@ -455,44 +493,25 @@ export const SessionRow = memo(function SessionRow({
           }}
           className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums hover:bg-(--hover) hover:text-(--ink)"
         >
-          <span>{children.length}</span>
+          <span>{nestedCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
       ) : (
         hasChildren &&
         !expanded && (
           <span
-            aria-label={t('row.subSessions', { count: children.length })}
+            aria-label={t('row.subSessions', { count: nestedCount })}
             className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
           >
-            {children.length}
+            {nestedCount}
           </span>
         )
       )}
       {gone && <span className="sr-only">{gone}</span>}
-      {swarmBadge && (
-        <span
-          className="ksw-sidebar-badge"
-          data-active={swarmBadge.activeCount > 0 ? 'true' : undefined}
-          title={t('row.swarmTooltip', {
-            title: swarmBadge.title || t('row.swarmUntitled'),
-            active: swarmBadge.activeCount,
-            total: swarmBadge.totalCount,
-            posts: swarmBadge.postCount,
-          })}
-        >
-          <Glyph icon={SWARM_ICON} size={11} className="shrink-0" />
-          <span className="tabular-nums">
-            {swarmBadge.activeCount > 0
-              ? t('row.swarmActive', { count: swarmBadge.activeCount })
-              : t('row.swarmLabel')}
-          </span>
-        </span>
-      )}
       {hasSubagentBadge && (
         <SubagentBadge
           parent={summary}
-          subagents={node.subagents}
+          subagents={nonSwarmSubagents}
           onOpen={() => setCardOpen(false)}
           onPopupOpenChange={(open) => setBadgeOpen(BADGE_SUBAGENT, open)}
         />
@@ -880,6 +899,15 @@ export const SessionRow = memo(function SessionRow({
       {footer}
       {expanded && (
         <ul className="flex flex-col">
+          {hasSwarmRows && (
+            <SwarmSidebarMemberRows
+              coordinator={summary}
+              swarmId={swarmSnapshot?.swarmId ?? summary.id}
+              members={swarmMembers}
+              pad={pad + NESTED_STEP}
+              onOpen={onOpen}
+            />
+          )}
           <AnimatePresence initial={false}>
             {children.map((child, i) => (
               <SessionRow

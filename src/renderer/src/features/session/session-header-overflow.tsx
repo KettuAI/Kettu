@@ -41,8 +41,8 @@ type OverflowSubView = 'family' | 'branch' | 'workspace' | 'plan'
 
 export interface HeaderOverflowSwarmState {
   title: string
-  activeCount: number
-  totalCount: number
+  workingCount: number
+  needsYouCount: number
   onOpen: () => void
 }
 
@@ -197,13 +197,21 @@ export function SessionHeaderOverflow({
             >
               {hiddenIds.map((id) => {
                 if (id === 'swarm' && swarmState) {
+                  const subParts: string[] = []
+                  if (swarmState.workingCount > 0) {
+                    subParts.push(t('swarm.headerChip.working', { count: swarmState.workingCount }))
+                  }
+                  if (swarmState.needsYouCount > 0) {
+                    subParts.push(
+                      t('swarm.headerChip.needsYou', { count: swarmState.needsYouCount }),
+                    )
+                  }
                   const sub =
-                    swarmState.activeCount > 0
-                      ? t('swarm.dock.active', {
-                          active: swarmState.activeCount,
-                          total: swarmState.totalCount,
-                        })
-                      : t('swarm.dock.idle', { total: swarmState.totalCount })
+                    subParts.length > 0 ? subParts.join(' · ') : t('swarm.headerChip.done')
+                  const badgeCount =
+                    swarmState.needsYouCount > 0
+                      ? swarmState.needsYouCount
+                      : swarmState.workingCount
                   return (
                     <button
                       key={id}
@@ -223,7 +231,7 @@ export function SessionHeaderOverflow({
                         <span className="ks-overflow-row__sub">{sub}</span>
                       </span>
                       <span className="ks-overflow-row__end tabular">
-                        <span>{swarmState.totalCount}</span>
+                        {badgeCount > 0 && <span>{badgeCount}</span>}
                         <Icon icon={ArrowRight01Icon} size={12} />
                       </span>
                     </button>
