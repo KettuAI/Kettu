@@ -2749,9 +2749,7 @@ export class AgentHost {
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
       },
-      onOpenCodeEnvChanged: (agentId) => {
-        void this.agents.agentEnvChanged(agentId).catch(() => {})
-      },
+      onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
     })
     this.sessions = new SessionManager({
       platform,

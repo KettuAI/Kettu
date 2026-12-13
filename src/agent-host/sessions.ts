@@ -13710,14 +13710,17 @@ export class SessionManager {
   }
 
   /**
-   * 判断 Claude Code 会话选回默认/官方槽位（`provider: null`）时是否允许启用 `explicitOfficial`
-   * 官方端点隔离（屏蔽终端 `ANTHROPIC_*` 环境变量）：
-   * - 非 `claude-code` 智能体沿用原有语义；
-   * - 若原生 `settings.json`（含 `settings.local.json`）或环境配置了非官方 `ANTHROPIC_BASE_URL`
-   *   并配合 `apiKeyHelper`，除非同时开启了 Kettu 终端直写且确认存在官方 Anthropic OAuth 订阅账号，
-   *   否则禁止启用官方隔离（避免清空 `ANTHROPIC_BASE_URL` 却保留第三方 `apiKeyHelper` 造成永久 401）；
-   * - 若智能体已无任何 Kettu 服务商绑定且未开启 Kettu 终端直写，而原生配置仍指向非官方
-   *   `ANTHROPIC_BASE_URL`，也不再启用官方隔离，恢复零侵入透传用户原生配置。
+   * Determines whether a Claude Code session selecting the default/native slot (`provider: null`)
+   * should enable `explicitOfficial` endpoint isolation (clearing terminal `ANTHROPIC_*` env vars):
+   * - Non-`claude-code` harnesses keep existing semantics;
+   * - If the native `settings.json` / `settings.local.json` or shell env has no custom
+   *   `ANTHROPIC_BASE_URL`, official isolation is allowed (and is a no-op when unconfigured);
+   * - If a custom `ANTHROPIC_BASE_URL` is configured externally and Kettu has NOT written terminal
+   *   config (`terminal.enabled` is false across all bindings), never enable official isolation so
+   *   external proxy managers (e.g. local proxies writing `~/.claude/settings.json`) keep working
+   *   with zero-intrusion passthrough even when Kettu model providers are bound for per-session use;
+   * - If Kettu terminal write IS enabled alongside a native `apiKeyHelper`, only isolate when an
+   *   official Anthropic OAuth subscription account is confirmed (preventing permanent 401s).
    */
   private shouldIsolateOfficialClaude(agentId: AgentId): boolean {
     if (harnessOf(agentId) !== 'claude-code') return true
@@ -13725,15 +13728,14 @@ export class SessionManager {
     if (!agentProviders) return true
     const cfg = agentProviders.getConfig(agentId)
     const hasKettuTerminalWrite = cfg.bindings.some((b) => b.terminal?.enabled) === true
-    const hasAnyBinding = cfg.bindings.length > 0
     const native = agentProviders.inspectClaudeNativeEndpoint(agentId)
     if (!native.customBaseUrl) return true
+    if (!hasKettuTerminalWrite) {
+      return false
+    }
     if (native.hasApiKeyHelper) {
       const account = this.deps.agents.status(agentId).account ?? null
-      return hasKettuTerminalWrite && account?.kind === 'account'
-    }
-    if (!hasKettuTerminalWrite && !hasAnyBinding) {
-      return false
+      return account?.kind === 'account'
     }
     return true
   }
@@ -17082,6 +17084,8 @@ export class SessionManager {
   private async runPrepare(live: Live, picks: Record<string, string | boolean>): Promise<void> {
     const { agentId } = live.record
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
+    if (gone()) throw removedWhileStarting()
     const runtime = await this.deps.agents.ensureReady(agentId)
     void this.removeLeftovers(runtime)
     if (gone()) throw removedWhileStarting()
@@ -17629,6 +17633,11 @@ export class SessionManager {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        live.record.agentId,
+        live.record.provider,
+      )
+      if (gone()) throw removedWhileStarting()
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
@@ -18888,6 +18897,10 @@ export class SessionManager {
     this.touch(live.id)
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        live.record.agentId,
+        live.record.provider,
+      )
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
       throw this.failStart(live, error, { action: 'load' })
@@ -21328,6 +21341,7 @@ export class SessionManager {
   ): Promise<AgentConnection> {
     const { record } = live
     const own = live.thread.session.config
+    await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
     const runtime = await this.deps.agents.ensureReady(record.agentId)
     const caps = runtime.init.capabilities
     const { connection } = runtime

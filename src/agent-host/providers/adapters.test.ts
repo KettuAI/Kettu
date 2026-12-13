@@ -149,6 +149,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
       ANTHROPIC_API_KEY: 'sk-ant-real-key',
       ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
     })
 
     // 本机反代（如 Magpie）携带短令牌时必须完整保留，绝不清空。
@@ -756,5 +757,42 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(supportsTerminalProviderConfig('codex')).toBe(true)
     expect(supportsTerminalProviderConfig('opencode')).toBe(true)
     expect(supportsTerminalProviderConfig('pi')).toBe(true)
+  })
+
+  it('sets PiRegisteredProviderPayload.model to the selected model on multi-model providers', () => {
+    const provider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-reasoner',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-pi',
+    })
+    expect(spec.piProvider?.model).toBe('deepseek-reasoner')
+    expect(spec.piProvider?.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
   })
 })

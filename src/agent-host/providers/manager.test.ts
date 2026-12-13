@@ -209,6 +209,98 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(cfg2.provider.kettu_deepseek.options.headers.Authorization).toBe('Bearer sk-opencode-v2')
   })
 
+  it('notifies and awaits onOpenCodeEnvChanged when ensureOpenCodeProviderCached or prepareSessionLaunch backfills openCodeCache (#5525)', async () => {
+    const root = await makeTempDir()
+    const deepseek = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const events: string[] = []
+    const onOpenCodeEnvChanged = vi.fn(async (agentId: AgentId) => {
+      events.push(`start:${agentId}`)
+      await Promise.resolve()
+      events.push(`done:${agentId}`)
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'opencode' ? 'opencode' : null),
+        nameOf: () => 'OpenCode',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['opencode'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [deepseek],
+        getProvider: async (id) => (id === 'deepseek' ? deepseek : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-opencode-backfill',
+        importProvider: async () => deepseek,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onOpenCodeEnvChanged,
+    })
+
+    // Cache starts empty (e.g. provider selected before binding cache refresh or newly added model).
+    await manager.refreshOpenCodeCache(false)
+    expect(manager.launchEnv('opencode', {})).toEqual({})
+
+    // 1) Pre-warming before ensureReady populates openCodeCache and awaits onOpenCodeEnvChanged.
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['start:opencode', 'done:opencode'])
+    const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg1.provider.kettu_deepseek.models['deepseek-chat']).toBeDefined()
+
+    // 2) Subsequent prepareSessionLaunch for the same provider & model does not notify again.
+    await manager.prepareSessionLaunch({
+      agentId: 'opencode',
+      providerId: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+
+    // 3) Selecting a newly added model not yet in the cached entry updates the entry and notifies.
+    await manager.prepareSessionLaunch({
+      agentId: 'opencode',
+      providerId: 'deepseek',
+      model: 'deepseek-reasoner',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+    const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg2.provider.kettu_deepseek.models['deepseek-chat']).toBeDefined()
+    expect(cfg2.provider.kettu_deepseek.models['deepseek-reasoner']).toBeDefined()
+  })
+
   it('只读导入保留本机反代令牌与 authKind，且终端直写对本机反代完整落盘令牌并加密备份', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')

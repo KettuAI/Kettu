@@ -98,6 +98,8 @@ export interface PiRegisteredProviderPayload {
   baseUrl: string
   apiKey: string
   api: 'anthropic-messages' | 'openai-completions' | 'openai-responses'
+  /** The specific model ID selected for this session (rather than always defaulting to models[0]). */
+  model: string
   headers?: Record<string, string>
   models: {
     id: string
@@ -425,7 +427,9 @@ export function buildSessionProviderLaunch(
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...authEnv,
-        ...(encodedHeaders ? { ANTHROPIC_CUSTOM_HEADERS: encodedHeaders } : {}),
+        // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
+        // external tools into ~/.claude/settings.json or shell env never leak into this session.
+        ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',
         ANTHROPIC_MODEL: model,
         ANTHROPIC_SMALL_FAST_MODEL: fastModel,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: fastModel,
@@ -557,6 +561,7 @@ export function buildSessionProviderLaunch(
         baseUrl,
         apiKey: token && input.provider.authKind !== 'none' ? token : 'local-no-key',
         api: piApiForProtocol(input.protocol),
+        model,
         ...(Object.keys(headers).length > 0 ? { headers } : {}),
         models: piModels,
       }

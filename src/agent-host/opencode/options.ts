@@ -51,10 +51,17 @@ function byName(a: string, b: string): number {
 
 export function configOptions(offer: Offer, chosen: Chosen): ConfigOption[] {
   const options: ConfigOption[] = []
-  const current = chosen.model ?? offer.defaultModel
-  const models = [...offer.models].sort(
-    (a, b) => byName(a.providerID, b.providerID) || byName(a.name, b.name),
-  )
+  // Exclude Kettu-managed `kettu_*` providers (injected via OPENCODE_CONFIG_CONTENT) from
+  // OpenCode's native model choices so they are not duplicated alongside Kettu's own provider
+  // group in the model picker; `offer.models` remains intact for variant lookup and active state.
+  const nativeDefault =
+    offer.defaultModel && !offer.defaultModel.providerID.startsWith('kettu_')
+      ? offer.defaultModel
+      : null
+  const current = chosen.model ?? nativeDefault
+  const models = offer.models
+    .filter((model) => !model.providerID.startsWith('kettu_'))
+    .sort((a, b) => byName(a.providerID, b.providerID) || byName(a.name, b.name))
   if (models.length > 0 || current) {
     options.push({
       id: CONFIG.model,

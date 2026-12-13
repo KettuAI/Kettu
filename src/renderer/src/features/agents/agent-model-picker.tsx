@@ -1072,7 +1072,11 @@ export function AgentModelPicker({
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
     const turnsApply = viewingCurrent && hasTurns
-    const officialAll = [...basePicker.models, ...basePicker.more]
+    // Exclude Kettu-managed `kettu_*` providers (including stale persisted option caches) from
+    // the native/official group so they never duplicate the Kettu Model Providers section below.
+    const officialAll = [...basePicker.models, ...basePicker.more].filter(
+      (m) => !m.id.startsWith('kettu_'),
+    )
 
     if (officialAll.length > 0) {
       const officialGroup = t('providers.officialGroup')
