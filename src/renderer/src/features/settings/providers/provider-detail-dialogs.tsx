@@ -119,7 +119,7 @@ export function SyncModelsDialog({
           reasoningLevels: item.reasoningLevels,
           protocols: item.protocols,
           price: null,
-          enabled: false,
+          enabled: true,
           isNew: true,
           source: 'synced',
         }))

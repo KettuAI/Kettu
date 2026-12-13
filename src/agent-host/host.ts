@@ -10563,6 +10563,7 @@ export class AgentHost {
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
       'providers.applyModelSync': (input) => this.providers.applyModelSync(input),
+      'providers.refreshModels': (input) => this.providers.refreshModels(input ?? undefined),
       'providers.discover': (input) =>
         input?.agentId
           ? this.agentProviders.discoverForAgent(input.agentId)
@@ -10570,6 +10571,9 @@ export class AgentHost {
       'providers.import': async (input) => {
         const result = await this.agentProviders.importDiscoveredProvider(input)
         this.hub.broadcast({ type: 'providers.changed' })
+        void this.providers
+          .refreshModels({ providerIds: [result.provider.id], force: true })
+          .catch(() => {})
         return { provider: result.provider, agentId: input.agentId }
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
@@ -10588,7 +10592,13 @@ export class AgentHost {
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
-      'agentProviders.import': (params) => this.agentProviders.importDiscoveredProvider(params),
+      'agentProviders.import': async (params) => {
+        const result = await this.agentProviders.importDiscoveredProvider(params)
+        void this.providers
+          .refreshModels({ providerIds: [result.provider.id], force: true })
+          .catch(() => {})
+        return result
+      },
       'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)

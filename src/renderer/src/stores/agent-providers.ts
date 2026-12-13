@@ -168,6 +168,26 @@ export async function reloadHostProvidersList(hostId: string | null): Promise<vo
   }
 }
 
+/** Triggers a host-side cooldown-throttled `/v1/models` refresh for bound providers. */
+export async function refreshHostProviderModels(
+  hostId: string | null,
+  providerIds?: readonly string[],
+  force = false,
+): Promise<void> {
+  if (providerIds && providerIds.length === 0) return
+  try {
+    const res = await hostAt(hostId, 'providers.refreshModels', {
+      ...(providerIds ? { providerIds: [...providerIds] } : {}),
+      ...(force ? { force: true } : {}),
+    })
+    if (res.updatedIds.length > 0) {
+      await reloadHostProvidersList(hostId)
+    }
+  } catch {
+    // Ignore errors from older remote hosts or transient offline gateways.
+  }
+}
+
 export async function reloadAgentProviderConfig(
   hostId: string | null,
   agentId: AgentId,

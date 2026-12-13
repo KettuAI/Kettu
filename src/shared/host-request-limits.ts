@@ -607,6 +607,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'providers.refreshBalance': AGENT_MS,
   'providers.syncModels': AGENT_MS,
   'providers.applyModelSync': HOST_MS,
+  'providers.refreshModels': AGENT_MS,
   'providers.discover': HOST_MS,
   'providers.import': HOST_MS,
   'agentProviders.listAll': HOST_MS,

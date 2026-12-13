@@ -87,6 +87,10 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
     }
   }, [hostId, request, state.loaded, state.loading])
 
+  useEffect(() => {
+    void actions.refreshModels({ providerIds: [providerId] }).catch(() => {})
+  }, [actions, providerId])
+
   const provider = useMemo(
     () => state.providers.find((item) => item.id === providerId) ?? null,
     [state.providers, providerId],

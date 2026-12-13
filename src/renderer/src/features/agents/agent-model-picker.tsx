@@ -148,6 +148,7 @@ import {
 } from '@renderer/stores/agent-options'
 import {
   recordRecentMenuModel,
+  refreshHostProviderModels,
   rememberAgentModelSelection,
   useAgentProviderConfig,
   useRecentMenuModels,
@@ -919,6 +920,18 @@ export function AgentModelPicker({
   }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
 
   const shownActiveProvider: SessionProviderView | null = viewingCurrent ? activeProvider : null
+  const shownActiveProviderId = shownActiveProvider?.providerId ?? null
+
+  const refreshProviderIdsKey = useMemo(() => {
+    const ids = new Set<string>(boundProviders.map((b) => b.provider.id))
+    if (shownActiveProviderId) ids.add(shownActiveProviderId)
+    return [...ids].join(',')
+  }, [boundProviders, shownActiveProviderId])
+
+  useEffect(() => {
+    if (!isOpen || !refreshProviderIdsKey) return
+    void refreshHostProviderModels(hostId, refreshProviderIdsKey.split(','))
+  }, [isOpen, hostId, refreshProviderIdsKey])
   const shownBaseProvider: SessionProviderView | null = viewingCurrent
     ? sessionProvider !== undefined
       ? sessionProvider
@@ -1114,8 +1127,9 @@ export function AgentModelPicker({
               : null,
         warn: isDown,
       }
-      const enabled = provider.models.filter((m) => m.enabled)
-      const candidateModels = enabled.length > 0 ? [...enabled] : [...provider.models]
+      const available = provider.models.filter((m) => !m.missingUpstream)
+      const enabled = available.filter((m) => m.enabled)
+      const candidateModels = enabled.length > 0 ? [...enabled] : [...available]
       const ensureIds = [
         shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : '',
         candidateModels.length === 0 ? mainModel : '',

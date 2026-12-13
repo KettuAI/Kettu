@@ -8,6 +8,8 @@ import type {
   ProviderBalance,
   ProviderCreateInput,
   ProviderPresetsState,
+  ProviderRefreshModelsInput,
+  ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
   ProviderSyncModelsResult,
   ProviderTestInput,
@@ -181,6 +183,7 @@ export interface ProvidersScopeActions {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
 }
 
 export function useProvidersActions(): ProvidersScopeActions {
@@ -249,6 +252,16 @@ export function useProvidersActions(): ProvidersScopeActions {
           providers: upsertProvider(prev.providers, updated),
         }))
         return updated
+      },
+      refreshModels: async (input) => {
+        const result = await request('providers.refreshModels', input)
+        if (result.updatedIds.length > 0) {
+          const providers = await request('providers.list', undefined).catch(() => null)
+          if (providers) {
+            patchHost(hostId, (prev) => ({ ...prev, providers, loaded: true }))
+          }
+        }
+        return result
       },
     }),
     [hostId, request, refresh],

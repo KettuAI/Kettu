@@ -2,6 +2,7 @@
 
 import {
   PROVIDER_ID_RE,
+  PROVIDER_MAX_COUNT,
   PROVIDER_MAX_HEADER_NAME_CHARS,
   PROVIDER_MAX_HEADER_VALUE_CHARS,
   PROVIDER_MAX_HEADERS,
@@ -24,6 +25,7 @@ import {
   type ProviderModel,
   type ProviderProbeMode,
   type ProviderProtocol,
+  type ProviderRefreshModelsInput,
   type ProviderSyncApplyInput,
   type ProviderTestInput,
   type ProviderUpdatePatch,
@@ -440,6 +442,31 @@ export function validateProviderSyncApply(params: unknown): ProviderSyncApplyInp
       ids.push(item)
     }
     out.remove = [...new Set(ids)]
+  }
+  return out
+}
+
+export function validateProviderRefreshModels(
+  params: unknown,
+): ProviderRefreshModelsInput | undefined {
+  if (params === undefined || params === null) return undefined
+  const o = fields(params)
+  const out: ProviderRefreshModelsInput = {}
+  if (o.providerIds !== undefined) {
+    if (!Array.isArray(o.providerIds) || o.providerIds.length > PROVIDER_MAX_COUNT) {
+      throw invalidParams(
+        `providerIds must be an array of at most ${PROVIDER_MAX_COUNT} provider ids`,
+      )
+    }
+    const ids: string[] = []
+    for (const item of o.providerIds) {
+      ids.push(validateProviderId(item))
+    }
+    out.providerIds = [...new Set(ids)]
+  }
+  if (o.force !== undefined) {
+    if (typeof o.force !== 'boolean') throw invalidParams('force must be a boolean')
+    out.force = o.force
   }
   return out
 }

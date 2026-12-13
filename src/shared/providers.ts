@@ -344,6 +344,17 @@ export interface ProviderSyncApplyInput {
   remove?: readonly string[]
 }
 
+export interface ProviderRefreshModelsInput {
+  /** Specific provider ids to refresh; omit to refresh all configured providers. */
+  providerIds?: readonly string[]
+  /** Bypass freshness cooldown and query upstream `/v1/models` immediately. */
+  force?: boolean
+}
+
+export interface ProviderRefreshModelsResult {
+  updatedIds: readonly string[]
+}
+
 /** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */
 export interface DiscoveredConfigProvider {
   /** 智能体作用域内稳定的发现项标识，用于导入操作。 */
@@ -417,6 +428,7 @@ export interface ProvidersApi {
   refreshBalance(providerId: string): Promise<ProviderBalance | null>
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
   discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
   import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
