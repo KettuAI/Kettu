@@ -3,8 +3,12 @@
 
 import { PortRequestError, type PortConnectionState } from './port-rpc'
 
-/** Local stdio and stream protocol version for the Remote Desktop Tier 3 native plugin. */
-export const REMOTE_DESKTOP_PROTOCOL_VERSION = 1
+/**
+ * Tier 3 native plugin IPC protocol version used in the signed channel manifest
+ * (`minProtocolVersion` / `maxProtocolVersion`) and the initial `kettu.handshake` stdio frame.
+ * Distinct from `PLUGIN_STREAM_BUS_PROTOCOL_VERSION` (1) and `REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION` (1).
+ */
+export const REMOTE_DESKTOP_IPC_PROTOCOL_VERSION = 4
 
 /** Stream Bus / Data Lane logical channel for bidirectional length-prefixed UTF-8 JSON control. */
 export const REMOTE_DESKTOP_CONTROL_CHANNEL = 'rd/control' as const
@@ -15,8 +19,8 @@ export const REMOTE_DESKTOP_VIDEO_CHANNEL = 'rd/video' as const
 /** Fixed Big-Endian header size for every packet on `rd/video`. */
 export const REMOTE_DESKTOP_VIDEO_HEADER_BYTES = 24
 
-/** Wire version stored in byte 0 of every `rd/video` packet. */
-export const REMOTE_DESKTOP_VIDEO_VERSION = 1
+/** Wire version stored in byte 0 of every 24-byte `rd/video` packet header. */
+export const REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION = 1
 
 /** Maximum encoded payload bytes in a single `rd/video` packet (4 MiB). */
 export const REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES = 4_194_304
@@ -680,7 +684,7 @@ export function encodeRemoteDesktopVideoFrame(packet: RemoteDesktopVideoPacket):
 
   const out = new Uint8Array(REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLen)
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength)
-  out[0] = REMOTE_DESKTOP_VIDEO_VERSION
+  out[0] = REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION
   out[1] = frameKindToByte(packet.kind)
   out[2] = packet.displayIndex
   out[3] =
@@ -698,7 +702,7 @@ export function encodeRemoteDesktopVideoFrame(packet: RemoteDesktopVideoPacket):
 /** Decodes a single exact-sized `rd/video` packet; returns null on malformed header or length mismatch. */
 export function decodeRemoteDesktopVideoFrame(bytes: Uint8Array): RemoteDesktopVideoPacket | null {
   if (bytes.byteLength < REMOTE_DESKTOP_VIDEO_HEADER_BYTES) return null
-  if (bytes[0] !== REMOTE_DESKTOP_VIDEO_VERSION) return null
+  if (bytes[0] !== REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION) return null
   const kind = byteToFrameKind(bytes[1]!)
   if (!kind) return null
   const displayIndex = bytes[2]!
@@ -762,7 +766,7 @@ export class RemoteDesktopVideoStreamDecoder {
 
     while (this.buffer.byteLength - offset >= REMOTE_DESKTOP_VIDEO_HEADER_BYTES) {
       const version = this.buffer[offset]!
-      if (version !== REMOTE_DESKTOP_VIDEO_VERSION) {
+      if (version !== REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION) {
         return this.fail('protocol_error', `Unsupported video packet version ${version}`)
       }
       const kind = byteToFrameKind(this.buffer[offset + 1]!)

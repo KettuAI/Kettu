@@ -21,7 +21,7 @@ import {
   encodeRemoteDesktopControlMessage,
   isRemoteDesktopDisplay,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
-  REMOTE_DESKTOP_PROTOCOL_VERSION,
+  REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   type RemoteDesktopDisplay,
@@ -371,6 +371,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private readyResolve: ((state: RemoteDesktopPluginState) => void) | null = null
   private readyReject: ((error: Error) => void) | null = null
   private stopping = false
+  private stoppingProc: ManagedNativeProcess | null = null
+  private stoppingResolve: (() => void) | null = null
+  private readonly exitedProcs = new WeakSet<ManagedNativeProcess>()
 
   constructor(private readonly options: LocalRemoteDesktopPluginBridgeOptions = {}) {
     this.platform = options.platform ?? process.platform
@@ -639,13 +642,17 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     this.startedBinary = null
     this.rejectAllPending(new Error('Remote Desktop helper stopped'))
 
-    if (proc) {
+    if (proc && !this.exitedProcs.has(proc)) {
       await new Promise<void>((resolve) => {
         let settled = false
         const done = (): void => {
           if (settled) return
           settled = true
           clearTimeout(timer)
+          if (this.stoppingProc === proc) {
+            this.stoppingProc = null
+            this.stoppingResolve = null
+          }
           resolve()
         }
         const timer = setTimeout(() => {
@@ -653,7 +660,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
           done()
         }, this.quitWaitMs)
         timer.unref?.()
-        proc.onExit(() => done())
+        this.stoppingProc = proc
+        this.stoppingResolve = done
         try {
           proc.write(`${JSON.stringify({ type: 'quit' })}\n`)
         } catch {
@@ -758,6 +766,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       if (trimmed) this.log.warn(`[remote-desktop] ${trimmed}`)
     })
     child.onExit((code, signal) => {
+      this.exitedProcs.add(child)
+      if (this.stoppingProc === child) {
+        this.stoppingResolve?.()
+      }
       if (this.proc !== child) return
       this.proc = null
       this.startedBinary = null
@@ -784,7 +796,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     const handshake: NativePluginHandshakeFrame = {
       type: NATIVE_PLUGIN_HANDSHAKE_TYPE,
-      protocolVersion: REMOTE_DESKTOP_PROTOCOL_VERSION,
+      protocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
       pluginId: REMOTE_DESKTOP_PLUGIN_ID,
       streamBus: {
         socketPath: binding.socketPath,

@@ -37,7 +37,7 @@ import {
   PLUGIN_STREAM_BUS_PROTOCOL_VERSION,
   PLUGIN_STREAM_TOKEN_BYTES,
 } from '@shared/plugin-stream-bus'
-import { REMOTE_DESKTOP_PROTOCOL_VERSION } from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_IPC_PROTOCOL_VERSION } from '@shared/remote-desktop'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
 import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
@@ -144,17 +144,22 @@ export function sanitizedNativeEnv(
 export function spawnManagedNativeProcess(
   binaryPath: string,
   env: NodeJS.ProcessEnv,
+  args: readonly string[] = [],
 ): ManagedNativeProcess {
-  const child = spawn(binaryPath, [], {
+  const child = spawn(binaryPath, [...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
   })
   const exits: ((code: number | null, signal: string | null) => void)[] = []
   let exited = false
+  let exitCode: number | null = null
+  let exitSignal: string | null = null
   const emitExit = (code: number | null, signal: string | null): void => {
     if (exited) return
     exited = true
-    for (const listener of exits) listener(code, signal)
+    exitCode = code
+    exitSignal = signal
+    for (const listener of exits.splice(0)) listener(code, signal)
   }
   child.on('exit', (code, signal) => emitExit(code, signal))
   child.on('error', () => emitExit(null, 'error'))
@@ -162,7 +167,7 @@ export function spawnManagedNativeProcess(
   child.stderr.setEncoding('utf8')
   return {
     write: (line) => {
-      if (!child.stdin.destroyed) child.stdin.write(line)
+      if (!exited && !child.stdin.destroyed) child.stdin.write(line)
     },
     onStdout: (listener) => {
       child.stdout.on('data', (chunk: Buffer) => listener(chunk))
@@ -171,6 +176,10 @@ export function spawnManagedNativeProcess(
       child.stderr.on('data', (text: string) => listener(text))
     },
     onExit: (listener) => {
+      if (exited) {
+        queueMicrotask(() => listener(exitCode, exitSignal))
+        return
+      }
       exits.push(listener)
     },
     kill: (signal = 'SIGKILL') => {
@@ -699,8 +708,8 @@ export function createRemoteDesktopManifestEntry(
       mirror: `${DOWNLOADS_URL}/native-plugins/${encodeURIComponent(REMOTE_DESKTOP_PLUGIN_ID)}/v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
       github: `${PLUGINS_GITHUB_RELEASES_URL}/download/remote-desktop-v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
     },
-    minProtocolVersion: REMOTE_DESKTOP_PROTOCOL_VERSION,
-    maxProtocolVersion: REMOTE_DESKTOP_PROTOCOL_VERSION,
+    minProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
+    maxProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
     signingIdentity: 'KettuAI · Team 5PY8L3B2PV',
     license: 'AGPL-3.0',
     notarized: true,
@@ -1166,7 +1175,7 @@ export class ClientNativePluginHost {
   private hostProtocolVersionOf(id: NativePluginId): number | null {
     if (this.deps.hostProtocolVersion) return this.deps.hostProtocolVersion(id)
     if (id === DYNAMIC_ISLAND_PLUGIN_ID) return ISLAND_PROTOCOL
-    if (id === REMOTE_DESKTOP_PLUGIN_ID) return REMOTE_DESKTOP_PROTOCOL_VERSION
+    if (id === REMOTE_DESKTOP_PLUGIN_ID) return REMOTE_DESKTOP_IPC_PROTOCOL_VERSION
     return null
   }
 

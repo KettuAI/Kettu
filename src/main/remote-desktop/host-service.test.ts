@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -21,19 +22,23 @@ import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  RemoteDesktopVideoStreamDecoder,
   type RemoteDesktopDisplay,
   type RemoteDesktopEvent,
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopIndicatorState,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
+  type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
-import type { ManagedNativeProcess } from '../native-plugins/host'
+import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
 import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
 import {
   LocalRemoteDesktopPluginBridge,
@@ -621,7 +626,13 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         write: (line: string) => {
           const msg = JSON.parse(line.trim()) as Record<string, unknown>
           if (msg.type === 'kettu.handshake') {
-            const sb = msg.streamBus as { socketPath: string; tokenHex: string }
+            expect(msg.protocolVersion).toBe(REMOTE_DESKTOP_IPC_PROTOCOL_VERSION)
+            const sb = msg.streamBus as {
+              socketPath: string
+              tokenHex: string
+              protocolVersion: number
+            }
+            expect(sb.protocolVersion).toBe(1)
             socketPathFromHandshake = sb.socketPath
             const sock = net.createConnection(sb.socketPath, () => {
               sock.write(Buffer.from(sb.tokenHex, 'hex'))
@@ -791,4 +802,263 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
     await realBridge.dispose()
   })
+
+  it('resolves LocalRemoteDesktopPluginBridge.stop() immediately when the child process already exited', async () => {
+    const socketDir = await makeTempDir()
+    const bridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+      quitWaitMs: 5_000,
+      materializeHelperApp: async (binaryPath) => ({
+        appPath: binaryPath,
+        executablePath: binaryPath,
+        updated: false,
+      }),
+      spawnProcess: () => {
+        const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
+        let exitListener: ((code: number | null, signal: string | null) => void) | null = null
+        return {
+          write: (line: string) => {
+            const msg = JSON.parse(line.trim()) as Record<string, unknown>
+            if (msg.type === 'kettu.handshake') {
+              // Simulate ready followed by an immediate crash before stop() runs.
+              for (const l of stdoutListeners) {
+                l(
+                  Buffer.from(
+                    `${JSON.stringify({
+                      type: 'rd.ready',
+                      version: '1.0.0',
+                      hardwareEncoder: true,
+                      permissions: { screenRecording: true, accessibility: true },
+                      displays: TEST_DISPLAYS,
+                    })}\n`,
+                    'utf8',
+                  ),
+                )
+              }
+              queueMicrotask(() => exitListener?.(1, null))
+            }
+          },
+          onStdout: (listener) => stdoutListeners.push(listener),
+          onStderr: () => {},
+          onExit: (listener) => {
+            exitListener = listener
+          },
+          kill: () => {},
+        }
+      },
+    })
+
+    await bridge.ensureStarted('/mock/bin', '1.0.0')
+    await new Promise((r) => setTimeout(r, 10))
+    const t0 = Date.now()
+    await bridge.stop()
+    expect(Date.now() - t0).toBeLessThan(500)
+    await bridge.dispose()
+  })
+})
+
+const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''
+const describeRealBinary = REAL_RD_BIN && existsSync(REAL_RD_BIN) ? describe : describe.skip
+
+describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desktop binary', () => {
+  it('completes v4 handshake, Stream Bus v1, H.264 Data Lane + JPEG RPC streaming, takeOver, input, and clean stop', async () => {
+    const socketDir = await makeTempDir()
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: process.platform,
+      socketDir,
+      materializeHelperApp: async (binaryPath) => ({
+        appPath: binaryPath,
+        executablePath: binaryPath,
+        updated: false,
+      }),
+      spawnProcess: (executablePath, env) =>
+        spawnManagedNativeProcess(executablePath, env, ['--synthetic-test-source']),
+    })
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: process.platform,
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: REAL_RD_BIN,
+        version: '1.0.0',
+      }),
+      bridge: realBridge,
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+
+    const p1 = createMemoryPortPair()
+    const p2 = createMemoryPortPair()
+    const device1 = '66666666666666666666666666666666'
+    const device2 = '77777777777777777777777777777777'
+    service.connectRemotePort(
+      { deviceId: device1, deviceName: 'Desktop Viewer', via: 'direct' },
+      p1.host,
+    )
+    service.connectRemotePort(
+      { deviceId: device2, deviceName: 'Web Viewer', via: 'relay' },
+      p2.host,
+    )
+
+    try {
+      // 1. Handshake (protocolVersion 4) + rd.ready + rd.probe
+      const readyState = await realBridge.ensureStarted(REAL_RD_BIN, '1.0.0')
+      expect(readyState.displays.length).toBeGreaterThanOrEqual(1)
+      const probed = await realBridge.probe()
+      expect(probed.displays.length).toBeGreaterThanOrEqual(1)
+
+      // 2. Viewer 1 opens H.264 control session + attaches zero-base64 Data Lane rd/video
+      const open1 = (await p1.rpc('remoteDesktop.open', {
+        mode: 'control',
+        codec: 'h264',
+        quality: 'auto',
+      })) as {
+        viewerId: string
+        mode: string
+        codec: string
+        displays: RemoteDesktopDisplay[]
+      }
+      expect(open1.mode).toBe('control')
+      expect(open1.displays.length).toBeGreaterThanOrEqual(1)
+
+      const h264Packets: RemoteDesktopVideoPacket[] = []
+      const laneDecoder = new RemoteDesktopVideoStreamDecoder()
+      const target: LaneTarget = {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+      }
+      await router.dispatch({
+        streamId: 10,
+        device: {
+          id: device1,
+          publicKey: '',
+          name: 'Desktop Viewer',
+          kind: 'desktop',
+          platform: process.platform,
+          model: '',
+          addedAt: 0,
+          lastConnectedAt: Date.now(),
+          account: null,
+        },
+        via: 'direct',
+        target,
+        initWindow: 1_048_576,
+        meta: { viewerId: open1.viewerId },
+        accept: () => ({
+          id: 10,
+          target,
+          sendCredit: 1_048_576,
+          receiveWindow: 1_048_576,
+          localEnded: false,
+          remoteEnded: false,
+          closed: false,
+          done: Promise.resolve(),
+          write: async (data) => {
+            const res = laneDecoder.push(data)
+            expect(res.ok).toBe(true)
+            if (res.ok) h264Packets.push(...res.packets)
+          },
+          end: async () => {},
+          cancel: async () => {},
+          onData: () => () => {},
+          onEnd: () => () => {},
+          onClose: () => () => {},
+          consume: () => {},
+          grantCredit: () => {},
+        }),
+        reject: (err) => {
+          throw new Error(`Unexpected Data Lane reject: ${JSON.stringify(err)}`)
+        },
+      })
+
+      const waitUntil = async (pred: () => boolean, timeoutMs = 6_000): Promise<void> => {
+        const deadline = Date.now() + timeoutMs
+        while (!pred() && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25))
+        }
+      }
+
+      await waitUntil(
+        () =>
+          h264Packets.some((pkt) => pkt.kind === 'config' && pkt.payload.byteLength >= 4) &&
+          h264Packets.some((pkt) => pkt.kind === 'key' && pkt.payload.byteLength > 0),
+      )
+
+      const configPkt = h264Packets.find((pkt) => pkt.kind === 'config')
+      const keyPkt = h264Packets.find((pkt) => pkt.kind === 'key')
+      expect(configPkt).toBeDefined()
+      expect(configPkt!.payload[0]).toBe(0x01) // ISO/IEC 14496-15 avcC configurationVersion = 1
+      expect(keyPkt).toBeDefined()
+      expect(decodeRemoteDesktopVideoFrame(encodeRemoteDesktopVideoFrame(keyPkt!))).not.toBeNull()
+
+      // 3. Viewer 2 opens JPEG session (without takeOver -> forced into read-only 'view')
+      const open2 = (await p2.rpc('remoteDesktop.open', {
+        mode: 'control',
+        codec: 'jpeg',
+        quality: 'smooth',
+      })) as {
+        viewerId: string
+        mode: string
+        activeController: { viewerId: string } | null
+      }
+      expect(open2.mode).toBe('view')
+      expect(open2.activeController?.viewerId).toBe(open1.viewerId)
+
+      await waitUntil(() =>
+        p2.clientEvents.some(
+          (e) =>
+            e.type === 'remoteDesktop.frame' && e.viewerId === open2.viewerId && e.kind === 'jpeg',
+        ),
+      )
+      const jpegFrame = p2.clientEvents.find(
+        (e): e is Extract<RemoteDesktopEvent, { type: 'remoteDesktop.frame' }> =>
+          e.type === 'remoteDesktop.frame' && e.viewerId === open2.viewerId && e.kind === 'jpeg',
+      )
+      expect(jpegFrame).toBeDefined()
+      const jpegBytes =
+        jpegFrame!.data instanceof Uint8Array
+          ? jpegFrame!.data
+          : Buffer.from(jpegFrame!.data, 'base64')
+      // JPEG Start-Of-Image marker 0xFF 0xD8
+      expect(jpegBytes[0]).toBe(0xff)
+      expect(jpegBytes[1]).toBe(0xd8)
+
+      await p2.rpc('remoteDesktop.ack', {
+        viewerId: open2.viewerId,
+        seq: jpegFrame!.seq,
+        decodeMs: 2,
+      })
+
+      // 4. Take over control from Viewer 1 -> Viewer 2 and send input
+      const taken = (await p2.rpc('remoteDesktop.takeOver', { viewerId: open2.viewerId })) as {
+        mode: string
+        activeController: { viewerId: string }
+      }
+      expect(taken.mode).toBe('control')
+      expect(taken.activeController.viewerId).toBe(open2.viewerId)
+
+      await p2.rpc('remoteDesktop.input', {
+        viewerId: open2.viewerId,
+        event: { kind: 'mouseMove', x: 0.5, y: 0.5 },
+      })
+
+      // 5. Close both viewers and verify clean shutdown without hitting quit timeout
+      await p1.rpc('remoteDesktop.close', { viewerId: open1.viewerId })
+      await p2.rpc('remoteDesktop.close', { viewerId: open2.viewerId })
+      const stopStart = Date.now()
+      await realBridge.stop()
+      expect(Date.now() - stopStart).toBeLessThan(900)
+    } finally {
+      offLane()
+      await service.dispose()
+      await realBridge.dispose()
+    }
+  }, 20_000)
 })

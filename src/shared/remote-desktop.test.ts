@@ -5,10 +5,12 @@ import {
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+  REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
   RemoteDesktopControlDecoder,
   RemoteDesktopFrameKindByte,
   RemoteDesktopVideoStreamDecoder,
@@ -17,6 +19,11 @@ import {
 } from './remote-desktop'
 
 describe('remote-desktop protocol codecs & validators', () => {
+  it('separates Tier 3 IPC protocol version (4) from rd/video frame header version (1)', () => {
+    expect(REMOTE_DESKTOP_IPC_PROTOCOL_VERSION).toBe(4)
+    expect(REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION).toBe(1)
+  })
+
   it('declares desktop.control as a high-risk plugin permission', () => {
     expect(isPluginPermission('desktop.control')).toBe(true)
     expect(describePermission('desktop.control')).toEqual({
