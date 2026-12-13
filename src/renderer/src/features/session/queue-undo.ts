@@ -2,6 +2,7 @@ import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { portErrorCode } from '@shared/port-rpc'
 import type { Attachment, QueuedPrompt } from '@shared/thread'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
+import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac } from '@renderer/lib/platform'
@@ -43,7 +44,7 @@ function onKeyDown(event: KeyboardEvent): void {
   if (event.repeat || event.shiftKey || event.altKey) return
   const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
   if (!mod || event.key.toLowerCase() !== 'z') return
-  if (isEditable(event.target)) return
+  if (isEditable(eventOriginTarget(event))) return
   event.preventDefault()
   void restoreEntry(pending)
 }

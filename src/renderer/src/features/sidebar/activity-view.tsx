@@ -12,7 +12,9 @@ import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { updateTask } from '@renderer/features/tasks/actions'
+import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage, host } from '@renderer/lib/host'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import {
@@ -102,8 +104,13 @@ export function ActivityView() {
         return
       }
       if (Object.keys(useOverlayStore.getState().holding).length > 0) return
-      if (isEditableOrInteractiveTarget(event.target ?? document.activeElement)) return
-      if (document.querySelector(OPEN_POPUP_SELECTOR) !== null) return
+      if (isEditableOrInteractiveTarget(eventOriginTarget(event) ?? deepActiveElement())) return
+      if (
+        document.querySelector(OPEN_POPUP_SELECTOR) !== null ||
+        queryProtectedOverlayLayers(OPEN_POPUP_SELECTOR).length > 0
+      ) {
+        return
+      }
       setSidebarView('projects')
     }
     window.addEventListener('keydown', onKeyDown)

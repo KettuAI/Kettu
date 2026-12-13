@@ -29,6 +29,8 @@ import {
   type AgentInboxItem,
 } from '@shared/agent-inbox'
 import { decisionOptionHeading } from '@shared/decision'
+import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import {
   blockingTagToneOf,
   buildRunningNowTasks,
@@ -146,11 +148,13 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target.closest('[role="textbox"], [role="combobox"]') !== null
 }
 
+const BLOCKING_POPUP_SELECTOR =
+  '[role="dialog"]:not(.ui-prc__card):not(.k-rn__panel), [role="alertdialog"], [role="menu"], [data-slot="command-dialog"]'
+
 function hasBlockingPopup(): boolean {
   return (
-    document.querySelector(
-      '[role="dialog"]:not(.ui-prc__card):not(.k-rn__panel), [role="alertdialog"], [role="menu"], [data-slot="command-dialog"]',
-    ) !== null
+    document.querySelector(BLOCKING_POPUP_SELECTOR) !== null ||
+    queryProtectedOverlayLayers(BLOCKING_POPUP_SELECTOR).length > 0
   )
 }
 
@@ -1146,7 +1150,7 @@ export default function OverviewPage() {
       }
       if (hasBlockingPopup()) return
 
-      const target = event.target as HTMLElement | null
+      const target = eventOriginTarget(event) as HTMLElement | null
       const typing = isTypingTarget(target)
       const inReplyInput = Boolean(replyRef.current && target === replyRef.current)
       const onInteractiveControl = Boolean(

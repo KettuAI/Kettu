@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
  * Tree View (Clean) – a nested list of folders and files, or any hierarchy, in a single self-contained file.
@@ -127,7 +128,7 @@ export function TreeView({
 
   // A branch closed around the focused row (e.g. from outside): the focus moves up to the nearest row still shown
   useEffect(() => {
-    const active = document.activeElement as HTMLElement | null;
+    const active = activeElementInRoot(root.current) as HTMLElement | null;
     if (!active || !root.current?.contains(active) || active.getAttribute("role") !== "treeitem") return;
     let id: string | null | undefined = active.dataset.id;
     const shown = new Set(visible.map((e) => e.id));

@@ -13,6 +13,7 @@ import { Button } from "./button";
 import { TextField } from "./text-field";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AppShell, EmptyState, Icon, Popover, SearchField, Tabs, useToast, type AppShellProps } from "./app-shell";
+import { activeElementInRoot, deepActiveElement } from "../../lib/affect-popover";
 
 /* Integrations with real brand marks (Simple Icons, CC0) */
 export type App = {
@@ -119,7 +120,8 @@ export function IntegrationsScreen({ sections: sectionData = sections, ...props 
   const closeRequest = () => {
     setRequestOpen(false);
     const anchor = requestAnchor.current;
-    if (anchor && (anchor.contains(document.activeElement) || document.activeElement === document.body)) anchor.querySelector("button")?.focus();
+    const active = activeElementInRoot(anchor);
+    if (anchor && (anchor.contains(active) || deepActiveElement() === document.body)) anchor.querySelector("button")?.focus();
   };
   const [toast, showToast] = useToast();
 
