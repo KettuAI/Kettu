@@ -11,8 +11,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
-import { useTranslation } from 'react-i18next'
-import { EFFORT_STYLES, type EffortStyle } from '@shared/settings'
+import { ArrowLeft01Icon, BulbIcon, SquareLock02Icon } from '@hugeicons/core-free-icons'
+import type { EffortStyle } from '@shared/settings'
+import { Glyph } from '@renderer/features/shell/glyph'
 import {
   isPageHidden,
   isWindowBlurred,
@@ -31,7 +32,6 @@ export interface EffortControlProps {
   onChange: (id: string) => void
   label: string
   style: EffortStyle
-  onStyleChange?: (next: EffortStyle) => void
   unavailable?: string
   unavailableHint?: string
   disabled?: boolean
@@ -57,7 +57,7 @@ function isCoarsePointer(): boolean {
   )
 }
 
-/** Ambient depth glow rendered inside ModelPicker's floor glow slot. */
+/** Ambient depth glow rendered inside ModelPicker's floor glow slot when enabled in Appearance settings. */
 export function EffortAmbientGlow({ rank }: { rank: EffortRank }) {
   return (
     <div className="k-ef-glow" data-rank={rank} aria-hidden="true">
@@ -78,107 +78,6 @@ export function EffortTriggerBars({ total, activeIndex }: { total: number; activ
         )
       })}
     </span>
-  )
-}
-
-/** 4-layer progressive concentric prism mark lit by effort rank (1..4 layers). */
-export function EffortPrismIcon({ rank, size = 18 }: { rank: EffortRank; size?: number }) {
-  const r1 = rank >= 1 ? 1 : 0.22
-  const r2 = rank >= 2 ? 1 : 0.16
-  const r3 = rank >= 3 ? 1 : 0.1
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      className="k-ef-prism"
-      data-rank={rank}
-      aria-hidden="true"
-    >
-      <circle cx="10" cy="10" r="2.1" fill="currentColor" />
-      <rect
-        className="k-ef-prism__ring"
-        x="5.6"
-        y="5.6"
-        width="8.8"
-        height="8.8"
-        rx="2.4"
-        transform="rotate(45 10 10)"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        opacity={r1}
-      />
-      <circle
-        className="k-ef-prism__ring"
-        cx="10"
-        cy="10"
-        r="6.8"
-        stroke="currentColor"
-        strokeWidth="1.15"
-        strokeDasharray={rank >= 2 ? undefined : '2 2'}
-        opacity={r2}
-      />
-      <path
-        className="k-ef-prism__ring"
-        d="M10 1.4v1.7M10 16.9v1.7M1.4 10h1.7M16.9 10h1.7"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-        opacity={r3}
-      />
-    </svg>
-  )
-}
-
-function LockGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect
-        x="3.2"
-        y="7"
-        width="9.6"
-        height="6.5"
-        rx="1.8"
-        stroke="currentColor"
-        strokeWidth="1.3"
-      />
-      <path
-        d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
-function TuneGlyph() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M2.5 4.5h11M2.5 11.5h11"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="6"
-        cy="4.5"
-        r="1.8"
-        fill="var(--ui-mdpc-card)"
-        stroke="currentColor"
-        strokeWidth="1.35"
-      />
-      <circle
-        cx="10.5"
-        cy="11.5"
-        r="1.8"
-        fill="var(--ui-mdpc-card)"
-        stroke="currentColor"
-        strokeWidth="1.35"
-      />
-    </svg>
   )
 }
 
@@ -287,17 +186,13 @@ export function EffortControl({
   onChange,
   label,
   style,
-  onStyleChange,
   unavailable,
   unavailableHint,
   disabled = false,
   defaultExpanded = false,
 }: EffortControlProps) {
-  const { t } = useTranslation('composer')
   const labelId = useId()
-  const wrapRef = useRef<HTMLDivElement>(null)
   const groupRef = useRef<HTMLDivElement>(null)
-  const [quickOpen, setQuickOpen] = useState(false)
 
   const count = levels.length
   const foundIdx = levels.findIndex((it) => it.id === value)
@@ -338,24 +233,13 @@ export function EffortControl({
     [disabled, count, activeIdx, levels, value, onChange],
   )
 
-  useEffect(() => {
-    if (!quickOpen) return
-    const onDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setQuickOpen(false)
-      }
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    return () => window.removeEventListener('pointerdown', onDown, true)
-  }, [quickOpen])
-
   if (count === 0) {
     if (!unavailable) return null
     return (
       <div className="k-ef-unavail">
         <span className="k-ef-unavail__left">
           <span className="k-ef-unavail__icon">
-            <LockGlyph />
+            <Glyph icon={SquareLock02Icon} />
           </span>
           <span className="k-ef-unavail__label">{label}</span>
         </span>
@@ -366,76 +250,17 @@ export function EffortControl({
     )
   }
 
-  const quickButton = onStyleChange ? (
-    <button
-      type="button"
-      className="k-ef__quick-btn"
-      data-open={quickOpen ? '' : undefined}
-      title={t('controls.effortStyleSwitch')}
-      aria-label={t('controls.effortStyleSwitch')}
-      aria-expanded={quickOpen}
-      onClick={(e) => {
-        e.stopPropagation()
-        setQuickOpen((prev) => !prev)
-      }}
-    >
-      <TuneGlyph />
-    </button>
-  ) : null
-
   return (
-    <div
-      ref={wrapRef}
-      className="k-ef-wrap"
-      data-disabled={disabled ? '' : undefined}
-      onContextMenu={(e) => {
-        if (!onStyleChange) return
-        e.preventDefault()
-        setQuickOpen((prev) => !prev)
-      }}
-      onKeyDown={(e) => {
-        if (quickOpen && e.key === 'Escape') {
-          e.preventDefault()
-          e.stopPropagation()
-          setQuickOpen(false)
-        }
-      }}
-    >
-      {quickOpen && onStyleChange && (
-        <div
-          className="k-ef__quick-pop"
-          role="toolbar"
-          aria-label={t('controls.effortStyleSwitch')}
-        >
-          {EFFORT_STYLES.map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              className="k-ef__quick-opt"
-              data-active={style === opt ? '' : undefined}
-              onClick={(e) => {
-                e.stopPropagation()
-                setQuickOpen(false)
-                if (opt !== style) onStyleChange(opt)
-              }}
-            >
-              {t(`controls.effortStyles.${opt}`)}
-            </button>
-          ))}
-        </div>
-      )}
-
+    <div className="k-ef-wrap" data-disabled={disabled ? '' : undefined}>
       {style === 'morph' && (
         <MorphEffort
           levels={levels}
           activeIdx={activeIdx}
-          rank={rank}
           label={label}
           labelId={labelId}
           disabled={disabled}
           defaultExpanded={defaultExpanded}
           groupRef={groupRef}
-          quickButton={quickButton}
           onChoose={chooseIndex}
           onRadioKeyDown={onRadioKeyDown}
         />
@@ -449,7 +274,6 @@ export function EffortControl({
           labelId={labelId}
           disabled={disabled}
           groupRef={groupRef}
-          quickButton={quickButton}
           onChoose={chooseIndex}
           onRadioKeyDown={onRadioKeyDown}
         />
@@ -464,7 +288,6 @@ export function EffortControl({
           labelId={labelId}
           disabled={disabled}
           groupRef={groupRef}
-          quickButton={quickButton}
           onChoose={chooseIndex}
           onRadioKeyDown={onRadioKeyDown}
         />
@@ -479,7 +302,6 @@ export function EffortControl({
           labelId={labelId}
           disabled={disabled}
           groupRef={groupRef}
-          quickButton={quickButton}
           onChoose={chooseIndex}
           onRadioKeyDown={onRadioKeyDown}
         />
@@ -493,7 +315,6 @@ export function EffortControl({
           labelId={labelId}
           disabled={disabled}
           groupRef={groupRef}
-          quickButton={quickButton}
           onChoose={chooseIndex}
           onRadioKeyDown={onRadioKeyDown}
         />
@@ -509,7 +330,6 @@ interface VariantSharedProps {
   labelId: string
   disabled: boolean
   groupRef: RefObject<HTMLDivElement | null>
-  quickButton: React.ReactNode
   onChoose: (idx: number) => void
   onRadioKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void
 }
@@ -517,16 +337,14 @@ interface VariantSharedProps {
 function MorphEffort({
   levels,
   activeIdx,
-  rank,
   label,
   labelId,
   disabled,
   defaultExpanded,
   groupRef,
-  quickButton,
   onChoose,
   onRadioKeyDown,
-}: VariantSharedProps & { rank: EffortRank; defaultExpanded: boolean }) {
+}: VariantSharedProps & { defaultExpanded: boolean }) {
   const n = levels.length
   const capsuleRef = useRef<HTMLDivElement>(null)
   const compactRef = useRef<HTMLDivElement>(null)
@@ -582,7 +400,6 @@ function MorphEffort({
     <div
       className="k-ef-morph"
       data-expanded={expanded ? '' : undefined}
-      data-rank={rank}
       style={
         {
           ['--ef-n' as string]: n,
@@ -599,12 +416,11 @@ function MorphEffort({
     >
       <div className="k-ef-morph__left">
         <span className="k-ef-morph__icon">
-          <EffortPrismIcon rank={rank} size={18} />
+          <Glyph icon={BulbIcon} size={16} />
         </span>
         <span className="k-ef-morph__label" id={labelId}>
           {label}
         </span>
-        {quickButton}
       </div>
 
       <div className="k-ef-morph__right">
@@ -623,17 +439,8 @@ function MorphEffort({
               }
             }}
           >
-            <span className="k-ef-morph__eq" aria-hidden="true">
-              {levels.map((lv, i) => {
-                const h = Math.round(4.5 + (i / Math.max(1, n - 1)) * 8)
-                return (
-                  <i
-                    key={lv.id}
-                    style={{ height: `${h}px` }}
-                    data-on={i <= activeIdx ? '' : undefined}
-                  />
-                )
-              })}
+            <span className="k-ef-morph__chev" aria-hidden="true">
+              <Glyph icon={ArrowLeft01Icon} size={12} />
             </span>
             <span className="k-ef-morph__word">{levels[activeIdx]?.label}</span>
           </div>
@@ -685,12 +492,10 @@ function VernierEffort({
   labelId,
   disabled,
   groupRef,
-  quickButton,
   onChoose,
   onRadioKeyDown,
 }: VariantSharedProps) {
   const n = levels.length
-  const rootRef = useRef<HTMLDivElement>(null)
   const wellRef = useRef<HTMLDivElement>(null)
   const rulerRef = useRef<HTMLDivElement>(null)
   const [scrubPos, setScrubPos] = useState<number | null>(null)
@@ -745,7 +550,6 @@ function VernierEffort({
 
   return (
     <div
-      ref={rootRef}
       className="k-ef-vernier"
       style={
         {
@@ -755,9 +559,8 @@ function VernierEffort({
       }
     >
       <div className="k-ef-vernier__head">
-        <span className="k-ef-vernier__title">
-          <span id={labelId}>{label}</span>
-          {quickButton}
+        <span className="k-ef-vernier__title" id={labelId}>
+          {label}
         </span>
         <span className="k-ef-vernier__readout" aria-hidden="true">
           <span className="k-ef-vernier__frac">
@@ -827,7 +630,6 @@ function SpectrumEffort({
   labelId,
   disabled,
   groupRef,
-  quickButton,
   onChoose,
   onRadioKeyDown,
 }: VariantSharedProps & { rank: EffortRank }) {
@@ -863,9 +665,8 @@ function SpectrumEffort({
       }
     >
       <div className="k-ef-spec__head">
-        <span className="k-ef-spec__title">
-          <span id={labelId}>{label}</span>
-          {quickButton}
+        <span className="k-ef-spec__title" id={labelId}>
+          {label}
         </span>
         <span className="k-ef-spec__tier" aria-hidden="true">
           {levels[activeIdx]?.label}
@@ -887,34 +688,22 @@ function SpectrumEffort({
           {pulseGen > 0 && <span key={pulseGen} className="k-ef-spec__sheen" data-pulse="" />}
         </span>
         <span className="k-ef-spec__thumb" aria-hidden="true" />
-        {levels.map((lv, i) => {
-          const litBars = Math.max(1, Math.round(((i + 1) / n) * 4))
-          return (
-            <button
-              key={lv.id}
-              type="button"
-              role="radio"
-              disabled={disabled}
-              aria-checked={i === activeIdx}
-              tabIndex={i === activeIdx ? 0 : -1}
-              data-passed={i < activeIdx ? '' : undefined}
-              data-ef-idx={i}
-              className="k-ef-spec__btn"
-              onClick={() => onChoose(i)}
-            >
-              <span className="k-ef-spec__bars" aria-hidden="true">
-                {[1, 2, 3, 4].map((b) => (
-                  <i
-                    key={b}
-                    style={{ height: `${2 + b * 1.65}px` }}
-                    data-lit={b <= litBars ? '' : undefined}
-                  />
-                ))}
-              </span>
-              <span className="k-ef-spec__word">{lv.label}</span>
-            </button>
-          )
-        })}
+        {levels.map((lv, i) => (
+          <button
+            key={lv.id}
+            type="button"
+            role="radio"
+            disabled={disabled}
+            aria-checked={i === activeIdx}
+            tabIndex={i === activeIdx ? 0 : -1}
+            data-passed={i < activeIdx ? '' : undefined}
+            data-ef-idx={i}
+            className="k-ef-spec__btn"
+            onClick={() => onChoose(i)}
+          >
+            <span className="k-ef-spec__word">{lv.label}</span>
+          </button>
+        ))}
       </div>
     </div>
   )
@@ -928,7 +717,6 @@ function HarmonicEffort({
   labelId,
   disabled,
   groupRef,
-  quickButton,
   onChoose,
   onRadioKeyDown,
 }: VariantSharedProps & { rank: EffortRank }) {
@@ -1030,7 +818,6 @@ function HarmonicEffort({
 
       const midY = h * 0.54
 
-      // Baseline reference rule and stop anchor dots.
       ctx.globalAlpha = 1
       ctx.strokeStyle = palette.line
       ctx.lineWidth = 1
@@ -1089,7 +876,6 @@ function HarmonicEffort({
         ctx.stroke()
       }
 
-      // Soft focal halo over the active stop.
       ctx.globalAlpha = 1
       const fx = ws.curX * w
       const grad = ctx.createRadialGradient(fx, midY, 0, fx, midY, 12)
@@ -1215,9 +1001,8 @@ function HarmonicEffort({
       }
     >
       <div className="k-ef-wave__head">
-        <span className="k-ef-wave__title">
-          <span id={labelId}>{label}</span>
-          {quickButton}
+        <span className="k-ef-wave__title" id={labelId}>
+          {label}
         </span>
         <span className="k-ef-wave__freq" aria-hidden="true">
           <span className="k-ef-wave__dot" />
@@ -1265,7 +1050,6 @@ function ClassicEffort({
   labelId,
   disabled,
   groupRef,
-  quickButton,
   onChoose,
   onRadioKeyDown,
 }: VariantSharedProps) {
@@ -1284,7 +1068,6 @@ function ClassicEffort({
         <span className="k-ef-classic__label" id={labelId}>
           {label}
         </span>
-        {quickButton}
       </div>
       <div
         ref={groupRef}

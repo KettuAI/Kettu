@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react'
 import { Toggle } from '@base-ui/react/toggle'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
-import { FlashIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  BulbIcon,
+  FlashIcon,
+  SparklesIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   DEFAULT_SETTINGS,
@@ -13,10 +20,10 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import {
   EffortAmbientGlow,
   EffortControl,
-  EffortPrismIcon,
   EffortTriggerBars,
 } from '@renderer/features/agents/effort-control'
 import { effortGlowRank, type EffortItem } from '@renderer/features/agents/effort-rank'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, SettingSwitch } from './controls'
 import { RowGroup, RowLine, RowShell, RowText } from './rows'
@@ -27,15 +34,14 @@ function StyleThumbnail({ style }: { style: EffortStyle }) {
     return (
       <div className="k-ef-thumb k-ef-thumb--morph" aria-hidden="true">
         <span className="k-ef-thumb__morph-left">
-          <EffortPrismIcon rank={3} size={14} />
+          <span className="k-ef-thumb__morph-icon">
+            <Glyph icon={BulbIcon} size={13} />
+          </span>
           <span className="k-ef-thumb__line" />
         </span>
         <span className="k-ef-thumb__morph-pill">
-          <span className="k-ef-thumb__bars">
-            <i style={{ height: '4px' }} />
-            <i style={{ height: '6px' }} />
-            <i style={{ height: '8px' }} />
-            <i style={{ height: '10px' }} />
+          <span className="k-ef-thumb__morph-chev">
+            <Glyph icon={ArrowLeft01Icon} size={9} />
           </span>
           <span className="k-ef-thumb__pill-dot" />
         </span>
@@ -93,12 +99,7 @@ function StyleThumbnail({ style }: { style: EffortStyle }) {
       <div className="k-ef-thumb k-ef-thumb--spec" aria-hidden="true">
         <span className="k-ef-thumb__spec-trail" />
         <span className="k-ef-thumb__spec-thumb">
-          <span className="k-ef-thumb__bars">
-            <i style={{ height: '3.5px' }} />
-            <i style={{ height: '5px' }} />
-            <i style={{ height: '6.5px' }} />
-            <i style={{ height: '8px' }} />
-          </span>
+          <span className="k-ef-thumb__pill-dot" />
         </span>
       </div>
     )
@@ -213,12 +214,7 @@ export function EffortStyleSection() {
             <div className="k-ef-set__card-body">
               <div className="k-ef-set__model-row">
                 <span className="k-ef-set__model-mark" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                    <path
-                      d="M8 1.6C8.35 5.1 10.9 7.65 14.4 8C10.9 8.35 8.35 10.9 8 14.4C7.65 10.9 5.1 8.35 1.6 8C5.1 7.65 7.65 5.1 8 1.6Z"
-                      fill="currentColor"
-                    />
-                  </svg>
+                  <Glyph icon={SparklesIcon} size={15} />
                 </span>
                 <span className="k-ef-set__model-text">
                   <span className="k-ef-set__model-title">
@@ -249,7 +245,6 @@ export function EffortStyleSection() {
                   onChange={setPreviewEffort}
                   label={t('appearance.effortStyle.previewEffortLabel')}
                   style={activeStyle}
-                  onStyleChange={(next) => apply({ appearance: { effortStyle: next } })}
                 />
 
                 <button
@@ -260,7 +255,7 @@ export function EffortStyleSection() {
                   onClick={() => setPreviewFast((v) => !v)}
                 >
                   <span className="k-ef-set__toggle-icon" aria-hidden="true">
-                    <Icon icon={FlashIcon} size={14} />
+                    <Glyph icon={FlashIcon} size={15} />
                   </span>
                   <span className="k-ef-set__toggle-label">
                     {t('appearance.effortStyle.previewFastMode')}
@@ -274,19 +269,14 @@ export function EffortStyleSection() {
           <div className="k-ef-set__trigger-bar" aria-hidden="true">
             <span className="k-ef-set__trigger-pill">
               <span className="k-ef-set__model-mark">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M8 1.6C8.35 5.1 10.9 7.65 14.4 8C10.9 8.35 8.35 10.9 8 14.4C7.65 10.9 5.1 8.35 1.6 8C5.1 7.65 7.65 5.1 8 1.6Z"
-                    fill="currentColor"
-                  />
-                </svg>
+                <Glyph icon={SparklesIcon} size={13} />
               </span>
               <span className="k-ef-set__trigger-name">
                 {t('appearance.effortStyle.previewModel')}
               </span>
               {previewFast && (
                 <span className="k-ef-set__trigger-fast">
-                  <Icon icon={FlashIcon} size={11} />
+                  <Glyph icon={FlashIcon} size={11} />
                 </span>
               )}
               <span className="k-ef-set__trigger-effort k-ef-trig-detail">
@@ -295,21 +285,9 @@ export function EffortStyleSection() {
                 )}
                 <span>{activeLevelLabel}</span>
               </span>
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 16 16"
-                fill="none"
-                className="k-ef-set__trigger-chev"
-              >
-                <path
-                  d="M4.2 6.2L8 10L11.8 6.2"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <span className="k-ef-set__trigger-chev">
+                <Glyph icon={ArrowDown01Icon} size={12} />
+              </span>
             </span>
           </div>
         </div>
