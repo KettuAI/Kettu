@@ -910,6 +910,13 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             await reloadAgentProviderConfig(hostId, status.id)
           }
           toast(t('providers.toast.providerAdded'))
+          void providerActions
+            .test({
+              providerId: added.id,
+              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
+            })
+            .then(() => providerActions.refresh())
+            .catch(() => {})
           return added
         }}
       />

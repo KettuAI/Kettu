@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderPresetManifest } from '@shared/providers'
-import { readProviderBalance } from './balance'
+import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
   loadBundledProviderManifest,
@@ -472,6 +472,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(manifest.presets.length).toBe(44)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
+    expect(yuyu?.balance).toEqual({ reader: 'new-api' })
     expect(yuyu?.keyUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
     expect(yuyu?.dashboardUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
     expect(yuyu?.endpoints).toEqual({
@@ -1664,5 +1665,95 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     })
     await lib2.load()
     expect(lib2.get(created.id)?.balanceSpec).toEqual(validPatch.patch.balanceSpec)
+  })
+
+  it('auto-detects Sub2API and New-API balance endpoints on test and respects explicit opt-out', async () => {
+    // 1. Auto-detects New-API even when provider authKind is x-api-key.
+    const seenAuth: string[] = []
+    const detectedNewApi = await detectProviderBalance(
+      {
+        isLocal: false,
+        endpoints: {
+          anthropic: 'https://newapi-auto.example.com',
+          chat: 'https://newapi-auto.example.com/v1',
+        },
+        authKind: 'x-api-key',
+        headers: {},
+        currency: null,
+      },
+      'sk-auto-newapi',
+      async (input, init) => {
+        const url = String(input)
+        const hdrs = (init?.headers ?? {}) as Record<string, string>
+        if (url === 'https://newapi-auto.example.com/v1/usage') {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'https://newapi-auto.example.com/v1/dashboard/billing/subscription') {
+          seenAuth.push(hdrs['Authorization'] ?? '')
+          return new Response(JSON.stringify({ hard_limit_usd: 25 }), { status: 200 })
+        }
+        if (url.startsWith('https://newapi-auto.example.com/v1/dashboard/billing/usage?')) {
+          return new Response(JSON.stringify({ total_usage: 500 }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+      2000,
+    )
+    expect(detectedNewApi?.spec).toEqual({ reader: 'new-api' })
+    expect(detectedNewApi?.balance.total).toBe(20)
+    expect(seenAuth[0]).toBe('Bearer sk-auto-newapi')
+
+    // 2. Auto-detects Sub2API during library.test() and persists detectedBalanceSpec onto existing providers.
+    const dir = await makeTempDir()
+    const sub2Fetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-4-5' }] }), {
+          status: 200,
+        })
+      }
+      if (url === 'https://auto-sub2.example.com/v1/usage') {
+        return new Response(JSON.stringify({ remaining: 31.25, unit: 'USD' }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const lib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: sub2Fetch,
+    })
+    await lib.load()
+
+    const pre = await lib.test({
+      baseUrl: 'https://auto-sub2.example.com/v1',
+      apiKey: 'sk-auto-sub2',
+      balanceSpec: { reader: 'auto' },
+    })
+    expect(pre.outcome).toBe('ok')
+    expect(pre.detectedBalanceSpec).toEqual({ reader: 'sub2api' })
+    expect(pre.balance?.total).toBe(31.25)
+
+    // Explicit balanceSpec: null opts out of auto-detection.
+    const optedOut = await lib.test({
+      baseUrl: 'https://auto-sub2.example.com/v1',
+      apiKey: 'sk-auto-sub2',
+      balanceSpec: null,
+    })
+    expect(optedOut.outcome).toBe('ok')
+    expect(optedOut.detectedBalanceSpec).toBeUndefined()
+    expect(optedOut.balance).toBeUndefined()
+
+    // Existing unconfigured custom provider upgrades to sub2api on test().
+    const legacy = await lib.create({
+      name: 'Legacy Relay',
+      endpoints: { chat: 'https://auto-sub2.example.com/v1' },
+      apiKey: 'sk-auto-sub2',
+      balanceSpec: null,
+    })
+    expect(legacy.balanceSpec).toBeNull()
+    const retested = await lib.test({ providerId: legacy.id })
+    expect(retested.detectedBalanceSpec).toEqual({ reader: 'sub2api' })
+    expect(lib.get(legacy.id)?.balanceSpec).toEqual({ reader: 'sub2api' })
+    expect(lib.get(legacy.id)?.balance?.total).toBe(31.25)
   })
 })

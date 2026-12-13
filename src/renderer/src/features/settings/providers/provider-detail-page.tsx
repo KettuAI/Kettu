@@ -789,7 +789,12 @@ function ProviderDetailBody({
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
           await actions.updateProvider(provider.id, patch)
-          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
+          void actions
+            .test({
+              providerId: provider.id,
+              ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
+            })
+            .then(() => actions.refresh())
         }}
       />
 

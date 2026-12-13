@@ -4831,6 +4831,7 @@
       "advancedHintCustom": "手动指定各接口地址、认证方式、请求头或余额查询",
       "balanceLabel": "余额查询",
       "balanceReaderNone": "不查询",
+      "balanceReaderAuto": "自动探测（Sub2API / New-API）",
       "balanceReaderPreset": "预设默认",
       "balanceReaderCustom": "自定义 JSON",
       "balanceCurrencyAuto": "自动",

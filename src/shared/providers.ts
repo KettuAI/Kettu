@@ -110,7 +110,7 @@ export interface ProviderBalance {
 }
 
 export interface ProviderBalanceSpec {
-  /** Built-in balance reader id (`deepseek`, `openrouter`, `siliconflow`, `moonshot`, `sub2api`, `new-api`, `custom`). */
+  /** Built-in balance reader id (`auto`, `deepseek`, `openrouter`, `siliconflow`, `moonshot`, `sub2api`, `new-api`, `custom`). */
   reader: string
   /** Optional balance endpoint override (required for `custom`). */
   url?: string
@@ -337,6 +337,8 @@ export interface ProviderTestResult {
   protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
   detectedEndpoints?: ProviderEndpoints
   balance?: ProviderBalance | null
+  /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
+  detectedBalanceSpec?: ProviderBalanceSpec | null
 }
 
 export interface ProviderSyncModelsResult {
@@ -458,9 +460,10 @@ export const PROVIDER_MAX_BALANCE_JSON_PATH_CHARS = 128
 export const PROVIDER_MAX_BALANCE_JSON_PATH_DEPTH = 16
 export const PROVIDER_MAX_BALANCE_SCALE = 1e12
 
-export type CustomBalanceReaderId = 'sub2api' | 'new-api' | 'custom'
+export type CustomBalanceReaderId = 'auto' | 'sub2api' | 'new-api' | 'custom'
 
 export const CUSTOM_BALANCE_READERS: readonly CustomBalanceReaderId[] = [
+  'auto',
   'sub2api',
   'new-api',
   'custom',

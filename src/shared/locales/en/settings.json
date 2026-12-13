@@ -4906,6 +4906,7 @@
       "advancedHintCustom": "Override per-protocol addresses, auth mode, headers, or balance query",
       "balanceLabel": "Balance query",
       "balanceReaderNone": "Off",
+      "balanceReaderAuto": "Auto-detect (Sub2API / New-API)",
       "balanceReaderPreset": "Preset default",
       "balanceReaderCustom": "Custom JSON",
       "balanceCurrencyAuto": "Auto",

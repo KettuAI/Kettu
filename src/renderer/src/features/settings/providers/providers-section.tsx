@@ -135,6 +135,13 @@ export function useProvidersSection(): SectionDef {
         onCreate={async (input) => {
           const added = await actions.createProvider(input)
           toast(t('providers.toast.providerAdded'))
+          void actions
+            .test({
+              providerId: added.id,
+              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
+            })
+            .then(() => actions.refresh())
+            .catch(() => {})
           return added
         }}
       />
