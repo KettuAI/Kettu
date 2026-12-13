@@ -1865,6 +1865,7 @@ export class AgentHost {
       allowTarget,
       allowUpload,
       isolated,
+      strictOrigins,
     } = message
     if (
       !Number.isSafeInteger(callId) ||
@@ -1887,6 +1888,7 @@ export class AgentHost {
           ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
           ...(typeof allowUpload === 'string' ? { allowUpload } : {}),
           ...(isolated === true ? { isolated: true } : {}),
+          ...(typeof strictOrigins === 'boolean' ? { strictOrigins } : {}),
         })
       : Promise.resolve({
           error: { code: 'no_page', message: 'This build drives no browser.' },

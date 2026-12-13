@@ -240,6 +240,7 @@ export function GeneralSwitch({
     | 'autoArchiveFinishedSessions'
     | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'
+    | 'strictPermissions'
     | 'agentPasswords'
     | 'documentProjectFiles'
     | 'background'

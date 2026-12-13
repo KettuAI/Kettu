@@ -662,6 +662,8 @@ export type HostToMain =
       allowUpload?: string
       /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器）。 */
       isolated?: boolean
+      /** Whether external `http(s)` origins require per-site confirmation cards for this session. */
+      strictOrigins?: boolean
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }

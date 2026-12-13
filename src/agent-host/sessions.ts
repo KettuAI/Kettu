@@ -7771,6 +7771,24 @@ export class SessionManager {
     this.settleRoutine(sessionId, entryId, { decision }, device)
   }
 
+  /** Records an immediately-applied Routine action in the thread without a confirmation wait. */
+  routineApplied(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: RoutineChangeEntry = {
+      kind: 'routine_change',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: this.now(),
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    if (live.saved) this.persist(live)
+    return entry.id
+  }
+
   /** What became of a Routine card the user approved. */
   routineSettled(sessionId: string, entryId: string, outcome: RoutineChangeOutcome): void {
     const live = this.live.get(sessionId)
@@ -8237,6 +8255,28 @@ export class SessionManager {
     live.origins.delete(`bot-target:${entry.id}`)
     live.lateCards.delete(entry.id)
     return settled(entry, now)
+  }
+
+  /** Records an immediately-applied Bot target authorization receipt line (no confirmation wait). */
+  botTargetAccessApplied(
+    sessionId: string,
+    ask: BotTargetAccessAsk,
+    outcome: BotTargetAccessOutcome,
+  ): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: BotTargetAccessEntry = {
+      kind: 'bot_target_access',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: this.now(),
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    if (live.saved) this.persist(live)
+    return entry.id
   }
 
   /** Prompts a Just-In-Time target authorization card for a Bot accessing an unassigned host/project. */
@@ -32188,11 +32228,16 @@ export class SessionManager {
               : {}),
           })
         : null
+    const ownerDirectRelaxedBotMcp =
+      this.deps.settings().strictPermissions !== true &&
+      this.isOwnerDirectBotMain(live.id) &&
+      !this.isReadOnlyOrPlanMode(live.id)
     if (
       botMcpTool &&
       live.record.bot &&
       request.risk !== 'destructive' &&
-      this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool)
+      (ownerDirectRelaxedBotMcp ||
+        this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool))
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -34201,6 +34246,7 @@ export class SessionManager {
    * workflow steps, routines, and read-only/plan sessions always ask in a card.
    */
   directConfigAccess(sessionId: string): boolean {
+    if (this.deps.settings().strictPermissions === true) return false
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return false
@@ -34209,6 +34255,46 @@ export class SessionManager {
     if (!allowed) return false
     if (live?.channelTurn || live?.turn?.interSession) return false
     return !this.isReadOnlyOrPlanMode(sessionId)
+  }
+
+  /**
+   * Whether the session may skip non-dangerous surface confirmation cards (user-opened tabs,
+   * external browser profile switch, user-opened terminals, simulators, and non-blocked Computer
+   * Use apps) while Strict permissions is off. Never bypasses read-only/plan mode, external
+   * channels/webhooks, unattended routines, physical devices, or local file uploads.
+   */
+  relaxedSurfaceAccess(sessionId: string): boolean {
+    if (this.deps.settings().strictPermissions === true) return false
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return false
+    if (record.origin === 'routine') return false
+    if (
+      record.bot &&
+      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
+    ) {
+      return false
+    }
+    if (live?.channelTurn) return false
+    return !this.isReadOnlyOrPlanMode(sessionId)
+  }
+
+  /**
+   * Whether external `http(s)` browser navigation must stay gated by per-origin confirmation cards
+   * for `sessionId` even when Strict permissions is off (external-channel / webhook Bot sessions).
+   */
+  requiresStrictBrowserOrigins(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return true
+    if (live?.channelTurn) return true
+    if (
+      record.bot &&
+      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
+    ) {
+      return true
+    }
+    return false
   }
 
   /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */

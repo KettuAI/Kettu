@@ -417,6 +417,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     (r) =>
       !r.id.startsWith('workflow-') &&
       !r.id.startsWith('bots-') &&
+      r.id !== 'strict-permissions' &&
       r.id !== 'agent-passwords' &&
       r.id !== 'continue-after-limit',
   )
@@ -495,6 +496,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       icon: SquareLock02Icon,
     },
     [
+      ...under(
+        group('strict-permissions', t('general.strictPermissions.name'), { unlabeled: true }),
+        take(agents, ['strict-permissions']),
+      ),
       ...(systemPermissions
         ? part(systemPermissions, headed(systemPermissions.rows, 'system', systemPermissions.title))
         : []),

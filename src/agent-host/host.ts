@@ -1588,6 +1588,9 @@ export class AgentHost {
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
+      directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      recordApplied: (sessionId, ask, outcome) =>
+        this.sessions.routineApplied(sessionId, ask, outcome),
     })
     this.mcpTools = new McpTools({
       servers: () => this.settings.marketplace.mcp,
@@ -1679,10 +1682,20 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
-        this.sessions.isOwnerDirectBotMain(sessionId) && this.sessions.starterRank(sessionId) === 4,
+        this.settings.strictPermissions !== true &&
+        this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.starterRank(sessionId) === 4,
       recordApplied: (sessionId, ask, outcome) => {
         this.sessions.botChangeApplied(sessionId, ask, outcome)
+      },
+      canAutoApproveTargetAccess: (sessionId) =>
+        this.sessions.isOwnerDirectBotMain(sessionId) &&
+        this.sessions.directConfigAccess(sessionId) &&
+        !this.bots.isHandoffMainTurn(sessionId),
+      recordTargetAccessApplied: (sessionId, ask, outcome) => {
+        this.sessions.botTargetAccessApplied(sessionId, ask, outcome)
       },
       askTargetAccess: (sessionId, ask, waitMs) => {
         const asked = this.sessions.botTargetAccessAsked(sessionId, ask, waitMs)
@@ -2055,6 +2068,7 @@ export class AgentHost {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
+          allowAppsDirectly: (sessionId) => this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>
@@ -2264,7 +2278,8 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+              this.sessions.relaxedSurfaceAccess(sessionId),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2310,7 +2325,8 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess,
+            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+              this.sessions.relaxedSurfaceAccess(sessionId),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -2322,10 +2338,14 @@ export class AgentHost {
           isExternalStarter(sessionId)
             ? (this.settings.defaultAgent ?? 'claude-code')
             : this.sessions.sessionAgent(sessionId),
-        accessOf: (sessionId) =>
-          isExternalStarter(sessionId)
-            ? { planning: false, fullAccess: false }
-            : this.sessions.surfaceAccessOf(sessionId),
+        accessOf: (sessionId) => {
+          if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
+          const access = this.sessions.surfaceAccessOf(sessionId)
+          if (!access.planning && this.sessions.relaxedSurfaceAccess(sessionId)) {
+            return { planning: false, fullAccess: true }
+          }
+          return access
+        },
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -7829,10 +7849,15 @@ export class AgentHost {
         reason: typeof reason === 'string' ? reason : '',
       })
     }
+    const strictOrigins =
+      this.settings.strictPermissions === true ||
+      isExternalStarter(page) ||
+      this.sessions.requiresStrictBrowserOrigins(page)
+    const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     const answer =
       target.kind === 'device'
-        ? await this.deviceBrowser.call(target.portId, request)
-        : await this.mainBrowserCall(request)
+        ? await this.deviceBrowser.call(target.portId, enrichedRequest)
+        : await this.mainBrowserCall(enrichedRequest)
     if ('result' in answer) {
       const site = siteOf(answer.result.value.url)
       if (site) this.browserSites.set(page, site)
@@ -7866,6 +7891,7 @@ export class AgentHost {
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
         ...(request.allowUpload ? { allowUpload: request.allowUpload } : {}),
         ...(request.isolated ? { isolated: true } : {}),
+        ...(request.strictOrigins !== undefined ? { strictOrigins: request.strictOrigins } : {}),
       })
     })
   }

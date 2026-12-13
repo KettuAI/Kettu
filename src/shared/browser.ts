@@ -846,6 +846,8 @@ export interface BrowserCallRequest {
   allowUpload?: string
   /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
   isolated?: boolean
+  /** Whether external `http(s)` origins require per-site confirmation cards for this session. */
+  strictOrigins?: boolean
 }
 
 /** A dev server on the agent's own host, which another computer's page reaches through a forward. */
