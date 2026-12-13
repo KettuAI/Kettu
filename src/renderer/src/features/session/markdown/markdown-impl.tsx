@@ -8,6 +8,7 @@ import {
   Suspense,
   useContext,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -67,7 +68,14 @@ import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import { InsideLink, LiveContext } from './live'
+import {
+  CodeStreamdownContext,
+  createStreamGate,
+  InsideLink,
+  LiveContext,
+  StreamGateContext,
+  type CodeStreamdownContextValue,
+} from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -87,6 +95,7 @@ type Plugins = ReturnType<typeof createPlugins>
 // a new object would re-render every code block. Keep only the latest couple of theme pairs.
 const MAX_THEME_PLUGIN_SETS = 2
 const pluginsByThemes = new Map<string, Plugins>()
+const codeContextByThemes = new Map<string, CodeStreamdownContextValue>()
 
 function pluginsFor(themes: CodeThemes): Plugins {
   const key = `${themes.light} ${themes.dark}`
@@ -102,6 +111,31 @@ function pluginsFor(themes: CodeThemes): Plugins {
     pluginsByThemes.delete(pluginsByThemes.keys().next().value!)
   }
   return plugins
+}
+
+function codeContextFor(themes: CodeThemes): CodeStreamdownContextValue {
+  const key = `${themes.light} ${themes.dark}`
+  let ctx = codeContextByThemes.get(key)
+  if (ctx) {
+    codeContextByThemes.delete(key)
+    codeContextByThemes.set(key, ctx)
+    return ctx
+  }
+  ctx = {
+    codeBlockMaxHeight: 0,
+    controls: false,
+    isAnimating: false,
+    lineNumbers: false,
+    linkSafety,
+    mode: 'streaming',
+    shikiTheme: [codeThemeInput(themes.light), codeThemeInput(themes.dark)],
+    tableMaxHeight: 0,
+  }
+  codeContextByThemes.set(key, ctx)
+  if (codeContextByThemes.size > MAX_THEME_PLUGIN_SETS) {
+    codeContextByThemes.delete(codeContextByThemes.keys().next().value!)
+  }
+  return ctx
 }
 
 const DefaultImage = defaultComponents.img
@@ -444,7 +478,6 @@ function usePreprocessedMarkdown(
   )
   const outputEpoch =
     trustedAppend &&
-    result.live === state.result.live &&
     !result.svg.active &&
     !result.math.active &&
     !state.result.svg.active &&
@@ -519,30 +552,60 @@ function MarkdownImpl({
   const projectPath = useContext(ProjectPathContext)
   const preprocessed = usePreprocessedMarkdown(smoothText, live, appendEpoch)
   const chunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
+  const themes = useCodeThemes()
+  const plugins = useMemo(() => pluginsFor(themes), [themes])
+  const codeContext = useMemo(() => codeContextFor(themes), [themes])
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
+  const [streamGate] = useState(() => createStreamGate(activeStreaming))
+  useEffect(() => {
+    streamGate.setLive(activeStreaming)
+  }, [streamGate, activeStreaming])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
+  const rootRef = useRef<HTMLDivElement>(null)
   const containCutoff =
     chunks.length >= MIN_CONTAINED_CHUNKS ? chunks.length - UNCONTAINED_TAIL_CHUNKS : 0
+  // Toggle containment on the DOM directly so settled chunks do not re-render as the tail grows.
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const children = root.children
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i] as HTMLElement
+      const shouldContain = i < containCutoff && !el.hasAttribute('data-has-display-math')
+      if (shouldContain) {
+        if (!el.hasAttribute('data-chunk-contain')) el.setAttribute('data-chunk-contain', '')
+      } else if (el.hasAttribute('data-chunk-contain')) {
+        el.removeAttribute('data-chunk-contain')
+      }
+    }
+  }, [containCutoff, chunks.length])
   return (
-    <div className={cn('markdown', className)}>
+    <div ref={rootRef} className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
-        {chunks.map((chunk, i) => (
-          // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-          // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
-          <Chunk
-            key={i}
-            markdown={chunk}
-            live={live}
-            reveal={allowReveal && i === chunks.length - 1}
-            contain={i < containCutoff}
-            components={customComponents}
-            remarkPlugins={customRemarkPlugins}
-            hardBreaks={hardBreaks}
-          />
-        ))}
+        <StreamGateContext value={streamGate}>
+          <CodeStreamdownContext value={codeContext}>
+            {chunks.map((chunk, i) => {
+              const isTail = i === chunks.length - 1
+              return (
+                // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+                // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
+                <Chunk
+                  key={i}
+                  markdown={chunk}
+                  live={live && isTail}
+                  reveal={allowReveal && isTail}
+                  plugins={plugins}
+                  components={customComponents}
+                  remarkPlugins={customRemarkPlugins}
+                  hardBreaks={hardBreaks}
+                />
+              )
+            })}
+          </CodeStreamdownContext>
+        </StreamGateContext>
       </NamedMediaContext>
     </div>
   )
@@ -568,7 +631,7 @@ const MountedTextContext = createContext(false)
  * on; here text that was already there, a chunk's when it mounts or a block's when the reveal
  * starts on it, counts as shown, so entering a session mid-reply reveals only what comes after.
  */
-function RevealBlock(props: BlockProps) {
+const RevealBlock = memo(function RevealBlock(props: BlockProps) {
   const mountedText = useContext(MountedTextContext)
   const plugin = props.animatePlugin ?? null
   const [born] = useState(plugin)
@@ -578,14 +641,14 @@ function RevealBlock(props: BlockProps) {
     setSeeded(plugin)
   }
   return <Block {...props} />
-}
+})
 
 /** `reveal`: the chunk the stream is writing, whose new words rise in; settled ones stay plain. */
 const Chunk = memo(function Chunk({
   markdown,
   live,
   reveal,
-  contain,
+  plugins,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
@@ -593,7 +656,7 @@ const Chunk = memo(function Chunk({
   markdown: string
   live: boolean
   reveal: boolean
-  contain: boolean
+  plugins: Plugins
 }) {
   const mergedComponents = useMemo(
     () => (customComponents ? { ...components, ...customComponents } : components),
@@ -607,16 +670,17 @@ const Chunk = memo(function Chunk({
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
   const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
-  const themes = useCodeThemes()
-  const plugins = useMemo(() => pluginsFor(themes), [themes])
-  const [mountedWith] = useState(markdown)
+  const [mountedWith, setMountedWith] = useState<string | null>(() => (reveal ? markdown : null))
+  if (mountedWith !== null && (!reveal || mountedWith !== markdown)) {
+    setMountedWith(null)
+  }
   return (
     <LiveContext value={live}>
       {/* The last-block rules in globals.css name the chunks by this class. */}
-      <MountedTextContext value={markdown === mountedWith}>
+      <MountedTextContext value={mountedWith !== null && markdown === mountedWith}>
         <Streamdown
           className="markdown-chunk"
-          data-chunk-contain={contain && !hasDisplayMath ? '' : undefined}
+          data-has-display-math={hasDisplayMath ? '' : undefined}
           mode="streaming"
           parseIncompleteMarkdown={live}
           parseMarkdownIntoBlocksFn={parseMarkdownBlocks}

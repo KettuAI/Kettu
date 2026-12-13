@@ -350,4 +350,89 @@ describe('web link previews toggle and zero-fetch guarantee (#3283)', () => {
     hook1.unmount()
     hook2.unmount()
   })
+
+  it('shares one observer and skips previews for links that only scrolled past while streaming', async () => {
+    const { useWebPreview } = await import('@renderer/features/session/markdown/use-plugin-link')
+
+    const urlPast = 'https://example.com/scrolled-past'
+    const urlVisible = 'https://example.com/still-visible'
+    const cardPast = sampleCard('Scrolled Past')
+    const cardVisible = sampleCard('Still Visible')
+
+    hostAtMock.mockImplementation(
+      async (_hostId: string | null, _method: string, params: unknown) => {
+        const { url } = params as { url: string }
+        return {
+          ok: true,
+          card: url === urlPast ? cardPast : cardVisible,
+        } satisfies WebLinkPreviewResult
+      },
+    )
+
+    let live = true
+    const settledListeners = new Set<() => void>()
+    const gate = {
+      get live() {
+        return live
+      },
+      setLive(next: boolean) {
+        if (live === next) return
+        live = next
+        if (!live) {
+          const snapshot = [...settledListeners]
+          settledListeners.clear()
+          for (const listener of snapshot) listener()
+        }
+      },
+      subscribeSettled(listener: () => void) {
+        settledListeners.add(listener)
+        return () => {
+          settledListeners.delete(listener)
+        }
+      },
+    }
+
+    const elPast = {} as HTMLElement
+    const elVisible = {} as HTMLElement
+    const hookPast = mountHook(() => useWebPreview(urlPast, { current: elPast }, true, gate))
+    const hookVisible = mountHook(() =>
+      useWebPreview(urlVisible, { current: elVisible }, true, gate),
+    )
+
+    // Both links share one IntersectionObserver.
+    expect(observers).toHaveLength(1)
+    const io = observers[0]!
+
+    // Both enter view during streaming, then the first scrolls out of view.
+    io.callback(
+      [
+        intersectingEntry(elPast),
+        intersectingEntry(elVisible),
+        { target: elPast, isIntersecting: false } as unknown as IntersectionObserverEntry,
+      ],
+      io as unknown as IntersectionObserver,
+    )
+    await flushMicrotasks()
+    expect(hostAtMock).not.toHaveBeenCalled()
+    expect(hookPast.current).toBeNull()
+    expect(hookVisible.current).toBeNull()
+
+    // Stream settles: only the link still in view fetches immediately.
+    gate.setLive(false)
+    await flushMicrotasks()
+    expect(hostAtMock).toHaveBeenCalledTimes(1)
+    expect(hostAtMock).toHaveBeenCalledWith(null, 'links.preview', { url: urlVisible })
+    expect(hookVisible.current).toEqual(cardVisible)
+    expect(hookPast.current).toBeNull()
+
+    // Scrolling back to the earlier link after settle activates its preview normally.
+    io.callback([intersectingEntry(elPast)], io as unknown as IntersectionObserver)
+    await flushMicrotasks()
+    expect(hostAtMock).toHaveBeenCalledTimes(2)
+    expect(hostAtMock).toHaveBeenLastCalledWith(null, 'links.preview', { url: urlPast })
+    expect(hookPast.current).toEqual(cardPast)
+
+    hookPast.unmount()
+    hookVisible.unmount()
+  })
 })

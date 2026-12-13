@@ -4,6 +4,7 @@ import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionHost } from '@renderer/lib/host'
 import { useLinkCard, useLinkMatch, type LinkMatch } from '@renderer/stores/plugin-refs'
 import { useWebPreviewCard } from '@renderer/stores/web-previews'
+import type { StreamGate } from './live'
 
 // The title after a bare address, cut so a reference never takes over its line.
 const TITLE_CHARS = 48
@@ -34,11 +35,12 @@ export interface PluginLinkFailure {
 export function usePluginLink(
   url: string,
   anchor: RefObject<HTMLElement | null>,
+  streamGate?: StreamGate | null,
 ): { link: PluginLink | null; failure: PluginLinkFailure | null; matched: boolean } {
   const sessionId = useContext(SessionIdContext)
   const hostId = sessionId ? sessionHost(sessionId) : null
   const found = useLinkMatch(hostId, url)
-  const seen = useOnScreen(anchor, found !== null)
+  const seen = useOnScreen(anchor, found !== null, streamGate)
   const state = useLinkCard(hostId, found, url, seen)
   if (!found) return { link: null, failure: null, matched: false }
   if (state?.status === 'ready') {
@@ -62,24 +64,100 @@ export function useWebPreview(
   url: string,
   anchor: RefObject<HTMLElement | null>,
   enabled: boolean,
+  streamGate?: StreamGate | null,
 ): PluginLinkCard | null {
   const sessionId = useContext(SessionIdContext)
   const hostId = sessionId ? sessionHost(sessionId) : null
-  const seen = useOnScreen(anchor, enabled)
+  const seen = useOnScreen(anchor, enabled, streamGate)
   return useWebPreviewCard(hostId, url, enabled && seen)
 }
 
+interface OnScreenEntry {
+  intersecting: boolean
+  listeners: Set<{ gate: StreamGate | null; notify: () => void }>
+}
+
+const onScreenEntries = new Map<Element, OnScreenEntry>()
+let sharedOnScreenObserver: IntersectionObserver | null = null
+
+function releaseElement(el: Element): void {
+  onScreenEntries.delete(el)
+  sharedOnScreenObserver?.unobserve(el)
+  if (onScreenEntries.size === 0 && sharedOnScreenObserver) {
+    sharedOnScreenObserver.disconnect()
+    sharedOnScreenObserver = null
+  }
+}
+
+function flushElement(el: Element, entry: OnScreenEntry): void {
+  const ready: Array<{ gate: StreamGate | null; notify: () => void }> = []
+  for (const listener of entry.listeners) {
+    if (!listener.gate?.live) ready.push(listener)
+  }
+  if (ready.length === 0) return
+  for (const listener of ready) entry.listeners.delete(listener)
+  if (entry.listeners.size === 0) releaseElement(el)
+  for (const listener of ready) listener.notify()
+}
+
+function observeOnScreen(el: Element, gate: StreamGate | null, onVisible: () => void): () => void {
+  if (!sharedOnScreenObserver) {
+    sharedOnScreenObserver = new IntersectionObserver((entries) => {
+      for (const ioEntry of entries) {
+        const record = onScreenEntries.get(ioEntry.target)
+        if (!record) continue
+        record.intersecting = ioEntry.isIntersecting
+        if (ioEntry.isIntersecting) flushElement(ioEntry.target, record)
+      }
+    })
+  }
+  let record = onScreenEntries.get(el)
+  if (record?.intersecting && !gate?.live) {
+    onVisible()
+    return () => {}
+  }
+  if (!record) {
+    record = { intersecting: false, listeners: new Set() }
+    onScreenEntries.set(el, record)
+    sharedOnScreenObserver.observe(el)
+  }
+  const listener = { gate, notify: onVisible }
+  record.listeners.add(listener)
+
+  let unsubGate: (() => void) | null = null
+  if (gate?.live) {
+    unsubGate = gate.subscribeSettled(() => {
+      unsubGate?.()
+      unsubGate = null
+      const current = onScreenEntries.get(el)
+      if (!current || !current.intersecting) return
+      if (!current.listeners.delete(listener)) return
+      if (current.listeners.size === 0) releaseElement(el)
+      onVisible()
+    })
+  }
+
+  return () => {
+    unsubGate?.()
+    unsubGate = null
+    const current = onScreenEntries.get(el)
+    if (!current) return
+    current.listeners.delete(listener)
+    if (current.listeners.size === 0) releaseElement(el)
+  }
+}
+
 /** Whether the element has been in view yet, which it stays once it has. */
-export function useOnScreen(target: RefObject<HTMLElement | null>, enabled: boolean): boolean {
+export function useOnScreen(
+  target: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  streamGate?: StreamGate | null,
+): boolean {
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const el = target.current
     if (!enabled || seen || !el) return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setSeen(true)
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [enabled, seen, target])
+    return observeOnScreen(el, streamGate ?? null, () => setSeen(true))
+  }, [enabled, seen, target, streamGate])
   return seen
 }

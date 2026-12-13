@@ -64,7 +64,7 @@ import {
   type LinkPlan,
 } from '../link-open'
 import { openLinkIn, rememberDestination, useLinkSessionId } from '../open-link'
-import { InsideLink } from './live'
+import { InsideLink, StreamGateContext } from './live'
 import { LinkCardView, PluginReferenceCard, PluginReferenceText } from './plugin-link'
 import {
   clipLinkTitle,
@@ -373,18 +373,20 @@ function OuterWebLink({
   const bare = isBareLink(textOf(label), url)
   const formatBare = bare && !preserveText
   const reference = useMemo<GitHubReference | null>(() => githubReferenceFromLink(url), [url])
+  const streamGate = useContext(StreamGateContext)
   // A link a plugin knows, which is plain until the plugin's card for it has come.
   const {
     link: pluginLink,
     failure: pluginFailure,
     matched: pluginMatched,
-  } = usePluginLink(url, link)
+  } = usePluginLink(url, link, streamGate)
   const webLinkPreviews = thread.webLinkPreviews ?? DEFAULT_SETTINGS.thread.webLinkPreviews
   // Ordinary public web links auto-render metadata cards; failures keep the plain link & tooltip.
   const webPreview = useWebPreview(
     url,
     link,
     webLinkPreviews && !reference && !pluginMatched && !isLocalLink(url),
+    streamGate,
   )
   const primary = defaultDestination(url, thread, context)
   const browserName = browser.name ?? t('link.yourBrowser')
