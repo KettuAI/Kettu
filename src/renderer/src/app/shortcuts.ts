@@ -22,8 +22,8 @@ import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stor
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
-  hiddenProjectBotIdsKey,
-  parseHiddenProjectBotIds,
+  shownProjectBotIdsKey,
+  parseShownProjectBotIds,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
@@ -865,7 +865,7 @@ function stepSession(delta: -1 | 1): void {
       ...view,
       hosts: sidebarHosts(),
       away: awayHosts(),
-      hiddenBotIds: parseHiddenProjectBotIds(hiddenProjectBotIdsKey(useBotsStore.getState().byId)),
+      shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     },
     byId,
     projectsState.projects,

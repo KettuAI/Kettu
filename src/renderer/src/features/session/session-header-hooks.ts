@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ProjectScript, SessionBranchesResult, SessionSummary } from '@shared/agent-host'
-import { isBotWorkSession } from '@shared/bots'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
+import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import type {
   ConfigOption,
   PlanEntry,
@@ -105,6 +105,7 @@ export function useSessionWorkspaceModel(
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
   const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
   const terminalAllowed = useTerminalAllowed(summary.projectPath)
+  const botWork = useBotWorkReadOnly(summary)
   const readOnly = isReadOnlyConfig(session?.config)
   const agentLabel = agentName(summary.agentId, hostId)
 
@@ -112,7 +113,6 @@ export function useSessionWorkspaceModel(
     if (summary.scratch || summary.origin === 'subagent' || summary.origin === 'bot_main') {
       return null
     }
-    const botWork = isBotWorkSession(summary)
     const archived = sessionIsArchived || projectIsArchived
     const targetFolder = sessionFolder(summary)
     const displayFolder = hostPath(targetFolder)
@@ -201,6 +201,7 @@ export function useSessionWorkspaceModel(
     sessionIsArchived,
     projectIsArchived,
     terminalAllowed,
+    botWork,
     readOnly,
     agentLabel,
   ])

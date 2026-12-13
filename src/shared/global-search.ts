@@ -2,6 +2,7 @@
 // Shared across runtimes (no DOM or Node globals) so matching logic is directly unit-tested.
 
 import type { SessionSummary } from './agent-host'
+import { botWorkVisibility, type BotView } from './bots'
 import { fold, foldText, queryWords } from './search-fold'
 
 export type GlobalSearchKind =
@@ -140,6 +141,9 @@ export function isTaskSearchable(
  */
 export function isSessionSearchable(params: {
   origin: SessionSummary['origin']
+  bot?: SessionSummary['bot']
+  botConfig?: Pick<BotView, 'showWorkInProjects'> | null
+  botWorkVisible?: boolean
   prepared?: unknown
   missing?: boolean
   empty?: boolean
@@ -148,6 +152,13 @@ export function isSessionSearchable(params: {
 }): boolean {
   if (params.origin === 'subagent' || Boolean(params.prepared) || Boolean(params.missing)) {
     return false
+  }
+  if (params.origin === 'bot_work') {
+    const visible =
+      params.botWorkVisible !== undefined
+        ? params.botWorkVisible
+        : botWorkVisibility({ origin: 'bot_work', bot: params.bot }, params.botConfig) === 'project'
+    if (!visible) return false
   }
   if (params.archived) {
     if (!params.includeArchived) return false

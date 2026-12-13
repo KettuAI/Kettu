@@ -1438,7 +1438,7 @@ export function sanitizeBotPersona(input: LocalBotPersonaInput): PortableBotPers
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
-    ...(bot.showWorkInProjects === false ? { showWorkInProjects: false } : {}),
+    ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
   }
 }
 

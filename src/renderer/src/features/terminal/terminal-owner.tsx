@@ -3,7 +3,7 @@ import { Globe02Icon, LockPasswordIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { Trans, useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { PillDock } from '@renderer/components/control/pill-dock'
@@ -36,9 +36,7 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
   const now = useNow()
   const hostId = hostOfPath(terminal.projectPath)
   const sessionId = terminal.sessionId ?? owner.sessionId
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const running = terminal.busy && terminal.exitCode === null && !terminal.stale
   // Another host's localhost is not this computer's, which the session's browser runs on.
   const url = hostId === null ? terminal.localUrl : null
@@ -133,9 +131,7 @@ export function TerminalControl({
   const control = useTerminalsStore((s) => s.controls[terminal.id] ?? null)
   const hostId = hostOfPath(terminal.projectPath)
   const sessionId = terminal.sessionId ?? owner.sessionId
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const agent = useControlAgent(owner.agentId, hostId)
   const agentName = agent?.name ?? t('agent')
   const bubble = useHeldBubble()

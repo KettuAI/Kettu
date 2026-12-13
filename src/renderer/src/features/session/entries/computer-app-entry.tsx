@@ -3,6 +3,8 @@ import { DashboardSquare01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerAppAnswer } from '@shared/computer-use'
 import { host } from '@renderer/lib/host'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard } from './access-card'
 
@@ -37,7 +39,26 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
       action={t('access.action.app')}
       target={app}
       glyph={DashboardSquare01Icon}
-      reason={t('computerApp.where')}
+      reason={
+        entry.workSessionId && entry.workSessionTitle ? (
+          <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span>{t('computerApp.where')}</span>
+            <span aria-hidden>·</span>
+            <button
+              type="button"
+              className="underline decoration-current/40 underline-offset-2 hover:text-primary"
+              onClick={() => {
+                const work = useSessionsStore.getState().byId[entry.workSessionId!]
+                openSession(entry.workSessionId!, work?.projectPath ?? '')
+              }}
+            >
+              {t('computerApp.fromWorkSession', { title: entry.workSessionTitle })}
+            </button>
+          </span>
+        ) : (
+          t('computerApp.where')
+        )
+      }
       answer={entry.decision}
       device={entry.device}
       words={{

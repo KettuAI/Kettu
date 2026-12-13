@@ -13,7 +13,7 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
-import { countHostWorkingSessions } from '@shared/bots'
+import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
   type HostBridgeAnswer,
@@ -757,6 +757,21 @@ export class SessionDispatcher {
       sessionId,
       title,
     })
+  }
+
+  /** 原地切换远端主机上 Bot 工作会话的可见性（`bot_private` ↔ `project`）。 */
+  async setRemoteSessionVisibility(
+    hostId: string,
+    sessionId: string,
+    visibility: BotWorkVisibility,
+  ): Promise<void> {
+    await this.callBridge<null>({
+      kind: 'set_session_visibility',
+      hostId,
+      sessionId,
+      visibility,
+    })
+    this.recentSummaries.delete(this.summaryCacheKey(hostId, sessionId))
   }
 
   /** 安全清除已配对远端主机目标会话的未读标记。 */

@@ -15,8 +15,8 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
-  hiddenProjectBotIdsKey,
-  parseHiddenProjectBotIds,
+  shownProjectBotIdsKey,
+  parseShownProjectBotIds,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
@@ -188,7 +188,7 @@ export function revealSession(
     projectGroups: projectsState.projectGroups,
     hosts,
     draftedIds: draftedIds(),
-    hiddenBotIds: parseHiddenProjectBotIds(hiddenProjectBotIdsKey(useBotsStore.getState().byId)),
+    shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     fallbackTitle: i18n.t('app:newSession'),
     locale: i18n.language || undefined,
     hostOfPath,
@@ -286,8 +286,8 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
     () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
     [others, hostFilter, hostOrder],
   )
-  const hiddenBotKey = useBotsStore((s) => hiddenProjectBotIdsKey(s.byId))
-  const hiddenBotIds = useMemo(() => parseHiddenProjectBotIds(hiddenBotKey), [hiddenBotKey])
+  const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
+  const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const availability = useSessionsStore((s): SidebarRevealAvailability | 'no-session' => {
     if (!sessionId) return 'no-session'
     return checkSessionRevealAvailability({
@@ -296,7 +296,7 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
       projects,
       tasks,
       hosts,
-      hiddenBotIds,
+      shownBotIds,
       hostOfPath,
       keys: SIDEBAR_REVEAL_KEYS,
     })

@@ -3,7 +3,7 @@ import { ComputerTerminal01Icon, PlusSignIcon } from '@hugeicons/core-free-icons
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -12,7 +12,6 @@ import {
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { layoutStorage } from '@renderer/lib/storage'
-import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   createTerminal,
   focusTerminalSide,
@@ -38,9 +37,7 @@ const RIGHT = 'terminal-right'
 export function TerminalPanel({ projectPath, panel }: { projectPath: string; panel: string }) {
   const { t } = useTranslation(['terminal', 'common'])
   const sessionId = panelSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const list = useTerminalsStore(useShallow((s) => terminalsOf(s.byId, panel, s.order[panel])))
   const activeId = useTerminalsStore((s) => s.active[panel])
   const rightId = useTerminalsStore((s) => s.split[panel] ?? null)
@@ -152,9 +149,7 @@ function TerminalSideView({
   const focus = side ? () => focusTerminalSide(panel, side) : undefined
   const box = useRef<HTMLDivElement>(null)
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? panelSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(terminalSessionId ? s.byId[terminalSessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
   const strip = !readOnly && terminal.waiting === 'password' && !terminal.stale
   // The box reaches the sheet's lower corners on its outer sides, unless the strip lies under it.
   const lower = (outer: boolean) => (outer && !strip ? SHEET_INSIDE_RADIUS : '0')

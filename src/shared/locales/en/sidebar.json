@@ -413,6 +413,8 @@
     "openPullRequest": "Open pull request #{{number}}",
     "pullRequests": "Pull requests",
     "showIn": "Show in {{name}}",
+    "showInProject": "Show in project",
+    "moveToBotPrivate": "Move back to Bot private",
     "archive": "Archive",
     "archiveBotWorkRunningHint": "Stop first",
     "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",

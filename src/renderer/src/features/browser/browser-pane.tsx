@@ -25,7 +25,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
   fitPageViewport,
   isAgentOwnedBrowserTab,
@@ -123,9 +123,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const agentId =
     useSessionsStore((s) => (persistedSessionId ? s.byId[persistedSessionId]?.agentId : null)) ??
     null
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(persistedSessionId ? s.byId[persistedSessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(persistedSessionId)
   const hostId = useSessionsStore((s) =>
     persistedSessionId ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '') : draftHostId,
   )

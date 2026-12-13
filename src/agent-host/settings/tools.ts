@@ -181,8 +181,10 @@ export interface SettingsToolsDeps {
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
-  /** The session's mode is Full access now, and it is a session of the user's own. */
+  /** The session's mode is Full access now, and it is a user-owned session or owner-direct Bot main chat. */
   fullAccess(sessionId: string): boolean
+  /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
+  isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
   ask(
     sessionId: string,
@@ -693,6 +695,12 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
+    if (this.deps.isBotWork?.(caller.sessionId)) {
+      throw new Refusal(
+        'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
+          'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
+      )
+    }
     const o = fields(input, ['changes'])
     const list = o.changes
     if (!Array.isArray(list) || list.length === 0 || list.length > MAX_CHANGES) {

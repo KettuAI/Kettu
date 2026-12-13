@@ -254,6 +254,23 @@ function BotChangeCard({
         diff(limitsLabel(beforeLimits), limitsLabel(limits)),
       )
     }
+    if (
+      (before.showWorkInProjects !== undefined || after.showWorkInProjects !== undefined) &&
+      Boolean(before.showWorkInProjects) !== Boolean(after.showWorkInProjects)
+    ) {
+      row(
+        'showWorkInProjects',
+        t('bots:changeCard.fieldShowWorkInProjects'),
+        diff(
+          before.showWorkInProjects
+            ? t('bots:changeCard.showWorkInProjectsOn')
+            : t('bots:changeCard.showWorkInProjectsOff'),
+          after.showWorkInProjects
+            ? t('bots:changeCard.showWorkInProjectsOn')
+            : t('bots:changeCard.showWorkInProjectsOff'),
+        ),
+      )
+    }
     if ((before.roleMarkdown ?? '') !== (after.roleMarkdown ?? '')) {
       changes.push(<Fragment key="role">{role(after.roleMarkdown ?? '')}</Fragment>)
     }

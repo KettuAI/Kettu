@@ -55,8 +55,8 @@ import { useSessionDragSource } from '@renderer/features/split/session-drag-mode
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import {
-  hiddenProjectBotIdsKey,
-  parseHiddenProjectBotIds,
+  shownProjectBotIdsKey,
+  parseShownProjectBotIds,
   useBotsStore,
 } from '@renderer/stores/bots'
 import { openSession, useViewStore } from '@renderer/stores/view'
@@ -361,8 +361,8 @@ export const SessionRow = memo(function SessionRow({
           ...view,
           hosts: sidebarHosts(),
           away: awayHosts(),
-          hiddenBotIds: parseHiddenProjectBotIds(
-            hiddenProjectBotIdsKey(useBotsStore.getState().byId),
+          shownBotIds: parseShownProjectBotIds(
+            shownProjectBotIdsKey(useBotsStore.getState().byId),
           ),
         },
         useSessionsStore.getState().byId,

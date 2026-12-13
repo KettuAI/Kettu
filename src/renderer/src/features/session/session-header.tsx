@@ -3,8 +3,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { isBotWorkSession } from '@shared/bots'
 import type { SessionView } from '@shared/thread'
+import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -208,7 +208,7 @@ export const SessionHeader = memo(function SessionHeader({
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
   const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
   const archived = sessionIsArchived || projectIsArchived
-  const botWork = isBotWorkSession(summary)
+  const botWork = useBotWorkReadOnly(summary)
 
   const folder = sessionFolder(summary)
   const branchState = useBranchNavigatorState(summary, session, archived, !botWork)

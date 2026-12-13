@@ -201,6 +201,7 @@ import {
   type BotWorkDeliveryAnswer,
   type BotWorkDeliveryOp,
   type BotWorkPermissionAnswer,
+  type BotWorkVisibility,
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
@@ -1347,6 +1348,10 @@ export interface SessionManagerDeps {
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
   botWorkFrom?(botId: string): FromSession | null
+  /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
+  botDefaultWorkVisibility?(botId: string): BotWorkVisibility
+  /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
+  onBotWorkVisibilityChanged?(sessionId: string, visibility: BotWorkVisibility): void
   /** Called when a local `bot_work` session pauses on a permission, question, plan, or elicitation. */
   botWorkPermissionRequested?(snapshot: BotWorkPermissionSnapshot): void
   /** Called when a local `bot_work` session's pending permission request settles. */
@@ -1355,6 +1360,24 @@ export interface SessionManagerDeps {
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
   ): void
+  /** Called when a local `bot_work` session asks to access a desktop app via Computer Use. */
+  botWorkComputerAppRequested?(info: {
+    workSessionId: string
+    workSessionTitle: string
+    botId: string
+    requestId: number
+    app: ComputerApp
+  }): void
+  /** Called when a local `bot_work` session pauses on Computer Use setup/permissions. */
+  botWorkComputerSetupRequested?(info: {
+    workSessionId: string
+    workSessionTitle: string
+    botId: string
+    requestId: number
+    steps: ComputerSetupStep[]
+  }): void
+  /** Called when a local `bot_work` session's escalated Computer Use request settles. */
+  botWorkComputerRequestSettled?(workSessionId: string, key: string): void
   /** A file the user sent in one of a Bot's chats, for the Bot's space to keep. */
   botChatFileSent?(
     sessionId: string,
@@ -2265,6 +2288,8 @@ interface AppRequest {
   sessionId: string
   entryId: string
   answer: { decision: ComputerAppDecision; device: FromDevice | null } | null
+  /** Linked card mirrored into a Bot's main conversation when escalated from `bot_work`. */
+  mirrored?: { sessionId: string; entryId: string }
 }
 
 /** A new origin that waits for the user, and the first answer a window or device gave it. */
@@ -2924,7 +2949,12 @@ export class SessionManager {
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
   private readonly setupRequests = new Map<
     number,
-    { sessionId: string; entryId: string; declinedBy: FromDevice | null }
+    {
+      sessionId: string
+      entryId: string
+      declinedBy: FromDevice | null
+      mirrored?: { sessionId: string; entryId: string }
+    }
   >()
   /** Each blocking macOS file access request that waits, by its service request id. */
   private readonly fileAccessWaitMap = new Map<
@@ -7675,6 +7705,24 @@ export class SessionManager {
     )
   }
 
+  /** Records an immediately-applied Bot self-update receipt line in the conversation thread (no confirmation wait). */
+  botChangeApplied(sessionId: string, ask: BotAsk, outcome: BotChangeOutcome): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: BotChangeEntry = {
+      kind: 'bot_change',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: this.now(),
+      outcome,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    if (live.saved) this.persist(live)
+    return entry.id
+  }
+
   /** Records the settled outcome on a Bot confirmation card entry. */
   botSettled(sessionId: string, entryId: string, outcome: BotChangeOutcome): void {
     const live = this.live.get(sessionId)
@@ -7806,9 +7854,18 @@ export class SessionManager {
       })
   }
 
-  /** 当前等待用户直接就地处理的非工具请求数（扣除由 Bot 接管/上报的 `live.permissions`）。 */
+  /** 当前等待用户直接就地处理的非工具请求数（扣除由 Bot 接管/上报的 `live.permissions` 与镜像到主对话的 Computer Use 卡片）。 */
   private directWaitingCountOf(live: Live, now = this.now()): number {
-    return Math.max(0, this.waitingCountOf(live, now) - live.permissions.size)
+    let mirrored = 0
+    for (const requestId of live.apps.keys()) {
+      const req = this.appRequests.get(requestId)
+      if (req && req.sessionId === live.id && req.mirrored) mirrored++
+    }
+    for (const requestId of live.setups.keys()) {
+      const req = this.setupRequests.get(requestId)
+      if (req && req.sessionId === live.id && req.mirrored) mirrored++
+    }
+    return Math.max(0, this.waitingCountOf(live, now) - live.permissions.size - mirrored)
   }
 
   /** 返回当前等待中请求的标识列表：权限用 requestId，其余用条目 ID。 */
@@ -7826,11 +7883,23 @@ export class SessionManager {
 
   /** 返回不经 Bot 接管/上报的非工具等待项标识列表，供 `bot_work` 的角标与推送同步使用。 */
   private directWaitingIdsOf(live: Live, now = this.now()): string[] {
+    const directApps: string[] = []
+    for (const [requestId, entryId] of live.apps) {
+      const req = this.appRequests.get(requestId)
+      if (req && req.sessionId === live.id && req.mirrored) continue
+      directApps.push(entryId)
+    }
+    const directSetups: string[] = []
+    for (const [requestId, entryId] of live.setups) {
+      const req = this.setupRequests.get(requestId)
+      if (req && req.sessionId === live.id && req.mirrored) continue
+      directSetups.push(entryId)
+    }
     return [
       ...live.workRequests.keys(),
       ...this.activeOriginEntryIds(live, now),
-      ...live.apps.values(),
-      ...live.setups.values(),
+      ...directApps,
+      ...directSetups,
       ...live.fileAccessRequests.values(),
       ...(live.ask ? [live.ask.entryId] : []),
     ]
@@ -9962,21 +10031,85 @@ export class SessionManager {
     }
   }
 
-  /** 拒绝用户对 Bot 所属工作会话执行写操作（发消息、改配置、重命名、删除等）。 */
+  /** Resolves the effective visibility of a local `bot_work` session (`bot_private` or `project`). */
+  botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility {
+    if (record.bot?.visibility === 'project' || record.bot?.visibility === 'bot_private') {
+      return record.bot.visibility
+    }
+    const botId = record.bot?.botId
+    return (botId ? this.deps.botDefaultWorkVisibility?.(botId) : undefined) ?? 'bot_private'
+  }
+
+  /** Whether a local `bot_work` session is read-only to the user (`bot_private`); `project` visibility allows collaboration. */
+  isBotWorkReadOnly(sessionId: string): boolean {
+    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
+    if (!record || record.origin !== 'bot_work') return false
+    return this.botWorkVisibilityOf(record) !== 'project'
+  }
+
+  /**
+   * Toggles a `bot_work` session's visibility (`bot_private` ↔ `project`) in place without
+   * interrupting any running turn, moving directories/worktrees, or copying context.
+   */
+  setBotWorkVisibility(sessionId: string, visibility: BotWorkVisibility): void {
+    this.assertRegistered(sessionId)
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'bot_work' || !record.bot) {
+      throw new HostError('restricted', 'Only Bot work sessions support changing visibility.')
+    }
+    if (!record.projectPath || this.isScratchRecord(record)) {
+      throw new HostError(
+        'restricted',
+        'Only project-scoped Bot work sessions can be shown in a project.',
+      )
+    }
+    if (visibility === 'project') {
+      const registered =
+        this.deps.projects.find(record.projectPath) ??
+        (record.projectOwner !== undefined
+          ? this.deps.projects.findPrimary(record.projectOwner)
+          : undefined)
+      if (!registered) {
+        throw new HostError(
+          'restricted',
+          'Only Bot work sessions in a registered project can be moved to the project list.',
+        )
+      }
+    }
+    if (record.bot.visibility === visibility) return
+    const nextBot: BotSessionRef = { ...record.bot, visibility }
+    record.bot = nextBot
+    const live = this.live.get(record.id)
+    if (live) {
+      if (live.record !== record) {
+        live.record.bot = { ...nextBot }
+      }
+      this.update(live, { bot: { ...nextBot } })
+      this.touch(live.id)
+      if (live.saved) this.persist(live)
+    } else {
+      this.touch(record.id)
+    }
+    this.saveIndex(record.id)
+    this.deps.onBotWorkVisibilityChanged?.(record.id, visibility)
+  }
+
+  /** 拒绝用户对 `bot_private` 态的 Bot 所属工作会话执行写操作；`project` 态允许用户直接协作。 */
   assertUserWritable(sessionId: string): void {
-    if (this.records.get(sessionId)?.origin === 'bot_work') {
+    if (this.isBotWorkReadOnly(sessionId)) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
   }
 
   /**
-   * 仅允许用户在 `bot_work` 工作会话非运行态且末轮明确处于失败/可重试态时原地点击重试，
-   * 其余状态（运行中、等待审批、已成功结束或已取消）仍按只读规则严格拦截。
+   * 仅允许用户在 `bot_private` 的 `bot_work` 工作会话非运行态且末轮明确处于失败/可重试态时原地点击重试；
+   * `project` 态工作会话已开放用户协作，直接放行。
    */
   async assertUserRetryableBotWork(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_work') return
+    if (!this.isBotWorkReadOnly(sessionId)) return
     if (this.isArchived(record)) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
@@ -10515,6 +10648,22 @@ export class SessionManager {
   }
 
   /**
+   * Whether `sessionId` is a personal owner-direct `bot_main` chat (never `bot_work`, external
+   * channel groups/DMs, webhooks, routines, Kettu internal turns, or inter-session turns).
+   */
+  isOwnerDirectBotMain(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'bot_main') return false
+    if (record.bot?.sourceKind === 'channel' || isExternalBotSource(record.bot?.sourceKind)) {
+      return false
+    }
+    if (live?.channelTurn) return false
+    if (live?.turn && !live.userTurn) return false
+    return true
+  }
+
+  /**
    * Whether `sessionId` is currently running a turn started by the user's own direct message in a
    * personal Bot conversation (`bot_main`) — never `bot_work`, routines, webhooks, external
    * channels (groups or DMs), Kettu internal turns, or inter-session/`from` turns.
@@ -10780,6 +10929,20 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
+    if (
+      live.record.origin === 'bot_work' &&
+      live.record.bot &&
+      this.deps.botWorkComputerAppRequested
+    ) {
+      this.deps.botWorkComputerAppRequested({
+        workSessionId: live.id,
+        workSessionTitle: this.titleOf(live),
+        botId: live.record.bot.botId,
+        requestId,
+        app,
+      })
+      return
+    }
     this.deps.events.attention(
       live.id,
       'permission',
@@ -10789,35 +10952,91 @@ export class SessionManager {
     )
   }
 
+  /**
+   * Mirrors a pending local `bot_work` Computer Use app approval card into the Bot's main
+   * conversation so the user can approve/deny it directly and wake the work session.
+   */
+  async mirrorComputerAppToBotMain(
+    mainSessionId: string,
+    requestId: number,
+    app: ComputerApp,
+    workSessionId: string,
+    workSessionTitle: string,
+  ): Promise<string | null> {
+    const waiting = this.appRequests.get(requestId)
+    if (!waiting || waiting.mirrored || !this.records.has(mainSessionId)) return null
+    const mainLive = await this.revive(mainSessionId)
+    if (this.appRequests.get(requestId) !== waiting || waiting.mirrored) return null
+    const entry: ComputerAppEntry = {
+      kind: 'computer_app',
+      id: this.nextId(mainLive),
+      requestId,
+      appId: app.id,
+      appName: app.name,
+      decision: null,
+      workSessionId,
+      workSessionTitle,
+      after: agentEntryBefore(mainLive.thread),
+    }
+    mainLive.apps.set(requestId, entry.id)
+    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
+    this.emit(mainLive, [{ op: 'entry.add', entry }])
+    const status = mainLive.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(mainLive, { status: 'awaiting_permission' })
+    }
+    this.touch(mainLive.id)
+    this.persist(mainLive)
+    if (this.live.has(workSessionId)) this.touch(workSessionId)
+    this.updateBadge()
+    this.deps.events.attention(
+      mainLive.id,
+      'permission',
+      this.titleOf(mainLive),
+      t('attention.computerApp', { app: app.name }),
+      { id: entry.id },
+    )
+    return entry.id
+  }
+
   /** The wait ended, so the card takes the answer, labelled with the device that gave it. */
   computerAppSettled(requestId: number, decision: ComputerAppAnswer): void {
     const waiting = this.appRequests.get(requestId)
     if (!waiting) return
     this.appRequests.delete(requestId)
-    const live = this.live.get(waiting.sessionId)
-    if (!live) return
-    live.apps.delete(requestId)
     const device =
       decision !== 'timeout' && waiting.answer?.decision === decision ? waiting.answer.device : null
-    if (decision !== 'timeout') {
-      live.appsAnswered.set(waiting.entryId, device)
-      if (live.appsAnswered.size > ANSWERS_KEPT) {
-        live.appsAnswered.delete(live.appsAnswered.keys().next().value!)
+    const settleOn = (targetSessionId: string, targetEntryId: string) => {
+      const live = this.live.get(targetSessionId)
+      if (!live) return
+      live.apps.delete(requestId)
+      if (decision !== 'timeout') {
+        live.appsAnswered.set(targetEntryId, device)
+        if (live.appsAnswered.size > ANSWERS_KEPT) {
+          live.appsAnswered.delete(live.appsAnswered.keys().next().value!)
+        }
       }
+      const entry = live.thread.byId[targetEntryId]
+      if (entry?.kind === 'computer_app') {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: targetEntryId,
+            changes: { decision, ...(device ? { device } : {}) },
+          },
+        ])
+      }
+      this.stopWaiting(live)
+      this.touch(live.id)
     }
-    const entry = live.thread.byId[waiting.entryId]
-    if (entry?.kind === 'computer_app') {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: waiting.entryId,
-          changes: { decision, ...(device ? { device } : {}) },
-        },
-      ])
+    settleOn(waiting.sessionId, waiting.entryId)
+    if (waiting.mirrored) {
+      settleOn(waiting.mirrored.sessionId, waiting.mirrored.entryId)
     }
-    this.stopWaiting(live)
-    this.touch(live.id)
     this.updateBadge()
+    if (waiting.mirrored) {
+      this.deps.botWorkComputerRequestSettled?.(waiting.sessionId, `computer_app:${requestId}`)
+    }
   }
 
   /**
@@ -10870,6 +11089,20 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
+    if (
+      live.record.origin === 'bot_work' &&
+      live.record.bot &&
+      this.deps.botWorkComputerSetupRequested
+    ) {
+      this.deps.botWorkComputerSetupRequested({
+        workSessionId: live.id,
+        workSessionTitle: this.titleOf(live),
+        botId: live.record.bot.botId,
+        requestId,
+        steps,
+      })
+      return
+    }
     this.deps.events.attention(
       live.id,
       'permission',
@@ -10879,12 +11112,68 @@ export class SessionManager {
     )
   }
 
+  /**
+   * Mirrors a pending local `bot_work` Computer Use setup card into the Bot's main conversation
+   * so the user can finish setup or decline directly without the work session timing out silently.
+   */
+  async mirrorComputerSetupToBotMain(
+    mainSessionId: string,
+    requestId: number,
+    steps: ComputerSetupStep[],
+    workSessionId: string,
+    workSessionTitle: string,
+  ): Promise<string | null> {
+    const waiting = this.setupRequests.get(requestId)
+    if (!waiting || waiting.mirrored || !this.records.has(mainSessionId)) return null
+    const mainLive = await this.revive(mainSessionId)
+    if (this.setupRequests.get(requestId) !== waiting || waiting.mirrored) return null
+    const sourceEntry = this.live.get(waiting.sessionId)?.thread.byId[waiting.entryId]
+    const done = sourceEntry?.kind === 'computer_setup' ? [...sourceEntry.done] : []
+    const entry: ComputerSetupEntry = {
+      kind: 'computer_setup',
+      id: this.nextId(mainLive),
+      requestId,
+      steps,
+      done,
+      outcome: null,
+      workSessionId,
+      workSessionTitle,
+      after: agentEntryBefore(mainLive.thread),
+    }
+    mainLive.setups.set(requestId, entry.id)
+    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
+    this.emit(mainLive, [{ op: 'entry.add', entry }])
+    const status = mainLive.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(mainLive, { status: 'awaiting_permission' })
+    }
+    this.touch(mainLive.id)
+    this.persist(mainLive)
+    if (this.live.has(workSessionId)) this.touch(workSessionId)
+    this.updateBadge()
+    this.deps.events.attention(
+      mainLive.id,
+      'permission',
+      this.titleOf(mainLive),
+      t('attention.computerSetup'),
+      { id: entry.id },
+    )
+    return entry.id
+  }
+
   /** Steps of a waiting setup were done: its card moves on to the next. */
   computerSetupDone(requestId: number, done: ComputerSetupStep[]): void {
     const waiting = this.setupRequests.get(requestId)
-    const live = waiting && this.live.get(waiting.sessionId)
-    if (!waiting || !live || live.thread.byId[waiting.entryId]?.kind !== 'computer_setup') return
-    this.emit(live, [{ op: 'entry.update', id: waiting.entryId, changes: { done } }])
+    if (!waiting) return
+    const updateOn = (targetSessionId: string, targetEntryId: string) => {
+      const live = this.live.get(targetSessionId)
+      if (!live || live.thread.byId[targetEntryId]?.kind !== 'computer_setup') return
+      this.emit(live, [{ op: 'entry.update', id: targetEntryId, changes: { done } }])
+    }
+    updateOn(waiting.sessionId, waiting.entryId)
+    if (waiting.mirrored) {
+      updateOn(waiting.mirrored.sessionId, waiting.mirrored.entryId)
+    }
   }
 
   /** The setup ended: the card shows how, with the device that said Not now. */
@@ -10892,23 +11181,32 @@ export class SessionManager {
     const waiting = this.setupRequests.get(requestId)
     if (!waiting) return
     this.setupRequests.delete(requestId)
-    const live = this.live.get(waiting.sessionId)
-    if (!live) return
-    live.setups.delete(requestId)
     const device = outcome === 'declined' ? waiting.declinedBy : null
-    const entry = live.thread.byId[waiting.entryId]
-    if (entry?.kind === 'computer_setup') {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: waiting.entryId,
-          changes: { outcome, ...(device ? { device } : {}) },
-        },
-      ])
+    const settleOn = (targetSessionId: string, targetEntryId: string) => {
+      const live = this.live.get(targetSessionId)
+      if (!live) return
+      live.setups.delete(requestId)
+      const entry = live.thread.byId[targetEntryId]
+      if (entry?.kind === 'computer_setup') {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: targetEntryId,
+            changes: { outcome, ...(device ? { device } : {}) },
+          },
+        ])
+      }
+      this.stopWaiting(live)
+      this.touch(live.id)
     }
-    this.stopWaiting(live)
-    this.touch(live.id)
+    settleOn(waiting.sessionId, waiting.entryId)
+    if (waiting.mirrored) {
+      settleOn(waiting.mirrored.sessionId, waiting.mirrored.entryId)
+    }
     this.updateBadge()
+    if (waiting.mirrored) {
+      this.deps.botWorkComputerRequestSettled?.(waiting.sessionId, `computer_setup:${requestId}`)
+    }
   }
 
   /** Not now from a window or a device: the id of the setup the service is to end. */
@@ -12607,6 +12905,7 @@ export class SessionManager {
     return (
       record !== undefined &&
       record.origin !== 'subagent' &&
+      !(record.origin === 'bot_work' && this.botWorkVisibilityOf(record) !== 'project') &&
       !live?.prepared &&
       !this.missing.has(sessionId) &&
       (includeArchived || (!this.isArchived(record) && !this.isProjectArchived(record)))
@@ -32446,7 +32745,11 @@ export class SessionManager {
           this.syncTaskModeOverride(live, value)
         }
         if (live.saved) this.persist(live)
-        if (!opts.fromBotLevel && live.record.origin === 'bot_main') {
+        if (
+          !opts.fromBotLevel &&
+          (live.record.origin === 'bot_main' ||
+            (live.record.origin === 'bot_work' && !this.isBotWorkReadOnly(sessionId)))
+        ) {
           live.routineScope = null
           live.routineMode = null
           if (!live.record.botModeChosen) {
@@ -32552,10 +32855,11 @@ export class SessionManager {
         ) {
           this.syncTaskModeOverride(live, value)
         }
-        // Bot 对话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
+        // Bot 对话或 project 协作态 Bot 工作会话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
         if (
           !opts.fromBotLevel &&
-          live.record.origin === 'bot_main' &&
+          (live.record.origin === 'bot_main' ||
+            (live.record.origin === 'bot_work' && !this.isBotWorkReadOnly(sessionId))) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
@@ -33169,6 +33473,9 @@ export class SessionManager {
       ...(this.isScratchRecord(record) ? { scratch: true } : {}),
       origin: record.origin,
       botId: record.bot?.botId ?? null,
+      ...(record.origin === 'bot_work'
+        ? { botVisibility: this.botWorkVisibilityOf(record) }
+        : {}),
       ...(record.origin === 'routine'
         ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
         : {}),
@@ -33381,13 +33688,16 @@ export class SessionManager {
   }
 
   /**
-   * Whether the session's agent changes Kettu's settings without asking: a session the user
-   * started, in Full access at this moment. One another session started, a workflow step's and a
-   * routine's always ask, as do agents whose modes Kettu cannot rank.
+   * Whether the session's agent changes Kettu's non-sensitive settings without asking: a session the
+   * user started or an owner-direct `bot_main` chat, in Full access at this moment. Derived
+   * sessions, `bot_work`, external channels, workflow steps, routines, and unranked agents never do.
    */
   settingsFullAccess(sessionId: string): boolean {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record || record.origin !== 'user' || record.startedBy) return false
+    if (!record) return false
+    const allowed =
+      (record.origin === 'user' && !record.startedBy) || this.isOwnerDirectBotMain(sessionId)
+    if (!allowed) return false
     return this.starterRank(sessionId) === 4
   }
 
@@ -34875,17 +35185,24 @@ export class SessionManager {
   }
 
   /**
-   * A Bot's message to one of the user's own sessions. It never steers into or stops the user's
-   * turn: it starts a turn of its own once the session is idle, at the lower of the Bot's level
-   * and the session's mode, which Kettu holds by switching the session to an asking mode for that
-   * turn and putting the user's mode back after it.
+   * A Bot's message to one of the user's own sessions (or its own collaborative `project` work
+   * session). Each turn runs at the lower of the Bot's level and the session's mode, which Kettu
+   * holds by switching the session to an asking mode for that turn and putting the user's mode
+   * back after it. When `options.now` is true (owner-direct non-read Bot), interrupts or steers a
+   * running turn without bypassing lowered-mode clamping.
    */
-  async sendFromBot(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery> {
+  async sendFromBot(
+    sessionId: string,
+    text: string,
+    from: FromSession,
+    options?: { now?: boolean },
+  ): Promise<ToolDelivery> {
     const bot = from.bot
     if (!bot) throw invalidParams('A Bot message needs its Bot.')
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record) throw notFound(`Session ${sessionId} was not found.`)
-    if (record.bot || record.origin !== 'user') {
+    const ownWork = record.origin === 'bot_work' && record.bot?.botId === bot.id
+    if (!ownWork && (record.bot || record.origin !== 'user')) {
       throw new HostError('restricted', "A Bot can write only into the user's own sessions.")
     }
     if (this.isArchived(record)) {
@@ -34903,19 +35220,67 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
-    if (this.botTurnPlan(live, bot.level) === null) {
+    const plan = this.botTurnPlan(live, bot.level)
+    if (plan === null) {
       throw new HostError(
         'restricted',
         `Kettu cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
+        { botGrantTooNarrow: true },
       )
     }
+    const now = options?.now === true
     const item: QueuedPrompt = {
       id: randomUUID(),
       content: [{ type: 'text', text }],
       at: this.now(),
       from,
     }
-    this.enqueueInterSession(live, item)
+    if (now && working) {
+      // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
+      // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
+      if (plan.mode === null && this.canSteerInterSession(live)) {
+        this.enqueueInterSession(live, item, true)
+        live.deliveringInterSession = true
+        let outcome: 'injected' | 'promptRequired'
+        try {
+          outcome = await this.steerInterSessionBatch(live, [item])
+        } catch (error) {
+          const reason = (error as Error).message
+          this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${reason}`)
+          return { delivered: 'queued', reason }
+        } finally {
+          live.deliveringInterSession = false
+        }
+        if (outcome === 'injected') {
+          if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
+          return { delivered: 'steered' }
+        }
+        if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
+          const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
+          if (!stillPending) return { delivered: 'sent' }
+        }
+        return { delivered: 'queued', reason: 'its turn was ending' }
+      }
+      this.enqueueInterSession(live, item, true)
+      if (!live.turn || live.turn.ended) {
+        if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
+          const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
+          if (!stillPending) return { delivered: 'sent' }
+        }
+        return { delivered: 'queued', reason: 'its turn was ending' }
+      }
+      live.sendNextInterSession = true
+      try {
+        await this.cancel(live.id)
+        return { delivered: 'interrupted' }
+      } catch (error) {
+        live.sendNextInterSession = false
+        const reason = (error as Error).message
+        this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${reason}`)
+        return { delivered: 'queued', reason }
+      }
+    }
+    this.enqueueInterSession(live, item, now)
     if (this.drainInterSessionSync(live)) {
       const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
       return stillPending ? { delivered: 'queued' } : { delivered: 'sent' }
