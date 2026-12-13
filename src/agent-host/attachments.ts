@@ -129,6 +129,7 @@ const TEXT_TYPES: Record<string, string> = {
   '.jsx': 'text/javascript',
   '.ts': 'text/x-typescript',
   '.tsx': 'text/x-typescript',
+  '.ets': 'text/x-typescript',
   '.py': 'text/x-python',
   '.go': 'text/x-go',
   '.rs': 'text/x-rust',
