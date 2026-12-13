@@ -1,22 +1,39 @@
 diff --git a/web/pdf_viewer.mjs b/web/pdf_viewer.mjs
-index 8e4a82d3e8cde9f27ee4878534afeed701f1c017..8645a47a02f668be1d1b5615b39be4441ef27ee6 100644
+index 8e4a82d..d62da0a 100644
 --- a/web/pdf_viewer.mjs
 +++ b/web/pdf_viewer.mjs
-@@ -6317,11 +6317,61 @@ class TextLayerBuilder {
+@@ -6205,6 +6205,7 @@ class TextLayerBuilder {
+   #renderingDone = false;
+   #textLayer = null;
+   static #textLayers = new Map();
++  static #dirtyTextLayers = new Set();
+   static #selectionChangeAC = null;
+   constructor({
+     pdfPage,
+@@ -6293,6 +6294,7 @@ class TextLayerBuilder {
+     } : null;
+     div.addEventListener("mousedown", () => {
+       div.classList.add("selecting");
++      TextLayerBuilder.#dirtyTextLayers.add(div);
+     }, opts);
+     div.addEventListener("copy", event => {
+       if (!this.#enablePermissions) {
+@@ -6306,7 +6308,9 @@ class TextLayerBuilder {
+   }
+   static #removeGlobalSelectionListener(textLayerDiv) {
+     this.#textLayers.delete(textLayerDiv);
++    this.#dirtyTextLayers.delete(textLayerDiv);
+     if (this.#textLayers.size === 0) {
++      this.#dirtyTextLayers.clear();
+       this.#selectionChangeAC?.abort();
+       this.#selectionChangeAC = null;
+     }
+@@ -6317,11 +6321,62 @@ class TextLayerBuilder {
      }
      this.#selectionChangeAC = new AbortController();
      const signal = globalAbortSignal ? AbortSignal.any([this.#selectionChangeAC.signal, globalAbortSignal]) : this.#selectionChangeAC.signal;
-+    // Patched for mozilla/pdf.js#22466: avoid mutating .textLayer DOM or cloning
-+    // ranges on global keyup/selectionchange events outside rendered text layers.
-+    const isDirty = (end, textLayer) => textLayer.classList.contains("selecting") || end.style.width !== "" || end.style.height !== "" || textLayer.lastElementChild !== end;
-+    const hasDirtyTextLayer = () => {
-+      for (const [textLayerDiv, endDiv] of this.#textLayers) {
-+        if (isDirty(endDiv, textLayerDiv)) {
-+          return true;
-+        }
-+      }
-+      return false;
-+    };
++    // Patched for mozilla/pdf.js#22466: avoid mutating or scanning clean .textLayer
++    // nodes on global keyup/selectionchange/pointerup/blur events outside PDF text layers.
 +    const isNodeInTextLayer = node => {
 +      if (!node) {
 +        return false;
@@ -50,9 +67,6 @@ index 8e4a82d3e8cde9f27ee4878534afeed701f1c017..8645a47a02f668be1d1b5615b39be444
 -      end.style.width = "";
 -      end.style.height = "";
 -      textLayer.classList.remove("selecting");
-+      if (!isDirty(end, textLayer)) {
-+        return;
-+      }
 +      if (textLayer.lastElementChild !== end) {
 +        textLayer.append(end);
 +      }
@@ -65,22 +79,46 @@ index 8e4a82d3e8cde9f27ee4878534afeed701f1c017..8645a47a02f668be1d1b5615b39be444
 +      if (textLayer.classList.contains("selecting")) {
 +        textLayer.classList.remove("selecting");
 +      }
++      this.#dirtyTextLayers.delete(textLayer);
++    };
++    const resetDirty = () => {
++      if (this.#dirtyTextLayers.size === 0) {
++        return;
++      }
++      for (const textLayerDiv of this.#dirtyTextLayers) {
++        const endDiv = this.#textLayers.get(textLayerDiv);
++        if (endDiv) {
++          reset(endDiv, textLayerDiv);
++        }
++      }
++      this.#dirtyTextLayers.clear();
      };
      let isPointerDown = false;
      document.addEventListener("pointerdown", () => {
-@@ -6342,17 +6392,28 @@ class TextLayerBuilder {
-       signal
+@@ -6331,19 +6386,19 @@ class TextLayerBuilder {
      });
-     document.addEventListener("keyup", () => {
--      if (!isPointerDown) {
--        this.#textLayers.forEach(reset);
-+      if (isPointerDown || !hasDirtyTextLayer()) {
-+        return;
-       }
-+      this.#textLayers.forEach(reset);
+     document.addEventListener("pointerup", () => {
+       isPointerDown = false;
+-      this.#textLayers.forEach(reset);
++      resetDirty();
      }, {
        signal
      });
+     window.addEventListener("blur", () => {
+       isPointerDown = false;
+-      this.#textLayers.forEach(reset);
++      resetDirty();
+     }, {
+       signal
+     });
+     document.addEventListener("keyup", () => {
+       if (!isPointerDown) {
+-        this.#textLayers.forEach(reset);
++        resetDirty();
+       }
+     }, {
+       signal
+@@ -6351,8 +6406,14 @@ class TextLayerBuilder {
      var isFirefoxOrModernChromium, prevRange;
      document.addEventListener("selectionchange", () => {
        const selection = document.getSelection();
@@ -88,35 +126,63 @@ index 8e4a82d3e8cde9f27ee4878534afeed701f1c017..8645a47a02f668be1d1b5615b39be444
 -        this.#textLayers.forEach(reset);
 +      if (!selection || selection.rangeCount === 0) {
 +        prevRange = undefined;
-+        if (hasDirtyTextLayer()) {
-+          this.#textLayers.forEach(reset);
-+        }
++        resetDirty();
 +        return;
 +      }
 +      if (!selectionTouchesTextLayer(selection)) {
 +        prevRange = undefined;
-+        if (hasDirtyTextLayer()) {
-+          this.#textLayers.forEach(reset);
-+        }
++        resetDirty();
          return;
        }
        const activeTextLayers = new Set();
-@@ -6369,11 +6430,17 @@ class TextLayerBuilder {
-       }
-       for (const [textLayerDiv, endDiv] of this.#textLayers) {
-         if (activeTextLayers.has(textLayerDiv)) {
--          textLayerDiv.classList.add("selecting");
-+          if (!textLayerDiv.classList.contains("selecting")) {
-+            textLayerDiv.classList.add("selecting");
-+          }
-         } else {
-           reset(endDiv, textLayerDiv);
+@@ -6361,18 +6422,38 @@ class TextLayerBuilder {
+         if (range.collapsed && !isPointerDown) {
+           continue;
+         }
++        const ancestor = range.commonAncestorContainer;
++        const ancestorEl = ancestor?.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor?.parentElement;
++        const ancestorLayer = ancestorEl?.closest?.(".textLayer");
++        if (ancestorLayer && this.#textLayers.has(ancestorLayer)) {
++          activeTextLayers.add(ancestorLayer);
++          continue;
++        }
+         for (const textLayerDiv of this.#textLayers.keys()) {
+           if (!activeTextLayers.has(textLayerDiv) && range.intersectsNode(textLayerDiv)) {
+             activeTextLayers.add(textLayerDiv);
+           }
          }
        }
+-      for (const [textLayerDiv, endDiv] of this.#textLayers) {
+-        if (activeTextLayers.has(textLayerDiv)) {
++      for (const textLayerDiv of this.#dirtyTextLayers) {
++        if (!activeTextLayers.has(textLayerDiv)) {
++          const endDiv = this.#textLayers.get(textLayerDiv);
++          if (endDiv) {
++            reset(endDiv, textLayerDiv);
++          } else {
++            this.#dirtyTextLayers.delete(textLayerDiv);
++          }
++        }
++      }
++      for (const textLayerDiv of activeTextLayers) {
++        if (!textLayerDiv.classList.contains("selecting")) {
+           textLayerDiv.classList.add("selecting");
+-        } else {
+-          reset(endDiv, textLayerDiv);
+         }
++        this.#dirtyTextLayers.add(textLayerDiv);
++      }
 +      if (activeTextLayers.size === 0) {
 +        prevRange = undefined;
 +        return;
-+      }
+       }
        if (isFirefoxOrModernChromium === undefined) {
          isFirefoxOrModernChromium = getComputedStyle(this.#textLayers.values().next().value).getPropertyValue("-moz-user-select") === "none";
-         if (!isFirefoxOrModernChromium) {
+@@ -6410,6 +6491,7 @@ class TextLayerBuilder {
+         endDiv.style.height = parentTextLayer.style.height;
+         endDiv.style.userSelect = "text";
+         anchor.parentElement.insertBefore(endDiv, modifyStart ? anchor : anchor.nextSibling);
++        this.#dirtyTextLayers.add(parentTextLayer);
+       }
+       prevRange = range.cloneRange();
+     }, {

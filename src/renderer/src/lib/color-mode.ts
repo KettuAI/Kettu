@@ -1,3 +1,5 @@
+import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
+
 export type ColorMode = 'light' | 'dark'
 
 export interface ColorModeTransitionLike {
@@ -68,6 +70,7 @@ export function showColorMode(mode: ColorMode, fade: boolean, env?: ColorModeEnv
   const flip = (): void => {
     root.dataset.switchingTheme = ''
     root.dataset.theme = mode
+    invalidateThemeNoMotion()
   }
   // Only after a frame has drawn the new colors, or releasing them would start the transitions.
   const release = (): void =>
