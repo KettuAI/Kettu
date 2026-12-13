@@ -632,6 +632,7 @@ export class RoutinesManager {
       this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
       this.finish(live, 'cancelled', {})
     })
+    this.finishIfSessionIdle(live, sessionId, 'cancelled')
   }
 
   async runsOf(routineId: string, before?: number): Promise<RunPage> {
@@ -1390,6 +1391,30 @@ export class RoutinesManager {
       this.deps.log('warn', `Could not stop the run at its time limit: ${messageOf(error)}`)
       this.finish(live, 'timed_out', {})
     })
+    this.finishIfSessionIdle(live, sessionId, 'timed_out')
+  }
+
+  /**
+   * Settles a timed-out or cancelled run immediately when `sessions.cancel()` returned without an
+   * active turn (so `turnEnded` will never arrive to close the run).
+   */
+  private finishIfSessionIdle(
+    live: LiveRun,
+    sessionId: string,
+    status: 'timed_out' | 'cancelled',
+  ): void {
+    if (this.runs.get(live.run.id) !== live) return
+    const exists = this.deps.sessions.has(sessionId)
+    const summary = exists ? this.deps.sessions.summary(sessionId) : null
+    const idleOrGone =
+      !exists ||
+      (summary !== null &&
+        summary.status !== 'running' &&
+        summary.status !== 'starting' &&
+        summary.status !== 'awaiting_permission')
+    if (idleOrGone) {
+      this.finish(live, status, {})
+    }
   }
 
   private liveOfSession(sessionId: string): LiveRun | null {

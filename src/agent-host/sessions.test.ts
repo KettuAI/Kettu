@@ -30012,3 +30012,241 @@ describe('Bot lifecycle protections (#5441, #5539, #5479)', () => {
     expect(mainThread.entries).toEqual([])
   })
 })
+
+describe('Non-interactive startup option failures and agy session/new self-healing (#5510)', () => {
+  const modeOption: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'dangerously-skip-permissions',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'dangerously-skip-permissions', name: 'Full access' },
+    ],
+  }
+  const modelOption: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'gemini-4-neon',
+    choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+  }
+
+  it('recycles and retries once when Antigravity session/new returns mode-only config, recovering bot_work cleanly (#5510)', async () => {
+    const repo = path.join(dir, 'repo-agy-self-heal')
+    await mkdir(repo, { recursive: true })
+
+    let newCalls = 0
+    const recycled: string[] = []
+    const prompted: string[] = []
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        newCalls += 1
+        return {
+          sessionId: `agy-s-${newCalls}`,
+          config: newCalls === 1 ? [modeOption] : [modeOption, modelOption],
+        }
+      },
+      setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
+        [modeOption, modelOption].map((o) => (o.id === id ? { ...o, value } : o)),
+      prompt: async (acpId: string) => {
+        prompted.push(acpId)
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('antigravity', [modeOption, modelOption], repo)
+
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          recycleUnhealthy: async (_agentId: AgentId, reason: string) => {
+            recycled.push(reason)
+          },
+          status: () => ({
+            id: 'antigravity' as const,
+            name: 'Google Antigravity',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'antigravity',
+      model: 'gemini-4-neon',
+      prompt: 'Run task after self-heal',
+      title: 'Self-heal task',
+      level: 'full',
+      worktree: false,
+      bot: { botId: 'bot-heal', role: 'work', homeHostId: null, requestId: 'req-heal' },
+    })
+
+    expect(newCalls).toBe(2)
+    expect(recycled).toEqual(['empty model table on session/new'])
+    await vi.waitFor(() => {
+      expect(prompted).toEqual(['agy-s-2'])
+      expect(sessions.summary(created.sessionId).status).toBe('ready')
+    })
+    const opened = await sessions.open(created.sessionId)
+    expect(opened.session.queuePaused).toBe(false)
+    expect(opened.session.queue).toEqual([])
+  })
+
+  it('fails fast instead of deadlocking queuePaused for non-interactive starts while keeping interactive hold behavior (#5510)', async () => {
+    const repo = path.join(dir, 'repo-noninteractive-failfast')
+    await mkdir(repo, { recursive: true })
+
+    let seq = 0
+    const recycled: string[] = []
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      // Always returns mode-only config (missing model option), even after retry.
+      newSession: async () => ({ sessionId: `agy-broken-${++seq}`, config: [modeOption] }),
+      setConfigOption: async (_sid: string, id: string, value: string | boolean) =>
+        [modeOption].map((o) => (o.id === id ? { ...o, value } : o)),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('antigravity', [modeOption, modelOption], repo)
+
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          recycleUnhealthy: async (_agentId: AgentId, reason: string) => {
+            recycled.push(reason)
+          },
+          status: () => ({
+            id: 'antigravity' as const,
+            name: 'Google Antigravity',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. bot_work fails fast instead of returning a zombie queuePaused session.
+    await expect(
+      sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'antigravity',
+        model: 'gemini-4-neon',
+        prompt: 'Deadlock check',
+        title: 'Bot work',
+        level: 'full',
+        worktree: false,
+        bot: { botId: 'bot-deadlock', role: 'work', homeHostId: null, requestId: 'req-dl' },
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+    expect(recycled.length).toBeGreaterThanOrEqual(1)
+
+    // 2. Agent-started cross-session start_session (`startedBy`) also fails fast.
+    await expect(
+      sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Sub-task' }],
+        options: { model: 'gemini-4-neon' },
+        startedBy: 'parent-session',
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+
+    // 3. Routine run fails fast instead of hanging in running with queuePaused.
+    await expect(
+      sessions.createRun({
+        routine: {
+          routineId: 'r-000000000001',
+          runId: 'run-1',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: 'Check nightly',
+        mode: 'default',
+        scope: { level: 'read', web: false },
+        options: { model: 'gemini-4-neon' },
+      }),
+    ).rejects.toThrow(/Model/i)
+    expect(sessions.list()).toEqual([])
+
+    // 4. Interactive user session still keeps the composer warning + queuePaused hold behavior.
+    const interactive = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Interactive check' }],
+      options: { model: 'gemini-4-neon' },
+    })
+    const opened = await sessions.open(interactive.id)
+    expect(opened.session.queuePaused).toBe(true)
+    expect(opened.session.queue).toHaveLength(1)
+  })
+})

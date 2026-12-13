@@ -66,7 +66,10 @@ async function callSessionMcpTool(
 
 /** 搭建用真实 handleHostBridgeCall 互联的双 AgentHost 测试环境。 */
 async function setupTwoHosts() {
-  const hostB = await startTestHost({ fakeAs: ['claude-code', 'codex'] })
+  const hostB = await startTestHost({
+    fakeAs: ['claude-code', 'codex'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'bypassPermissions' },
+  })
   hosts.push(hostB)
   const portB = hostB.connect()
   await portB.request('projects.add', { path: hostB.project })

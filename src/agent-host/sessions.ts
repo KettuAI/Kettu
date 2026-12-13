@@ -468,6 +468,7 @@ import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp
 import {
   agyModelOptionOf,
   hasEmptyAgyModelTable,
+  isAgyModelOptionId,
   isAgyPoisonedModelError,
   isValidAgyModelId,
   pickFallbackAgyModel,
@@ -485,6 +486,7 @@ import {
   carryMode,
   isInactiveWhenMissing,
   lostValues,
+  lostValuesMessage,
   lostValuesNotice,
   type LostValue,
 } from './config-notice'
@@ -17002,15 +17004,23 @@ export class SessionManager {
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
-    const replaced =
-      this.deps.options?.started(
-        agentId,
-        cacheConfig,
-        pathKey(live.record.projectPath, this.deps.platform),
-        setup.modelLevels,
-        setup.modelSpeeds,
-      ) ?? []
-    if (own.length > 0)
+    const poisonedAgyNew =
+      !live.record.provider &&
+      harnessOf(agentId) === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config, {
+        requireModelOption: agyModelOptionOf(cached) !== undefined,
+      }) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+        ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
       acpSessionId: setup.sessionId,
@@ -17479,18 +17489,85 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     let setup
     let attach: SessionOptions | undefined
+    const openNewOnce = async (currentRuntime: AgentRuntime) => {
+      let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
+      if (this.startsInFullAccess(live, live.startValues)) {
+        nextAttach = { ...nextAttach, fullAccess: true }
+      }
+      try {
+        const nextSetup = await currentRuntime.connection.newSession(
+          await this.cwdOf(live),
+          nextAttach,
+        )
+        return { setup: nextSetup, attach: nextAttach }
+      } catch (error) {
+        nextAttach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
+    }
     try {
-      attach = await this.attachOptions(live.id, live.record, runtime)
-      if (this.startsInFullAccess(live, live.startValues)) attach = { ...attach, fullAccess: true }
-      setup = await runtime.connection.newSession(await this.cwdOf(live), attach)
+      const opened = await openNewOnce(runtime)
+      setup = opened.setup
+      attach = opened.attach
     } catch (error) {
-      attach?.providerLaunch?.bridgeLease?.release()
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
       const failed = this.failStart(live, error, { action: 'create' })
       // The first message waits for the sign-in, which retries the start and then sends it.
       if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
       throw failed
+    }
+    const cachedBeforeStart = this.deps.options?.get(live.record.agentId)?.config ?? []
+    const expectsAgyModel =
+      !live.record.provider &&
+      harnessOf(live.record.agentId) === 'antigravity' &&
+      (agyModelOptionOf(cachedBeforeStart) !== undefined ||
+        Object.keys(live.startValues).some((id) => isAgyModelOptionId(id, cachedBeforeStart)))
+    const isPoisonedAgySetup = (
+      currentRuntime: AgentRuntime,
+      currentSetup: { sessionId: string; config: ConfigOption[] },
+    ): boolean =>
+      !live.record.provider &&
+      harnessOf(live.record.agentId) === 'antigravity' &&
+      (hasEmptyAgyModelTable(currentSetup.config, { requireModelOption: expectsAgyModel }) ||
+        currentRuntime.connection.isAgySessionPoisoned?.(currentSetup.sessionId) === true)
+    if (
+      this.isNonInteractiveStart(live.record) &&
+      expectsAgyModel &&
+      isPoisonedAgySetup(runtime, setup) &&
+      !gone() &&
+      !this.stopped
+    ) {
+      // Antigravity occasionally returns a mode-only or empty-model session/new from a poisoned
+      // subprocess; recycle once and open a clean session before applying start options.
+      this.deps.diagnostics.log(
+        'warn',
+        `Session ${live.id} (${live.record.agentId}): session/new returned an empty or missing model table; retrying once with a fresh connection`,
+      )
+      this.deps.diagnostics.event(
+        live.record.agentId,
+        'agy poisoned process evicted',
+        `${live.id}: empty model table on session/new`,
+      )
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.removeUnlisted(live.id, runtime, setup.sessionId)
+      if (!runtime.init.capabilities.closeSession) {
+        await this.deps.agents
+          .recycleUnhealthy?.(live.record.agentId, 'empty model table on session/new')
+          .catch(() => {})
+      }
+      if (gone()) throw removedWhileStarting()
+      try {
+        runtime = await this.deps.agents.ensureReady(live.record.agentId)
+        const retried = await openNewOnce(runtime)
+        setup = retried.setup
+        attach = retried.attach
+      } catch (error) {
+        if (gone()) throw removedWhileStarting()
+        const failed = this.failStart(live, error, { action: 'create' })
+        if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
+        throw failed
+      }
     }
     if (live.startedMode) this.holdStartedMode(live, setup.config)
     if (gone()) {
@@ -17527,15 +17604,17 @@ export class SessionManager {
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
-    const replaced =
-      this.deps.options?.started(
-        agentId,
-        cacheConfig,
-        pathKey(live.record.projectPath, this.deps.platform),
-        setup.modelLevels,
-        setup.modelSpeeds,
-      ) ?? []
-    if (own.length > 0)
+    const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+        ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
@@ -17584,11 +17663,7 @@ export class SessionManager {
       config: setup.config,
       error: null,
     })
-    live.agyPoisonedProcess =
-      !live.record.provider &&
-      harnessOf(agentId) === 'antigravity' &&
-      (hasEmptyAgyModelTable(setup.config) ||
-        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+    live.agyPoisonedProcess = poisonedAgyNew
     this.save(live)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
@@ -17659,8 +17734,14 @@ export class SessionManager {
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
     // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
-    // model/session does not expose at all are not treated as fatal missing options.
+    // model/session does not expose at all are not treated as fatal missing options. When the
+    // session uses a custom model provider (`record.provider`), the model itself is enforced by
+    // the provider launch configuration rather than the harness's built-in model menu.
+    const providerModelIds = live.record.provider
+      ? this.modelOptionIdsOf(agentId, [...finalConfig, ...own, ...cached])
+      : null
     const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
+      if (providerModelIds?.has(id) && value === live.record.provider?.model) return []
       const resolved = resolveStartOption(finalConfig, id, value)
       if (resolved) return [{ ...resolved.option, value: resolved.value }]
       const fallback =
@@ -17672,13 +17753,29 @@ export class SessionManager {
         )
       return fallback ? [{ ...fallback, value }] : []
     })
-    const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
+    const missing = lostValues(wanted, finalConfig)
+    const notice = lostValuesNotice(missing, {
       subject: 'start',
       held: true,
     })
     if (!notice) {
       this.startFirst(live, first)
       return
+    }
+    if (this.isNonInteractiveStart(live.record)) {
+      // Headless background sessions have no composer or Resume button, so pausing the queue
+      // would deadlock them permanently; detach cleanly and fail fast to the caller.
+      const detail = lostValuesMessage(missing, 'start') ?? notice.description
+      this.deps.diagnostics.log(
+        'warn',
+        `Failing non-interactive ${live.record.origin} session ${live.id} instead of pausing queue: ${detail}`,
+      )
+      if (live.agyPoisonedProcess) {
+        await this.evictPoisonedAgySession(live, 'missing start option on non-interactive start')
+      } else {
+        await this.letGo(live).catch(() => {})
+      }
+      throw new HostError('agent_error', detail)
     }
     this.emit(live, [
       {
@@ -17707,6 +17804,17 @@ export class SessionManager {
     })
     this.persist(live)
     this.refreshRelease(live)
+  }
+
+  /** Whether `record` belongs to a headless background session with no interactive composer. */
+  private isNonInteractiveStart(record: SessionRecord): boolean {
+    return (
+      record.origin === 'bot_work' ||
+      record.origin === 'routine' ||
+      record.origin === 'task' ||
+      record.startedBy !== undefined ||
+      record.remoteStartedBy !== undefined
+    )
   }
 
   /**
