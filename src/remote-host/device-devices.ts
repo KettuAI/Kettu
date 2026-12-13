@@ -70,12 +70,29 @@ export function forChannel(data: unknown): unknown {
   return data
 }
 
+function isEmptyParams(params: unknown): boolean {
+  if (params === undefined) return true
+  return (
+    typeof params === 'object' &&
+    params !== null &&
+    !Array.isArray(params) &&
+    Object.keys(params).length === 0
+  )
+}
+
 export class DeviceDevices {
   private state: 'idle' | 'opening' | 'open' | 'ended' = 'idle'
   private port: PortChannel | null = null
   private generation = 0
   private readonly queued: Request[] = []
   private readonly waiting = new Set<number>()
+  private foreground = true
+  private clientWatching = false
+  private hostWatching = false
+  private watchSeq = 0
+  private nextInternalId = -1
+  private readonly internalIds = new Map<number, { seq: number; watching: boolean }>()
+  private readonly pendingWatch = new Map<number, number>()
 
   constructor(private readonly options: DeviceDevicesOptions) {}
 
@@ -83,9 +100,60 @@ export class DeviceDevices {
     if (this.state === 'ended') return
     if (this.queued.length + this.waiting.size >= MAX_WAITING)
       return this.refuse(request.id, tooMany())
-    if (this.state === 'open') return this.forward(request)
-    this.queued.push(request)
+    let outgoing = request
+    if (request.method === 'devices.unwatchList' && isEmptyParams(request.params)) {
+      this.watchSeq++
+      this.clientWatching = false
+      this.hostWatching = false
+      if (this.state === 'idle') {
+        if (typeof request.id === 'number') {
+          this.options.send({ type: 'response', id: request.id, result: null })
+        }
+        return
+      }
+    } else if (request.method === 'devices.watchList' && isEmptyParams(request.params)) {
+      const seq = ++this.watchSeq
+      this.clientWatching = true
+      if (this.options.device.deviceListWatch && !this.foreground) {
+        this.hostWatching = false
+        if (this.state === 'idle') {
+          if (typeof request.id === 'number') {
+            this.options.send({ type: 'response', id: request.id, result: null })
+          }
+          return
+        }
+        if (typeof request.id === 'number') this.pendingWatch.set(request.id, seq)
+        outgoing = { ...request, method: 'devices.unwatchList' }
+      } else {
+        this.hostWatching = true
+        if (typeof request.id === 'number') this.pendingWatch.set(request.id, seq)
+      }
+    }
+    if (this.state === 'open') return this.forward(outgoing)
+    this.queued.push(outgoing)
     if (this.state === 'idle') void this.openPort()
+  }
+
+  /**
+   * Suspends list watching while a `device-list-watch`-capable client is away or in the background,
+   * and restores it when the client returns to the foreground.
+   */
+  setForeground(foreground: boolean): void {
+    if (this.foreground === foreground) return
+    this.foreground = foreground
+    if (this.state === 'ended' || !this.options.device.deviceListWatch) return
+    const want = this.foreground && this.clientWatching
+    if (want === this.hostWatching) return
+    const seq = ++this.watchSeq
+    if (!want) {
+      this.hostWatching = false
+      if (this.state === 'open' || this.state === 'opening') {
+        this.sendInternal('devices.unwatchList', seq, false)
+      }
+      return
+    }
+    this.hostWatching = true
+    this.sendInternal('devices.watchList', seq, true)
   }
 
   /** Closes the port; with `error` the waiting requests get it and a later request opens again. */
@@ -95,6 +163,9 @@ export class DeviceDevices {
     this.port = null
     this.generation++
     this.state = error ? 'idle' : 'ended'
+    this.watchSeq++
+    this.clientWatching = false
+    this.hostWatching = false
     this.reset(error ?? unavailable())
     port?.close()
   }
@@ -106,6 +177,9 @@ export class DeviceDevices {
     if (generation !== this.generation) return port?.close()
     if (!port) {
       this.state = 'idle'
+      this.watchSeq++
+      this.clientWatching = false
+      this.hostWatching = false
       return this.reset(unavailable())
     }
     this.port = port
@@ -113,8 +187,25 @@ export class DeviceDevices {
     port.onMessage((data) => {
       if (this.port !== port) return
       const { type, id } = (data ?? {}) as Record<string, unknown>
-      if ((type === 'response' || type === 'error') && typeof id === 'number')
+      if ((type === 'response' || type === 'error') && typeof id === 'number') {
+        const internal = this.internalIds.get(id)
+        if (internal !== undefined) {
+          this.internalIds.delete(id)
+          if (type === 'error' && internal.watching && internal.seq === this.watchSeq) {
+            this.hostWatching = false
+          }
+          return
+        }
+        const pendingSeq = this.pendingWatch.get(id)
+        if (pendingSeq !== undefined) {
+          this.pendingWatch.delete(id)
+          if (type === 'error' && pendingSeq === this.watchSeq) {
+            this.clientWatching = false
+            this.hostWatching = false
+          }
+        }
         this.waiting.delete(id)
+      }
       this.options.send(forChannel(data))
     })
     port.onClose(() => {
@@ -122,23 +213,51 @@ export class DeviceDevices {
       this.options.log('warn', `The device port of paired device ${this.options.device.id} closed`)
       this.port = null
       this.state = 'idle'
+      this.watchSeq++
+      this.clientWatching = false
+      this.hostWatching = false
       this.reset(unavailable())
       this.options.send({ type: 'event', event: { type: 'devices.restarted' } })
     })
     for (const request of this.queued.splice(0)) this.forward(request)
   }
 
+  private sendInternal(
+    method: 'devices.watchList' | 'devices.unwatchList',
+    seq: number,
+    watching: boolean,
+  ): void {
+    const id = this.nextInternalId--
+    this.internalIds.set(id, { seq, watching })
+    const request: Request = { type: 'request', id, method, params: {} }
+    if (this.state === 'open') {
+      this.port?.send(request)
+      return
+    }
+    this.queued.push(request)
+    if (this.state === 'idle') void this.openPort()
+  }
+
   private forward(request: Request): void {
-    if (typeof request.id === 'number' && Number.isSafeInteger(request.id)) {
+    if (
+      typeof request.id === 'number' &&
+      Number.isSafeInteger(request.id) &&
+      !this.internalIds.has(request.id)
+    ) {
       this.waiting.add(request.id)
     }
     this.port?.send(request)
   }
 
   private reset(error: PortError): void {
-    for (const request of this.queued.splice(0)) this.refuse(request.id, error)
+    for (const request of this.queued.splice(0)) {
+      if (typeof request.id === 'number' && this.internalIds.has(request.id)) continue
+      this.refuse(request.id, error)
+    }
     for (const id of this.waiting) this.refuse(id, error)
     this.waiting.clear()
+    this.internalIds.clear()
+    this.pendingWatch.clear()
   }
 
   private refuse(id: unknown, error: PortError): void {

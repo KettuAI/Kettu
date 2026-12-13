@@ -6,6 +6,7 @@ import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { DeviceEvent, DeviceInput } from '@shared/device-host'
 import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
 import type { FromPort } from '@shared/port-rpc'
+import type { PortDevice } from '@shared/remote/device'
 import type { DriverEvents } from './driver'
 import type { FoundDevice } from './discovery'
 import { DeviceError, DeviceManager } from './devices'
@@ -39,6 +40,8 @@ const fake = vi.hoisted(() => {
       problem: 'runner-unsigned' | 'runner-untrusted' | 'ui-automation-off' | null
       message: string
     } | null,
+    /** Number of periodic/on-demand discovery list refreshes executed. */
+    listCalls: 0,
     env: {} as Record<string, string>,
     /** The AVD each running emulator was started from. */
     avds: new Map<string, string>(),
@@ -86,7 +89,10 @@ vi.mock('./discovery', () => ({
     adb: '/sdk/adb',
     emulator: '/sdk/emulator/emulator',
   }),
-  listSimulators: async () => fake.devices.filter((device) => device.kind === 'simulator'),
+  listSimulators: async () => {
+    fake.listCalls += 1
+    return fake.devices.filter((device) => device.kind === 'simulator')
+  },
   listPhysicalIos: async () =>
     fake.devices.filter((device) => device.platform === 'ios' && device.kind === 'physical'),
   listAndroid: async () => fake.devices.filter((device) => device.platform === 'android'),
@@ -207,6 +213,10 @@ vi.mock('./android', () => ({
 
 describe('device host request validators', () => {
   it('accepts well-formed requests', () => {
+    expect(validators['devices.watchList']({})).toEqual({})
+    expect(validators['devices.watchList'](undefined)).toEqual({})
+    expect(validators['devices.unwatchList']({})).toEqual({})
+    expect(validators['devices.unwatchList'](undefined)).toEqual({})
     expect(
       validators['devices.input']({
         deviceId: 'ios-sim:0E02CA7B-60D9-40F6-BCE1-C66A3DECAAEF',
@@ -222,6 +232,10 @@ describe('device host request validators', () => {
       deviceId: 'avd:Pixel_9',
       sessionId: 's1',
     })
+    expect(validators['devices.watchList']({})).toEqual({})
+    expect(validators['devices.watchList'](undefined)).toEqual({})
+    expect(validators['devices.unwatchList']({})).toEqual({})
+    expect(validators['devices.unwatchList'](undefined)).toEqual({})
     expect(
       validators['devices.input']({
         deviceId: 'android:emulator-5554',
@@ -229,6 +243,10 @@ describe('device host request validators', () => {
         input: { type: 'text', text: '你好\nworld' },
       }).input,
     ).toEqual({ type: 'text', text: '你好\nworld' })
+    expect(validators['devices.watchList']({})).toEqual({})
+    expect(validators['devices.watchList'](undefined)).toEqual({})
+    expect(validators['devices.unwatchList']({})).toEqual({})
+    expect(validators['devices.unwatchList'](undefined)).toEqual({})
     expect(
       validators['devices.input']({
         deviceId: 'ios-sim:x',
@@ -280,6 +298,8 @@ describe('device host request validators', () => {
       ['devices.stopAgent', { deviceId: 'ios-sim:x' }],
       ['devices.frame', { deviceId: 'ios-sim:x' }],
       ['devices.close', { deviceId: 'ios-sim:x', sessionId: 's1', shutdown: 'yes' }],
+      ['devices.watchList', { extra: 1 }],
+      ['devices.unwatchList', { extra: 1 }],
     ]
     for (const [method, params] of bad) {
       expect(() => validators[method](params), `${method} ${JSON.stringify(params)}`).toThrow(
@@ -355,6 +375,7 @@ beforeEach(async () => {
   fake.bootFails = false
   fake.physicalProbeResult = { ok: true }
   fake.physicalActionError = null
+  fake.listCalls = 0
   fake.env = {}
 })
 
@@ -753,7 +774,11 @@ describe('simulators the host booted', () => {
 /** The device host as main runs it, its agent calls in and a port per client. */
 function startHost(): {
   call(request: DeviceCall): Promise<DeviceCallAnswer>
-  port(): { request(method: string, params: unknown): Promise<unknown>; events: DeviceEvent[] }
+  port(device?: PortDevice | null): {
+    request(method: string, params: unknown): Promise<unknown>
+    close(): void
+    events: DeviceEvent[]
+  }
   /** A message from main, such as a turn that ended. */
   tell(message: MainToDeviceHost): void
   /** What the host told main besides its answers. */
@@ -790,11 +815,18 @@ function startHost(): {
         answers.set(callId, resolve)
         control!({ type: 'device-host:call', callId, call: request })
       }),
-    port: () => {
+    port: (device: PortDevice | null = null) => {
       const waiting = new Map<number, { resolve(v: unknown): void; reject(e: unknown): void }>()
       let toHost: ((data: unknown) => void) | null = null
+      let onClose: (() => void) | null = null
+      let closed = false
       let requests = 0
       const events: DeviceEvent[] = []
+      const close = (): void => {
+        if (closed) return
+        closed = true
+        onClose?.()
+      }
       host.connect(
         {
           send: (message: FromPort<DeviceEvent>) => {
@@ -803,13 +835,15 @@ function startHost(): {
             if (message.type === 'error') waiting.get(message.id)?.reject(message.error)
           },
           onMessage: (listener) => (toHost = listener),
-          onClose: () => undefined,
-          close: () => undefined,
+          onClose: (listener) => (onClose = listener),
+          close,
         },
-        1,
+        device ? -1 : 1,
+        device,
       )
       return {
         events,
+        close,
         request: (method, params) =>
           new Promise((resolve, reject) => {
             const id = ++requests
@@ -1240,5 +1274,116 @@ describe('DeviceManager agent-device cleanup hooks', () => {
 
     await devices.dispose()
     expect(disposed).toBe(1)
+  })
+})
+
+describe('device list polling with remote capabilities', () => {
+  const LEGACY_DEVICE: PortDevice = {
+    id: '1'.repeat(32),
+    name: 'Legacy Phone',
+  }
+  const WATCH_DEVICE_A: PortDevice = {
+    id: '2'.repeat(32),
+    name: 'Web Client A',
+    deviceListWatch: true,
+  }
+  const WATCH_DEVICE_B: PortDevice = {
+    id: '3'.repeat(32),
+    name: 'Web Client B',
+    deviceListWatch: true,
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps polling for legacy paired clients while their port is open and stops on close', async () => {
+    vi.useFakeTimers()
+    const host = startHost()
+    host.tell({ type: 'device-host:windows-visible', visible: false })
+
+    const legacy = host.port(LEGACY_DEVICE)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(2)
+
+    legacy.close()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(2)
+  })
+
+  it('polls for device-list-watch clients only while actively watching and cleans up on unwatch, close, and allow-devices off', async () => {
+    vi.useFakeTimers()
+    const host = startHost()
+    host.tell({ type: 'device-host:windows-visible', visible: false })
+
+    const remoteA = host.port(WATCH_DEVICE_A)
+    const remoteB = host.port(WATCH_DEVICE_B)
+
+    // Opening ports or doing a one-shot list does not start periodic polling.
+    await remoteA.request('devices.list', {})
+    expect(fake.listCalls).toBe(1)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(1)
+
+    // Starting watch on remoteA starts polling even while desktop windows are hidden.
+    await remoteA.request('devices.watchList', {})
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(2)
+
+    // Second watcher keeps polling active when the first unwatches.
+    await remoteB.request('devices.watchList', {})
+    await remoteA.request('devices.unwatchList', {})
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(3)
+
+    // Closing the last watching remote port stops polling automatically.
+    remoteB.close()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(3)
+
+    // Disabling allow-devices closes remote ports and clears their watch state.
+    await remoteA.request('devices.watchList', {})
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(4)
+    host.tell({ type: 'device-host:allow-devices', allowed: false })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(4)
+  })
+
+  it('separates local window visibility from remote list watchers', async () => {
+    vi.useFakeTimers()
+    const host = startHost()
+    const local = host.port()
+    const remote = host.port(WATCH_DEVICE_A)
+
+    await local.request('devices.watchList', {})
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(1)
+
+    // Hiding desktop windows pauses local polling when no remote client is watching.
+    host.tell({ type: 'device-host:windows-visible', visible: false })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(1)
+
+    // A remote watcher polls while desktop windows remain hidden.
+    await remote.request('devices.watchList', {})
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(2)
+
+    // Unwatching locally then showing desktop windows does not trigger a local catch-up refresh.
+    await local.request('devices.unwatchList', {})
+    host.tell({ type: 'device-host:windows-visible', visible: true })
+    await Promise.resolve()
+    expect(fake.listCalls).toBe(2)
+
+    await remote.request('devices.unwatchList', {})
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(2)
+
+    local.close()
+    remote.close()
   })
 })

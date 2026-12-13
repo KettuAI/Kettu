@@ -5103,4 +5103,21 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.summary']({ sessionId: '' }))
     rejects(() => posix['sessions.summary']({ sessionId: 'sess-1', includeFamily: 1 }))
   })
+
+  it('validates sessions.show optional focused boolean', () => {
+    expect(posix['sessions.show']({ sessionIds: ['sess-1'] })).toEqual({
+      sessionIds: ['sess-1'],
+    })
+    expect(posix['sessions.show']({ sessionIds: ['sess-1'], focused: true })).toEqual({
+      sessionIds: ['sess-1'],
+      focused: true,
+    })
+    expect(posix['sessions.show']({ sessionIds: ['sess-1'], focused: false })).toEqual({
+      sessionIds: ['sess-1'],
+      focused: false,
+    })
+    for (const bad of ['false', 0, null, {}]) {
+      rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], focused: bad }))
+    }
+  })
 })

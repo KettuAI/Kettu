@@ -3985,8 +3985,12 @@ export function createValidators(platform: Platform): Validators {
       if (o.sessionIds.length > SHOWN_SESSIONS) {
         throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
       }
+      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
+        throw invalidParams('focused must be a boolean')
+      }
       return {
         sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
+        ...(o.focused !== undefined ? { focused: o.focused } : {}),
       }
     },
     'sessions.prompt': (params) => {

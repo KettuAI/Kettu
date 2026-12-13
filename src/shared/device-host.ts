@@ -153,9 +153,9 @@ export interface DeviceFrame {
 export interface DeviceContract {
   'devices.environment': { params: Record<string, never>; result: DeviceEnvironment }
   'devices.list': { params: { sessionId?: string }; result: DeviceInfo[] }
-  /** 订阅设备列表轮询，供当前可见的设备界面按需开启周期发现。 */
+  /** Subscribes this port to periodic device discovery while a device list view is visible. */
   'devices.watchList': { params: Record<string, never>; result: void }
-  /** 取消设备列表轮询订阅；全部界面关闭且无远端设备连接时停止轮询。 */
+  /** Unsubscribes this port from periodic device discovery. */
   'devices.unwatchList': { params: Record<string, never>; result: void }
   /**
    * Boots the device if it is a simulator or emulator, and gives it to the session, which holds
