@@ -107,6 +107,11 @@
       "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
+    "strictPermissions": {
+      "name": "Strict permissions",
+      "description": "Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.",
+      "keywords": "strict permissions tighten guardrail confirm card approval bot website browser origin"
+    },
     "agentPasswords": {
       "name": "Let agents type passwords",
       "description": "Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.",
@@ -4142,6 +4147,7 @@
       "cloud": "Kettu’s account, relay, push, sharing to Kettu and problem reports go on or off with it.",
       "computer": "Agents will be able to read and operate the apps on this computer.",
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",
+      "strictPermissions": "Changes whether Kettu asks for confirmation before non-dangerous actions or lets them proceed directly.",
       "agentOff": "A turned-off agent stops its running turns and starts no more sessions.",
       "startMode": "New sessions of this agent will start in this mode without asking.",
       "piPermissionModes": "Changes whether Kettu injects its permission modes and tool gate into Pi’s interactive sessions.",

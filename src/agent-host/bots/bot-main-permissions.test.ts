@@ -109,6 +109,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     startModes?: Partial<Record<Bot['agentId'], string>>
     offersFullAccess?: (agentId: Bot['agentId']) => boolean
     releaseHiddenMs?: number
+    strictPermissions?: () => boolean
   }) {
     let target: SessionTarget | null = null
     let currentConfig: ConfigOption[] = options?.initialConfig
@@ -201,7 +202,11 @@ describe("A Bot main chat's permissions in its workspace", () => {
       events: new Proxy({} as SessionEvents, {
         get: () => () => {},
       }),
-      settings: () => ({ startModes: options?.startModes ?? {} }) as never,
+      settings: () =>
+        ({
+          startModes: options?.startModes ?? {},
+          strictPermissions: options?.strictPermissions?.() ?? false,
+        }) as never,
       ...(options?.releaseHiddenMs !== undefined
         ? { timings: { releaseHiddenMs: options.releaseHiddenMs } }
         : {}),
@@ -517,6 +522,33 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
+    expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
+    expect(sessions.relaxedSurfaceAccess(userSession)).toBe(true)
+    expect(sessions.relaxedSurfaceAccess(channelMain)).toBe(false)
+    expect(sessions.requiresStrictBrowserOrigins(ownerMain)).toBe(false)
+    expect(sessions.requiresStrictBrowserOrigins(userSession)).toBe(false)
+    expect(sessions.requiresStrictBrowserOrigins(channelMain)).toBe(true)
+
+    // Strict permissions toggle disables direct config and relaxed surface bypasses immediately.
+    let strict = false
+    const { sessions: toggleSessions } = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      strictPermissions: () => strict,
+    })
+    await toggleSessions.load()
+    const { sessionId: toggleBotMain } = await toggleSessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'commands',
+    })
+    expect(toggleSessions.directConfigAccess(toggleBotMain)).toBe(true)
+    expect(toggleSessions.relaxedSurfaceAccess(toggleBotMain)).toBe(true)
+    strict = true
+    expect(toggleSessions.directConfigAccess(toggleBotMain)).toBe(false)
+    expect(toggleSessions.relaxedSurfaceAccess(toggleBotMain)).toBe(false)
 
     const { sessionId: workId } = await sessions.createBotWorkSession({
       projectPath: workspaceDir,

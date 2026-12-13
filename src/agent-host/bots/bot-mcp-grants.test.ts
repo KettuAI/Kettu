@@ -33,7 +33,7 @@ const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
 ]
 
-function makeHostSettings(): HostSettings {
+function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
     locale: 'en',
     initialSetupDone: true,
@@ -54,10 +54,12 @@ function makeHostSettings(): HostSettings {
     promptSuggestions: true,
     continueAfterLimit: true,
     agentPasswords: false,
+    strictPermissions: false,
     lightModel: { mode: 'small' },
     defaultAgent: 'claude-code',
     computerUse: DEFAULT_SETTINGS.computerUse,
     downloadService: false,
+    ...overrides,
   }
 }
 
@@ -250,6 +252,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       blocks: PromptBlock[],
       target: SessionTarget,
     ) => Promise<{ stopReason: StopReason; tokens: null; models: [] }>
+    strictPermissions?: boolean
   }) {
     const targetsByAcp = new Map<string, SessionTarget>()
     const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
@@ -351,7 +354,12 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       diagnostics: new Diagnostics(),
       git: () => null,
       events: new Proxy({} as SessionEvents, { get: () => () => {} }),
-      settings: () => makeHostSettings(),
+      settings: () =>
+        makeHostSettings(
+          options.strictPermissions !== undefined
+            ? { strictPermissions: options.strictPermissions }
+            : {},
+        ),
       timings: { ...SESSION_TIMINGS, checkpointMs: 60_000 },
       botHasMcpToolGrant: options.botManager
         ? (botId, server, tool) => options.botManager!.hasMcpToolGrant(botId, server, tool)
@@ -392,7 +400,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       grants: [],
     })
 
-    const { sessions, targetsByAcp } = await createSessionHarness({ botManager: manager })
+    const { sessions, targetsByAcp } = await createSessionHarness({
+      botManager: manager,
+      strictPermissions: true,
+    })
     const workspaceA = path.join(tmpDir, 'ws-a')
     const workspaceB = path.join(tmpDir, 'ws-b')
     await mkdir(workspaceA, { recursive: true })
@@ -955,5 +966,98 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     await sessions.prompt(sessionId, [{ type: 'text', text: 'Normal follow-up' }])
     await vi.waitFor(() => expect(prompts).toHaveLength(4))
     expect(prompts[3]!.text).toBe('Normal follow-up')
+  })
+
+  it('auto-approves non-opaque third-party MCP tools in owner-direct bot_main when Strict permissions is off, while keeping run_code, elicitation, and external chats gated', async () => {
+    const { manager } = await createBotManager()
+    const bot = await manager.create({
+      name: 'Relaxed Bot',
+      handle: 'relaxed',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const workspaceDir = path.join(tmpDir, 'ws-relaxed')
+    await mkdir(workspaceDir, { recursive: true })
+    const { sessions, targetsByAcp } = await createSessionHarness({
+      botManager: manager,
+      strictPermissions: false,
+    })
+
+    const botRecord: Bot = {
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: bot.avatar,
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: bot.limits,
+      paused: false,
+      mainSessionId: null,
+      createdAt: bot.createdAt,
+      updatedAt: bot.updatedAt,
+    }
+
+    const { sessionId: ownerMain } = await sessions.createBotMainSession({
+      bot: botRecord,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const ownerTarget = [...targetsByAcp.values()][0]!
+
+    // 1. Non-opaque third-party MCP tool auto-approves immediately in owner-direct bot_main.
+    const allowed = await ownerTarget.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:relaxed-1',
+        server: 'magpie',
+        tool: 'call_tool',
+        rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+      }),
+      new AbortController().signal,
+    )
+    expect(allowed).toEqual({ optionId: 'allow-once' })
+
+    // 2. Opaque meta-tool (run_code) STILL prompts even when Strict permissions is off.
+    const runCodeReq = makeMcpPermissionRequest({
+      id: 'tool:relaxed-run-code',
+      server: 'magpie',
+      tool: 'run_code',
+      rawInput: { code: 'return 1' },
+    })
+    const runCodePromise = ownerTarget.requestPermission(runCodeReq, new AbortController().signal)
+    const runCodeEntry = await findToolEntry(sessions, ownerMain, 'tool:relaxed-run-code')
+    expect(runCodeEntry.permission).not.toBeNull()
+    await sessions.respond(ownerMain, runCodeEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(runCodePromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    // 3. External-channel Bot chat STILL prompts for third-party MCP even when Strict permissions is off.
+    const { sessionId: channelMain } = await sessions.createBotMainSession({
+      bot: botRecord,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'External Group',
+      outside: true,
+    })
+    const channelTarget = [...targetsByAcp.values()].at(-1)!
+    const channelPromise = channelTarget.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:channel-1',
+        server: 'magpie',
+        tool: 'call_tool',
+        rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+      }),
+      new AbortController().signal,
+    )
+    const channelEntry = await findToolEntry(sessions, channelMain, 'tool:channel-1')
+    expect(channelEntry.permission).not.toBeNull()
+    await sessions.respond(channelMain, channelEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(channelPromise).resolves.toEqual({ optionId: 'reject-once' })
   })
 })

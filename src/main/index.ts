@@ -1423,11 +1423,17 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
-            request.allowTarget || request.allowUpload || request.isolated
+            request.allowTarget ||
+              request.allowUpload ||
+              request.isolated ||
+              request.strictOrigins !== undefined
               ? {
                   allowTarget: request.allowTarget,
                   allowUpload: request.allowUpload,
                   isolated: request.isolated,
+                  ...(request.strictOrigins !== undefined
+                    ? { strictOrigins: request.strictOrigins }
+                    : {}),
                 }
               : undefined,
           )

@@ -829,6 +829,24 @@ describe('workflow default step agent (#3466)', () => {
   })
 })
 
+describe('strict permissions', () => {
+  it('defaults to false, stays host-scoped, and requires confirmation to change via agent settings', () => {
+    expect(DEFAULT_SETTINGS.general.strictPermissions).toBe(false)
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').strictPermissions).toBe(false)
+    expect(splitSettingsPatch({ general: { strictPermissions: true } })).toEqual({
+      host: { general: { strictPermissions: true } },
+      client: null,
+    })
+    const updated = mergeSettings(DEFAULT_SETTINGS, { general: { strictPermissions: true } })
+    expect(hostSettingsPart(updated).general.strictPermissions).toBe(true)
+    expect(hostSettings(updated, 'en').strictPermissions).toBe(true)
+    const entry = CATALOG['general.strict-permissions']
+    expect(entry.section).toBe('permissions')
+    expect(entry.row).toBe('strict-permissions')
+    expect(entry.access).toBe('ask')
+  })
+})
+
 describe('letting agents type passwords', () => {
   it('is off until the user turns it on', () => {
     expect(DEFAULT_SETTINGS.general.agentPasswords).toBe(false)

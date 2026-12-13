@@ -906,12 +906,29 @@ export interface BotToolsDeps {
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
   /**
+   * True when `sessionId` may create or update any Bot directly without a blocking confirmation
+   * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
+   * Never applies to `delete_bot`.
+   */
+  canAutoApplyBotChange?(sessionId: string): boolean
+  /**
    * True when `sessionId` is an owner-direct `bot_main` session running in Full access mode,
    * allowed to apply non-privilege self-updates directly without a blocking confirmation card.
    */
   canAutoApplySelfUpdate?(sessionId: string): boolean
-  /** Records an inline receipt entry for a Bot self-update applied directly without a card. */
+  /** Records an inline receipt entry for a Bot change applied directly without a card. */
   recordApplied?(sessionId: string, ask: BotAsk, outcome: BotChangeOutcome): void
+  /**
+   * True when `sessionId` is an owner-direct `bot_main` session allowed to grant target project,
+   * folder, paired host, or `register_project` access directly while Strict permissions is off.
+   */
+  canAutoApproveTargetAccess?(sessionId: string): boolean
+  /** Records an inline receipt entry for a Bot target authorization applied directly. */
+  recordTargetAccessApplied?(
+    sessionId: string,
+    ask: BotTargetAccessAsk,
+    outcome: BotTargetAccessOutcome,
+  ): void
   askTargetAccess?(
     sessionId: string,
     ask: BotTargetAccessAsk,
@@ -1694,6 +1711,51 @@ export class BotTools {
           }
         : undefined)
 
+    if (this.deps.canAutoApproveTargetAccess?.(caller.sessionId)) {
+      const projectMode: BotHostProjectMode =
+        cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
+      const projectPaths = cardFolder
+        ? [cardFolder.path]
+        : card.requestedProjectPath
+          ? [card.requestedProjectPath]
+          : []
+      const applied = await this.deps.applyTargetAccessGrant({
+        botId,
+        sessionId: caller.sessionId,
+        hostId,
+        decision: 'allow_once',
+        projectMode,
+        projectPaths,
+        level,
+        ...(cardFolder ? { folder: cardFolder } : {}),
+      })
+      this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
+        decision: 'allow_once',
+        projectMode: applied.projectMode,
+        projectPaths: applied.unlockedProjects.map((p) => p.path),
+        level: applied.level,
+      })
+      const scopeDesc = cardFolder
+        ? `folder ${cardFolder.path}`
+        : applied.projectMode === 'all_projects'
+          ? 'entire computer (all registered projects)'
+          : `${applied.unlockedProjects.length} selected project(s)`
+      const list =
+        applied.unlockedProjects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
+      return okResult(
+        `Authorized "${applied.host.name}" (${scopeDesc}) for this session at level ${applied.level}. Unlocked projects: ${list}`,
+        {
+          outcome: 'allow_once',
+          appliedDirectly: true,
+          hostId: applied.host.hostId,
+          hostName: applied.host.name,
+          projectMode: applied.projectMode,
+          unlockedProjects: applied.unlockedProjects,
+          level: applied.level,
+        },
+      )
+    }
+
     const key = `target_access:${botId}:${hostId ?? 'local'}:${cardFolder ? 'folder:' : ''}${projectPath ?? ''}:${level}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, card, waitMs, {
@@ -1807,6 +1869,40 @@ export class BotTools {
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
+    if (this.deps.canAutoApproveTargetAccess?.(caller.sessionId)) {
+      const applied = await this.deps.applyTargetAccessGrant({
+        botId,
+        sessionId: caller.sessionId,
+        hostId: null,
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [cardFolder.path],
+        level: askedLevel,
+        folder: cardFolder,
+        registerProject: true,
+      })
+      this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
+        decision: 'allow_permanent',
+        projectMode: applied.projectMode,
+        projectPaths: applied.unlockedProjects.map((p) => p.path),
+        level: applied.level,
+        promotedProject: true,
+      })
+      const registered = applied.unlockedProjects[0] ?? cardFolder
+      return okResult(
+        `Registered "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
+        {
+          outcome: 'allow_permanent',
+          appliedDirectly: true,
+          promotedProject: true,
+          hostId: null,
+          hostName: applied.host.name,
+          projectMode: applied.projectMode,
+          unlockedProjects: applied.unlockedProjects,
+          level: applied.level,
+        },
+      )
+    }
     const key = `register_project:${botId}:${cardFolder.path}:${askedLevel}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, card, waitMs, {
@@ -2240,15 +2336,28 @@ export class BotTools {
       roleMarkdown: draft.roleMarkdown,
       showWorkInProjects: showWorkInProjects === true,
     }
+    const ask: BotAsk = {
+      action: 'create',
+      botId: null,
+      bot: cardFields,
+      before: null,
+      sessions: null,
+      ...(proposer ? { proposer } : {}),
+    }
+    if (this.deps.canAutoApplyBotChange?.(caller.sessionId)) {
+      const created = await this.deps.create(draft)
+      this.deps.recordApplied?.(caller.sessionId, ask, {
+        kind: 'done',
+        botId: created.id,
+        botName: created.name,
+      })
+      return okResult(
+        `Created Bot "${created.name}" (@${created.handle}, id=${created.id}) directly.`,
+        { bot: created, appliedDirectly: true },
+      )
+    }
     return this.runCard(caller, `create:${JSON.stringify(cardFields)}`, {
-      ask: {
-        action: 'create',
-        botId: null,
-        bot: cardFields,
-        before: null,
-        sessions: null,
-        ...(proposer ? { proposer } : {}),
-      },
+      ask,
       apply: async (answer) => {
         if (answer.createdBotId) {
           const created = await this.deps.get(answer.createdBotId)
@@ -2382,8 +2491,9 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
-      this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
-      isNonPrivilegeSelfUpdate(callerBotId, existing, changes)
+      this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
+      (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
+        isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
     ) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {

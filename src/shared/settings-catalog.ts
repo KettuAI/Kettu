@@ -632,6 +632,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'promptSuggestions', (file) => file.general.promptSuggestions),
   },
+  'general.strict-permissions': {
+    section: 'permissions',
+    row: 'strict-permissions',
+    name: 'general.strictPermissions.name',
+    description: 'general.strictPermissions.description',
+    keywords: 'general.strictPermissions.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.strictPermissions',
+    ...flag('general', 'strictPermissions', (file) => file.general.strictPermissions),
+  },
   'general.agent-passwords': {
     section: 'permissions',
     row: 'agent-passwords',

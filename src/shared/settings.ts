@@ -234,6 +234,7 @@ export interface SettingsFile {
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
+    strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
@@ -904,6 +905,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     agentPasswords: false,
+    strictPermissions: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
     localizeUpstreamTitles: true,
@@ -1202,6 +1204,8 @@ export interface HostSettings {
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
+  /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
+  strictPermissions?: boolean
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI

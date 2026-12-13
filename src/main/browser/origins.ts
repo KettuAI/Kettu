@@ -150,6 +150,8 @@ export interface BrowserOriginsDeps {
   }): void
   /** The session's page has a new request to draw, or the answer went. */
   changed(sessionId: string): void
+  /** Whether strict permissions are enabled on this host (requires origin confirmation cards). */
+  strictPermissions?(): boolean
   /** How long a new origin waits for the user; the process test shortens it. */
   waitMs?: number
 }
@@ -163,6 +165,8 @@ export class BrowserOrigins {
   private readonly session = new Map<string, Set<string>>()
   /** The project each session's page belongs to, as the agent's call names it. */
   private readonly projects = new Map<string, string>()
+  /** Per-session origin strictness override reported by the session's agent host. */
+  private readonly strict = new Map<string, boolean>()
   private readonly waiting = new Map<number, Waiting>()
   private readonly shown = new Map<string, Shown>()
   private nextId = 1
@@ -177,10 +181,19 @@ export class BrowserOrigins {
     if (projectPath !== '') this.projects.set(sessionId, projectPath)
   }
 
+  /** Sets whether external `http(s)` origins require confirmation cards for `sessionId`. */
+  setStrictOrigins(sessionId: string, strict: boolean): void {
+    this.strict.set(sessionId, strict)
+  }
+
   /** Whether the page must ask before opening `url`; the user's own navigation never asks. */
   needsAsking(sessionId: string, url: string): boolean {
     const origin = originOf(url)
     if (origin === null || opensFreely(url)) return false
+    const strict = this.strict.has(sessionId)
+      ? this.strict.get(sessionId)!
+      : (this.deps.strictPermissions?.() ?? true)
+    if (!strict) return false
     if (this.session.get(sessionId)?.has(origin)) return false
     const project = this.projects.get(sessionId)
     return project === undefined || !this.store.allows(project, origin)
@@ -228,6 +241,7 @@ export class BrowserOrigins {
     }
     this.session.delete(sessionId)
     this.projects.delete(sessionId)
+    this.strict.delete(sessionId)
     this.clearShown(sessionId)
   }
 
@@ -256,6 +270,11 @@ export class BrowserOrigins {
       this.setProject(toSessionId, projectPath)
     } else if (prevProject !== undefined && !this.projects.has(toSessionId)) {
       this.projects.set(toSessionId, prevProject)
+    }
+    const prevStrict = this.strict.get(fromSessionId)
+    this.strict.delete(fromSessionId)
+    if (prevStrict !== undefined && !this.strict.has(toSessionId)) {
+      this.strict.set(toSessionId, prevStrict)
     }
     for (const waiting of this.waiting.values()) {
       if (waiting.sessionId === fromSessionId) waiting.sessionId = toSessionId

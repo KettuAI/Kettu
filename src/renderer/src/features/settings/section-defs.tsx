@@ -1059,6 +1059,14 @@ export function useAgentsSection(): SectionDef {
       ),
     },
     {
+      id: 'strict-permissions',
+      setting: 'general.strict-permissions',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
+      ),
+    },
+    {
       id: 'agent-passwords',
       setting: 'general.agent-passwords',
       group: sessions,

@@ -443,27 +443,26 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('settings', flags)
       ? [
           "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-            'only when asked (changes wait for a card outside Full access). Topic settings.',
+            'only when asked (sensitive rows or Strict permissions ask in a card). Topic settings.',
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
-            'delete_routine and run_routine act only when asked, always waiting for a card. Topic routines.',
+            'delete_routine and run_routine act only when asked (delete or Strict permissions asks). Topic routines.',
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-            'add_mcp_server and switch_mcp_servers act only when asked, always waiting for a card. Topic mcp.',
+            'add_mcp_server always asks and switch_mcp_servers acts only when asked. Topic mcp.',
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
-            'cross-computer Bots (their main chat dispatches work via session tools); create_bot, ' +
-            'update_bot and delete_bot act only when asked and wait for a card (except non-privilege ' +
-            'self-updates in owner-direct Full-access Bot chats). Topic bots.',
+            'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
+            '(delete or Strict permissions asks in a card). Topic bots.',
         ]
       : []),
     ...reach,

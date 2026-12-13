@@ -544,6 +544,57 @@ describe('timeout recovery and call isolation', () => {
     ])
   })
 
+  it('allows non-blocked apps directly when allowAppsDirectly returns true while still blocking hard-blocked apps', async () => {
+    let allowDirectly = true
+    const driver = new FakeDriver()
+    const asked: Array<{ sessionId: string; app: ComputerApp }> = []
+    const service = new ComputerUse({
+      platform: 'darwin',
+      driver,
+      self: { pids: [1], ids: ['sh.kettu.app'] },
+      settings: () => ({
+        enabled: true,
+        pauseOnUse: true,
+        stopShortcut: 'CommandOrControl+Alt+.',
+        allowedApps: [],
+      }),
+      allowAppsDirectly: () => allowDirectly,
+      turnRefusal: () => null,
+      using: () => {},
+      sessionTitle: () => 'Session',
+      asked: (sessionId, _requestId, app) => asked.push({ sessionId, app }),
+      settled: () => {},
+      allowAlways: () => {},
+      permissions: async () => ({ accessibility: true, screenRecording: true }),
+      setupAsked: () => {},
+      setupDone: () => {},
+      setupSettled: () => {},
+      stopped: () => {},
+      handedBack: () => {},
+      paused: () => {},
+      agent: () => ({ id: 'claude-code', name: 'Claude Code' }),
+      held: () => {},
+      log: () => {},
+    })
+    // Non-blocked app succeeds directly without prompting.
+    const ok = await service.call('a', 'computer_list_windows', { pid: 10 })
+    expect(ok.isError).toBeUndefined()
+    expect(asked).toHaveLength(0)
+
+    // Hard-blocked terminal/Kettu apps stay blocked even when allowAppsDirectly is true.
+    expect(code(await service.call('a', 'computer_list_windows', { pid: 11 }))).toBe('blocked')
+    expect(code(await service.call('a', 'computer_list_windows', { pid: 13 }))).toBe('blocked')
+
+    // Turning strict mode on restores per-app prompts for new sessions.
+    service.turnEnded('a')
+    allowDirectly = false
+    const pending = service.call('b', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0]!.app.id).toBe('com.apple.notes')
+    service.turnEnded('b')
+    expect(code(await pending)).toBe('not_allowed')
+  })
+
   it('runs pause-on-use frontmost checks with bounded non-resetting timeouts', async () => {
     vi.useFakeTimers()
     const h = harness()

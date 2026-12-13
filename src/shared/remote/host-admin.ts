@@ -95,6 +95,7 @@ export const HOST_SETTING_KEYS = {
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
     'agentPasswords',
+    'strictPermissions',
     'documentProjectFiles',
     'lightModel',
     'localizeUpstreamTitles',
@@ -160,6 +161,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
+    strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
