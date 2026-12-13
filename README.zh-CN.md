@@ -31,7 +31,7 @@
 </p>
 
 <p>
-  <sub>赞助商</sub><br>
+  <sub>赞助商 · <a href="https://www.kettu.sh/zh-CN/partners/">成为合作伙伴</a></sub><br>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-zh-dark.svg">
@@ -418,7 +418,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 - **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
 - **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
-- **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；中继节点或企业赞助欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
+- **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；模型 API 与品牌合作见 [kettu.sh/zh-CN/partners](https://www.kettu.sh/zh-CN/partners/) 或联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 
 ## Star History
 
