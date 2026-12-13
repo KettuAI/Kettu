@@ -32,6 +32,9 @@ const BRAND_FILES = [
   'src/renderer/src/assets/kettu-glyph-on-light.svg',
   // Partner model provider marks keep their vendor colors.
   'src/renderer/src/assets/providers/yuyu.svg',
+  // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
+  'src/renderer/src/features/files/icons/ets.svg',
+  'src/renderer/src/features/files/icons/ets-def.svg',
 ]
 
 /**
