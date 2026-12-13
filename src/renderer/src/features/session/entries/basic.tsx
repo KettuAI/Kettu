@@ -90,7 +90,6 @@ export const UserEntry = memo(function UserEntry({
   entryId,
   endId,
 }: EntryProps & { endId?: string }) {
-  const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'user')
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
@@ -190,18 +189,13 @@ export const UserEntry = memo(function UserEntry({
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}
-      {/* A message from a paired device names it; the host's own windows send unmarked ones. */}
-      {entry.device && (
-        <span className="ks-user__note">
-          {t('userEntry.device', { device: entry.device.name })}
-        </span>
-      )}
       {first && routine && <RoutineSent routine={routine} />}
       <UserActions
         sessionId={sessionId}
         entryId={entryId}
         content={entry.content}
         at={entry.at}
+        device={entry.device}
         steered={entry.steered}
         end={end}
       />

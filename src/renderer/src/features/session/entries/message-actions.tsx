@@ -3,7 +3,7 @@ import { ArrowTurnDownIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { StopReason, UserContent } from '@shared/thread'
+import type { FromDevice, StopReason, UserContent } from '@shared/thread'
 import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
@@ -30,7 +30,7 @@ import { userText } from './user-text'
 function Ago({ at }: { at: number }) {
   useTranslation()
   const now = useNow()
-  return <span className="tabular">{longAgo(at, now)}</span>
+  return <span className="shrink-0 tabular">{longAgo(at, now)}</span>
 }
 
 /** When a reply came, on its own: "Just now", "12 min ago", "Oct 3". */
@@ -52,14 +52,16 @@ function useCopyLabels(copyMessage: string) {
 }
 
 /**
- * Under a message you sent, while the pointer is on it: the time, Edit from here where the message
- * can be edited from, and Copy. A turn cancelled before any reply also offers Edit beside its end.
+ * Under a message you sent, while the pointer is on it: the paired device (if sent from another
+ * device), the time, Edit from here where the message can be edited from, and Copy. A turn
+ * cancelled before any reply also offers Edit beside its end.
  */
 export function UserActions({
   sessionId,
   entryId,
   content,
   at,
+  device,
   steered,
   end,
 }: {
@@ -67,6 +69,7 @@ export function UserActions({
   entryId: string
   content: UserContent[]
   at?: number
+  device?: FromDevice
   steered?: boolean
   /** How the turn ended, when it got no reply: it stands in this row, the actions left of it. */
   end?: { stopReason: StopReason; durationMs: number }
@@ -79,20 +82,45 @@ export function UserActions({
   const cancelled = useRef<HTMLButtonElement>(null)
   // Only the last turn's message stands for a cancelled turn still waiting to be written again.
   const lastTurn = useThreadsStore((s) => lastUserEntryId(s.replicas[sessionId]?.state) === entryId)
+  // A message from a paired device names it on hover; the host's own windows send unmarked ones.
+  const deviceLabel = device ? t('userEntry.device', { device: device.name }) : null
+  const steeredNode = steered ? (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <HugeiconsIcon
+        icon={ArrowTurnDownIcon}
+        aria-hidden
+        strokeWidth={1.9}
+        className="size-3 -scale-x-100"
+      />
+      {t('userActions.steered')}
+    </span>
+  ) : null
   const meta = (
     <span ref={row} className="ks-user__meta" data-open={edit.open ? '' : undefined}>
-      {steered && (
-        <span className="inline-flex shrink-0 items-center gap-1">
-          <HugeiconsIcon
-            icon={ArrowTurnDownIcon}
-            aria-hidden
-            strokeWidth={1.9}
-            className="size-3 -scale-x-100"
-          />
-          {t('userActions.steered')}
+      {steeredNode && !deviceLabel && steeredNode}
+      {deviceLabel ? (
+        <span className="ks-user__meta-text">
+          {steeredNode && (
+            <>
+              {steeredNode}
+              <span className="ks-user__sep" aria-hidden>
+                {' · '}
+              </span>
+            </>
+          )}
+          <span className="ks-user__device" title={deviceLabel}>
+            {deviceLabel}
+          </span>
+          {at !== undefined && (
+            <span className="ks-user__sep" aria-hidden>
+              {' · '}
+            </span>
+          )}
+          {at !== undefined && <Ago at={at} />}
         </span>
+      ) : (
+        at !== undefined && <Ago at={at} />
       )}
-      {at !== undefined && <Ago at={at} />}
       <MessageActions
         quiet={false}
         text={userText(content)}
@@ -122,7 +150,7 @@ export function UserActions({
   return (
     <span className="ks-user__foot">
       {meta}
-      <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />
+      <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} className="shrink-0" />
       {editable && lastTurn && end.stopReason === 'cancelled' && (
         <button
           ref={cancelled}
