@@ -617,19 +617,25 @@ describe('computeSessionRevealPlan', () => {
       ok: false,
       reason: 'unlisted',
     })
-    expect(computeSessionRevealPlan({ sessionId: 'bw-run', sessionsById, projects })).toMatchObject(
-      {
-        ok: true,
-        targetSessionId: 'bw-run',
-        expandCollapsedKeys: ['/workspace/alpha'],
-      },
-    )
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'bw-run',
+        sessionsById,
+        projects,
+        shownBotIds: new Set(['bot-visible']),
+      }),
+    ).toMatchObject({
+      ok: true,
+      targetSessionId: 'bw-run',
+      expandCollapsedKeys: ['/workspace/alpha'],
+    })
+    // Default Bot work sessions without showWorkInProjects stay unlisted (bot_private).
     expect(
       computeSessionRevealPlan({
         sessionId: 'bw-hidden',
         sessionsById,
         projects,
-        hiddenBotIds: new Set(['bot-hidden']),
+        shownBotIds: new Set(['bot-visible']),
       }),
     ).toEqual({
       ok: false,
@@ -640,19 +646,62 @@ describe('computeSessionRevealPlan', () => {
         sessionId: 'bw-hidden',
         sessionsById,
         projects,
-        hiddenBotIds: new Set(['bot-hidden']),
+        shownBotIds: new Set(['bot-visible']),
+      }),
+    ).toBe('unlisted')
+    // Explicit per-session visibility overrides the Bot default in both directions.
+    const explicitProject = makeSession({
+      id: 'bw-explicit-project',
+      origin: 'bot_work',
+      status: 'ready',
+      bot: { botId: 'bot-hidden', role: 'work', visibility: 'project' },
+    })
+    const explicitPrivate = makeSession({
+      id: 'bw-explicit-private',
+      origin: 'bot_work',
+      status: 'ready',
+      bot: { botId: 'bot-visible', role: 'work', visibility: 'bot_private' },
+    })
+    const withOverrides = {
+      ...sessionsById,
+      'bw-explicit-project': explicitProject,
+      'bw-explicit-private': explicitPrivate,
+    }
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 'bw-explicit-project',
+        sessionsById: withOverrides,
+        projects,
+      }),
+    ).toBe('ok')
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 'bw-explicit-private',
+        sessionsById: withOverrides,
+        projects,
+        shownBotIds: new Set(['bot-visible']),
       }),
     ).toBe('unlisted')
     expect(
-      computeSessionRevealPlan({ sessionId: 'bw-done', sessionsById, projects }),
+      computeSessionRevealPlan({
+        sessionId: 'bw-done',
+        sessionsById,
+        projects,
+        shownBotIds: new Set(['bot-visible']),
+      }),
     ).toMatchObject({
       ok: true,
       targetSessionId: 'bw-done',
       expandCollapsedKeys: ['/workspace/alpha'],
     })
-    expect(checkSessionRevealAvailability({ sessionId: 'bw-done', sessionsById, projects })).toBe(
-      'ok',
-    )
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 'bw-done',
+        sessionsById,
+        projects,
+        shownBotIds: new Set(['bot-visible']),
+      }),
+    ).toBe('ok')
     expect(checkSessionRevealAvailability({ sessionId: 'in-old', sessionsById, projects })).toBe(
       'archived-project',
     )

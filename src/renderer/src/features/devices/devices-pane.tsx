@@ -23,7 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { DeviceAppearance, DeviceButton, DeviceInfo } from '@shared/device-host'
 import { Button } from '@renderer/components/affect/button'
 import { Badge } from '@renderer/components/ui/badge'
@@ -109,9 +109,7 @@ const BUTTONS: {
 export function DevicesPane({ panel }: { panel: string }) {
   const { t } = useTranslation('devices')
   const sessionId = panelSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const devices = useDevicesStore((s) => s.devices)
   const loaded = useDevicesStore((s) => s.loaded)
   const environment = useDevicesStore((s) => s.environment)

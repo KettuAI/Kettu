@@ -23,7 +23,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
-import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
+import { isBotRequestSourceKind, isBotWorkVisibility, type BotSessionRef } from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
@@ -1392,6 +1392,7 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
       ...(isString(value.botName) ? { botName: value.botName } : {}),
       ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
       ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),
+      ...(isBotWorkVisibility(value.visibility) ? { visibility: value.visibility } : {}),
     },
   }
 }

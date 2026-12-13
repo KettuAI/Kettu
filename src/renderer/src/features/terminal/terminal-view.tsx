@@ -9,7 +9,7 @@ import {
   TextSelectionIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -90,9 +90,7 @@ export function TerminalView({
   const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
   const stopped = terminal.stale
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? null
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(terminalSessionId ? s.byId[terminalSessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
   const ask = useAsk()
   const ctrlCopyPaste = useSettingsStore((s) => s.settings.terminal.ctrlCopyPaste)
 

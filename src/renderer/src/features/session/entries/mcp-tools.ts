@@ -49,6 +49,7 @@ const TARGETS = {
   rename_session: ['title'],
   archive_session: [{ session: 'id' }],
   unarchive_session: [{ session: 'id' }],
+  set_session_visibility: ['visibility'],
   start_session: ['title'],
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],

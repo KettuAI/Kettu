@@ -300,6 +300,7 @@ function useLazyArchivedSessions(includeArchived: boolean, query: string): Sessi
 function useSessionEntries(includeArchived: boolean, query: string): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => s.byId)
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
   const shows = useShowsHost()
@@ -315,6 +316,8 @@ function useSessionEntries(includeArchived: boolean, query: string): SearchEntry
       if (
         !isSessionSearchable({
           origin: summary.origin,
+          bot: summary.bot,
+          botConfig: summary.bot?.botId ? botsById[summary.bot.botId] : undefined,
           prepared: summary.prepared,
           missing: summary.missing,
           empty: summary.empty,
@@ -350,7 +353,7 @@ function useSessionEntries(includeArchived: boolean, query: string): SearchEntry
       for (const summary of lazyArchived) pushSummary(summary, true)
     }
     return out
-  }, [byId, lazyArchived, projects, lineOf, shows, includeArchived, t])
+  }, [byId, botsById, lazyArchived, projects, lineOf, shows, includeArchived, t])
 }
 
 /**
@@ -360,6 +363,7 @@ function useSessionEntries(includeArchived: boolean, query: string): SearchEntry
 export function useArchivedSessionMatchCount(query: string, enabled: boolean): number {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => s.byId)
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
   const shows = useShowsHost()
@@ -426,6 +430,8 @@ export function useArchivedSessionMatchCount(query: string, enabled: boolean): n
       if (
         !isSessionSearchable({
           origin: summary.origin,
+          bot: summary.bot,
+          botConfig: summary.bot?.botId ? botsById[summary.bot.botId] : undefined,
           prepared: summary.prepared,
           missing: summary.missing,
           empty: summary.empty,
@@ -440,7 +446,7 @@ export function useArchivedSessionMatchCount(query: string, enabled: boolean): n
       if (matchesSearchWords(haystack, words)) count++
     }
     return count
-  }, [enabled, query, byId, projects, lineOf, shows, lazyHosts])
+  }, [enabled, query, byId, botsById, projects, lineOf, shows, lazyHosts])
 
   const lazyCount =
     enabled && lazyHosts.length > 0 && lazyState.key === countKey ? lazyState.count : 0

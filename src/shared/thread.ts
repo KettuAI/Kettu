@@ -1639,6 +1639,9 @@ export interface ComputerAppEntry {
   decision: ComputerAppAnswer | null
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
+  /** Set when escalated from a local `bot_work` session into its Bot's main conversation. */
+  workSessionId?: string
+  workSessionTitle?: string
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
 }
@@ -1659,6 +1662,9 @@ export interface ComputerSetupEntry {
   outcome: ComputerSetupOutcome | null
   /** Set when a paired device said Not now; the host's own windows give none. */
   device?: FromDevice
+  /** Set when escalated from a local `bot_work` session into its Bot's main conversation. */
+  workSessionId?: string
+  workSessionTitle?: string
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
 }
@@ -3923,6 +3929,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.decision === 'always' ||
           value.decision === 'deny' ||
           value.decision === 'timeout') &&
+        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'memory':
@@ -3978,6 +3986,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.outcome === 'ready' ||
           value.outcome === 'declined' ||
           value.outcome === 'timeout') &&
+        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'file_access':

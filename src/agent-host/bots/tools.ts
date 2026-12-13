@@ -25,6 +25,7 @@ import {
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
+  botShowsWorkInProjects,
   isBotChangeFailReason,
   isBotGrant,
   isBotGrantLevel,
@@ -310,6 +311,12 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     type: 'string',
     maxLength: BOT_ROLE_CHARS,
     description: 'Detailed responsibilities, routing rules and workflow guidelines (ROLE.md).',
+  },
+  showWorkInProjects: {
+    type: 'boolean',
+    description:
+      "Whether this Bot's project work sessions appear in the outside project sidebar by default " +
+      '(allowing direct user collaboration). Defaults to false (Bot-private by default).',
   },
 }
 
@@ -631,10 +638,14 @@ export const BOT_TOOLS: Tool[] = [
     name: UPDATE_BOT,
     title: 'Update a Bot',
     description:
-      "Proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
+      "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      `no-op updates with no effective changes are refused. ${WAITS}`,
+      'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
+      'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
+      'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
+      'receipt; changing grants, loosening limits, changing agent, updating another Bot, or calling ' +
+      `outside owner-direct Full access always waits for a confirmation card. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -894,6 +905,13 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
+  /**
+   * True when `sessionId` is an owner-direct `bot_main` session running in Full access mode,
+   * allowed to apply non-privilege self-updates directly without a blocking confirmation card.
+   */
+  canAutoApplySelfUpdate?(sessionId: string): boolean
+  /** Records an inline receipt entry for a Bot self-update applied directly without a card. */
+  recordApplied?(sessionId: string, ask: BotAsk, outcome: BotChangeOutcome): void
   askTargetAccess?(
     sessionId: string,
     ask: BotTargetAccessAsk,
@@ -999,7 +1017,61 @@ function toCardFields(view: BotView): BotCardFields {
     ...legacyCardFields(view.grants),
     limits: view.limits,
     roleMarkdown: view.roleMarkdown,
+    showWorkInProjects: botShowsWorkInProjects(view),
   }
+}
+
+/** Whether a single limit field was kept the same or strictly tightened (never loosened). */
+function isTightenedLimit(before: number | null, after: number | null): boolean {
+  if (before === after) return true
+  if (after === null) return false
+  if (before === null) return true
+  return after <= before
+}
+
+/** Whether all limit fields in `after` are strictly tightened or unchanged relative to `before`. */
+function isStrictlyTightenedLimits(before: BotLimits, after: BotLimits): boolean {
+  return (
+    isTightenedLimit(before.maxConcurrent, after.maxConcurrent) &&
+    isTightenedLimit(before.maxDaily, after.maxDaily) &&
+    isTightenedLimit(before.timeLimitMinutes, after.timeLimitMinutes) &&
+    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds)
+  )
+}
+
+const NON_PRIVILEGE_SELF_UPDATE_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'handle',
+  'description',
+  'avatar',
+  'roleMarkdown',
+  'model',
+  'effort',
+  'limits',
+  'showWorkInProjects',
+])
+
+/**
+ * Whether a `update_bot` change set is a non-privilege self-update eligible for direct apply
+ * by an owner-direct Full-access `bot_main` session.
+ */
+function isNonPrivilegeSelfUpdate(
+  callerBotId: string | null,
+  existing: BotView,
+  changes: BotChanges,
+): boolean {
+  if (!callerBotId || existing.id !== callerBotId) return false
+  if (changes.grants !== undefined || changes.agentId !== undefined) return false
+  const keys = Object.keys(changes).filter((k) => k !== 'expectedRoleHash')
+  if (keys.length === 0) return false
+  for (const key of keys) {
+    if (!NON_PRIVILEGE_SELF_UPDATE_FIELDS.has(key)) return false
+  }
+  if (changes.limits !== undefined) {
+    const nextLimits = normalizeBotLimits({ ...existing.limits, ...changes.limits })
+    if (!isStrictlyTightenedLimits(existing.limits, nextLimits)) return false
+  }
+  return true
 }
 
 const TOOL_ALLOWED_KEYS: ReadonlyMap<string, readonly string[]> = new Map(
@@ -2128,6 +2200,13 @@ export class BotTools {
     const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'fox', palette: 'fox' })
     const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
+    let showWorkInProjects: boolean | undefined
+    if (o.showWorkInProjects !== undefined) {
+      if (typeof o.showWorkInProjects !== 'boolean') {
+        throw new Refusal('showWorkInProjects must be a boolean.')
+      }
+      showWorkInProjects = o.showWorkInProjects
+    }
     const enriched = this.deps.createProposer
       ? await this.deps.createProposer(caller.sessionId, parsedGrants)
       : null
@@ -2144,6 +2223,7 @@ export class BotTools {
       grants,
       limits,
       roleMarkdown,
+      ...(showWorkInProjects !== undefined ? { showWorkInProjects } : {}),
       ...(proposer?.createdBy ? { createdBy: proposer.createdBy } : {}),
     }
     if (this.deps.checkCreate) await this.deps.checkCreate(draft)
@@ -2158,6 +2238,7 @@ export class BotTools {
       ...legacyCardFields(grants),
       limits,
       roleMarkdown: draft.roleMarkdown,
+      showWorkInProjects: showWorkInProjects === true,
     }
     return this.runCard(caller, `create:${JSON.stringify(cardFields)}`, {
       ask: {
@@ -2254,6 +2335,14 @@ export class BotTools {
         if (existing.roleHash) changes.expectedRoleHash = existing.roleHash
       }
     }
+    if (o.showWorkInProjects !== undefined) {
+      if (typeof o.showWorkInProjects !== 'boolean') {
+        throw new Refusal('showWorkInProjects must be a boolean.')
+      }
+      if (o.showWorkInProjects !== botShowsWorkInProjects(existing)) {
+        changes.showWorkInProjects = o.showWorkInProjects
+      }
+    }
     if (Object.keys(changes).length === 0) {
       throw new Refusal(
         `No effective changes to apply for Bot "${existing.name}" (@${existing.handle}): ` +
@@ -2277,18 +2366,38 @@ export class BotTools {
         ? { limits: normalizeBotLimits({ ...existing.limits, ...changes.limits }) }
         : {}),
       ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
+      ...(changes.showWorkInProjects !== undefined
+        ? { showWorkInProjects: changes.showWorkInProjects }
+        : {}),
     }
     const action: BotChangeAction = onlyRoleEdit ? 'role_edit' : 'update'
     const proposer = await this.proposerOf(caller)
+    const ask: BotAsk = {
+      action,
+      botId: existing.id,
+      bot: nextFields,
+      before,
+      sessions: null,
+      ...(proposer ? { proposer } : {}),
+    }
+    const callerBotId = this.deps.botIdOfSession(caller.sessionId)
+    if (
+      this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
+      isNonPrivilegeSelfUpdate(callerBotId, existing, changes)
+    ) {
+      const updated = await this.deps.update(existing.id, changes)
+      this.deps.recordApplied?.(caller.sessionId, ask, {
+        kind: 'done',
+        botId: updated.id,
+        botName: updated.name,
+      })
+      return okResult(`Updated Bot "${updated.name}" (@${updated.handle}) directly.`, {
+        bot: updated,
+        appliedDirectly: true,
+      })
+    }
     return this.runCard(caller, `${action}:${existing.id}:${JSON.stringify(nextFields)}`, {
-      ask: {
-        action,
-        botId: existing.id,
-        bot: nextFields,
-        before,
-        sessions: null,
-        ...(proposer ? { proposer } : {}),
-      },
+      ask,
       apply: async () => {
         const updated = await this.deps.update(existing.id, changes)
         return {

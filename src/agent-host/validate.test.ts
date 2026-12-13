@@ -4790,6 +4790,72 @@ describe('static model provider requests', () => {
     }
   })
 
+  it('validates sessions.setBotWorkVisibility and sessions.botSend now option', () => {
+    expect(
+      posix['sessions.setBotWorkVisibility']({
+        sessionId: 'sess-work-1',
+        visibility: 'project',
+      }),
+    ).toEqual({
+      sessionId: 'sess-work-1',
+      visibility: 'project',
+    })
+    expect(
+      posix['sessions.setBotWorkVisibility']({
+        sessionId: 'sess-work-1',
+        visibility: 'bot_private',
+      }),
+    ).toEqual({
+      sessionId: 'sess-work-1',
+      visibility: 'bot_private',
+    })
+    for (const bad of ['private', 'public', '', 1, null, undefined]) {
+      rejects(() =>
+        posix['sessions.setBotWorkVisibility']({
+          sessionId: 'sess-work-1',
+          visibility: bad,
+        }),
+      )
+    }
+    rejects(() =>
+      posix['sessions.setBotWorkVisibility']({
+        sessionId: '',
+        visibility: 'project',
+      }),
+    )
+
+    const validFrom = {
+      sessionId: 'bot-main',
+      title: 'Dev',
+      bot: { id: 'bot-1', name: 'Dev', level: 'commands' },
+    }
+    expect(
+      posix['sessions.botSend']({
+        sessionId: 'user-1',
+        text: 'interrupt now',
+        from: validFrom,
+        now: true,
+      }),
+    ).toMatchObject({ sessionId: 'user-1', text: 'interrupt now', now: true })
+    expect(
+      posix['sessions.botSend']({
+        sessionId: 'user-1',
+        text: 'queue',
+        from: validFrom,
+      }),
+    ).not.toHaveProperty('now')
+    for (const bad of ['true', 1, null]) {
+      rejects(() =>
+        posix['sessions.botSend']({
+          sessionId: 'user-1',
+          text: 'bad now',
+          from: validFrom,
+          now: bad,
+        }),
+      )
+    }
+  })
+
   it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
     expect(
       posix['bots.webhookCreate']({

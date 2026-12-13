@@ -163,9 +163,40 @@ describe('global search helpers (#3519)', () => {
       expect(isSessionSearchable({ origin: 'user', archived: true, includeArchived: true })).toBe(
         true,
       )
+      // Bot work sessions default to bot_private and stay hidden from global search.
+      expect(
+        isSessionSearchable({ origin: 'bot_work', archived: false, includeArchived: false }),
+      ).toBe(false)
       expect(
         isSessionSearchable({ origin: 'bot_work', archived: true, includeArchived: true }),
+      ).toBe(false)
+      // Project-visible Bot work sessions (explicit or via Bot default) are searchable.
+      expect(
+        isSessionSearchable({
+          origin: 'bot_work',
+          bot: { botId: 'b1', role: 'work', visibility: 'project' },
+          archived: true,
+          includeArchived: true,
+        }),
       ).toBe(true)
+      expect(
+        isSessionSearchable({
+          origin: 'bot_work',
+          bot: { botId: 'b1', role: 'work' },
+          botConfig: { showWorkInProjects: true },
+          archived: false,
+          includeArchived: false,
+        }),
+      ).toBe(true)
+      expect(
+        isSessionSearchable({
+          origin: 'bot_work',
+          bot: { botId: 'b1', role: 'work', visibility: 'bot_private' },
+          botConfig: { showWorkInProjects: true },
+          archived: false,
+          includeArchived: false,
+        }),
+      ).toBe(false)
     })
 
     it('always excludes subagents, prepared drafts, missing sessions, and empty archived bot_main chats', () => {

@@ -426,8 +426,10 @@ export function serviceInstructions(
       : []),
     ...(computerOn
       ? [
-          "Computer use: the computer_* tools operate the user's desktop apps, only when the " +
-            'user asks. Topic computer.',
+          "Computer use: the computer_* tools (Kettu's built-in MCP tools, including for Codex) " +
+            "operate the user's desktop apps, only when the user asks; Kettu itself, system " +
+            'settings, password managers, terminals and browsers are denylisted (use settings/' +
+            'browser tools instead). Topic computer.',
         ]
       : []),
     ...(isGuideGroupEnabled('memory', flags)
@@ -468,8 +470,10 @@ export function serviceInstructions(
       ? [
           'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
             'long-lived cross-computer Bots, whose main conversation hands work out with the session ' +
-            'tools; create_bot, update_bot and delete_bot act only when the ' +
-            "user asks and ALWAYS wait for the user's confirmation card in every mode. Topic bots.",
+            'tools; create_bot, update_bot and delete_bot act only when the user asks (owner-direct ' +
+            'Full-access Bot main chats can directly apply non-privilege self-updates; grants, ' +
+            'loosening limits, agent switches, other Bots, create_bot and delete_bot always wait ' +
+            "for the user's confirmation card). Topic bots.",
         ]
       : []),
     ...reach,

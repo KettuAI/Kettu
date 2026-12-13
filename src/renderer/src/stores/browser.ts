@@ -4,7 +4,7 @@ import {
   shouldAutoCloseBotBrowserOnState,
   shouldAutoOpenBotBrowserOnState,
 } from '@shared/bot-open-targets'
-import { isBotWorkSession } from '@shared/bots'
+import { isSummaryBotWorkReadOnly, useBotsStore } from '@renderer/stores/bots'
 import {
   activeBrowserControl,
   isDraftBrowserSession,
@@ -734,7 +734,7 @@ export function initBrowser(): void {
       sessionId,
       title,
       agentName: resolvedAgent,
-      readOnly: isBotWorkSession(summary),
+      readOnly: isSummaryBotWorkReadOnly(summary),
     }
   }
   const syncActiveSession = (force = false): void => {
@@ -748,6 +748,7 @@ export function initBrowser(): void {
   }
   useViewStore.subscribe(() => syncActiveSession())
   useSessionsStore.subscribe(() => syncActiveSession())
+  useBotsStore.subscribe(() => syncActiveSession())
   window.addEventListener('focus', () => syncActiveSession(true))
   syncActiveSession(true)
 }
