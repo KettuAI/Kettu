@@ -91,6 +91,7 @@ export const HOST_SETTING_KEYS = {
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
+    'autoResumeAfterUpdate',
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
@@ -172,6 +173,8 @@ export interface HostSettingsPart {
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
     /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
     scratchRoot?: SettingsFile['general']['scratchRoot']
+    /** Whether to auto-resume interrupted sessions after an update restart; absent from older hosts. */
+    autoResumeAfterUpdate?: SettingsFile['general']['autoResumeAfterUpdate']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
     autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
     /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时开启。 */
@@ -487,6 +490,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        autoResumeAfterUpdate:
+          hostGeneral.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
         autoArchiveFinishedSessions:
           hostGeneral.autoArchiveFinishedSessions ??
           DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,

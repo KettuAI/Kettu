@@ -87,6 +87,11 @@
       "name": "Restore the last session on launch",
       "description": "A split view comes back with its panes."
     },
+    "autoResumeAfterUpdate": {
+      "name": "Auto-resume sessions after update restart",
+      "description": "On by default. Automatically resumes running sessions interrupted by an update restart, skipping sessions waiting for your approval or input. Turn off to flag them for manual continuation instead.",
+      "keywords": "update restart interrupt auto resume continue recover session"
+    },
     "confirmQuit": {
       "name": "Ask before quitting",
       "keywords": "quit confirm",

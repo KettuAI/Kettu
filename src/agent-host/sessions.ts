@@ -1349,6 +1349,10 @@ export interface SessionManagerDeps {
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Whether the owning Bot of a `bot_main` session is currently paused. */
+  botPaused?(botId: string): boolean
+  /** Max concurrent sessions auto-resumed after an update restart (defaults to 2). */
+  updateAutoResumeConcurrency?: number
   /** Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`. */
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
@@ -2064,6 +2068,9 @@ export const CONTINUE_COLD_CACHE_IDLE_MS = 10 * MINUTE
 export const CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS = 150_000
 /** Minimum spacing between scheduled limit-reset continuations for sessions sharing the same agent. */
 export const CONTINUE_STAGGER_MS = 5_000
+
+/** Default maximum concurrent sessions auto-resumed at once after an app update restart. */
+export const DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY = 2
 
 /** What a session is sent to carry on once the window that stopped it has reset. */
 const CONTINUE_PROMPT =
@@ -3082,6 +3089,16 @@ export class SessionManager {
   private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
+  /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
+  private readonly updateAutoResumeQueue: string[] = []
+  /** Sessions currently holding a post-update auto-resume concurrency slot (launching or running). */
+  private readonly updateAutoResuming = new Set<string>()
+  /** Sessions currently inside the async revive/attach/send launch phase of post-update auto-resume. */
+  private readonly updateAutoResumeLaunching = new Set<string>()
+  /** Re-entrancy guard for draining the post-update auto-resume queue. */
+  private updateAutoResumeDraining = false
+  /** Requests another drain pass when a slot freed mid-drain. */
+  private updateAutoResumeDrainAgain = false
   /** Sessions currently applying a turn undo, preventing concurrent disk writes. */
   private readonly turnUndos = new Set<string>()
   /** A look at the idle limit is due once the current work is done. */
@@ -11789,6 +11806,7 @@ export class SessionManager {
     this.emit(live, [{ op: 'session.update', changes: next }])
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
       this.refreshRelease(live)
+      this.handleUpdateAutoResumeStatusChange(live)
     }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
@@ -27126,6 +27144,7 @@ export class SessionManager {
     turn.fallback = null
     this.disarmSilentStall(turn)
     if (live.turn === turn) live.turn = null
+    this.releaseUpdateAutoResumeSlot(live.id)
     // 父回合结束后，重新为暂缓卸载的已结束子代理（如等待 Claude resized() 的子代理）排期落盘卸载。
     for (const desc of this.descendants(live.id, 'subagent')) {
       const child = this.live.get(desc.id)
@@ -33833,6 +33852,8 @@ export class SessionManager {
     const clearedPrefixIds: string[] = []
     for (const item of all) {
       this.dropContinue(item.id)
+      this.dropFromUpdateAutoResumeQueue(item.id)
+      this.releaseUpdateAutoResumeSlot(item.id)
       if (this.clearPromptPrefix(item) && item.id !== sessionId && this.records.has(item.id)) {
         clearedPrefixIds.push(item.id)
       }
@@ -37613,6 +37634,7 @@ export class SessionManager {
     }
     if (!live.saved) this.clearPromptPrefix(live.record)
     this.dropLive(live)
+    this.releaseUpdateAutoResumeSlot(sessionId)
     this.updateBadge()
     // A session that never reached the index has nothing to come back to.
     if (live.saved) this.touch(sessionId)
@@ -38629,6 +38651,7 @@ export class SessionManager {
     sessionId: string,
     options: { save?: boolean; touch?: boolean } = {},
   ): boolean {
+    this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record || record.interrupted === undefined) return false
@@ -38655,7 +38678,7 @@ export class SessionManager {
 
   /**
    * Explicitly resumes a session interrupted by a host restart, update, or crash.
-   * Never invoked automatically on startup — only in response to an explicit user click.
+   * Bypassing startup auto-resume throttling lets users prioritize any queued session immediately.
    */
   async resumeInterrupted(
     sessionId: string,
@@ -38703,6 +38726,340 @@ export class SessionManager {
     }
   }
 
+  /** Whether post-update auto-resume is enabled in host settings (defaults to true). */
+  private autoResumeAfterUpdateEnabled(): boolean {
+    return (
+      this.deps.settings().autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate
+    )
+  }
+
+  /** Configured max concurrent sessions auto-resumed after an update restart. */
+  private updateAutoResumeConcurrency(): number {
+    const configured = this.deps.updateAutoResumeConcurrency
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+      return Math.floor(configured)
+    }
+    return DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY
+  }
+
+  /** Removes a session from the pending post-update auto-resume queue if present. */
+  private dropFromUpdateAutoResumeQueue(sessionId: string): void {
+    const at = this.updateAutoResumeQueue.indexOf(sessionId)
+    if (at >= 0) this.updateAutoResumeQueue.splice(at, 1)
+  }
+
+  /**
+   * Whether a session is eligible for post-update auto-resume right now.
+   * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
+   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`.
+   */
+  private isEligibleForUpdateAutoResume(sessionId: string): boolean {
+    const record = this.records.get(sessionId)
+    if (!record) return false
+    if (record.origin !== 'user' && record.origin !== 'bot_main') return false
+    if (this.isArchived(record) || this.isProjectArchived(record)) return false
+    if (
+      record.origin === 'bot_main' &&
+      record.bot?.botId &&
+      this.deps.botPaused?.(record.bot.botId)
+    ) {
+      return false
+    }
+    const interrupted = record.interrupted
+    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
+      return false
+    }
+    if (record.worktree && record.worktree.removed !== undefined) return false
+    return true
+  }
+
+  /** Whether a tracked session still occupies an active foreground post-update auto-resume slot. */
+  private isActiveUpdateAutoResume(sessionId: string): boolean {
+    if (this.updateAutoResumeLaunching.has(sessionId)) return true
+    const live = this.live.get(sessionId)
+    if (!live || live.closing || live.removing) return false
+    return (
+      live.turn !== null &&
+      !live.turn.ended &&
+      live.thread.session.status === 'running' &&
+      live.thread.session.waitingBackground !== true
+    )
+  }
+
+  /** Synchronously prunes any finished, paused, or closed sessions from active auto-resume slots. */
+  private pruneUpdateAutoResuming(): void {
+    for (const id of [...this.updateAutoResuming]) {
+      if (!this.isActiveUpdateAutoResume(id)) {
+        this.updateAutoResuming.delete(id)
+      }
+    }
+  }
+
+  /** Releases a startup auto-resume slot and schedules draining remaining queued sessions. */
+  private releaseUpdateAutoResumeSlot(sessionId: string): void {
+    if (this.updateAutoResumeLaunching.has(sessionId)) return
+    if (!this.updateAutoResuming.delete(sessionId)) return
+    if (!this.stopped && this.updateAutoResumeQueue.length > 0) {
+      this.scheduleDrainUpdateAutoResume()
+    }
+  }
+
+  /** Frees a post-update auto-resume slot as soon as the session leaves active foreground running. */
+  private handleUpdateAutoResumeStatusChange(live: Live): void {
+    if (!this.updateAutoResuming.has(live.id)) return
+    if (this.updateAutoResumeLaunching.has(live.id)) return
+    const { status, waitingBackground } = live.thread.session
+    if (status !== 'running' || waitingBackground === true) {
+      this.releaseUpdateAutoResumeSlot(live.id)
+    }
+  }
+
+  /** Triggers an asynchronous drain of any pending post-update auto-resume queue items. */
+  private scheduleDrainUpdateAutoResume(): void {
+    void this.drainUpdateAutoResume().catch((error: unknown) => {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not drain post-update auto-resume queue: ${String(error)}`,
+      )
+    })
+  }
+
+  /** Cancels any still-queued post-update auto-resumes when the user turns off the setting. */
+  autoResumeAfterUpdateSettingChanged(enabled: boolean): void {
+    if (!enabled) {
+      this.updateAutoResumeQueue.length = 0
+    }
+  }
+
+  /**
+   * Automatically resumes sessions interrupted by this launch's app update restart (`reason: 'update'`),
+   * skipping `waitingForUser` sessions and throttling startup concurrency (most recently active first).
+   * Sessions that cannot safely resume remain flagged `interrupted` for explicit manual recovery.
+   */
+  async autoResumeAfterUpdate(sessionIds: readonly string[]): Promise<void> {
+    if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+    const seen = new Set<string>([...this.updateAutoResumeQueue, ...this.updateAutoResuming])
+    const candidates: { sessionId: string; activityAt: number }[] = []
+    for (const sessionId of sessionIds) {
+      if (seen.has(sessionId)) continue
+      seen.add(sessionId)
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) continue
+      const record = this.records.get(sessionId)
+      if (!record?.interrupted) continue
+      candidates.push({
+        sessionId,
+        activityAt: Math.max(record.updatedAt || 0, record.interrupted.at || 0),
+      })
+    }
+    if (candidates.length === 0) return
+    candidates.sort((a, b) =>
+      b.activityAt !== a.activityAt
+        ? b.activityAt - a.activityAt
+        : a.sessionId < b.sessionId
+          ? -1
+          : a.sessionId > b.sessionId
+            ? 1
+            : 0,
+    )
+    for (const candidate of candidates) {
+      this.updateAutoResumeQueue.push(candidate.sessionId)
+    }
+    await this.drainUpdateAutoResume()
+  }
+
+  /**
+   * Launches eligible update-interrupted sessions from the queue up to the concurrency cap.
+   * Resolves once active slots are filled (or the queue empties) for the current wave; remaining
+   * queued sessions drain automatically as active turns finish, pause for approval, or close.
+   */
+  private async drainUpdateAutoResume(): Promise<void> {
+    if (this.updateAutoResumeDraining) {
+      this.updateAutoResumeDrainAgain = true
+      return
+    }
+    this.updateAutoResumeDraining = true
+    try {
+      do {
+        this.updateAutoResumeDrainAgain = false
+        if (this.stopped || !this.autoResumeAfterUpdateEnabled()) {
+          this.updateAutoResumeQueue.length = 0
+          return
+        }
+        this.pruneUpdateAutoResuming()
+        const limit = this.updateAutoResumeConcurrency()
+        const wave: Promise<void>[] = []
+        while (
+          !this.stopped &&
+          this.autoResumeAfterUpdateEnabled() &&
+          this.updateAutoResumeQueue.length > 0 &&
+          this.updateAutoResuming.size < limit
+        ) {
+          const sessionId = this.updateAutoResumeQueue.shift()!
+          if (!this.isEligibleForUpdateAutoResume(sessionId)) continue
+          if (this.resumingInterrupted.has(sessionId)) continue
+          this.updateAutoResuming.add(sessionId)
+          this.updateAutoResumeLaunching.add(sessionId)
+          wave.push(this.launchOneUpdateAutoResume(sessionId))
+        }
+        if (wave.length > 0) {
+          await Promise.allSettled(wave)
+          this.pruneUpdateAutoResuming()
+          if (
+            !this.stopped &&
+            this.autoResumeAfterUpdateEnabled() &&
+            this.updateAutoResumeQueue.length > 0 &&
+            this.updateAutoResuming.size < limit
+          ) {
+            this.updateAutoResumeDrainAgain = true
+          }
+        }
+      } while (this.updateAutoResumeDrainAgain && !this.stopped)
+    } finally {
+      this.updateAutoResumeDraining = false
+    }
+  }
+
+  /**
+   * Safely validates, attaches, and sends the continuation prompt for one update-interrupted
+   * session. Never creates/recreates missing worktrees and leaves `interrupted` set on any skip
+   * or failure so the user still has the manual Continue banner.
+   */
+  private async launchOneUpdateAutoResume(sessionId: string): Promise<void> {
+    if (this.resumingInterrupted.has(sessionId)) {
+      this.updateAutoResumeLaunching.delete(sessionId)
+      this.updateAutoResuming.delete(sessionId)
+      return
+    }
+    this.resumingInterrupted.add(sessionId)
+    let started = false
+    try {
+      if (this.stopped || !this.autoResumeAfterUpdateEnabled()) return
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      const record = this.records.get(sessionId)
+      if (!record?.interrupted) return
+
+      // Pre-check workspace & worktree without recreating missing branches/directories.
+      if (!(await isFolder(record.projectPath))) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: project directory is missing`,
+        )
+        return
+      }
+      if (record.worktree) {
+        const worktreeState = this.worktreeSummary(record.worktree).state
+        const targetCwd = record.worktree.cwd ?? record.worktree.path
+        const worktreeReady =
+          record.worktree.removed === undefined &&
+          worktreeState === 'ready' &&
+          (await isFolder(record.worktree.path)) &&
+          (targetCwd === record.worktree.path || (await isFolder(targetCwd)))
+        if (!worktreeReady) {
+          this.deps.diagnostics.log(
+            'info',
+            `Skipped post-update auto-resume for ${sessionId}: worktree is not ready (${worktreeState})`,
+          )
+          return
+        }
+      }
+
+      // Pre-check agent availability and sign-in status.
+      const { agentId } = record
+      if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is unavailable or disabled`,
+        )
+        return
+      }
+      const agentStatus = this.deps.agents.status(agentId)
+      if (
+        agentStatus.uninstalled ||
+        UNUSABLE_STATES.has(agentStatus.state) ||
+        agentStatus.state === 'failed' ||
+        agentStatus.signIn === 'required'
+      ) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: agent ${agentId} is ${agentStatus.state} (signIn=${agentStatus.signIn})`,
+        )
+        return
+      }
+
+      const live = await this.revive(sessionId)
+      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+        return
+      }
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      if (live.thread.session.heldOutside) {
+        this.deps.diagnostics.log(
+          'info',
+          `Skipped post-update auto-resume for ${sessionId}: session is open in an external terminal`,
+        )
+        return
+      }
+      if (
+        !canSend(live.thread.session.status) ||
+        live.turn !== null ||
+        this.waitingCountOf(live) > 0 ||
+        this.waitsForWorktree(live) ||
+        (live.thread.session.queue.length > 0 && !live.thread.session.queuePaused)
+      ) {
+        return
+      }
+
+      // Attach before sending so a failed connect leaves `interrupted` intact without writing a
+      // spurious continuation divider into the thread.
+      if (live.thread.session.status === 'closed') {
+        await this.attachClosed(live)
+      }
+      if (this.stopped || live.closing || live.removing || !this.autoResumeAfterUpdateEnabled()) {
+        return
+      }
+      if (!this.isEligibleForUpdateAutoResume(sessionId)) return
+      const interrupted = live.record.interrupted
+      if (
+        !interrupted ||
+        interrupted.reason !== 'update' ||
+        interrupted.waitingForUser === true ||
+        live.thread.session.heldOutside ||
+        !canSend(live.thread.session.status) ||
+        live.turn !== null ||
+        this.waitingCountOf(live) > 0 ||
+        this.waitsForWorktree(live) ||
+        (live.thread.session.queue.length > 0 && !live.thread.session.queuePaused)
+      ) {
+        return
+      }
+
+      this.reportsSent.delete(sessionId)
+      delete live.record.cancelledLimit
+      const promptText = interruptedResumePrompt(interrupted)
+      this.sendPrompt(
+        live,
+        [{ type: 'text', text: promptText }],
+        interruptedResumeFrom(interrupted, this.deps.appVersion),
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )
+      started = true
+      this.deps.diagnostics.log('info', `Auto-resumed session ${sessionId} after update restart`)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not auto-resume session ${sessionId} after update: ${(error as Error).message}`,
+      )
+    } finally {
+      this.updateAutoResumeLaunching.delete(sessionId)
+      this.resumingInterrupted.delete(sessionId)
+      if (!started || !this.isActiveUpdateAutoResume(sessionId)) {
+        this.updateAutoResuming.delete(sessionId)
+      }
+    }
+  }
+
   summaries(): SessionSummary[] {
     return this.list()
   }
@@ -38715,6 +39072,9 @@ export class SessionManager {
   shutdown(): void {
     this.syncRunningSnapshot({ gracefulShutdown: true })
     this.stopRunningHeartbeat()
+    this.updateAutoResumeQueue.length = 0
+    this.updateAutoResuming.clear()
+    this.updateAutoResumeLaunching.clear()
     this.stopped = true
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。

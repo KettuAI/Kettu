@@ -2829,6 +2829,11 @@ export class BotManager {
     }
   }
 
+  /** Whether a Bot is currently paused. */
+  isPaused(botId: string): boolean {
+    return this.bots.get(botId)?.paused === true
+  }
+
   /** Finds a Bot by its unique lowercase handle. */
   findByHandle(handle: string): Bot | null {
     const clean = handle.trim().toLowerCase()

@@ -227,6 +227,8 @@ export interface SettingsFile {
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
+    /** Automatically resume interrupted sessions after an app update restart (on by default). */
+    autoResumeAfterUpdate: boolean
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
     /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
@@ -900,6 +902,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
+    autoResumeAfterUpdate: true,
     autoSwitchAccountOnLimit: false,
     autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
@@ -1195,6 +1198,8 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
+  autoResumeAfterUpdate?: boolean
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
   /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
