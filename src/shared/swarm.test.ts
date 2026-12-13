@@ -10,13 +10,18 @@ import {
   deriveSwarmOverview,
   deriveSwarmStatus,
   inferSwarmMemberRole,
+  inferSwarmNaiveOffsetFromCreatedAt,
+  inferSwarmNaiveTimezoneOffsetMs,
   inferSwarmPostKind,
   inferSwarmWorkerRole,
   isSwarmMemberInfo,
   isSwarmSnapshot,
   normalizeSwarmWorkspaceMode,
+  parseExplicitUtcTimestamp,
+  parseNaiveSwarmTimestampAsUtc,
   parseSwarmMentions,
   parseSwarmRefs,
+  parseSwarmTimestamp,
   stripSwarmPostTitle,
   SWARM_MAX_MAX_SPAN_MS,
   SWARM_MAX_MIN_SPAN_MS,
@@ -589,6 +594,300 @@ describe('Swarm 共享模型纯函数', () => {
       expect(computeSwarmTimelineSpan({ startedAt: at(9, 0), now: at(12, 30) }, true)).toBe(
         SWARM_MAX_MAX_SPAN_MS,
       )
+    })
+  })
+
+  describe('timezone calibration for naive board timestamps', () => {
+    const HOUR_MS = 60 * 60_000
+    const MINUTE_MS = 60_000
+
+    function formatLocalClock(utcMs: number): string {
+      const d = new Date(utcMs)
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    }
+
+    function makeNaiveSnapshot(
+      members: SwarmMember[],
+      posts: SwarmPost[],
+      createdAt: string | null,
+    ): SwarmSnapshot {
+      const overview = deriveSwarmOverview(members, posts)
+      return {
+        swarmId: 'swarm-tz',
+        title: 'Cross-timezone swarm',
+        status: deriveSwarmStatus(members, overview, posts.length),
+        createdAt,
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview,
+      }
+    }
+
+    it('distinguishes timezone-naive datetimes from explicit UTC/offset timestamps', () => {
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14 02:49:52')).toBe(
+        Date.UTC(2026, 11, 14, 2, 49, 52),
+      )
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14T02:49:52')).toBe(
+        Date.UTC(2026, 11, 14, 2, 49, 52),
+      )
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14 02:49')).toBe(
+        Date.UTC(2026, 11, 14, 2, 49, 0),
+      )
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14 02:49:52.5')).toBe(
+        Date.UTC(2026, 11, 14, 2, 49, 52, 500),
+      )
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14 02:49:52.123456')).toBe(
+        Date.UTC(2026, 11, 14, 2, 49, 52, 123),
+      )
+
+      // Explicit timezone suffixes, short clocks, and invalid dates are not naive datetimes.
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-13T18:49:52Z')).toBeNull()
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-14T02:49:52+08:00')).toBeNull()
+      expect(parseNaiveSwarmTimestampAsUtc('2026-12-13T10:49:52-0800')).toBeNull()
+      expect(parseNaiveSwarmTimestampAsUtc('12:00')).toBeNull()
+      expect(parseNaiveSwarmTimestampAsUtc('2026-02-29 12:00:00')).toBeNull()
+      expect(parseNaiveSwarmTimestampAsUtc('')).toBeNull()
+
+      // Explicit UTC/offset parser handles Z, +/-HH:MM, +/-HHMM, and rejects naive strings.
+      const expected = Date.UTC(2026, 11, 13, 18, 49, 52)
+      expect(parseExplicitUtcTimestamp('2026-12-13T18:49:52Z')).toBe(expected)
+      expect(parseExplicitUtcTimestamp('2026-12-13 18:49:52z')).toBe(expected)
+      expect(parseExplicitUtcTimestamp('2026-12-14T02:49:52+08:00')).toBe(expected)
+      expect(parseExplicitUtcTimestamp('2026-12-13T10:49:52-0800')).toBe(expected)
+      expect(parseExplicitUtcTimestamp('2026-12-14T00:19:52+05:30')).toBe(expected)
+      expect(parseExplicitUtcTimestamp('2026-12-14 02:49:52')).toBeNull()
+      expect(parseExplicitUtcTimestamp('2026-02-29T12:00:00Z')).toBeNull()
+    })
+
+    it('infers writer offsets across IANA 15-minute steps for created_at and mtime anchors', () => {
+      const anchor = Date.UTC(2026, 11, 13, 18, 49, 52)
+
+      // created_at anchor ('after'): post occurs at or shortly after anchor, with up to 60s negative jitter.
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 8 * HOUR_MS, anchor, 'after')).toBe(
+        8 * HOUR_MS,
+      )
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 8 * HOUR_MS + 2_000, anchor, 'after')).toBe(
+        -8 * HOUR_MS,
+      )
+      expect(
+        inferSwarmNaiveTimezoneOffsetMs(
+          anchor + 5 * HOUR_MS + 30 * MINUTE_MS + 45_000,
+          anchor,
+          'after',
+        ),
+      ).toBe(5 * HOUR_MS + 30 * MINUTE_MS)
+      expect(
+        inferSwarmNaiveTimezoneOffsetMs(anchor + 5 * HOUR_MS + 45 * MINUTE_MS, anchor, 'after'),
+      ).toBe(5 * HOUR_MS + 45 * MINUTE_MS)
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 30_000, anchor, 'after')).toBe(0)
+      expect(Object.is(inferSwarmNaiveTimezoneOffsetMs(anchor - 30_000, anchor, 'after'), 0)).toBe(
+        true,
+      )
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 12 * HOUR_MS, anchor, 'after')).toBe(
+        -12 * HOUR_MS,
+      )
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 14 * HOUR_MS + 5_000, anchor, 'after')).toBe(
+        14 * HOUR_MS,
+      )
+      // Out-of-range offsets (> +14h or < -12h) are rejected.
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 24 * HOUR_MS, anchor, 'after')).toBeNull()
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 15 * HOUR_MS, anchor, 'after')).toBeNull()
+
+      // mtime anchor ('before'): last post occurs at or shortly before mtime, with up to 60s positive jitter.
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 8 * HOUR_MS - 3_000, anchor, 'before')).toBe(
+        8 * HOUR_MS,
+      )
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 8 * HOUR_MS - 90_000, anchor, 'before')).toBe(
+        -8 * HOUR_MS,
+      )
+      expect(
+        inferSwarmNaiveTimezoneOffsetMs(
+          anchor + 5 * HOUR_MS + 30 * MINUTE_MS - 5_000,
+          anchor,
+          'before',
+        ),
+      ).toBe(5 * HOUR_MS + 30 * MINUTE_MS)
+      const utcBefore = inferSwarmNaiveTimezoneOffsetMs(anchor - 5_000, anchor, 'before')
+      expect(utcBefore).toBe(0)
+      expect(Object.is(utcBefore, 0)).toBe(true)
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 8 * HOUR_MS + 60_000, anchor, 'before')).toBe(
+        8 * HOUR_MS,
+      )
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor - 20 * HOUR_MS, anchor, 'before')).toBeNull()
+      expect(inferSwarmNaiveTimezoneOffsetMs(anchor + 20 * HOUR_MS, anchor, 'before')).toBeNull()
+    })
+
+    it('reproduces and fixes the UTC+8 naive board.jsonl vs UTC created_at 16h shift bug', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'worker', state: 'waiting' }),
+        makeMember({ name: 'verifier', state: 'working', summary: 'Checking suite' }),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          time: '2026-12-14 02:49:52',
+          text: '@worker Fix timezone calibration',
+        }),
+        makePost({
+          seq: 2,
+          agent: 'worker',
+          time: '2026-12-14 02:54:10',
+          text: '@verifier [done] Calibrated naive timestamps',
+        }),
+        makePost({
+          seq: 3,
+          agent: 'verifier',
+          time: '2026-12-14 02:57:50',
+          text: '@coordinator Verified under both UTC-8 and UTC+8',
+        }),
+      ]
+      const snapshot = makeNaiveSnapshot(members, posts, '2026-12-13T18:49:52Z')
+      const now = Date.parse('2026-12-13T18:59:49Z')
+      const lanes = deriveSwarmLanes(snapshot, [], now)
+
+      const t1 = Date.UTC(2026, 11, 13, 18, 49, 52)
+      const t2 = Date.UTC(2026, 11, 13, 18, 54, 10)
+      const t3 = Date.UTC(2026, 11, 13, 18, 57, 50)
+
+      expect(lanes.tasks.find((t) => t.id === 'p-1')).toMatchObject({
+        start: t1 - MINUTE_MS,
+        end: t1,
+        handoffTo: 'p-2',
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-2')).toMatchObject({
+        start: t1,
+        end: t2,
+        handoffTo: 'p-3',
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-3')).toMatchObject({
+        start: t2,
+        end: t3,
+      })
+      expect(lanes.tasks.find((t) => t.id === 'run-verifier')).toMatchObject({
+        start: t3,
+        status: 'running',
+      })
+      expect(lanes.latestActivityAt).toBe(now)
+      for (const task of lanes.tasks) {
+        expect(task.start).toBeLessThanOrEqual(now)
+        if (task.end !== undefined) expect(task.end).toBeLessThanOrEqual(now)
+      }
+
+      // Board messages format local clocks from calibrated UTC epochs, identical to UTC ISO posts.
+      const boardNaive = deriveSwarmBoardMessages(snapshot, [])
+      expect(boardNaive.map((m) => m.at)).toEqual([
+        formatLocalClock(t1),
+        formatLocalClock(t2),
+        formatLocalClock(t3),
+      ])
+
+      const isoSnapshot = makeNaiveSnapshot(
+        members,
+        posts.map((p, idx) => ({
+          ...p,
+          time: new Date([t1, t2, t3][idx]!).toISOString(),
+        })),
+        '2026-12-13T18:49:52Z',
+      )
+      expect(deriveSwarmBoardMessages(isoSnapshot, []).map((m) => m.at)).toEqual(
+        boardNaive.map((m) => m.at),
+      )
+    })
+
+    it('calibrates UTC-8, UTC+5:30, UTC+0, and offset-anchored snapshots identically across timezones', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'worker', state: 'waiting' }),
+      ]
+      const now = Date.parse('2026-12-13T18:59:49Z')
+      const t1 = Date.UTC(2026, 11, 13, 18, 49, 52)
+      const t2 = Date.UTC(2026, 11, 13, 18, 55, 12)
+
+      const cases = [
+        {
+          label: 'UTC+8 writer',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-14 02:49:52',
+          post2: '2026-12-14 02:55:12',
+          expectedOffset: 8 * HOUR_MS,
+        },
+        {
+          label: 'UTC-8 writer',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-13 10:49:52',
+          post2: '2026-12-13 10:55:12',
+          expectedOffset: -8 * HOUR_MS,
+        },
+        {
+          label: 'UTC+5:30 writer',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-14 00:19:52',
+          post2: '2026-12-14 00:25:12',
+          expectedOffset: 5 * HOUR_MS + 30 * MINUTE_MS,
+        },
+        {
+          label: 'UTC+0 writer',
+          createdAt: '2026-12-13T18:49:52Z',
+          post1: '2026-12-13 18:49:52',
+          post2: '2026-12-13 18:55:12',
+          expectedOffset: 0,
+        },
+        {
+          label: 'explicit +08:00 createdAt anchor',
+          createdAt: '2026-12-14T02:49:52+08:00',
+          post1: '2026-12-14 02:49:52',
+          post2: '2026-12-14 02:55:12',
+          expectedOffset: 8 * HOUR_MS,
+        },
+      ]
+
+      for (const tc of cases) {
+        const posts: SwarmPost[] = [
+          makePost({
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            time: tc.post1,
+            text: '@worker Run checks',
+          }),
+          makePost({
+            seq: 2,
+            agent: 'worker',
+            time: tc.post2,
+            text: '@coordinator [done] All green',
+          }),
+        ]
+        expect(inferSwarmNaiveOffsetFromCreatedAt(tc.createdAt, posts)).toBe(tc.expectedOffset)
+        const snapshot = makeNaiveSnapshot(members, posts, tc.createdAt)
+        const lanes = deriveSwarmLanes(snapshot, [], now)
+        expect(lanes.tasks.find((t) => t.id === 'p-2')).toMatchObject({
+          start: t1,
+          end: t2,
+        })
+        const board = deriveSwarmBoardMessages(snapshot, [])
+        expect(board.map((m) => m.at)).toEqual([formatLocalClock(t1), formatLocalClock(t2)])
+      }
+    })
+
+    it('keeps parseSwarmTimestamp backward-compatible and never shifts explicit UTC strings', () => {
+      const ref = Date.UTC(2026, 11, 13, 18, 59, 49)
+      const t1 = Date.UTC(2026, 11, 13, 18, 49, 52)
+      expect(parseSwarmTimestamp('2026-12-13T18:49:52Z', ref)).toBe(t1)
+      expect(parseSwarmTimestamp('2026-12-13T18:49:52Z', ref, 8 * HOUR_MS)).toBe(t1)
+      expect(parseSwarmTimestamp('2026-12-14T02:49:52+08:00', ref, -8 * HOUR_MS)).toBe(t1)
+      expect(parseSwarmTimestamp('2026-12-14 02:49:52', ref, 8 * HOUR_MS)).toBe(t1)
+      expect(parseSwarmTimestamp('2026-12-13 18:49:52', ref, 0)).toBe(t1)
+      expect(inferSwarmNaiveOffsetFromCreatedAt(null, [])).toBeNull()
+      expect(
+        inferSwarmNaiveOffsetFromCreatedAt('2026-12-13 18:49:52', [
+          makePost({ seq: 1, agent: 'coordinator', time: '2026-12-14 02:49:52', text: 'hi' }),
+        ]),
+      ).toBeNull()
     })
   })
 })

@@ -14,8 +14,11 @@ import {
   deriveSwarmOverview,
   deriveSwarmStatus,
   inferSwarmMemberRole,
+  inferSwarmNaiveOffsetFromCreatedAt,
+  inferSwarmNaiveTimezoneOffsetMs,
   inferSwarmPostKind,
   normalizeSwarmWorkspaceMode,
+  parseNaiveSwarmTimestampAsUtc,
   parseSwarmMentions,
   parseSwarmRefs,
   type SwarmExplicitOverview,
@@ -189,6 +192,61 @@ async function readOptionalText(file: string): Promise<string | null> {
     return await readFile(file, 'utf8')
   } catch {
     return null
+  }
+}
+
+async function readOptionalMtimeMs(file: string): Promise<number | null> {
+  try {
+    const info = await stat(file)
+    return Number.isFinite(info.mtimeMs) ? info.mtimeMs : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Normalizes timezone-naive datetime strings in `board.jsonl` posts into canonical UTC ISO-8601
+ * strings so remote and cross-timezone clients share exact epochs.
+ * Calibration order:
+ * 1. Explicit UTC/offset `created_at` from `swarm.json` paired with the earliest naive post.
+ * 2. `stat(board.jsonl).mtimeMs` paired with the latest naive post.
+ * 3. Host local timezone fallback when neither anchor resolves a valid offset.
+ * Timestamps already carrying `Z` / `+/-HH:MM` or short `HH:MM` clocks are left untouched.
+ */
+async function normalizeNaiveBoardPostTimes(
+  posts: SwarmPost[],
+  createdAt: string | null,
+  boardFile: string,
+): Promise<void> {
+  let latestNaiveMs: number | null = null
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const naiveMs = parseNaiveSwarmTimestampAsUtc(posts[i]!.time)
+    if (naiveMs !== null) {
+      latestNaiveMs = naiveMs
+      break
+    }
+  }
+  if (latestNaiveMs === null) return
+
+  let offsetMs = inferSwarmNaiveOffsetFromCreatedAt(createdAt, posts)
+  if (offsetMs === null) {
+    const mtimeMs = await readOptionalMtimeMs(boardFile)
+    if (mtimeMs !== null) {
+      offsetMs = inferSwarmNaiveTimezoneOffsetMs(latestNaiveMs, mtimeMs, 'before')
+    }
+  }
+
+  for (const post of posts) {
+    const naiveUtcMs = parseNaiveSwarmTimestampAsUtc(post.time)
+    if (naiveUtcMs === null) continue
+    if (offsetMs !== null) {
+      post.time = new Date(naiveUtcMs - offsetMs).toISOString()
+    } else {
+      const localMs = Date.parse(post.time.trim().replace(' ', 'T'))
+      if (Number.isFinite(localMs)) {
+        post.time = new Date(localMs).toISOString()
+      }
+    }
   }
 }
 
@@ -368,10 +426,11 @@ export async function readAgySwarmFromDisk(
   )
   if (!dir) return null
 
+  const boardFile = path.join(dir, 'board.jsonl')
   const [swarmJson, membersJson, boardText] = await Promise.all([
     readOptionalJson(path.join(dir, 'swarm.json')),
     readOptionalJson(path.join(dir, 'members.json')),
-    readOptionalText(path.join(dir, 'board.jsonl')),
+    readOptionalText(boardFile),
   ])
   if (!swarmJson && !membersJson && boardText === null) return null
 
@@ -385,7 +444,9 @@ export async function readAgySwarmFromDisk(
     }
   }
 
+  const createdAt = nonEmptyString(swarmJson?.created_at) ?? null
   const posts = boardText !== null ? parseAgySwarmBoardJsonl(boardText) : []
+  await normalizeNaiveBoardPostTimes(posts, createdAt, boardFile)
   const latestBoardSeq = posts.length > 0 ? posts[posts.length - 1]!.seq : 0
 
   const lastPostByAgent = new Map<string, SwarmPost>()
@@ -511,7 +572,6 @@ export async function readAgySwarmFromDisk(
       : null
   const title = nonEmptyString(membersJson?.title) ?? goalTitle ?? 'Swarm'
   const swarmId = nonEmptyString(swarmJson?.swarm_id) ?? coordinatorSessionId
-  const createdAt = nonEmptyString(swarmJson?.created_at) ?? null
 
   return {
     swarmId,

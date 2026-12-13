@@ -820,6 +820,17 @@ const UNPROMPTED_FALLBACK_MS = MINUTE_MS
 const HANDOFF_CLOCK_SLACK_MS = 1_000
 const MAX_TOOLTIP_SUMMARY_LINES = 3
 
+const TZ_STEP_MS = 15 * MINUTE_MS
+const MIN_TZ_OFFSET_MS = -12 * 60 * MINUTE_MS
+const MAX_TZ_OFFSET_MS = 14 * 60 * MINUTE_MS
+const TZ_CLOCK_JITTER_MS = MINUTE_MS
+const TZ_MAX_ANCHOR_GAP_MS = 14 * MINUTE_MS
+
+const NAIVE_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/
+const EXPLICIT_ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/
+
 /**
  * Assigns each member a stable color key keyed by lowercased member name:
  * coordinator is fixed blue; other members cycle purple -> green -> cyan -> pink in join order.
@@ -850,13 +861,153 @@ export function swarmMemberColorOf(
   return colors[name.trim().toLowerCase()] ?? 'purple'
 }
 
+function buildValidatedUtcMs(
+  yearStr: string,
+  monthStr: string,
+  dayStr: string,
+  hourStr: string,
+  minuteStr: string,
+  secondStr: string | undefined,
+  fracStr: string | undefined,
+): number | null {
+  const year = Number.parseInt(yearStr, 10)
+  const month = Number.parseInt(monthStr, 10)
+  const day = Number.parseInt(dayStr, 10)
+  const hour = Number.parseInt(hourStr, 10)
+  const minute = Number.parseInt(minuteStr, 10)
+  const second = secondStr ? Number.parseInt(secondStr, 10) : 0
+  const ms = fracStr ? Number.parseInt(fracStr.slice(0, 3).padEnd(3, '0'), 10) : 0
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+  const epoch = Date.UTC(year, month - 1, day, hour, minute, second, ms)
+  if (!Number.isFinite(epoch)) return null
+  const check = new Date(epoch)
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null
+  }
+  return epoch
+}
+
+/**
+ * Detects a timezone-naive datetime string (`YYYY-MM-DD[ T]HH:MM(:SS(.sss)?)?` with no trailing
+ * `Z` or `+/-HH:MM`) and interprets its wall-clock fields as UTC epoch milliseconds.
+ * Returns null for explicit-timezone strings, short `HH:MM` clocks, or invalid dates.
+ */
+export function parseNaiveSwarmTimestampAsUtc(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = NAIVE_DATETIME_RE.exec(trimmed)
+  if (!match) return null
+  return buildValidatedUtcMs(
+    match[1]!,
+    match[2]!,
+    match[3]!,
+    match[4]!,
+    match[5]!,
+    match[6],
+    match[7],
+  )
+}
+
+/**
+ * Parses an ISO-8601 datetime string carrying an explicit `Z` or `+/-HH:MM` timezone suffix
+ * into UTC epoch milliseconds. Returns null for timezone-naive strings or invalid dates.
+ */
+export function parseExplicitUtcTimestamp(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = EXPLICIT_ISO_DATETIME_RE.exec(trimmed)
+  if (!match) return null
+  const baseUtc = buildValidatedUtcMs(
+    match[1]!,
+    match[2]!,
+    match[3]!,
+    match[4]!,
+    match[5]!,
+    match[6],
+    match[7],
+  )
+  if (baseUtc === null) return null
+  if (match[8]) return baseUtc
+  const sign = match[9] === '-' ? -1 : 1
+  const tzHours = Number.parseInt(match[10]!, 10)
+  const tzMinutes = Number.parseInt(match[11]!, 10)
+  if (tzHours > 23 || tzMinutes > 59) return null
+  const tzOffsetMs = sign * (tzHours * 60 + tzMinutes) * MINUTE_MS
+  return baseUtc - tzOffsetMs
+}
+
+/**
+ * Infers the writer's timezone offset (a multiple of 15 minutes in [-12h, +14h]) by comparing
+ * a timezone-naive post timestamp (parsed as UTC) against an explicit UTC anchor:
+ * - `relation === 'after'`: sample occurs at or shortly after `anchorMs` (e.g. `created_at`),
+ *   accepting residuals in [-60s, +14m].
+ * - `relation === 'before'`: sample occurs at or shortly before `anchorMs` (e.g. file `mtime`),
+ *   accepting residuals in [-14m, +60s].
+ */
+export function inferSwarmNaiveTimezoneOffsetMs(
+  sampleNaiveUtcMs: number,
+  anchorMs: number,
+  relation: 'after' | 'before',
+): number | null {
+  if (!Number.isFinite(sampleNaiveUtcMs) || !Number.isFinite(anchorMs)) return null
+  const rawDiff = sampleNaiveUtcMs - anchorMs
+  const rawOffset =
+    relation === 'after'
+      ? Math.floor((rawDiff + TZ_CLOCK_JITTER_MS) / TZ_STEP_MS) * TZ_STEP_MS
+      : Math.ceil((rawDiff - TZ_CLOCK_JITTER_MS) / TZ_STEP_MS) * TZ_STEP_MS
+  const offset = rawOffset === 0 ? 0 : rawOffset
+  if (offset < MIN_TZ_OFFSET_MS || offset > MAX_TZ_OFFSET_MS) return null
+  const residual = sampleNaiveUtcMs - offset - anchorMs
+  if (relation === 'after') {
+    return residual >= -TZ_CLOCK_JITTER_MS && residual <= TZ_MAX_ANCHOR_GAP_MS ? offset : null
+  }
+  return residual >= -TZ_MAX_ANCHOR_GAP_MS && residual <= TZ_CLOCK_JITTER_MS ? offset : null
+}
+
+/**
+ * Infers a writer timezone offset for timezone-naive board post timestamps using an explicit
+ * UTC/offset `createdAt` anchor and the earliest naive post (by `seq`).
+ */
+export function inferSwarmNaiveOffsetFromCreatedAt(
+  createdAt: string | null | undefined,
+  posts: readonly Pick<SwarmPost, 'seq' | 'time'>[],
+): number | null {
+  const anchorMs = parseExplicitUtcTimestamp(createdAt)
+  if (anchorMs === null) return null
+  let earliestSeq = Number.POSITIVE_INFINITY
+  let earliestNaiveMs: number | null = null
+  for (const post of posts) {
+    const naiveMs = parseNaiveSwarmTimestampAsUtc(post.time)
+    if (naiveMs === null) continue
+    if (post.seq < earliestSeq) {
+      earliestSeq = post.seq
+      earliestNaiveMs = naiveMs
+    }
+  }
+  if (earliestNaiveMs === null) return null
+  return inferSwarmNaiveTimezoneOffsetMs(earliestNaiveMs, anchorMs, 'after')
+}
+
 /**
  * Parses a Swarm timestamp (ISO-8601, `YYYY-MM-DD HH:MM:SS`, or local `HH:MM[:SS]`) into epoch ms.
+ * When `naiveOffsetMs` is provided, timezone-naive datetimes are converted to UTC using that offset.
  * Returns null when the input cannot be parsed.
  */
 export function parseSwarmTimestamp(
   raw: string | null | undefined,
   referenceMs: number,
+  naiveOffsetMs?: number | null,
 ): number | null {
   if (!raw) return null
   const trimmed = raw.trim()
@@ -882,6 +1033,16 @@ export function parseSwarmTimestamp(
       ? candidate - 24 * 60 * MINUTE_MS
       : candidate
   }
+
+  if (typeof naiveOffsetMs === 'number' && Number.isFinite(naiveOffsetMs)) {
+    const naiveUtcMs = parseNaiveSwarmTimestampAsUtc(trimmed)
+    if (naiveUtcMs !== null) {
+      return naiveUtcMs - naiveOffsetMs
+    }
+  }
+
+  const explicitUtcMs = parseExplicitUtcTimestamp(trimmed)
+  if (explicitUtcMs !== null) return explicitUtcMs
 
   let parsed = Date.parse(trimmed)
   if (!Number.isFinite(parsed) && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
@@ -1043,11 +1204,12 @@ export function deriveSwarmLanes(
   const sortedPosts = [...snapshot.posts].sort((a, b) => a.seq - b.seq)
   const postBySeq = new Map<number, SwarmPost>(sortedPosts.map((p) => [p.seq, p]))
   const createdAtMs = parseSwarmTimestamp(snapshot.createdAt, now)
+  const naiveOffsetMs = inferSwarmNaiveOffsetFromCreatedAt(snapshot.createdAt, sortedPosts)
 
   const timedPosts: TimedPost[] = []
   let prevParsedTs: number | null = createdAtMs
   for (const post of sortedPosts) {
-    const parsed = parseSwarmTimestamp(post.time, now)
+    const parsed = parseSwarmTimestamp(post.time, now, naiveOffsetMs)
     const ts = parsed ?? prevParsedTs ?? now - UNPROMPTED_FALLBACK_MS
     prevParsedTs = ts
     timedPosts.push({
@@ -1387,16 +1549,32 @@ export function deriveSwarmLanes(
 
 /**
  * Formats a Swarm post timestamp compactly as `HH:MM` (or returns an already-short string).
+ * When `naiveOffsetMs` is provided, timezone-naive datetimes are calibrated to UTC before
+ * converting to the viewer's local clock.
  */
-function formatBoardClock(raw: string): string | undefined {
+function formatBoardClock(raw: string, naiveOffsetMs?: number | null): string | undefined {
   const trimmed = raw.trim()
   if (!trimmed) return undefined
   if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(trimmed)) return trimmed.slice(0, 5)
-  let parsed = Date.parse(trimmed)
-  if (!Number.isFinite(parsed) && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
-    parsed = Date.parse(trimmed.replace(' ', 'T'))
+
+  let parsed: number | null = null
+  if (typeof naiveOffsetMs === 'number' && Number.isFinite(naiveOffsetMs)) {
+    const naiveUtcMs = parseNaiveSwarmTimestampAsUtc(trimmed)
+    if (naiveUtcMs !== null) {
+      parsed = naiveUtcMs - naiveOffsetMs
+    }
   }
-  if (!Number.isFinite(parsed)) return trimmed
+  if (parsed === null) {
+    parsed = parseExplicitUtcTimestamp(trimmed)
+  }
+  if (parsed === null) {
+    let fallback = Date.parse(trimmed)
+    if (!Number.isFinite(fallback) && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
+      fallback = Date.parse(trimmed.replace(' ', 'T'))
+    }
+    if (!Number.isFinite(fallback)) return trimmed
+    parsed = fallback
+  }
   const date = new Date(parsed)
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
@@ -1412,6 +1590,7 @@ export function deriveSwarmBoardMessages(
   pendingApprovals: readonly SwarmPendingApproval[],
 ): SwarmBoardMessage[] {
   const sortedPosts = [...snapshot.posts].sort((a, b) => a.seq - b.seq)
+  const naiveOffsetMs = inferSwarmNaiveOffsetFromCreatedAt(snapshot.createdAt, sortedPosts)
   const postBySeq = new Map(sortedPosts.map((p) => [p.seq, p]))
   const canonicalByKey = new Map(
     snapshot.members.map((m) => [m.name.trim().toLowerCase(), m.name] as const),
@@ -1484,7 +1663,7 @@ export function deriveSwarmBoardMessages(
       kind = 'reply'
     }
 
-    const at = formatBoardClock(post.time)
+    const at = formatBoardClock(post.time, naiveOffsetMs)
     return {
       id: String(post.seq),
       seq: post.seq,

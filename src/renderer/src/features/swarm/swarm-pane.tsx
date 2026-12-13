@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   computeSwarmTimelineSpan,
@@ -20,13 +21,20 @@ import {
   type StreamMessage,
 } from '@renderer/components/affect/collaboration-stream'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, panelSession } from '@renderer/stores/view'
 import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
-import { clearSwarmApprovalOpen, setSwarmFocus, useSwarmUiStore } from './swarm-store'
+import {
+  clearSwarmApprovalOpen,
+  setSwarmBoardOpen,
+  setSwarmFocus,
+  toggleSwarmBoard,
+  useSwarmUiStore,
+} from './swarm-store'
 import { useSwarmContext } from './use-swarm'
 import { answerSwarmApproval, useSwarmApprovals } from './use-swarm-approvals'
 import './swarm.css'
@@ -36,17 +44,19 @@ const LIVE_TICK_MS = 1_000
 const BOARD_HEADER_CHROME_PX = 44
 
 /**
- * Unified Swarm side pane: member lanes timeline on top, shared collaboration board below,
- * sharing one focused member between them.
+ * Unified Swarm side pane: member lanes timeline on top, with a collapsible shared collaboration
+ * board below that shares one focused member with the lanes.
  */
 export function SwarmPane({ panel, maximized = false }: { panel: string; maximized?: boolean }) {
   const { t } = useTranslation('session')
+  const boardPanelId = useId()
   const sessionId = panelSession(panel)
   const ctx = useSwarmContext(sessionId)
   const snapshot = ctx.snapshot
   const swarmId = snapshot?.swarmId ?? ctx.coordinatorSessionId ?? panel
 
   const focus = useSwarmUiStore((s) => s.focusBySwarm[swarmId] ?? null)
+  const boardOpen = useSwarmUiStore((s) => s.boardOpenBySwarm[swarmId] ?? false)
   const approvalOpenRequest = useSwarmUiStore((s) => s.approvalOpenRequest)
 
   const { approvals, memberTurnStartedAt } = useSwarmApprovals(ctx.coordinatorSessionId, snapshot)
@@ -59,6 +69,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
   const [boardHeight, setBoardHeight] = useState(400)
   const hasSnapshot = snapshot !== null
   useLayoutEffect(() => {
+    if (!boardOpen) return
     const el = boardWrapRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const sync = () => {
@@ -69,7 +80,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     const observer = new ResizeObserver(sync)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [hasSnapshot])
+  }, [hasSnapshot, boardOpen])
 
   const baseLanes = useMemo(() => {
     if (!snapshot) return null
@@ -86,15 +97,22 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
   // Tick the clock only while live work, pending approvals, or an open stall is active.
   useEffect(() => {
     if (!hasOpenBlock) return
-    const timer = window.setInterval(() => setClock(Date.now()), LIVE_TICK_MS)
-    return () => window.clearInterval(timer)
+    const tick = () => setClock(Date.now())
+    const first = window.setTimeout(tick, 0)
+    const timer = window.setInterval(tick, LIVE_TICK_MS)
+    return () => {
+      window.clearTimeout(first)
+      window.clearInterval(timer)
+    }
   }, [hasOpenBlock])
 
-  // When a Swarm has finished, freeze `now` shortly after its last activity so history stays in view.
+  // Keep `now` at or ahead of the latest activity; when idle, freeze shortly after the last event.
   const effectiveNow = useMemo(() => {
-    if (!baseLanes || hasOpenBlock) return clock
+    if (!baseLanes) return clock
+    const floor = Math.max(clock, baseLanes.latestActivityAt)
+    if (hasOpenBlock) return floor
     const freezeAt = baseLanes.latestActivityAt + DONE_FREEZE_GRACE_MS
-    return clock > freezeAt ? freezeAt : clock
+    return Math.min(freezeAt, floor)
   }, [baseLanes, hasOpenBlock, clock])
 
   const lanes = useMemo(() => {
@@ -310,9 +328,14 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
 
   const swarmTitle = snapshot.title || t('swarm.untitled')
   const live = lanes.workingCount > 0 || lanes.needsYouCount > 0
+  const focusedAgent = focus ? (laneAgents.find((a) => a.id === focus) ?? null) : null
 
   return (
-    <div className={cn('ksw-pane', maximized && 'ksw-pane--wide')} data-swarm-pane={swarmId}>
+    <div
+      className={cn('ksw-pane', maximized && 'ksw-pane--wide')}
+      data-swarm-pane={swarmId}
+      data-board-open={boardOpen ? 'true' : 'false'}
+    >
       <div className="ksw-combo">
         <div className="ksw-combo__lanes">
           <AgentLanes
@@ -330,29 +353,68 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
             onOpen={(task) => {
               handleOpenedChange(null)
               handleFocusChange(task.agentId)
+              setSwarmBoardOpen(swarmId, true)
             }}
             openLabel={t('swarm.lanes.showMessages')}
             labels={laneLabels}
           />
         </div>
 
-        <div className="ksw-combo__board" ref={boardWrapRef}>
-          <CollaborationStream
-            agents={streamAgents}
-            youAvatar={<SwarmYouAvatar />}
-            messages={streamMessages}
-            task={swarmTitle}
-            title={t('swarm.board.title')}
-            live={live}
-            maxHeight={Math.max(200, boardHeight - BOARD_HEADER_CHROME_PX)}
-            selected={selectedMessage}
-            onSelectedChange={setSelectedMessage}
-            focusAgent={focus}
-            onFocusAgentChange={handleFocusChange}
-            keepFocusOnOutsideClick
-            showAllAgentTabs
-            labels={boardLabels}
-          />
+        <div className="ksw-combo__board-section">
+          <button
+            type="button"
+            className="ksw-board-toggle"
+            aria-expanded={boardOpen}
+            aria-controls={boardPanelId}
+            title={boardOpen ? t('swarm.board.collapse') : t('swarm.board.expand')}
+            onClick={() => toggleSwarmBoard(swarmId)}
+          >
+            <span className="ksw-board-toggle__lead">
+              <Glyph
+                icon={boardOpen ? ArrowDown01Icon : ArrowRight01Icon}
+                size={12}
+                className="ksw-board-toggle__chev"
+              />
+              <span className="ksw-board-toggle__title">{t('swarm.board.title')}</span>
+              {streamMessages.length > 0 && (
+                <span className="ksw-board-toggle__count">{streamMessages.length}</span>
+              )}
+            </span>
+            {!boardOpen && (focusedAgent || live) && (
+              <span className="ksw-board-toggle__meta">
+                {focusedAgent && (
+                  <span className="ksw-board-toggle__focus">@{focusedAgent.name}</span>
+                )}
+                {live && (
+                  <span className="ksw-board-toggle__live">
+                    <span className="ksw-board-toggle__pulse" aria-hidden />
+                    {t('swarm.board.live')}
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
+
+          {boardOpen && (
+            <div id={boardPanelId} className="ksw-combo__board" ref={boardWrapRef}>
+              <CollaborationStream
+                agents={streamAgents}
+                youAvatar={<SwarmYouAvatar />}
+                messages={streamMessages}
+                task={swarmTitle}
+                title={t('swarm.board.title')}
+                live={live}
+                maxHeight={Math.max(200, boardHeight - BOARD_HEADER_CHROME_PX)}
+                selected={selectedMessage}
+                onSelectedChange={setSelectedMessage}
+                focusAgent={focus}
+                onFocusAgentChange={handleFocusChange}
+                keepFocusOnOutsideClick
+                showAllAgentTabs
+                labels={boardLabels}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

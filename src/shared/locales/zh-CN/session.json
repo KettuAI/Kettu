@@ -3199,6 +3199,8 @@
     },
     "board": {
       "title": "消息板",
+      "expand": "展开消息板",
+      "collapse": "收起消息板",
       "everyone": "全部",
       "everyoneLower": "所有人",
       "you": "你",

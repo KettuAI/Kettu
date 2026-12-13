@@ -3350,6 +3350,8 @@
     },
     "board": {
       "title": "Board",
+      "expand": "Expand board",
+      "collapse": "Collapse board",
       "everyone": "Everyone",
       "everyoneLower": "everyone",
       "you": "You",
