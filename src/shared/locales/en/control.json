@@ -20,6 +20,10 @@
       "agent": "{{agent}} is using <b>{{target}}</b>",
       "looking": "{{agent}} is looking at <b>{{target}}</b>",
       "you": "<b>You took over {{held}}</b><i>·</i>{{agent}} is waiting"
+    },
+    "remoteDesktop": {
+      "controlling": "<b>{{device}}</b> is controlling this computer",
+      "viewing": "<b>{{device}}</b> is viewing screen (read-only)"
     }
   },
   "target": {
@@ -58,7 +62,9 @@
     "handBack": "Hand back",
     "done": "Done",
     "skip": "Skip",
-    "stop": "Stop"
+    "stop": "Stop",
+    "readOnly": "Read-only",
+    "disconnect": "Disconnect"
   },
   "dock": {
     "more_one": "{{count}} more",

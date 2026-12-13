@@ -20,6 +20,10 @@
       "agent": "{{agent}} 正在使用 <b>{{target}}</b>",
       "looking": "{{agent}} 正在查看 <b>{{target}}</b>",
       "you": "<b>你接管了 {{held}}</b><i>·</i>{{agent}} 在等"
+    },
+    "remoteDesktop": {
+      "controlling": "<b>{{device}}</b> 正在远程控制此电脑",
+      "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）"
     }
   },
   "target": {
@@ -58,7 +62,9 @@
     "handBack": "交还",
     "done": "完成",
     "skip": "跳过",
-    "stop": "停止"
+    "stop": "停止",
+    "readOnly": "改为只读",
+    "disconnect": "断开"
   },
   "dock": {
     "more_other": "还有 {{count}} 项",

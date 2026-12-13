@@ -4,6 +4,7 @@
 import type { ComputerAct, ComputerControl } from './computer-use'
 import type { KettuApi } from './ipc'
 import type { Locale } from './locale'
+import type { RemoteDesktopIndicatorState } from './remote-desktop'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
@@ -25,13 +26,22 @@ export interface ComputerOverlayState {
    * Inside draws the light along the window's inner edges, for one that fills its screen.
    */
   frame: { width: number; height: number; pad: number; inside: boolean } | null
+  /** Active Remote Desktop viewer indicator; when non-null, takes precedence as a non-dismissible top pill. */
+  remoteDesktop?: RemoteDesktopIndicatorState | null
 }
 
 /** A label button. */
-export type ComputerOverlayAction = 'take-over' | 'hand-back' | 'stop'
+export type ComputerOverlayAction =
+  'take-over' | 'hand-back' | 'stop' | 'rd-read-only' | 'rd-disconnect'
 
 export function isComputerOverlayAction(value: unknown): value is ComputerOverlayAction {
-  return value === 'take-over' || value === 'hand-back' || value === 'stop'
+  return (
+    value === 'take-over' ||
+    value === 'hand-back' ||
+    value === 'stop' ||
+    value === 'rd-read-only' ||
+    value === 'rd-disconnect'
+  )
 }
 
 /**

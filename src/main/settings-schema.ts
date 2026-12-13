@@ -99,6 +99,7 @@ import {
   ZOOM_LEVELS,
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
+import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
@@ -787,6 +788,12 @@ const SECTION_FIELDS = {
     allowedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
+  },
+  remoteDesktop: {
+    enabled: isBoolean,
+    defaultQuality: oneOf(...REMOTE_DESKTOP_QUALITIES),
+    autoLockOnDisconnect: isBoolean,
+    smartModifierMap: isBoolean,
   },
   shortcuts: {
     overrides: isShortcutOverrides,

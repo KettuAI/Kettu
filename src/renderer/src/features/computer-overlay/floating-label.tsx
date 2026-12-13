@@ -58,8 +58,63 @@ function FloatingLabelInner({
     return () => observer.disconnect()
   }, [api])
 
-  const agent = state.agentName
+  const rd = state.remoteDesktop ?? null
   const b = <b dir="auto" />
+  if (rd) {
+    const isControl = rd.mode === 'control'
+    const controlAttr = isControl ? 'agent' : 'you'
+    return (
+      <div className="kco-float-room" style={{ padding: `${MARGIN.top}px ${MARGIN.x}px 0` }}>
+        <div ref={box} role="status" className="kco-float" data-control={controlAttr}>
+          <span key={`rd-${rd.mode}`} className="kco-float__in">
+            <Glyph icon={ComputerIcon} size={15} />
+            <span className="kco-float__text">
+              <Trans
+                t={t}
+                i18nKey={
+                  isControl ? 'label.remoteDesktop.controlling' : 'label.remoteDesktop.viewing'
+                }
+                values={{ device: rd.deviceName }}
+                components={{ b }}
+              />
+            </span>
+            {isControl ? (
+              <>
+                <button
+                  type="button"
+                  className="kco-float__btn"
+                  onClick={() => api.act('rd-read-only')}
+                >
+                  {t('actions.readOnly')}
+                </button>
+                <button
+                  type="button"
+                  className="kco-float__btn kco-float__btn--quiet"
+                  onClick={() => api.act('rd-disconnect')}
+                >
+                  <Glyph icon={StopCircleIcon} />
+                  {t('actions.disconnect')}
+                  <kbd>{stopShortcutText(shortcut, api.platform)}</kbd>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="kco-float__btn kco-float__btn--danger"
+                onClick={() => api.act('rd-disconnect')}
+              >
+                <Glyph icon={StopCircleIcon} />
+                {t('actions.disconnect')}
+                <kbd>{stopShortcutText(shortcut, api.platform)}</kbd>
+              </button>
+            )}
+          </span>
+        </div>
+      </div>
+    )
+  }
+
+  const agent = state.agentName
   const theirs = state.control === 'you'
   return (
     <div className="kco-float-room" style={{ padding: `${MARGIN.top}px ${MARGIN.x}px 0` }}>

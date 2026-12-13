@@ -1307,6 +1307,7 @@ export type PluginPermission =
   | 'remote.hosts'
   | 'remote.stream'
   | 'remote.forward'
+  | 'desktop.control'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */

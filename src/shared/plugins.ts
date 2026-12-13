@@ -92,6 +92,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.hosts',
   'remote.stream',
   'remote.forward',
+  'desktop.control',
   'usage.read',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
@@ -159,6 +160,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.hosts': 'normal',
   'remote.stream': 'high',
   'remote.forward': 'high',
+  'desktop.control': 'high',
   'usage.read': 'normal',
 }
 
@@ -183,6 +185,7 @@ const PERMISSION_TEXT = {
   'remote.hosts': 'remoteHosts',
   'remote.stream': 'remoteStream',
   'remote.forward': 'remoteForward',
+  'desktop.control': 'desktopControl',
   'usage.read': 'usageRead',
 } as const satisfies Record<FixedPermission, string>
 

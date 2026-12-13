@@ -9,7 +9,7 @@ import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
-import type { PortErrorCode } from '@shared/port-rpc'
+import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
 import {
   DEVICE_ID,
@@ -26,6 +26,7 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import {
+  assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
   isHostAdminMethod,
   readOnlyHostKeys,
@@ -346,6 +347,8 @@ export interface HostAdminDeps {
   runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
+  /** Whether this host supports Remote Desktop (false on headless daemons). Defaults to true when omitted. */
+  remoteDesktopSupported?: boolean
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
   /** Lossless local storage scan and safe cleanup; null where unavailable. */
@@ -446,6 +449,9 @@ export class HostAdmin {
       return { result: await this.run(deviceId, method, params) }
     } catch (error) {
       if (error instanceof AdminError) {
+        return { error: { code: error.code, message: error.message } }
+      }
+      if (error instanceof PortRequestError) {
         return { error: { code: error.code, message: error.message } }
       }
       if (error instanceof SettingsError) {
@@ -623,6 +629,7 @@ export class HostAdmin {
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
     if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
     if (!this.deps.computerStatus) delete part.computerUse
+    if (this.deps.remoteDesktopSupported === false) delete part.remoteDesktop
     return part
   }
 
@@ -731,10 +738,17 @@ export class HostAdmin {
         if (this.deps.remoteAlwaysOn && (record as SettingsPatch).remote?.enabled === false) {
           throw invalid(t('hostAdmin.remoteAlwaysOn'))
         }
-        // 无头 daemon 没有桌面环境与 computerStatus，不允许远程写入 computerUse 设置
+        // Headless daemons have no desktop session and do not accept remote computerUse writes.
         if (!this.deps.computerStatus && (record as SettingsPatch).computerUse !== undefined) {
           throw invalid('Computer use is not supported on this host')
         }
+        if (
+          this.deps.remoteDesktopSupported === false &&
+          (record as SettingsPatch).remoteDesktop !== undefined
+        ) {
+          throw invalid('Remote desktop is not supported on this host')
+        }
+        assertRemoteSettingsPatchAllowed(settings.get(), record)
         const generalPatch = record.general
         if (
           typeof generalPatch === 'object' &&

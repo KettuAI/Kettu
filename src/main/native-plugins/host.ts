@@ -17,6 +17,7 @@ import {
   NATIVE_PLUGIN_HANDSHAKE_TYPE,
   nativePluginPlatformLabel,
   nativePluginUsesStreamBus,
+  REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginFailureReason,
   type NativePluginHandshakeFrame,
   type NativePluginId,
@@ -36,10 +37,12 @@ import {
   PLUGIN_STREAM_BUS_PROTOCOL_VERSION,
   PLUGIN_STREAM_TOKEN_BYTES,
 } from '@shared/plugin-stream-bus'
+import { REMOTE_DESKTOP_IPC_PROTOCOL_VERSION } from '@shared/remote-desktop'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
 import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
 import { DOWNLOADS_URL } from '../update-sources'
+import { materializeRemoteDesktopHelperApp } from './helper-app'
 import {
   canReadFile,
   fetchSignedChannelManifest,
@@ -68,6 +71,10 @@ export const NATIVE_PLUGIN_MAX_BAD_LINES = 5
 
 /** 官方 Dynamic Island 原生二进制默认预估体积（实际安装后会更新为磁盘精确大小）。 */
 const DEFAULT_ISLAND_SIZE_BYTES = 1_363_149
+/** Estimated size for the Remote Desktop helper binary prior to download. */
+const DEFAULT_REMOTE_DESKTOP_SIZE_BYTES = 2_400_000
+/** Development environment override pointing to a local Remote Desktop helper binary. */
+export const REMOTE_DESKTOP_BIN_ENV = 'KETTU_REMOTE_DESKTOP_BIN'
 
 /** 受管子进程的最小抽象接口，便于通用守护和单测替换。 */
 export interface ManagedNativeProcess {
@@ -137,17 +144,22 @@ export function sanitizedNativeEnv(
 export function spawnManagedNativeProcess(
   binaryPath: string,
   env: NodeJS.ProcessEnv,
+  args: readonly string[] = [],
 ): ManagedNativeProcess {
-  const child = spawn(binaryPath, [], {
+  const child = spawn(binaryPath, [...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
   })
   const exits: ((code: number | null, signal: string | null) => void)[] = []
   let exited = false
+  let exitCode: number | null = null
+  let exitSignal: string | null = null
   const emitExit = (code: number | null, signal: string | null): void => {
     if (exited) return
     exited = true
-    for (const listener of exits) listener(code, signal)
+    exitCode = code
+    exitSignal = signal
+    for (const listener of exits.splice(0)) listener(code, signal)
   }
   child.on('exit', (code, signal) => emitExit(code, signal))
   child.on('error', () => emitExit(null, 'error'))
@@ -155,7 +167,7 @@ export function spawnManagedNativeProcess(
   child.stderr.setEncoding('utf8')
   return {
     write: (line) => {
-      if (!child.stdin.destroyed) child.stdin.write(line)
+      if (!exited && !child.stdin.destroyed) child.stdin.write(line)
     },
     onStdout: (listener) => {
       child.stdout.on('data', (chunk: Buffer) => listener(chunk))
@@ -164,6 +176,10 @@ export function spawnManagedNativeProcess(
       child.stderr.on('data', (text: string) => listener(text))
     },
     onExit: (listener) => {
+      if (exited) {
+        queueMicrotask(() => listener(exitCode, exitSignal))
+        return
+      }
       exits.push(listener)
     },
     kill: (signal = 'SIGKILL') => {
@@ -589,6 +605,8 @@ export interface NativePluginDriver {
     binaryPath: string | null
   }): Promise<void> | void
   stop(): Promise<void> | void
+  /** Optional hook run when the plugin is uninstalled, after files are removed. */
+  onUninstall?(): Promise<void> | void
   getPermissions?(record: {
     installed: boolean
     sha256Verified: boolean
@@ -642,6 +660,150 @@ function emptyStoredEntry(): StoredNativePluginEntry {
     installedAt: null,
     updatedAt: null,
   }
+}
+
+/** Default version for the independent Remote Desktop plugin channel. */
+export const DEFAULT_REMOTE_DESKTOP_VERSION = '1.0.0'
+
+/** Resolves the optional local dev override binary path from `KETTU_REMOTE_DESKTOP_BIN`. */
+export function resolveRemoteDesktopDevBinary(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env[REMOTE_DESKTOP_BIN_ENV]?.trim()
+  if (!raw) return null
+  return existsSync(raw) ? raw : null
+}
+
+/** Built-in catalog entry for the official Tier 3 Remote Desktop native plugin. */
+export function createRemoteDesktopManifestEntry(
+  pluginVersion: string = DEFAULT_REMOTE_DESKTOP_VERSION,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): NativePluginManifestEntry {
+  const version =
+    pluginVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(pluginVersion)
+      ? pluginVersion
+      : DEFAULT_REMOTE_DESKTOP_VERSION
+  const isWin = platform === 'win32'
+  const binaryName = isWin ? 'kettu-remote-desktop.exe' : 'kettu-remote-desktop'
+  const assetName = isWin
+    ? `kettu-remote-desktop-win32-${arch === 'arm64' ? 'arm64' : 'x64'}.exe`
+    : 'kettu-remote-desktop-darwin-universal'
+  return {
+    id: REMOTE_DESKTOP_PLUGIN_ID,
+    name: 'Remote Desktop',
+    version,
+    publisher: '@kettu-labs',
+    official: true,
+    runtimeTier: 3,
+    category: 'desktop',
+    headless: false,
+    streamBus: true,
+    permissions: ['remote.hosts', 'remote.stream', 'desktop.control'],
+    platforms: ['darwin', 'win32'],
+    arches: ['arm64', 'x64'],
+    binaryName,
+    sizeBytes: DEFAULT_REMOTE_DESKTOP_SIZE_BYTES,
+    // Placeholder digest for local dev / offline bundled testing; release channels replace it with signed SHA-256.
+    sha256: '0'.repeat(64),
+    urls: {
+      mirror: `${DOWNLOADS_URL}/native-plugins/${encodeURIComponent(REMOTE_DESKTOP_PLUGIN_ID)}/v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
+      github: `${PLUGINS_GITHUB_RELEASES_URL}/download/remote-desktop-v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
+    },
+    minProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
+    maxProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
+    signingIdentity: 'KettuAI · Team 5PY8L3B2PV',
+    license: 'AGPL-3.0',
+    notarized: true,
+    locales: {
+      en: {
+        title: 'Remote Desktop',
+        summary:
+          'Stream this computer’s screen and control mouse and keyboard from your paired Kettu desktop, web, or mobile devices over end-to-end encryption.',
+        description:
+          'Hardware-accelerated native screen capture and input helper for macOS and Windows. Runs on demand only while you explicitly enable local remote desktop access, shows a non-dismissible top-of-screen indicator during every session, and disconnects instantly with a global emergency shortcut.',
+      },
+      'zh-CN': {
+        title: '远程桌面',
+        summary:
+          '通过端到端加密通道，从你已配对的桌面、网页或移动设备实时查看并操控此电脑的桌面画面。',
+        description:
+          '面向 macOS 与 Windows 的硬件加速原生屏幕采集与键鼠控制辅助程序。仅在你本机明确开启并授权后按需启动，连接期间屏幕顶部始终显示不可隐藏的状态条，并支持全局快捷键一键断开。',
+      },
+    },
+  }
+}
+
+/** Default permissions & security metadata for Remote Desktop. */
+function remoteDesktopPermissions(
+  entry: NativePluginManifestEntry,
+  sha256Verified: boolean,
+  platform: NodeJS.Platform,
+): NativePluginPermissionInfo {
+  const tccPermissions = platform === 'darwin' ? ['Screen Recording', 'Accessibility'] : []
+  return {
+    transport: 'stdio-json',
+    tccPermissions,
+    notarized: entry.notarized ?? true,
+    sha256Verified,
+    signingIdentity: entry.signingIdentity ?? 'KettuAI · Team 5PY8L3B2PV',
+    summary:
+      'Streams your displays and injects mouse and keyboard input only when explicitly enabled on this computer. Isolated in its own helper bundle with an always-visible top indicator.',
+    locales: {
+      en: {
+        title: 'Screen capture & input control · Local opt-in required',
+        description:
+          'Captures displays and injects mouse and keyboard input only while enabled locally on this computer and authorized in system settings. Paired devices cannot turn it on remotely.',
+      },
+      'zh-CN': {
+        title: '屏幕采集与键鼠控制 · 仅限本机手动开启',
+        description:
+          '仅在你本机明确开启并授予系统权限后才采集屏幕与注入键鼠输入；远端已配对设备无法代为开启。',
+      },
+    },
+  }
+}
+
+/** Default "Where it shows up" rows for Remote Desktop. */
+function remoteDesktopWhere(
+  installed: boolean,
+  enabled: boolean,
+  runState: NativePluginRunState,
+): NativePluginWhereDescriptor[] {
+  const active = installed && enabled && runState.state === 'running'
+  return [
+    {
+      id: 'sidebar-host-menu',
+      icon: 'laptop',
+      title: 'Host menu & Remote access',
+      titles: {
+        en: 'Host menu & Remote access',
+        'zh-CN': '侧边栏主机菜单与远程访问',
+      },
+      description:
+        'Adds an "Open Remote Desktop" action on this host for your paired desktop, web, and mobile devices.',
+      descriptions: {
+        en: 'Adds an "Open Remote Desktop" action on this host for your paired desktop, web, and mobile devices.',
+        'zh-CN': '在已配对桌面、网页与移动设备的主机菜单和设置页中展示“打开远程桌面”入口。',
+      },
+      badge: installed && enabled ? 'active' : 'off',
+    },
+    {
+      id: 'top-indicator',
+      icon: 'bell',
+      title: 'Top-of-screen indicator',
+      titles: {
+        en: 'Top-of-screen indicator',
+        'zh-CN': '屏幕顶部常驻状态条',
+      },
+      description:
+        'Always visible while any paired device is viewing or controlling this screen, with one-click Read-only and Disconnect.',
+      descriptions: {
+        en: 'Always visible while any paired device is viewing or controlling this screen, with one-click Read-only and Disconnect.',
+        'zh-CN':
+          '只要有设备正在查看或控制此屏幕，顶部便始终显示不可隐藏的状态条，可一键切换只读或断开。',
+      },
+      badge: active ? 'active' : 'automatic',
+    },
+  ]
 }
 
 /** Dynamic Island 独立发版通道的首个默认版本号（不再绑定 Kettu 主版本号）。 */
@@ -840,12 +1002,22 @@ export class ClientNativePluginHost {
     this.now = deps.now ?? (() => Date.now())
     this.registryPath = join(deps.baseDir, REGISTRY_FILE)
     this.channelPluginIds = new Set(
-      deps.channelPluginIds ?? (this.headlessOnly ? [] : [DYNAMIC_ISLAND_PLUGIN_ID]),
+      deps.channelPluginIds ??
+        (this.headlessOnly ? [] : [DYNAMIC_ISLAND_PLUGIN_ID, REMOTE_DESKTOP_PLUGIN_ID]),
     )
 
     const defaults =
       deps.initialCatalog ??
-      (this.headlessOnly ? [] : [createDynamicIslandManifestEntry(DEFAULT_DYNAMIC_ISLAND_VERSION)])
+      (this.headlessOnly
+        ? []
+        : [
+            createDynamicIslandManifestEntry(DEFAULT_DYNAMIC_ISLAND_VERSION),
+            createRemoteDesktopManifestEntry(
+              DEFAULT_REMOTE_DESKTOP_VERSION,
+              this.platform,
+              this.arch,
+            ),
+          ])
     for (const entry of defaults) {
       this.catalog.set(entry.id, entry)
     }
@@ -1003,6 +1175,7 @@ export class ClientNativePluginHost {
   private hostProtocolVersionOf(id: NativePluginId): number | null {
     if (this.deps.hostProtocolVersion) return this.deps.hostProtocolVersion(id)
     if (id === DYNAMIC_ISLAND_PLUGIN_ID) return ISLAND_PROTOCOL
+    if (id === REMOTE_DESKTOP_PLUGIN_ID) return REMOTE_DESKTOP_IPC_PROTOCOL_VERSION
     return null
   }
 
@@ -1162,6 +1335,7 @@ export class ClientNativePluginHost {
     await this.saveRegistry()
 
     if (driver) {
+      await driver.onUninstall?.()
       await driver.sync({ installed: false, enabled: false, binaryPath: null })
     }
     this.emitChanged()
@@ -1359,7 +1533,9 @@ export class ClientNativePluginHost {
       }
     }
 
-    const bundledSourcePath = this.deps.bundledSource?.(id) ?? null
+    const bundledSourcePath =
+      this.deps.bundledSource?.(id) ??
+      (id === REMOTE_DESKTOP_PLUGIN_ID ? resolveRemoteDesktopDevBinary() : null)
     const isPlaceholderDigest = !this.signedEntries.has(id) && entry.sha256 === PLACEHOLDER_SHA256
     // Without a signed digest a download could only fail its check, so it is not made at all.
     if (isPlaceholderDigest && !(bundledSourcePath && (await canReadFile(bundledSourcePath)))) {
@@ -1713,10 +1889,22 @@ export class ClientNativePluginHost {
   private ensureGuard(id: NativePluginId): NativeProcessGuard {
     let guard = this.guards.get(id)
     if (!guard) {
+      const baseSpawn = this.deps.spawnProcess ?? spawnManagedNativeProcess
+      const spawnForPlugin: NativeProcessSpawner =
+        id === REMOTE_DESKTOP_PLUGIN_ID && this.platform === 'darwin'
+          ? async (binaryPath, env) => {
+              const version = this.stored.get(id)?.version ?? this.catalog.get(id)?.version
+              const helper = await materializeRemoteDesktopHelperApp(binaryPath, {
+                version,
+                platform: this.platform,
+              })
+              return baseSpawn(helper.executablePath, env)
+            }
+          : baseSpawn
       guard = new NativeProcessGuard({
         id,
         platform: this.platform,
-        spawnProcess: this.deps.spawnProcess,
+        spawnProcess: spawnForPlugin,
         prepareLaunch: () => this.prepareGuardLaunch(id),
         log: this.log,
         now: this.now,
@@ -1854,14 +2042,16 @@ export class ClientNativePluginHost {
       ? driver.getPermissions({ installed: isInstalledOnDisk, sha256Verified, entry })
       : entry.id === DYNAMIC_ISLAND_PLUGIN_ID
         ? dynamicIslandPermissions(entry, sha256Verified)
-        : {
-            transport: 'stdio-json' as const,
-            tccPermissions: [],
-            notarized: Boolean(entry.notarized),
-            sha256Verified,
-            signingIdentity: entry.signingIdentity ?? null,
-            summary: 'Runs locally with restricted access.',
-          }
+        : entry.id === REMOTE_DESKTOP_PLUGIN_ID
+          ? remoteDesktopPermissions(entry, sha256Verified, this.platform)
+          : {
+              transport: 'stdio-json' as const,
+              tccPermissions: [],
+              notarized: Boolean(entry.notarized),
+              sha256Verified,
+              signingIdentity: entry.signingIdentity ?? null,
+              summary: 'Runs locally with restricted access.',
+            }
 
     const where = driver?.getWhere
       ? driver.getWhere({
@@ -1871,7 +2061,9 @@ export class ClientNativePluginHost {
         })
       : entry.id === DYNAMIC_ISLAND_PLUGIN_ID
         ? dynamicIslandWhere(isInstalledOnDisk, Boolean(state?.enabled), runState)
-        : []
+        : entry.id === REMOTE_DESKTOP_PLUGIN_ID
+          ? remoteDesktopWhere(isInstalledOnDisk, Boolean(state?.enabled), runState)
+          : []
 
     const installedVersion = isInstalledOnDisk ? (state?.version ?? null) : null
     const latestVersion = this.signedEntries.has(entry.id) ? entry.version : null

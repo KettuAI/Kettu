@@ -34,6 +34,7 @@ import { isGloballyPinned, isProjectPinned, reorderSectionRowIds } from '@shared
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
+import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -985,6 +986,7 @@ function HostSection({
         {t('hosts.foldAll')}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
+      {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
       <DropdownMenuItem
         onClick={() =>
           hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
