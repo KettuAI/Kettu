@@ -1374,6 +1374,7 @@
     "updateHarness": "Update the harness…",
     "thisComputer": "This computer",
     "hostOffline": "Offline",
+    "hostsHeader": "Computer",
     "hostNotConnected": "{{host}} is not connected yet",
     "openProjectHere": "Open project on this computer…",
     "openProjectOn": "Open project on {{host}}…",

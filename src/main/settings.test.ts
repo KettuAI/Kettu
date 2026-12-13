@@ -2241,6 +2241,38 @@ describe('closing the side panel with its last tab', () => {
   })
 })
 
+describe('what this computer is called', () => {
+  it('defaults to thisComputer and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('thisComputer')
+    await save({ version: 1, appearance: { thisComputerName: 'systemName' } })
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('systemName')
+    for (const bad of ['hostname', true, null, {}]) {
+      await save({ version: 1, appearance: { thisComputerName: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('thisComputer')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { thisComputerName: 'systemName' } })
+    expect(patch).toEqual({ appearance: { thisComputerName: 'systemName' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.thisComputerName).toBe('systemName')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.thisComputerName,
+    ).toBe('systemName')
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.thisComputerName).toBe('systemName')
+
+    for (const bad of ['hostname', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { thisComputerName: bad } })).toThrow()
+    }
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)

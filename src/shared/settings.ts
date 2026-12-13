@@ -292,6 +292,7 @@ export interface SettingsFile {
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
+    thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
@@ -645,6 +646,10 @@ export function isCodeSize(value: unknown): value is CodeSize {
 }
 
 /** The default width presets for the conversation column (thread and composer). */
+/** How this computer is labeled when it has no custom name. */
+export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
+export type ThisComputerName = (typeof THIS_COMPUTER_NAMES)[number]
+
 export const CONVERSATION_WIDTHS = ['standard', 'wide'] as const
 export type ConversationWidth = (typeof CONVERSATION_WIDTHS)[number]
 
@@ -962,6 +967,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
+    thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],

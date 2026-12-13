@@ -131,6 +131,7 @@ import {
   HostsNote,
   OtherAccountHosts,
   SelfRow,
+  ThisComputerNameChoice,
 } from './hosts-section'
 import { ClientRelayNodesSummary } from './client-relay-nodes'
 import {
@@ -1867,6 +1868,12 @@ function useDesktopHostsSection(): SectionDef {
       ),
     })
   }
+  rows.push({
+    id: 'this-computer-name',
+    setting: 'hosts.this-computer-name',
+    group: group('naming', t('hosts.naming.group')),
+    render: () => <ThisComputerNameChoice label={t('hosts.naming.name')} />,
+  })
   // Only render the SSH daemon auto-update switch when at least one SSH host exists.
   if (hasSshHosts) {
     const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))

@@ -1313,6 +1313,7 @@
     "updateHarness": "更新 Harness…",
     "thisComputer": "本机",
     "hostOffline": "离线",
+    "hostsHeader": "电脑",
     "hostNotConnected": "{{host}} 还没有连上",
     "openProjectHere": "在本机打开项目…",
     "openProjectOn": "在 {{host}} 上打开项目…",

@@ -46,13 +46,17 @@ function DropdownMenuContent({
   side = 'bottom',
   sideOffset = 4,
   anchor,
+  restOnChecked,
   className,
   ...props
 }: MenuPrimitive.Popup.Props &
   Pick<
     MenuPrimitive.Positioner.Props,
     'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
-  >) {
+  > & {
+    /** The highlight rests on the checked radio item while no item is highlighted. */
+    restOnChecked?: boolean
+  }) {
   const protectedContainer = useProtectedContainer()
   return (
     <MenuPrimitive.Portal container={protectedContainer ?? undefined}>
@@ -77,7 +81,7 @@ function DropdownMenuContent({
           )}
           {...props}
         >
-          <GlideHighlight />
+          <GlideHighlight rest={restOnChecked ? '[data-checked]' : undefined} />
           {children}
         </MenuPrimitive.Popup>
       </MenuPrimitive.Positioner>
@@ -236,28 +240,34 @@ function DropdownMenuRadioItem({
   className,
   children,
   inset,
+  check = true,
   ...props
 }: MenuPrimitive.RadioItem.Props & {
   inset?: boolean
+  /** False in a menu whose highlight rests on the checked item (`restOnChecked`). */
+  check?: boolean
 }) {
   return (
     <MenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "relative flex min-h-row cursor-default items-center gap-2.5 rounded-lg px-2 py-1 text-menu outline-hidden select-none focus:text-accent-foreground data-inset:pl-8.25 data-disabled:pointer-events-none data-disabled:opacity-40 [&>svg:not([class*='text-'])]:text-icon [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 pr-8",
+        "relative flex min-h-row cursor-default items-center gap-2.5 rounded-lg px-2 py-1 text-menu outline-hidden select-none focus:text-accent-foreground data-inset:pl-8.25 data-disabled:pointer-events-none data-disabled:opacity-40 [&>svg:not([class*='text-'])]:text-icon [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75",
+        check && 'pr-8',
         className,
       )}
       {...props}
     >
-      <span
-        className="pointer-events-none absolute top-0 right-2 flex h-row items-center justify-center [&_svg]:size-3"
-        data-slot="dropdown-menu-radio-item-indicator"
-      >
-        <MenuPrimitive.RadioItemIndicator>
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.9} aria-hidden />
-        </MenuPrimitive.RadioItemIndicator>
-      </span>
+      {check && (
+        <span
+          className="pointer-events-none absolute top-0 right-2 flex h-row items-center justify-center [&_svg]:size-3"
+          data-slot="dropdown-menu-radio-item-indicator"
+        >
+          <MenuPrimitive.RadioItemIndicator>
+            <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.9} aria-hidden />
+          </MenuPrimitive.RadioItemIndicator>
+        </span>
+      )}
       {children}
     </MenuPrimitive.RadioItem>
   )
