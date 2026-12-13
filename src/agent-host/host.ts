@@ -4232,6 +4232,14 @@ export class AgentHost {
       this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
       this.sendFolders()
       this.system.forgetMounts()
+      void this.bots
+        .reconcileRegisteredProjects(projects)
+        .catch((error: unknown) =>
+          log(
+            'warn',
+            `Could not reconcile Bot grants for registered projects: ${(error as Error).message}`,
+          ),
+        )
     })
     this.env.onChange((info) => {
       this.broadcast({ type: 'environment.changed', info })

@@ -30717,3 +30717,663 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     expect(sessions.summary('s-queued').interrupted?.reason).toBe('update')
   })
 })
+
+describe('detached Codex model catalog sync and shared refresh (#5520)', () => {
+  function modelConfig(
+    selected: string,
+    effort: string,
+    models: readonly string[],
+  ): ConfigOption[] {
+    return [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: selected,
+        choices: models.map((m) => ({ value: m, name: m })),
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+  }
+
+  async function seedSavedCodexSessions(
+    entries: Array<{
+      id: string
+      projectPath: string
+      selectedModel: string
+      effort: string
+      models: string[]
+      provider?: SessionRecord['provider']
+    }>,
+  ) {
+    const now = 1_764_300_000_000
+    const records: SessionRecord[] = entries.map((item) => ({
+      id: item.id,
+      agentId: 'codex',
+      acpSessionId: `acp-${item.id}`,
+      projectPath: item.projectPath,
+      title: `Session ${item.id}`,
+      origin: 'user',
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+      lastViewedAt: now - 5_000,
+      parentId: null,
+      description: null,
+      branch: null,
+      ...(item.provider ? { provider: item.provider } : {}),
+    }))
+    const storedById = new Map<string, StoredThread>()
+    for (const item of entries) {
+      const userEntry: ThreadEntry = {
+        kind: 'user',
+        id: 'u1',
+        content: [{ type: 'text', text: 'hello' }],
+        at: now - 6_000,
+      }
+      const agentEntry: ThreadEntry = {
+        kind: 'agent',
+        id: 'a1',
+        markdown: 'hi',
+        attachments: [],
+        streaming: false,
+      }
+      storedById.set(item.id, {
+        head: { agentId: 'codex', acpSessionId: `acp-${item.id}` },
+        session: {
+          ...EMPTY_SESSION,
+          title: `Session ${item.id}`,
+          config: modelConfig(item.selectedModel, item.effort, item.models),
+        },
+        entries: [
+          { pos: 0, entry: userEntry },
+          { pos: 1, entry: agentEntry },
+        ],
+        setAside: [],
+      })
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async (id) => {
+        const stored = storedById.get(id)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      head: async (id) => {
+        const stored = storedById.get(id)
+        return stored ? { ...stored.head, session: stored.session } : null
+      },
+      load: async (id) => storedById.get(id) ?? null,
+      write: async (id, change) => {
+        const prev = storedById.get(id)
+        if (!prev || !change.session) return
+        storedById.set(id, { ...prev, session: change.session })
+      },
+      putOrigin: async () => undefined,
+    }
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: records })
+    await file.flush()
+    return threads
+  }
+
+  it('surfaces updated agent-wide Codex catalog on first open of detached sessions while keeping picks and skipping provider sessions', async () => {
+    const repoA = path.join(dir, 'repo-a')
+    const repoB = path.join(dir, 'repo-b')
+    await mkdir(repoA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+
+    const db = await seedSavedCodexSessions([
+      {
+        id: 'codex-a',
+        projectPath: repoA,
+        selectedModel: 'gpt-5-old',
+        effort: 'low',
+        models: ['gpt-5-old', 'gpt-5-base'],
+      },
+      {
+        id: 'codex-b',
+        projectPath: repoB,
+        selectedModel: 'gpt-5-base',
+        effort: 'high',
+        models: ['gpt-5-old', 'gpt-5-base'],
+      },
+      {
+        id: 'codex-custom',
+        projectPath: repoA,
+        selectedModel: 'custom-v1',
+        effort: 'low',
+        models: ['custom-v1'],
+        provider: {
+          providerId: 'prov-1',
+          model: 'custom-v1',
+        },
+      },
+    ])
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    // Agent-wide catalog already has the newly added models (and removed gpt-5-old).
+    optionsStore.started('codex', modelConfig('gpt-5-base', 'high', ['gpt-5-base', 'gpt-5-new']))
+
+    const setConfigCalls: Array<{ acpId: string; optionId: string; value: string | boolean }> = []
+    const readConfig = vi.fn(async () =>
+      modelConfig('gpt-5-base', 'high', ['gpt-5-base', 'gpt-5-new']),
+    )
+    const { sessions } = manager(
+      {},
+      {
+        threads: db,
+        options: optionsStore,
+        agents: {
+          readConfig,
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: { resumeSession: true, loadSession: true } },
+            connection: {
+              register: () => {},
+              unregister: () => {},
+              reopen: () => {},
+              resumeSession: async () => ({
+                config: modelConfig('gpt-5-base', 'high', ['gpt-5-base', 'gpt-5-new']),
+                commands: [],
+              }),
+              setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+                setConfigCalls.push({ acpId, optionId, value })
+                return modelConfig(String(value), 'high', ['gpt-5-base', 'gpt-5-new'])
+              },
+            },
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    const snapA = await sessions.open('codex-a')
+    const modelA = snapA.session.config.find((o) => o.category === 'model')
+    const effortA = snapA.session.config.find((o) => o.category === 'thought_level')
+    // Retains A's removed selected model alongside the fresh catalog, and keeps A's effort.
+    expect(modelA?.value).toBe('gpt-5-old')
+    expect(modelA?.choices?.map((c) => c.value)).toEqual(['gpt-5-base', 'gpt-5-new', 'gpt-5-old'])
+    expect(effortA?.value).toBe('low')
+
+    // Sibling session B (even in another folder) immediately sees gpt-5-new on first open with 0 RPCs.
+    const snapB = await sessions.open('codex-b')
+    const modelB = snapB.session.config.find((o) => o.category === 'model')
+    const effortB = snapB.session.config.find((o) => o.category === 'thought_level')
+    expect(modelB?.value).toBe('gpt-5-base')
+    expect(modelB?.choices?.map((c) => c.value)).toEqual(['gpt-5-base', 'gpt-5-new'])
+    expect(effortB?.value).toBe('high')
+    expect(readConfig).not.toHaveBeenCalled()
+
+    // Selecting the new model in B succeeds immediately without a prior per-session refresh.
+    await sessions.setConfigOption('codex-b', 'model', 'gpt-5-new')
+    expect(setConfigCalls).toEqual([
+      { acpId: 'acp-codex-b', optionId: 'model', value: 'gpt-5-new' },
+    ])
+
+    // Custom-provider session keeps its own model list untouched.
+    const snapCustom = await sessions.open('codex-custom')
+    const modelCustom = snapCustom.session.config.find((o) => o.category === 'model')
+    expect(modelCustom?.choices?.map((c) => c.value)).toEqual(['custom-v1'])
+  })
+
+  it('propagates refreshModels across detached Codex sessions, avoids redundant lookups within 60s, and re-reads on stale config or expiry', async () => {
+    const repo = path.join(dir, 'repo-shared-refresh')
+    await mkdir(repo, { recursive: true })
+
+    const db = await seedSavedCodexSessions([
+      {
+        id: 'sess-a',
+        projectPath: repo,
+        selectedModel: 'm-1',
+        effort: 'low',
+        models: ['m-1'],
+      },
+      {
+        id: 'sess-b',
+        projectPath: repo,
+        selectedModel: 'm-1',
+        effort: 'high',
+        models: ['m-1'],
+      },
+    ])
+
+    let clock = 1_764_300_100_000
+    let catalog = ['m-1', 'm-2']
+    let stale = false
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+      now: () => clock,
+    })
+    optionsStore.started('codex', modelConfig('m-1', 'low', ['m-1']))
+
+    const readConfig = vi.fn(async () => {
+      const fresh = modelConfig('m-1', 'low', catalog)
+      optionsStore.started('codex', fresh)
+      stale = false
+      return fresh
+    })
+    const hasStaleConfigOptions = vi.fn(async () => stale)
+
+    const { sessions } = manager(
+      {},
+      {
+        threads: db,
+        options: optionsStore,
+        now: () => clock,
+        agents: { readConfig, hasStaleConfigOptions },
+      },
+    )
+    await sessions.load()
+
+    // Refresh A once: B immediately receives m-2 on first open and refreshModels(B) issues 0 new RPCs.
+    await sessions.refreshModels('sess-a')
+    expect(readConfig).toHaveBeenCalledTimes(1)
+
+    const openB = await sessions.open('sess-b')
+    expect(
+      openB.session.config.find((o) => o.category === 'model')?.choices?.map((c) => c.value),
+    ).toEqual(['m-1', 'm-2'])
+    expect(openB.session.config.find((o) => o.category === 'thought_level')?.value).toBe('high')
+
+    await sessions.refreshModels('sess-b')
+    expect(readConfig).toHaveBeenCalledTimes(1)
+
+    // At 59s with unchanged catalog, refreshing A again issues 0 RPCs.
+    clock += 59_000
+    await sessions.refreshModels('sess-a')
+    expect(readConfig).toHaveBeenCalledTimes(1)
+
+    // Adding a new entry right away (stale = true) triggers a fresh lookup on B and propagates back to A.
+    catalog = ['m-1', 'm-2', 'm-3']
+    stale = true
+    await sessions.refreshModels('sess-b')
+    expect(readConfig).toHaveBeenCalledTimes(2)
+    expect(
+      (await sessions.open('sess-a')).session.config
+        .find((o) => o.category === 'model')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['m-1', 'm-2', 'm-3'])
+
+    // At 60s without external stale flag, expiry triggers a fresh lookup.
+    catalog = ['m-1', 'm-2', 'm-3', 'm-4']
+    clock += 60_000
+    await sessions.refreshModels('sess-a')
+    expect(readConfig).toHaveBeenCalledTimes(3)
+    expect(
+      (await sessions.open('sess-b')).session.config
+        .find((o) => o.category === 'model')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['m-1', 'm-2', 'm-3', 'm-4'])
+  })
+})
+
+describe('waitingBackground completion notification and unread state (#5478)', () => {
+  function swarmSnapshot(workerState: 'working' | 'waiting') {
+    return {
+      swarmId: 'swarm-1',
+      title: 'UI Variants',
+      status: workerState === 'working' ? ('active' as const) : ('idle' as const),
+      createdAt: null,
+      source: 'disk' as const,
+      members: [
+        {
+          name: 'coordinator',
+          conversationId: 'coord-1',
+          role: 'coordinator' as const,
+          state: 'working' as const,
+          model: 'gemini',
+          workspaceMode: 'inherit' as const,
+          channels: ['general'],
+          lastReadSeq: 1,
+          lastPostSeq: 1,
+        },
+        {
+          name: 'worker-1',
+          conversationId: 'worker-1',
+          role: 'worker' as const,
+          state: workerState,
+          model: 'gemini',
+          workspaceMode: 'share' as const,
+          channels: ['general'],
+          lastReadSeq: 1,
+          lastPostSeq: 1,
+        },
+      ],
+      posts: [],
+      channels: ['general'],
+      overview: {
+        goal: 'Build variants',
+        doneCount: workerState === 'waiting' ? 1 : 0,
+        totalCount: 1,
+        streams: [],
+        timeline: [],
+      },
+    }
+  }
+
+  function makeHoldAgent() {
+    const targets = new Map<string, SessionTarget>()
+    const prompts: Array<{
+      acpSessionId: string
+      resolve: (outcome: { stopReason: StopReason; tokens: null; models: [] }) => void
+    }> = []
+    let seq = 0
+    const agents = {
+      name: () => 'Antigravity',
+      signedIn: () => {},
+      status: () => ({
+        capabilities: {
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        limits: [],
+      }),
+      refreshLimits: async () => {},
+      ensureReady: async () => ({
+        init: {
+          capabilities: {
+            steering: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: {
+          isClosed: false,
+          register: (acpId: string, target: SessionTarget) => targets.set(acpId, target),
+          unregister: (acpId: string) => targets.delete(acpId),
+          reopen: () => {},
+          newSession: async () => ({
+            sessionId: `acp-swarm-${++seq}`,
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: 'gemini-3-pro',
+                choices: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+              },
+            ],
+            commands: [],
+          }),
+          prompt: async (acpSessionId: string) =>
+            new Promise<{ stopReason: StopReason; tokens: null; models: [] }>((resolve) => {
+              prompts.push({ acpSessionId, resolve })
+            }),
+          steer: async () => 'injected' as const,
+          cancel: async () => {},
+          closeSession: async () => {},
+        },
+      }),
+    }
+    return { agents, targets, prompts }
+  }
+
+  it('marks unread and emits turn-ended attention when Swarm finishes into waitingBackground without active workers, and avoids double-notify on endTurn', async () => {
+    const repo = path.join(dir, 'repo-swarm-wait')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ sessionId: string; kind: string; title: string; body: string }> = []
+    const hold = makeHoldAgent()
+    let clock = 1_764_400_000_000
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (sessionId, kind, title, body) => {
+            attentions.push({ sessionId, kind, title, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: '/swarm Build 3 UI variants' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // Phase 1: Kickoff reply while worker-1 is still actively working -> MUST NOT mark unread or notify.
+    target.apply({
+      patches: [
+        { op: 'session.update', changes: { swarm: swarmSnapshot('working') } },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-kickoff',
+            markdown: 'Spawned worker-1 to build the UI variants.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect(sessions.summary(created.id).attention).toBe('none')
+    expect(attentions).toEqual([])
+
+    // Phase 2: Worker finishes (waiting), preview dev server shell runs, coordinator wakes up and delivers summary.
+    clock += 5_000
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            swarm: swarmSnapshot('waiting'),
+            background: [
+              {
+                id: 'dev-server',
+                kind: 'shell',
+                title: 'Preview server',
+                status: 'running',
+                startedAt: clock - 2_000,
+                endedAt: null,
+                summary: null,
+              },
+            ],
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-final',
+            markdown: 'All 3 UI variants are ready for review.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    // Session is not in foreground -> marked unread and emits turn-ended attention once.
+    expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(attentions).toHaveLength(1)
+    expect(attentions[0]).toMatchObject({
+      sessionId: created.id,
+      kind: 'turn-ended',
+      body: 'All 3 UI variants are ready for review.',
+    })
+
+    // User opens and views the session -> unread clears.
+    clock += 1_000
+    sessions.watch(created.id, 'win-1')
+    sessions.show([created.id], 'win-1')
+    expect(sessions.summary(created.id).attention).toBe('none')
+    sessions.show([], 'win-1')
+
+    // Phase 3: Underlying prompt later resolves with no new assistant output -> NO duplicate attention or unread!
+    clock += 2_000
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attentions).toHaveLength(1)
+    expect(sessions.summary(created.id).attention).toBe('none')
+  })
+
+  it('notifies again after a wakeup produces a new reply, and suppresses notification for active non-Swarm background tasks or silent waits', async () => {
+    const repo = path.join(dir, 'repo-bg-wait-wakeup')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ sessionId: string; kind: string; body: string }> = []
+    const hold = makeHoldAgent()
+    let clock = 1_764_400_100_000
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (sessionId, kind, _title, body) => {
+            attentions.push({ sessionId, kind, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run build and report back' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // Active non-daemon shell job in a non-Swarm session -> must NOT prematurely fire turn-ended.
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              {
+                id: 'cmd-1',
+                kind: 'shell',
+                title: 'pnpm test',
+                status: 'running',
+                startedAt: clock,
+                endedAt: null,
+                summary: null,
+              },
+            ],
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-1',
+            markdown: 'Tests are running...',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect(attentions).toEqual([])
+    expect(sessions.summary(created.id).attention).toBe('none')
+
+    // Command finishes, agent wakes up, writes first delivery, enters idle waitingBackground -> notifies.
+    clock += 3_000
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              {
+                id: 'cmd-1',
+                kind: 'shell',
+                title: 'pnpm test',
+                status: 'completed',
+                startedAt: clock - 3_000,
+                endedAt: clock,
+                summary: 'ok',
+              },
+            ],
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-2',
+            markdown: 'Tests passed.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect(attentions).toHaveLength(1)
+    expect(attentions[0]!.body).toBe('Tests passed.')
+    expect(sessions.summary(created.id).attention).toBe('unread')
+
+    // Another wakeup produces a second reply and then finishes via endTurn -> notifies for the new reply!
+    clock += 3_000
+    target.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-3',
+            markdown: 'Follow-up summary ready.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attentions).toHaveLength(2)
+    expect(attentions[1]!.body).toBe('Follow-up summary ready.')
+  })
+})

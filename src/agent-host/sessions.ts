@@ -1487,6 +1487,8 @@ interface Turn {
   segmentStartedAt: number
   /** Whether the current reply segment already emitted `turn_end` upon entering background wait. */
   settledByWait: boolean
+  /** Whether the current reply segment already marked unread / sent `turn-ended` attention on wait. */
+  notifiedByWait: boolean
   /** Entry id of the `turn_end` emitted on background wait so `endTurn` can attach usage to it. */
   waitingTurnEndId: string | null
   /** As the user wrote it, with the attachments as their records show them. */
@@ -3157,6 +3159,10 @@ export class SessionManager {
   private emptyRemoval: Promise<void> | null = null
   /** Each session's pull requests as plugins were last told of them, by url: state and checks. */
   private readonly pullRequestsTold = new Map<string, Map<string, string>>()
+  /** Most recent refreshed model catalog per scope (agent-wide for Codex, per-folder otherwise). */
+  private readonly modelsRefreshed = new Map<string, { readAt: number; config: ConfigOption[] }>()
+  /** In-flight `readConfig` lookups by catalog scope so sibling sessions coalesce onto one RPC. */
+  private readonly modelsReading = new Map<string, Promise<ConfigOption[] | null>>()
   /** Storage write sources currently failing due to ENOSPC / disk full. */
   private readonly fullSources = new Set<string>()
   /** Timestamp of the last host-level disk-full attention notification, for cooldown throttling. */
@@ -3213,6 +3219,7 @@ export class SessionManager {
           modelLevels,
           modelSpeeds,
         )
+        this.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
@@ -12012,6 +12019,7 @@ export class SessionManager {
       if (live.turn && !live.turn.ended) {
         live.turn.segmentStartedAt = now
         live.turn.settledByWait = false
+        live.turn.notifiedByWait = false
         live.turn.waitingTurnEndId = null
         live.turn.hadOutput = false
       }
@@ -12613,7 +12621,10 @@ export class SessionManager {
       ...(entries !== page.entries ? { entries } : {}),
       session: {
         ...page.session,
-        config: this.deps.agents.restoreConfig(record.agentId, page.session.config, record),
+        config: this.mergeDetachedCatalogModels(
+          record,
+          this.deps.agents.restoreConfig(record.agentId, page.session.config, record),
+        ),
       },
     }
   }
@@ -18893,6 +18904,9 @@ export class SessionManager {
     const existing = this.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
+      if (!existing.connection && existing.thread.session.status === 'closed') {
+        this.syncDetachedCatalogModels(existing)
+      }
       if (
         !existing.connection &&
         existing.thread.session.projectConfigSkipped === undefined &&
@@ -19379,6 +19393,7 @@ export class SessionManager {
 
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
   private configChanged(agentId: AgentId): void {
+    this.clearModelsRefreshed(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId === agentId && live.prepared) void this.dropPrepared(live)
     }
@@ -19899,6 +19914,7 @@ export class SessionManager {
    * defers release of busy or held sessions until they become idle.
    */
   private async accountChanged(agentId: AgentId): Promise<void> {
+    this.clearModelsRefreshed(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
@@ -21442,7 +21458,10 @@ export class SessionManager {
     live.thread = {
       session: {
         ...live.thread.session,
-        config: this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+        config: this.mergeDetachedCatalogModels(
+          live.record,
+          this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
+        ),
         commands,
         usage,
         ...(subagent ? { subagent } : {}),
@@ -24468,6 +24487,7 @@ export class SessionManager {
         live.turn.written = resolved.written
         live.turn.segmentStartedAt = now
         live.turn.settledByWait = false
+        live.turn.notifiedByWait = false
         live.turn.waitingTurnEndId = null
         live.turn.hadOutput = false
         live.turn.markReadOnEnd = false
@@ -24720,6 +24740,7 @@ export class SessionManager {
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
+      live.turn.notifiedByWait = false
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = !item.approval && !item.kettu && !item.from
@@ -24995,6 +25016,7 @@ export class SessionManager {
       startedAt: now,
       segmentStartedAt: now,
       settledByWait: false,
+      notifiedByWait: false,
       waitingTurnEndId: null,
       content,
       written: content,
@@ -26967,6 +26989,7 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) {
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
+      live.turn.notifiedByWait = false
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.turn.autoCompact = {}
@@ -27206,6 +27229,73 @@ export class SessionManager {
     ])
   }
 
+  /**
+   * Whether `live` still has actively working Swarm workers, running subagents, or non-daemon
+   * background tasks expected to finish and report back before the user reviews the reply.
+   */
+  private hasActiveBackgroundWorkForWait(live: Live): boolean {
+    const hasSwarm = Boolean(live.thread.session.swarm)
+    if (
+      live.thread.session.swarm?.members.some(
+        (member) => member.role !== 'coordinator' && member.state === 'working',
+      )
+    ) {
+      return true
+    }
+    if (this.workingSubagents(live).length > 0) return true
+    let listedDaemonScheduled = 0
+    for (const task of live.thread.session.background ?? []) {
+      if (task.status !== 'running') continue
+      if (task.schedule?.daemon === true) {
+        if (task.schedule.mode === 'timer' || task.schedule.mode === 'cron') {
+          listedDaemonScheduled++
+        }
+        continue
+      }
+      // Once all Swarm workers are idle, an unscheduled shell process (such as a preview dev server)
+      // should not suppress the coordinator's delivery notification.
+      if (hasSwarm && task.kind === 'shell' && !task.schedule) continue
+      return true
+    }
+    return live.scheduled > listedDaemonScheduled
+  }
+
+  /** Emits the `turn-ended` attention event matching `endTurn` formatting and sound routing. */
+  private emitTurnEndedAttention(
+    live: Live,
+    stopReason: StopReason,
+    reply: string | null,
+    changed: number,
+  ): void {
+    const text = reply ?? turnEndText(stopReason)
+    const soundScenario: NotificationSoundScenario | undefined =
+      live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
+        ? 'bot'
+        : live.record.origin === 'subagent' ||
+            live.record.origin === 'task' ||
+            live.record.startedBy !== undefined
+          ? 'subtask'
+          : undefined
+    const attentionMeta =
+      changed > 0 || soundScenario
+        ? {
+            ...(changed > 0 ? { changedFiles: changed } : {}),
+            ...(soundScenario ? { soundScenario } : {}),
+          }
+        : undefined
+    this.deps.events.attention(
+      live.id,
+      'turn-ended',
+      stopReason === 'end_turn'
+        ? t('attention.done', { title: this.titleOf(live) })
+        : this.titleOf(live),
+      changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
+      undefined,
+      undefined,
+      attentionMeta,
+    )
+  }
+
   /** Updates whether this running turn is idle waiting on background tasks, sub-agents, or timers. */
   private setWaitingBackground(live: Live, waiting: boolean): void {
     if (waiting) {
@@ -27222,9 +27312,12 @@ export class SessionManager {
     if ((live.thread.session.waitingBackground === true) === waiting) return
     const now = this.now()
     if (waiting) {
-      if (live.turn && !live.turn.ended) {
-        this.emitWaitingTurnEnd(live, live.turn, now)
-        if (live.turn.autoCompact) live.turn.autoCompact = undefined
+      const turn = live.turn && !live.turn.ended ? live.turn : null
+      const hadSegmentOutput = turn?.hadOutput === true
+      const hadAutoCompact = turn?.autoCompact !== undefined
+      if (turn) {
+        this.emitWaitingTurnEnd(live, turn, now)
+        if (turn.autoCompact) turn.autoCompact = undefined
       }
       this.update(live, {
         waitingBackground: true,
@@ -27232,9 +27325,51 @@ export class SessionManager {
         turnStartUsed: null,
         updatedAt: now,
       })
+      const hasImmediateFollowUp =
+        live.pendingInterSession.length > 0 ||
+        (!live.thread.session.queuePaused &&
+          live.thread.session.queue.length > 0 &&
+          this.canAutoSteer(live))
+      const reply =
+        turn !== null &&
+        !turn.notifiedByWait &&
+        hadSegmentOutput &&
+        !hadAutoCompact &&
+        !hasImmediateFollowUp &&
+        live.record.origin !== 'subagent' &&
+        live.record.origin !== 'routine' &&
+        live.record.origin !== 'task' &&
+        !this.hasActiveBackgroundWorkForWait(live)
+          ? replySummary(live.thread)
+          : null
+      let suppressTurnEndUnread = false
+      if (reply !== null && turn !== null) {
+        turn.notifiedByWait = true
+        const nowWaiting =
+          this.waitingCountOf(live, now) + (this.deps.cards?.waiting(live.id) ?? 0) > 0
+        suppressTurnEndUnread =
+          turn.markReadOnEnd === true &&
+          !nowWaiting &&
+          !live.thread.session.error &&
+          live.thread.session.status !== 'failed'
+        if (this.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
+          live.record.lastViewedAt = Math.max(
+            now,
+            live.thread.session.updatedAt,
+            live.record.updatedAt,
+          )
+          live.unread = false
+        } else if (live.record.origin !== 'bot_work') {
+          live.unread = true
+        }
+      }
       this.persist(live)
       this.touch(live.id)
       this.syncRunningSnapshot()
+      if (reply !== null) {
+        if (suppressTurnEndUnread) this.deps.events.seen(live.id)
+        else this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))
+      }
       if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live, true)
       else void this.drainWaitingQueue(live)
       return
@@ -27247,6 +27382,7 @@ export class SessionManager {
     if (activeTurn && live.turn) {
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
+      live.turn.notifiedByWait = false
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
     }
@@ -28342,6 +28478,8 @@ export class SessionManager {
       live.record.branch = git.currentBranch(workDir(live.record)) ?? live.record.branch
     }
     const nowWaiting = this.waitingCountOf(live, now) + (this.deps.cards?.waiting(live.id) ?? 0) > 0
+    const alreadyNotifiedByWait =
+      turn.notifiedByWait === true && turn.settledByWait === true && stopReason === 'end_turn'
     const suppressTurnEndUnread =
       turn.markReadOnEnd === true &&
       stopReason === 'end_turn' &&
@@ -28351,6 +28489,14 @@ export class SessionManager {
     if (this.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
       live.record.lastViewedAt = Math.max(now, live.thread.session.updatedAt, live.record.updatedAt)
       live.unread = false
+    } else if (alreadyNotifiedByWait) {
+      if (!live.unread) {
+        live.record.lastViewedAt = Math.max(
+          now,
+          live.thread.session.updatedAt,
+          live.record.updatedAt,
+        )
+      }
     } else if (live.record.origin !== 'subagent' && live.record.origin !== 'bot_work') {
       live.unread = true
     }
@@ -28408,34 +28554,8 @@ export class SessionManager {
           if (changed > 0) live.record.lastTurn.changedFiles = changed
           if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
         }
-        const text = reply ?? turnEndText(stopReason)
-        const soundScenario: NotificationSoundScenario | undefined =
-          live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
-            ? 'bot'
-            : live.record.origin === 'subagent' ||
-                live.record.origin === 'task' ||
-                live.record.startedBy !== undefined
-              ? 'subtask'
-              : undefined
-        const attentionMeta =
-          changed > 0 || soundScenario
-            ? {
-                ...(changed > 0 ? { changedFiles: changed } : {}),
-                ...(soundScenario ? { soundScenario } : {}),
-              }
-            : undefined
-        if (!suppressTurnEndUnread) {
-          this.deps.events.attention(
-            live.id,
-            'turn-ended',
-            stopReason === 'end_turn'
-              ? t('attention.done', { title: this.titleOf(live) })
-              : this.titleOf(live),
-            changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
-            undefined,
-            undefined,
-            attentionMeta,
-          )
+        if (!suppressTurnEndUnread && !alreadyNotifiedByWait) {
+          this.emitTurnEndedAttention(live, stopReason, reply, changed)
         }
       }
       this.maybeEmitAutoTurnEndInbox(live, turn, stopReason, suppressTurnEndUnread)
@@ -33924,6 +34044,131 @@ export class SessionManager {
     }
   }
 
+  /** Catalog refresh scope key: agent-wide for Codex, per-(agent, folder) for other harnesses. */
+  private modelCatalogScopeKey(agentId: AgentId, folder: string): string {
+    return harnessOf(agentId) === 'codex'
+      ? agentId
+      : `${agentId}\0${pathKey(folder, this.deps.platform)}`
+  }
+
+  /** Drops cached refresh timestamps for `agentId` when its account or external config changes. */
+  private clearModelsRefreshed(agentId: AgentId): void {
+    const prefix = `${agentId}\0`
+    for (const key of [...this.modelsRefreshed.keys()]) {
+      if (key === agentId || key.startsWith(prefix)) this.modelsRefreshed.delete(key)
+    }
+  }
+
+  /** Agent-wide or scope-matched fresh catalog options applicable to a detached session, if any. */
+  private cachedCatalogFor(record: SessionRecord): readonly ConfigOption[] | null {
+    if (record.origin === 'subagent' || record.provider) return null
+    const folder = workDir(record)
+    const refreshed = this.modelsRefreshed.get(this.modelCatalogScopeKey(record.agentId, folder))
+    if (refreshed && refreshed.config.length > 0) return refreshed.config
+    const entry = this.deps.options?.get(record.agentId)
+    if (!entry || entry.provisional || entry.config.length === 0) return null
+    if (harnessOf(record.agentId) === 'codex') return entry.config
+    const folders = entry.defaults ? Object.keys(entry.defaults) : []
+    if (
+      folders.length === 0 ||
+      folders[folders.length - 1] === pathKey(folder, this.deps.platform)
+    ) {
+      return entry.config
+    }
+    return null
+  }
+
+  /** Merges fresh agent-wide catalog choices into a detached session's saved config without changing its picks. */
+  private mergeDetachedCatalogModels(
+    record: SessionRecord,
+    config: ConfigOption[],
+  ): ConfigOption[] {
+    if (config.length === 0) return config
+    const fresh = this.cachedCatalogFor(record)
+    if (!fresh) return config
+    return withFreshModels(config, fresh)?.config ?? config
+  }
+
+  /** Updates an already-live detached session when the cached agent-wide model catalog moved ahead. */
+  private syncDetachedCatalogModels(live: Live): void {
+    if (live.connection || live.prepared || live.closing) return
+    if (live.thread.session.status !== 'closed') return
+    if (live.record.origin === 'subagent' || live.record.provider) return
+    const fresh = this.cachedCatalogFor(live.record)
+    if (!fresh) return
+    const read = withFreshModels(live.thread.session.config, fresh)
+    if (!read) return
+    this.update(live, { config: this.withPendingModel(live, read.config) })
+  }
+
+  private applyFreshModels(target: Live, fresh: readonly ConfigOption[], readAt: number): void {
+    target.modelsReadAt = readAt
+    const read = withFreshModels(target.thread.session.config, fresh)
+    if (!read) return
+    if (target.connection) {
+      for (const model of read.added) target.refreshedModels.add(model)
+    }
+    this.update(target, { config: this.withPendingModel(target, read.config) })
+    if (!target.connection && target.saved) this.persist(target)
+  }
+
+  /** Propagates a refreshed catalog to other detached live and watched sessions in the same scope. */
+  private propagateFreshModels(
+    agentId: AgentId,
+    folder: string,
+    fresh: readonly ConfigOption[],
+    readAt: number | null,
+    excludeSessionId?: string,
+  ): void {
+    if (fresh.length === 0) return
+    const scopeKey = this.modelCatalogScopeKey(agentId, folder)
+    for (const other of this.live.values()) {
+      if (other.id === excludeSessionId || other.closing || other.prepared) continue
+      if (other.connection || other.thread.session.status !== 'closed') continue
+      if (other.record.origin === 'subagent' || other.record.provider) continue
+      if (this.modelCatalogScopeKey(other.record.agentId, workDir(other.record)) !== scopeKey) {
+        continue
+      }
+      if (readAt !== null) other.modelsReadAt = readAt
+      const read = withFreshModels(other.thread.session.config, fresh)
+      if (!read) continue
+      this.update(other, { config: this.withPendingModel(other, read.config) })
+      if (other.saved) this.persist(other)
+    }
+    for (const [watchedId, ports] of this.watchers) {
+      if (watchedId === excludeSessionId || ports.size === 0 || this.live.has(watchedId)) continue
+      const record = this.records.get(watchedId)
+      if (!record || record.origin === 'subagent' || record.provider) continue
+      if (this.modelCatalogScopeKey(record.agentId, workDir(record)) !== scopeKey) continue
+      void this.readHead(record)
+        .catch(() => null)
+        .then((stored) => {
+          if (this.stopped || !stored || this.live.has(watchedId) || !this.records.has(watchedId)) {
+            return
+          }
+          const activePorts = this.watchers.get(watchedId)
+          if (!activePorts || activePorts.size === 0) return
+          const restored = this.deps.agents.restoreConfig(
+            record.agentId,
+            stored.session.config,
+            record,
+          )
+          const read = withFreshModels(restored, fresh)
+          if (!read) return
+          const seq = (this.seqs.get(watchedId) ?? 0) + 1
+          this.seqs.set(watchedId, seq)
+          this.deps.events.patches(
+            {
+              sessionId: watchedId,
+              seq,
+              patches: [{ op: 'session.update', changes: { config: read.config } }],
+            },
+            [...activePorts],
+          )
+        })
+    }
+  }
+
   /**
    * Lists the models the agent offers now in a session that listed them when it attached, or
    * kept them when its agent was let go, read from a hidden session in its folder.
@@ -33935,39 +34180,76 @@ export class SessionManager {
     if (live.prepared || live.closing) return
     if (!live.connection && live.thread.session.status !== 'closed') return
     if (live.modelsRead) return live.modelsRead
-    const readAt = live.modelsReadAt
-    if (
-      readAt !== null &&
-      this.now() - readAt < MODELS_FRESH_MS &&
-      !(await this.deps.agents.hasStaleConfigOptions?.(live.record.agentId, workDir(live.record)))
-    ) {
-      return
+    const folder = workDir(live.record)
+    const scopeKey = this.modelCatalogScopeKey(live.record.agentId, folder)
+    const shared = live.record.provider ? undefined : this.modelsRefreshed.get(scopeKey)
+    const sharedFresh = shared !== undefined && this.now() - shared.readAt < MODELS_FRESH_MS
+    const ownFresh = live.modelsReadAt !== null && this.now() - live.modelsReadAt < MODELS_FRESH_MS
+    if (sharedFresh || ownFresh) {
+      const stale =
+        (await this.deps.agents.hasStaleConfigOptions?.(live.record.agentId, folder)) === true
+      if (live.closing || this.live.get(live.id) !== live) return
+      if (live.modelsRead) return live.modelsRead
+      if (!stale) {
+        if (sharedFresh && shared) this.applyFreshModels(live, shared.config, shared.readAt)
+        return
+      }
     }
-    live.modelsRead = this.readModels(live).finally(() => {
+    live.modelsRead = this.readModels(live, scopeKey).finally(() => {
       live.modelsRead = null
     })
     return live.modelsRead
   }
 
-  private async readModels(live: Live): Promise<void> {
-    const fresh = await this.deps.agents.readConfig(live.record.agentId, workDir(live.record))
+  private async readModels(live: Live, scopeKey: string): Promise<void> {
+    const agentId = live.record.agentId
+    const folder = workDir(live.record)
+    let inflight = live.record.provider ? undefined : this.modelsReading.get(scopeKey)
+    if (!inflight) {
+      const read = this.deps.agents.readConfig(agentId, folder)
+      if (!live.record.provider) {
+        inflight = read.finally(() => {
+          if (this.modelsReading.get(scopeKey) === inflight) this.modelsReading.delete(scopeKey)
+        })
+        this.modelsReading.set(scopeKey, inflight)
+      } else {
+        inflight = read
+      }
+    }
+    const fresh = await inflight
     if (!fresh) {
       live.modelsReadAt = this.now()
       return
     }
     let target: Live | null = live
     if (live.closing || this.live.get(live.id) !== live) {
-      // 外部配置/目录变更可能触发优雅释放与后台进程重启，若记录仍在则恢复视图并推送新模型列表。
-      if (!this.records.has(live.id) || this.records.get(live.id)?.archivedAt !== undefined) return
+      // External config changes can gracefully release and restart the backend process; revive if still present.
+      if (!this.records.has(live.id) || this.records.get(live.id)?.archivedAt !== undefined) {
+        const readAt = this.now()
+        if (!live.record.provider) {
+          this.modelsRefreshed.set(scopeKey, { readAt, config: fresh })
+          this.propagateFreshModels(agentId, folder, fresh, readAt)
+        }
+        return
+      }
       target = await this.revive(live.id).catch(() => null)
-      if (!target || target.closing) return
+      if (!target || target.closing) {
+        const readAt = this.now()
+        if (!live.record.provider) {
+          this.modelsRefreshed.set(scopeKey, { readAt, config: fresh })
+          this.propagateFreshModels(agentId, folder, fresh, readAt)
+        }
+        return
+      }
     }
-    target.modelsReadAt = this.now()
-    const read = withFreshModels(target.thread.session.config, fresh)
-    if (!read) return
-    for (const model of read.added) target.refreshedModels.add(model)
-    this.update(target, { config: this.withPendingModel(target, read.config) })
-    if (!target.connection && target.saved) this.persist(target)
+    const readAt = this.now()
+    if (!target.record.provider) {
+      this.modelsRefreshed.set(scopeKey, { readAt, config: fresh })
+    }
+    this.applyFreshModels(target, fresh, readAt)
+    if (!target.record.provider) {
+      this.propagateFreshModels(agentId, folder, fresh, readAt, target.id)
+    }
   }
 
   /** Whether `value` is a model that a read again added to what the session's process listed. */
@@ -35769,6 +36051,7 @@ export class SessionManager {
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now
       live.turn.settledByWait = false
+      live.turn.notifiedByWait = false
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = false
