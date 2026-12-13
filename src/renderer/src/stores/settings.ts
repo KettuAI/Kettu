@@ -7,6 +7,7 @@ import {
 } from '@shared/settings'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
 import { useSettingsStore, type SettingsStore } from './settings-store'
@@ -101,14 +102,6 @@ export async function initSettings(): Promise<void> {
   useSettingsStore.setState({ settings, loaded: true })
   applyAppearance(settings)
   applyLanguage(settings.general.language)
-}
-
-/** Whether the active theme requested no motion via the --motion-none token. */
-function themeNoMotion(): boolean {
-  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return false
-  return (
-    getComputedStyle(document.documentElement).getPropertyValue('--motion-none').trim() === 'on'
-  )
 }
 
 /** Whether reduced motion is active via app settings, OS preference, or the active theme. */
