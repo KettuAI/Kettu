@@ -46,6 +46,10 @@ type Overflow = { left: boolean; right: boolean; clientWidth: number }
 
 const DEFAULT_CONTAINER_WIDTH = 720
 const DEFAULT_CELL_FONT_SIZE = 12.5
+const MODAL_MAX_WIDTH = 1220
+const MODAL_BODY_CHROME_PX = 52
+const MODAL_MIN_WIDTH_PLAIN = 340
+const MODAL_MIN_WIDTH_SEARCH = 520
 
 const tableMeasures = new Map<Element, Set<() => void>>()
 const tableInlineSizes = new Map<Element, number>()
@@ -312,28 +316,24 @@ function TableExpandDialog({
   const bodyRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const [query, setQuery] = useState('')
-  const [modalWidth, setModalWidth] = useState(() =>
-    typeof window !== 'undefined'
-      ? Math.max(480, Math.min(Math.round(window.innerWidth * 0.92), 1220) - 44)
-      : 1080,
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
   )
 
   useEffect(() => {
-    const body = bodyRef.current
-    if (!body) return
-    const measure = () => {
-      const next = measureContentWidth(body)
-      setModalWidth((prev) => (Math.abs(prev - next) < 4 ? prev : next))
+    if (typeof window === 'undefined') return
+    const onResize = () => {
+      const next = window.innerWidth
+      setViewportWidth((prev) => (Math.abs(prev - next) < 4 ? prev : next))
     }
-    const stop = observeTable([body], measure)
-    const raf = requestAnimationFrame(measure)
-    return () => {
-      cancelAnimationFrame(raf)
-      stop()
-    }
+    window.addEventListener('resize', onResize, { passive: true })
+    return () => window.removeEventListener('resize', onResize)
   }, [])
 
   const size = useMemo(() => tableSize(node), [node])
+  const showSearch = decomposed !== null && size.rows >= 3
+  const maxDialogWidth = Math.max(320, Math.min(Math.round(viewportWidth * 0.92), MODAL_MAX_WIDTH))
+  const maxContentWidth = Math.max(260, maxDialogWidth - MODAL_BODY_CHROME_PX)
   const searchIndex = useMemo(() => tableRowSearchIndex(node), [node])
   const terms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query])
 
@@ -349,13 +349,22 @@ function TableExpandDialog({
 
   const layout = useMemo(
     () =>
-      computeWeightedTableLayout(node, modalWidth, {
+      computeWeightedTableLayout(node, maxContentWidth, {
         fontSizePx: cellFontSize + 0.5,
       }),
-    [node, modalWidth, cellFontSize],
+    [node, maxContentWidth, cellFontSize],
   )
 
-  const layoutKey = `${layout.tableWidthPx}:${filteredRowIndices?.length ?? size.rows}`
+  const minDialogWidth = showSearch ? MODAL_MIN_WIDTH_SEARCH : MODAL_MIN_WIDTH_PLAIN
+  const dialogWidth = Math.min(
+    maxDialogWidth,
+    Math.max(
+      minDialogWidth,
+      layout.cols.length > 0 ? layout.tableWidthPx + MODAL_BODY_CHROME_PX : minDialogWidth,
+    ),
+  )
+
+  const layoutKey = `${dialogWidth}:${layout.tableWidthPx}:${filteredRowIndices?.length ?? size.rows}`
   const overflow = useOverflow(bodyRef, layoutKey)
   const stickyFirst = canPinFirstColumn(layout.cols, overflow)
 
@@ -375,7 +384,11 @@ function TableExpandDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent showCloseButton={false} className="table-expand-dialog">
+      <DialogContent
+        showCloseButton={false}
+        className="table-expand-dialog"
+        style={{ width: `${dialogWidth}px` }}
+      >
         <div data-table-modal-head="">
           <div data-table-modal-title="">
             <DialogTitle className="font-sans text-ui font-semibold">
@@ -384,7 +397,7 @@ function TableExpandDialog({
             <span data-table-modal-dim="">{sizeSummary}</span>
           </div>
           <div data-table-modal-actions="">
-            {decomposed && size.rows >= 3 && (
+            {showSearch && (
               <div data-table-modal-search="">
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={1.9} aria-hidden />
                 <input

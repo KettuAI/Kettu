@@ -193,7 +193,7 @@ function measureRunPx(
       px += fontSize * 0.34
       hasBreak = true
     } else if (mono) {
-      px += Math.max(9.5, fontSize - 1) * 0.62
+      px += Math.max(9.5, fontSize - 1.5) * 0.6
     } else if (/[MWQO]/.test(ch)) {
       px += fontSize * 0.82 * scale
     } else if (/[A-Z0-9]/.test(ch)) {
