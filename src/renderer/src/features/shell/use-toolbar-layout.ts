@@ -11,7 +11,11 @@ import { useDebugStore } from '@renderer/stores/debug'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { useNarrowWindow } from './narrow'
-import { createShellResizeDeferrer, isShellResizing } from './shell-resize'
+import {
+  createShellResizeDeferrer,
+  isShellResizing,
+  type ShellResizeDeferrer,
+} from './shell-resize'
 import { useToolbarStore, visibleToolbarItems } from './toolbar-model'
 
 type MeasureSource = 'layout' | 'side' | 'tools'
@@ -75,6 +79,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const lastConfigKeyRef = useRef(`${leftKey}|${rightKey}|${showHistory ? 1 : 0}`)
   const unfoldedForKeyRef = useRef<string | null>(null)
   const measureRef = useRef<(source: MeasureSource, sideInlineSize?: number) => void>(() => {})
+  const resizeDeferRef = useRef<ShellResizeDeferrer | null>(null)
   const deferredFoldFrameRef = useRef(0)
 
   useLayoutEffect(() => {
@@ -124,20 +129,23 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     chromeRef.current = null
 
     const measure = (source: MeasureSource, sideInlineSize?: number): void => {
-      if (isShellResizing(app)) {
-        cancelDeferredFold()
-        return
-      }
       if (source !== 'tools') cancelDeferredFold()
+      const resizing = isShellResizing(app)
+      if (resizing && source !== 'side') {
+        resizeDeferRef.current?.defer()
+      }
       const cache = widthCacheRef.current
       const store = useToolbarStore.getState()
 
-      // Track the expanded/peeking sidebar width for the Settings live preview.
+      // Track the expanded/peeking sidebar width for the Settings live preview; defer store writes
+      // during active edge drags so non-threshold frames avoid layout reads and Zustand updates.
       const measuredSideWidth = sideInlineSize ?? side.getBoundingClientRect().width
-      const roundedSideWidth = Math.round(measuredSideWidth)
-      if (active && roundedSideWidth >= SIDEBAR_WIDTH_MIN) {
-        if (store.sidebarWidth !== roundedSideWidth) {
-          useToolbarStore.setState({ sidebarWidth: roundedSideWidth })
+      if (!resizing) {
+        const roundedSideWidth = Math.round(measuredSideWidth)
+        if (active && roundedSideWidth >= SIDEBAR_WIDTH_MIN) {
+          if (store.sidebarWidth !== roundedSideWidth) {
+            useToolbarStore.setState({ sidebarWidth: roundedSideWidth })
+          }
         }
       }
 
@@ -203,7 +211,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
             return
           }
           previousFoldedRef.current = 0
-          if (toolsRect.width > 0) {
+          if (!resizing && toolsRect.width > 0) {
             const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
             const nextWidth = Math.ceil(toolsRect.width) + trailing
             if (store.cornerControlsWidth !== nextWidth) {
@@ -290,7 +298,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         nextState.folded = result.folded
       }
       // Keep cornerControlsWidth warm while unfolded so collapsing starts with zero shift.
-      if (result.foldedCount === 0 && store.folded.length === 0) {
+      if (!resizing && result.foldedCount === 0 && store.folded.length === 0) {
         if (chrome.toolsWidth > 0) {
           const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
           const nextWidth = Math.ceil(chrome.toolsWidth) + trailing
@@ -321,8 +329,11 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     const resizeDefer = createShellResizeDeferrer(app, () => {
       measureRef.current('layout')
     })
+    resizeDeferRef.current = resizeDefer
+    // Keep sidebar width changes live while dragging so buttons fold before colliding with the
+    // fixed left corner group; defer() still arms the settle pass once data-resizing clears.
     const sideObserver = new ResizeObserver(([entry]) => {
-      if (resizeDefer.defer()) return
+      resizeDefer.defer()
       const size = entry?.borderBoxSize?.[0]?.inlineSize
       measureRef.current('side', size)
     })
@@ -342,6 +353,9 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       if (deferredFoldFrameRef.current !== 0) {
         cancelAnimationFrame(deferredFoldFrameRef.current)
         deferredFoldFrameRef.current = 0
+      }
+      if (resizeDeferRef.current === resizeDefer) {
+        resizeDeferRef.current = null
       }
       resizeDefer.dispose()
       sideObserver.disconnect()
