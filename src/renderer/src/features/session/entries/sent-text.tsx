@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { findChips, type Chip, type ChipContext } from '../composer/chips'
 import { BlockCopy, BlockSpacer } from '../markdown/block-frame'
 import { fenceFileName, fenceLanguage } from '../markdown/code-meta'
@@ -10,26 +11,49 @@ const QUOTE_CLAMP_LINES = 4
 const QUOTE_MEASURE_CHARS = 48
 
 const quoteOverflowListeners = new Map<Element, (overflows: boolean) => void>()
+const deferredQuoteTargets = new Set<HTMLElement>()
 let sharedQuoteObserver: ResizeObserver | null = null
+let stopQuoteResizeWatch: (() => void) | null = null
+
+function flushQuoteTarget(target: HTMLElement): void {
+  const listener = quoteOverflowListeners.get(target)
+  if (!listener || !target.isConnected) return
+  listener(target.scrollHeight > target.clientHeight + 2)
+}
 
 function observeQuoteOverflow(el: HTMLElement, onChange: (overflows: boolean) => void): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {}
   quoteOverflowListeners.set(el, onChange)
   sharedQuoteObserver ??= new ResizeObserver((entries) => {
+    if (isShellResizing()) {
+      for (const entry of entries) {
+        deferredQuoteTargets.add(entry.target as HTMLElement)
+      }
+      stopQuoteResizeWatch ??= observeShellResize(null, (resizing) => {
+        if (resizing) return
+        stopQuoteResizeWatch?.()
+        stopQuoteResizeWatch = null
+        if (deferredQuoteTargets.size === 0) return
+        const batch = [...deferredQuoteTargets]
+        deferredQuoteTargets.clear()
+        for (const target of batch) flushQuoteTarget(target)
+      })
+      return
+    }
     for (const entry of entries) {
-      const target = entry.target as HTMLElement
-      const listener = quoteOverflowListeners.get(target)
-      if (!listener || !target.isConnected) continue
-      listener(target.scrollHeight > target.clientHeight + 2)
+      flushQuoteTarget(entry.target as HTMLElement)
     }
   })
   sharedQuoteObserver.observe(el)
   return () => {
     sharedQuoteObserver?.unobserve(el)
     quoteOverflowListeners.delete(el)
+    deferredQuoteTargets.delete(el)
     if (quoteOverflowListeners.size === 0 && sharedQuoteObserver) {
       sharedQuoteObserver.disconnect()
       sharedQuoteObserver = null
+      stopQuoteResizeWatch?.()
+      stopQuoteResizeWatch = null
     }
   }
 }
