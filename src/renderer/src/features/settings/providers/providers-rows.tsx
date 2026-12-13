@@ -135,11 +135,12 @@ export function ProviderListTable({
         const isAuthBad = provider.status.state === 'auth_error'
         const isErr = provider.status.state === 'error'
         const balance =
-          !provider.isLocal &&
-          provider.balance &&
-          provider.balance.total !== null &&
-          !provider.balance.error
-            ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
+          !provider.isLocal && provider.balance && !provider.balance.error
+            ? provider.balance.unlimited
+              ? t('providers.detail.balance.unlimited')
+              : provider.balance.total !== null
+                ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
+                : null
             : null
 
         return (

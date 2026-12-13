@@ -432,9 +432,14 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   JPY: '¥',
 }
 
-/** 按服务商原币种格式化余额（如 "¥82.40"、"$12.50"），不做汇率换算。 */
-export function formatProviderBalance(balance: ProviderBalance | null | undefined): string | null {
-  if (!balance || balance.total === null || !Number.isFinite(balance.total)) return null
+/** Format a provider balance in its own currency without exchange conversion. */
+export function formatProviderBalance(
+  balance: ProviderBalance | null | undefined,
+  unlimitedLabel?: string,
+): string | null {
+  if (!balance || balance.error) return null
+  if (balance.unlimited) return unlimitedLabel ?? '∞'
+  if (balance.total === null || !Number.isFinite(balance.total)) return null
   const code = balance.currency.trim().toUpperCase()
   const sym = CURRENCY_SYMBOLS[code]
   const fixed = balance.total.toFixed(2)

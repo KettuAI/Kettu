@@ -3,6 +3,7 @@
 
 import {
   PROVIDER_ID_RE,
+  PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_MAX_HEADERS,
   PROVIDER_MAX_HEADER_NAME_CHARS,
   PROVIDER_MAX_HEADER_VALUE_CHARS,
@@ -13,7 +14,9 @@ import {
   PROVIDER_MAX_URL_CHARS,
   PROVIDER_PROTOCOLS,
   isProviderAuthKind,
+  parseBalanceJsonPath,
   type ProviderAuthKind,
+  type ProviderBalanceSpec,
   type ProviderEndpoints,
   type ProviderPreset,
   type ProviderPresetRoute,
@@ -73,6 +76,8 @@ export interface ProviderImportLink {
   apiKey?: string
   /** Optional ISO 4217 currency code (e.g. `CNY`, `USD`). */
   currency?: string
+  /** Optional balance query specification for custom providers. */
+  balanceSpec?: ProviderBalanceSpec
 }
 
 export type ProviderImportLinkErrorReason =
@@ -110,6 +115,7 @@ export type ResolvedProviderImport =
       models: string[]
       apiKey?: string
       currency?: string
+      balanceSpec?: ProviderBalanceSpec
       /** Set when the link named a preset id not present in the local manifest and fell back. */
       unknownPresetId?: string
     }
@@ -533,6 +539,84 @@ export function parseProviderImportLink(raw: string): ProviderImportLinkParseRes
       ? sanitizeModels(modelsQuery)
       : sanitizeModels(dataObj?.['models'])
 
+  // Optional balance specification (custom providers only; signed presets keep their manifest spec).
+  const dataBalance =
+    dataObj?.['balance'] &&
+    typeof dataObj['balance'] === 'object' &&
+    !Array.isArray(dataObj['balance'])
+      ? (dataObj['balance'] as Record<string, unknown>)
+      : null
+  const pickBalanceStr = (
+    queryKeys: readonly string[],
+    dataKeys: readonly string[],
+  ): string | null => {
+    for (const key of queryKeys) {
+      const val = sp.get(key)
+      if (val !== null && val.trim() !== '') return val.trim()
+    }
+    if (dataBalance) {
+      for (const key of dataKeys) {
+        const val = dataBalance[key]
+        if (typeof val === 'string' && val.trim() !== '') return val.trim()
+      }
+    }
+    if (dataObj) {
+      for (const key of queryKeys) {
+        const val = dataObj[key]
+        if (typeof val === 'string' && val.trim() !== '') return val.trim()
+      }
+    }
+    return null
+  }
+  const rawBalanceReader = pickBalanceStr(['balanceReader', 'balance_reader'], ['reader'])
+  let balanceSpec: ProviderBalanceSpec | undefined
+  if (rawBalanceReader) {
+    const reader = rawBalanceReader.toLowerCase()
+    if (!PROVIDER_ID_RE.test(reader)) return { ok: false, reason: 'invalid_data' }
+    const rawBalanceUrl = pickBalanceStr(['balanceUrl', 'balance_url'], ['url'])
+    let balanceUrl: string | undefined
+    if (rawBalanceUrl) {
+      const valid = validateHttpUrl(rawBalanceUrl)
+      if (!valid) return { ok: false, reason: 'invalid_endpoint' }
+      balanceUrl = valid
+    }
+    const rawBalancePath = pickBalanceStr(
+      ['balancePath', 'balance_path', 'balanceJsonPath'],
+      ['jsonPath', 'path'],
+    )
+    let balanceJsonPath: string | undefined
+    if (rawBalancePath) {
+      if (!parseBalanceJsonPath(rawBalancePath)) return { ok: false, reason: 'invalid_data' }
+      balanceJsonPath = rawBalancePath.trim()
+    }
+    const balanceCurrency = sanitizeCurrency(
+      pickBalanceStr(['balanceCurrency', 'balance_currency'], ['currency']),
+    )
+    const rawScale =
+      sp.get('balanceScale') ??
+      sp.get('balance_scale') ??
+      (dataBalance?.['scale'] !== undefined ? String(dataBalance['scale']) : null) ??
+      (dataObj?.['balanceScale'] !== undefined ? String(dataObj['balanceScale']) : null)
+    let balanceScale: number | undefined
+    if (rawScale !== null && rawScale.trim() !== '') {
+      const num = Number(rawScale.trim())
+      if (!Number.isFinite(num) || num <= 0 || num > PROVIDER_MAX_BALANCE_SCALE) {
+        return { ok: false, reason: 'invalid_data' }
+      }
+      balanceScale = num
+    }
+    if (reader === 'custom' && (!balanceUrl || !balanceJsonPath)) {
+      return { ok: false, reason: 'invalid_data' }
+    }
+    balanceSpec = {
+      reader,
+      ...(balanceUrl ? { url: balanceUrl } : {}),
+      ...(balanceJsonPath ? { jsonPath: balanceJsonPath } : {}),
+      ...(balanceCurrency ? { currency: balanceCurrency } : {}),
+      ...(balanceScale !== undefined ? { scale: balanceScale } : {}),
+    }
+  }
+
   // API key: fragment (`#key=...`) has highest priority, then query (`?key=...`), then `data.key`.
   const fragmentKey =
     fragment.get('key') ?? fragment.get('apiKey') ?? fragment.get('api_key') ?? null
@@ -556,6 +640,7 @@ export function parseProviderImportLink(raw: string): ProviderImportLinkParseRes
     ...(models ? { models } : {}),
     ...(apiKey ? { apiKey } : {}),
     ...(currency ? { currency } : {}),
+    ...(balanceSpec ? { balanceSpec } : {}),
   }
 
   return { ok: true, draft }
@@ -656,6 +741,7 @@ export function resolveProviderImportTarget(
     models: draft.models ?? [],
     ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
     ...(draft.currency ? { currency: draft.currency } : {}),
+    ...(draft.balanceSpec ? { balanceSpec: draft.balanceSpec } : {}),
     ...(draft.presetId ? { unknownPresetId: draft.presetId } : {}),
   }
 }
@@ -664,6 +750,7 @@ export function resolveProviderImportTarget(
 export function summarizeImportTargetHosts(
   endpoints: ProviderEndpoints,
   baseUrl?: string,
+  balanceUrl?: string,
 ): string[] {
   const hosts = new Set<string>()
   if (baseUrl) {
@@ -674,6 +761,10 @@ export function summarizeImportTargetHosts(
     const url = endpoints[proto]
     if (!url) continue
     const h = hostOfUrl(url)
+    if (h) hosts.add(h)
+  }
+  if (balanceUrl) {
+    const h = hostOfUrl(balanceUrl)
     if (h) hosts.add(h)
   }
   return [...hosts]
@@ -700,6 +791,7 @@ export function buildProviderImportLink(
     }
     if (draft.models && draft.models.length > 0) payload['models'] = draft.models
     if (draft.currency) payload['currency'] = draft.currency
+    if (draft.balanceSpec) payload['balance'] = draft.balanceSpec
     sp.set('data', encodeBase64UrlUtf8(JSON.stringify(payload)))
   } else {
     if (draft.presetId) sp.set('preset', draft.presetId)
@@ -720,6 +812,15 @@ export function buildProviderImportLink(
       sp.set('models', draft.models.join(','))
     }
     if (draft.currency) sp.set('currency', draft.currency)
+    if (draft.balanceSpec) {
+      sp.set('balanceReader', draft.balanceSpec.reader)
+      if (draft.balanceSpec.url) sp.set('balanceUrl', draft.balanceSpec.url)
+      if (draft.balanceSpec.jsonPath) sp.set('balancePath', draft.balanceSpec.jsonPath)
+      if (draft.balanceSpec.currency) sp.set('balanceCurrency', draft.balanceSpec.currency)
+      if (draft.balanceSpec.scale !== undefined) {
+        sp.set('balanceScale', String(draft.balanceSpec.scale))
+      }
+    }
   }
 
   const query = sp.toString()

@@ -7,6 +7,7 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
   PROVIDER_ID_RE,
+  PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_MAX_COUNT,
   PROVIDER_MAX_MODELS,
   PROVIDER_PROTOCOLS,
@@ -14,6 +15,7 @@ import {
   isLoopbackUrl,
   isProviderAuthKind,
   maskKeyLast4,
+  parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
   type ProviderAuthKind,
@@ -213,6 +215,62 @@ function sanitizeProtocolResults(
 
 function defaultStatus(): ProviderStatus {
   return { state: 'unknown', checkedAt: null, latencyMs: null, error: null }
+}
+
+function cloneBalanceSpec(
+  spec: ProviderBalanceSpec | null | undefined,
+): ProviderBalanceSpec | null {
+  if (!spec) return null
+  return {
+    reader: spec.reader,
+    ...(spec.url !== undefined ? { url: spec.url } : {}),
+    ...(spec.jsonPath !== undefined ? { jsonPath: spec.jsonPath } : {}),
+    ...(spec.currency !== undefined ? { currency: spec.currency } : {}),
+    ...(spec.scale !== undefined ? { scale: spec.scale } : {}),
+  }
+}
+
+function sameBalanceSpec(
+  a: ProviderBalanceSpec | null | undefined,
+  b: ProviderBalanceSpec | null | undefined,
+): boolean {
+  const left = a ?? null
+  const right = b ?? null
+  if (left === null && right === null) return true
+  if (left === null || right === null) return false
+  return (
+    left.reader === right.reader &&
+    (left.url ?? '') === (right.url ?? '') &&
+    (left.jsonPath ?? '') === (right.jsonPath ?? '') &&
+    (left.currency ?? '') === (right.currency ?? '') &&
+    left.scale === right.scale
+  )
+}
+
+function deserializeBalanceSpec(raw: unknown): ProviderBalanceSpec | null {
+  if (!isRecord(raw) || typeof raw.reader !== 'string' || !PROVIDER_ID_RE.test(raw.reader)) {
+    return null
+  }
+  const spec: ProviderBalanceSpec = { reader: raw.reader }
+  if (typeof raw.url === 'string' && raw.url.trim().length > 0) {
+    spec.url = raw.url.trim()
+  }
+  if (typeof raw.jsonPath === 'string' && parseBalanceJsonPath(raw.jsonPath)) {
+    spec.jsonPath = raw.jsonPath.trim()
+  }
+  if (typeof raw.currency === 'string' && /^[A-Z]{3,8}$/.test(raw.currency.trim().toUpperCase())) {
+    spec.currency = raw.currency.trim().toUpperCase()
+  }
+  if (
+    typeof raw.scale === 'number' &&
+    Number.isFinite(raw.scale) &&
+    raw.scale > 0 &&
+    raw.scale <= PROVIDER_MAX_BALANCE_SCALE
+  ) {
+    spec.scale = raw.scale
+  }
+  if (spec.reader === 'custom' && (!spec.url || !spec.jsonPath)) return null
+  return spec
 }
 
 function cloneProvider(provider: StoredProvider): StoredProvider {
@@ -517,13 +575,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       currency: typeof raw.currency === 'string' ? raw.currency : null,
-      balanceSpec:
-        !local && isRecord(raw.balanceSpec) && typeof raw.balanceSpec.reader === 'string'
-          ? {
-              reader: raw.balanceSpec.reader,
-              ...(typeof raw.balanceSpec.url === 'string' ? { url: raw.balanceSpec.url } : {}),
-            }
-          : null,
+      balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
@@ -590,7 +642,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
       },
       currency: stored.currency,
-      balanceSpec: isLocal ? null : stored.balanceSpec ? { ...stored.balanceSpec } : null,
+      balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
@@ -816,8 +868,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       balanceSpec: isLocal
         ? null
         : input.balanceSpec !== undefined
-          ? input.balanceSpec
-          : (preset?.balance ?? null),
+          ? cloneBalanceSpec(input.balanceSpec)
+          : cloneBalanceSpec(preset?.balance),
       balance: null,
       budget: input.budget ?? null,
       status: defaultStatus(),
@@ -881,6 +933,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
+    const nextBalanceSpec = isLocal
+      ? null
+      : patch.balanceSpec !== undefined
+        ? cloneBalanceSpec(patch.balanceSpec)
+        : cloneBalanceSpec(current.balanceSpec)
+    const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
+
     const updated: StoredProvider = {
       ...cloneProvider(current),
       ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -903,8 +962,8 @@ export class ProviderLibrary implements ProviderLibraryService {
           : current.kind === 'local' && !isLocal
             ? 'custom'
             : current.kind,
-      balanceSpec: isLocal ? null : current.balanceSpec,
-      balance: isLocal ? null : current.balance,
+      balanceSpec: nextBalanceSpec,
+      balance: isLocal || balanceSpecChanged ? null : current.balance,
       updatedAt: this.now(),
     }
 
@@ -1177,11 +1236,22 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? existing.balanceSpec
           : (preset?.balance ?? null)
     let balance: ProviderBalance | null | undefined
-    if (result.outcome === 'ok' && !result.isLocal && balanceSpec && apiKey) {
+    if (
+      (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
+      !result.isLocal &&
+      balanceSpec &&
+      (apiKey || authKind === 'none')
+    ) {
+      const balanceEndpoints: ProviderEndpoints =
+        Object.keys(endpoints).length > 0
+          ? endpoints
+          : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
       try {
         balance = await readProviderBalance(
           {
             isLocal: false,
+            endpoints: balanceEndpoints,
+            authKind,
             balanceSpec,
             currency: existing?.currency ?? preset?.currency ?? null,
             headers,
@@ -1190,7 +1260,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           this.fetchFn,
           this.now(),
         )
-        if (balance && balance.total !== null) {
+        if (balance && (balance.total !== null || balance.unlimited)) {
           result.balance = balance
         }
       } catch {
@@ -1217,7 +1287,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         httpStatus: result.httpStatus ?? null,
         ...(result.protocols ? { protocols: result.protocols } : {}),
       }
-      if (balance && balance.total !== null) {
+      if (balance && (balance.total !== null || balance.unlimited || existing.balance === null)) {
         existing.balance = balance
       }
       if (

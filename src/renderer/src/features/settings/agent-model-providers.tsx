@@ -501,7 +501,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                   totalCount === 0
                     ? t('agents.modelProviders.noModelsHint')
                     : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
-                const balance = provider.isLocal ? null : formatProviderBalance(provider.balance)
+                const balance = provider.isLocal
+                  ? null
+                  : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))
                 const isAuthBad = provider.status.state === 'auth_error'
                 const isDown = provider.status.state === 'unreachable'
                 const isErr = provider.status.state === 'error'

@@ -14,7 +14,11 @@ import {
   verifyProviderManifest,
 } from './manifest'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
-import { validateProviderRefreshModels } from './validate'
+import {
+  validateProviderCreate,
+  validateProviderRefreshModels,
+  validateProviderUpdate,
+} from './validate'
 
 const tempDirs: string[] = []
 
@@ -1339,5 +1343,326 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(() => validateProviderRefreshModels({ providerIds: ['../bad'] })).toThrow()
     expect(() => validateProviderRefreshModels({ providerIds: 'magpie' })).toThrow()
     expect(() => validateProviderRefreshModels({ force: 'yes' })).toThrow()
+  })
+
+  it('reads Sub2API, New-API / One-API, and custom JSON balances with authKind and redaction', async () => {
+    // 1. Sub2API with x-api-key authKind and auto-derived /v1/usage endpoint.
+    const seenHeaders: Record<string, string>[] = []
+    const sub2apiBalance = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { anthropic: 'https://sub2.example.com', chat: 'https://sub2.example.com/v1' },
+        authKind: 'x-api-key',
+        headers: { 'X-Custom': '1' },
+        currency: null,
+        balanceSpec: { reader: 'sub2api' },
+      },
+      'sk-sub2-secret-key',
+      async (input, init) => {
+        expect(String(input)).toBe('https://sub2.example.com/v1/usage')
+        seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
+        return new Response(JSON.stringify({ remaining: 18.5, unit: 'USD', today_cost: 0.25 }), {
+          status: 200,
+        })
+      },
+      1000,
+    )
+    expect(sub2apiBalance).toEqual({
+      total: 18.5,
+      currency: 'USD',
+      parts: [{ kind: 'remaining', amount: 18.5, currency: 'USD' }],
+      fetchedAt: 1000,
+      error: null,
+    })
+    expect(seenHeaders[0]?.['x-api-key']).toBe('sk-sub2-secret-key')
+    expect(seenHeaders[0]?.['Authorization']).toBeUndefined()
+    expect(seenHeaders[0]?.['X-Custom']).toBe('1')
+
+    // 2. Sub2API window fallback when top-level remaining/balance are absent.
+    const sub2Window = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://sub2.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: 'USD',
+        balanceSpec: { reader: 'sub2api' },
+      },
+      'sk-sub2-window',
+      async () =>
+        new Response(JSON.stringify({ windows: { daily: { used: 20, limit: 100 } } }), {
+          status: 200,
+        }),
+      1001,
+    )
+    expect(sub2Window?.total).toBe(80)
+    expect(sub2Window?.currency).toBe('USD')
+
+    // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
+    const newApiBilling = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://oneapi.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        balanceSpec: { reader: 'new-api' },
+      },
+      'sk-newapi-key',
+      async (input) => {
+        const url = String(input)
+        if (url === 'https://oneapi.example.com/v1/dashboard/billing/subscription') {
+          return new Response(JSON.stringify({ hard_limit_usd: 50 }), { status: 200 })
+        }
+        if (url.startsWith('https://oneapi.example.com/v1/dashboard/billing/usage?')) {
+          return new Response(JSON.stringify({ total_usage: 1234 }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+      1002,
+    )
+    expect(newApiBilling).toEqual({
+      total: 37.66,
+      currency: 'USD',
+      parts: [{ kind: 'remaining', amount: 37.66, currency: 'USD' }],
+      fetchedAt: 1002,
+      error: null,
+    })
+
+    // 4. New-API fallback to /api/usage/token when billing route returns 404 (including unlimited_quota).
+    const newApiTokenFallback = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://newapi.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        balanceSpec: { reader: 'new-api' },
+      },
+      'sk-newapi-fallback',
+      async (input) => {
+        const url = String(input)
+        if (url.includes('/dashboard/billing/')) {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'https://newapi.example.com/api/usage/token') {
+          return new Response(
+            JSON.stringify({
+              code: true,
+              data: { total_granted: 5_000_000, total_used: 1_250_000, total_available: 3_750_000 },
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+      1003,
+    )
+    expect(newApiTokenFallback?.total).toBe(7.5)
+    expect(newApiTokenFallback?.currency).toBe('USD')
+
+    const newApiUnlimited = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://newapi.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        balanceSpec: { reader: 'new-api', url: 'https://newapi.example.com/api/usage/token' },
+      },
+      'sk-newapi-unlimited',
+      async () =>
+        new Response(JSON.stringify({ code: true, data: { unlimited_quota: true } }), {
+          status: 200,
+        }),
+      1004,
+    )
+    expect(newApiUnlimited).toEqual({
+      total: null,
+      currency: 'USD',
+      unlimited: true,
+      fetchedAt: 1004,
+      error: null,
+    })
+
+    // 5. Custom JSON path with array index, scale divisor, and currency override.
+    const customJson = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://custom.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        balanceSpec: {
+          reader: 'custom',
+          url: 'https://custom.example.com/api/wallet',
+          jsonPath: 'data.wallets.0.balance_cents',
+          currency: 'CNY',
+          scale: 100,
+        },
+      },
+      'sk-custom-key',
+      async () =>
+        new Response(JSON.stringify({ data: { wallets: [{ balance_cents: '4280' }] } }), {
+          status: 200,
+        }),
+      1005,
+    )
+    expect(customJson).toEqual({
+      total: 42.8,
+      currency: 'CNY',
+      parts: [{ kind: 'remaining', amount: 42.8, currency: 'CNY' }],
+      fetchedAt: 1005,
+      error: null,
+    })
+
+    // 6. Error messages redact the API key.
+    const errored = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://custom.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: 'USD',
+        balanceSpec: { reader: 'sub2api' },
+      },
+      'sk-secret-must-not-leak',
+      async () => {
+        throw new Error('request failed for sk-secret-must-not-leak')
+      },
+      1006,
+    )
+    expect(errored?.error).not.toContain('sk-secret-must-not-leak')
+  })
+
+  it('validates custom balanceSpec security boundaries and persists updates across reloads', async () => {
+    expect(() =>
+      validateProviderCreate({
+        name: 'Bad Custom',
+        endpoints: { chat: 'https://relay.example.com/v1' },
+        balanceSpec: { reader: 'custom', url: 'https://relay.example.com/bal' },
+      }),
+    ).toThrow(/jsonPath/)
+
+    expect(() =>
+      validateProviderCreate({
+        name: 'Bad Proto Path',
+        endpoints: { chat: 'https://relay.example.com/v1' },
+        balanceSpec: {
+          reader: 'custom',
+          url: 'https://relay.example.com/bal',
+          jsonPath: 'data.__proto__.polluted',
+        },
+      }),
+    ).toThrow(/jsonPath/)
+
+    expect(() =>
+      validateProviderUpdate({
+        providerId: 'relay',
+        patch: {
+          balanceSpec: {
+            reader: 'custom',
+            url: 'https://user:pass@relay.example.com/bal',
+            jsonPath: 'data.balance',
+          },
+        },
+      }),
+    ).toThrow(/credentials/)
+
+    expect(() =>
+      validateProviderUpdate({
+        providerId: 'relay',
+        patch: {
+          balanceSpec: {
+            reader: 'custom',
+            url: 'https://relay.example.com/bal',
+            jsonPath: 'data.balance',
+            scale: 0,
+          },
+        },
+      }),
+    ).toThrow(/scale/)
+
+    const validPatch = validateProviderUpdate({
+      providerId: 'relay',
+      patch: {
+        balanceSpec: {
+          reader: 'custom',
+          url: 'https://relay.example.com/api/bal',
+          jsonPath: 'data.remaining',
+          currency: 'cny',
+          scale: 100,
+        },
+      },
+    })
+    expect(validPatch.patch.balanceSpec).toEqual({
+      reader: 'custom',
+      url: 'https://relay.example.com/api/bal',
+      jsonPath: 'data.remaining',
+      currency: 'CNY',
+      scale: 100,
+    })
+
+    // Persists custom balanceSpec across reload, resets stale balance when changed, and reads on test().
+    const dir = await makeTempDir()
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5.2' }] }), { status: 200 })
+      }
+      if (url === 'https://relay.example.com/v1/usage') {
+        return new Response(JSON.stringify({ remaining: 12.5, unit: 'USD' }), { status: 200 })
+      }
+      if (url === 'https://relay.example.com/api/bal') {
+        return new Response(JSON.stringify({ data: { remaining: 9900 } }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const keys = new Map<string, string>()
+    const lib1 = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        if (key) keys.set(id, key)
+        else keys.delete(id)
+      },
+      fetch: fakeFetch,
+    })
+    await lib1.load()
+
+    const preTest = await lib1.test({
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay-1234',
+      balanceSpec: { reader: 'sub2api' },
+    })
+    expect(preTest.outcome).toBe('ok')
+    expect(preTest.balance?.total).toBe(12.5)
+
+    const created = await lib1.create({
+      name: 'MyRelay',
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      apiKey: 'sk-relay-1234',
+      balanceSpec: { reader: 'sub2api' },
+    })
+    const initialBal = await lib1.refreshBalance(created.id)
+    expect(initialBal?.total).toBe(12.5)
+
+    // Updating balanceSpec clears stale cached balance.
+    const updated = await lib1.update(created.id, validPatch.patch)
+    expect(updated.balanceSpec).toEqual(validPatch.patch.balanceSpec)
+    expect(updated.balance).toBeNull()
+
+    const refreshed = await lib1.refreshBalance(created.id)
+    expect(refreshed?.total).toBe(99)
+    expect(refreshed?.currency).toBe('CNY')
+
+    // Reload from disk preserves extended balanceSpec fields.
+    const lib2 = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: fakeFetch,
+    })
+    await lib2.load()
+    expect(lib2.get(created.id)?.balanceSpec).toEqual(validPatch.patch.balanceSpec)
   })
 })
