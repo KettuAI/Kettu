@@ -2104,7 +2104,6 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     const appEscalations: Array<{ workSessionId: string; requestId: number; appName: string }> = []
     const setupEscalations: Array<{ workSessionId: string; requestId: number; steps: string[] }> = []
     const settledKeys: Array<{ workSessionId: string; key: string }> = []
-    let sessions!: SessionManager
     let mainId = ''
 
     const codexConfigs = new Map<string, ConfigOption[]>()
@@ -2182,7 +2181,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       get: () => () => {},
     })
 
-    sessions = new SessionManager({
+    const sessions: SessionManager = new SessionManager({
       platform: 'darwin',
       agents,
       projects: {
