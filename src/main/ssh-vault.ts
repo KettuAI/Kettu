@@ -2,7 +2,8 @@
 // secrets isolated in `SshSecretsStore` and emits safe snapshots to clients and agent-host.
 
 import { randomUUID } from 'node:crypto'
-import { isAbsolute, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
 import {
   isValidSshAgentProvider,
   isValidSshAlias,
@@ -13,6 +14,7 @@ import {
   MAX_SSH_CREDENTIALS,
   normalizeSshAgentSocketPath,
   normalizeSshGroups,
+  serverSignInMode,
   sshAliasErrorMessage,
   validateJumpChain,
   validateSshAlias,
@@ -24,12 +26,31 @@ import {
   type SshCredentialUpsertInput,
   type SshHostKey,
   type SshImportCandidate,
+  type SshServerCheckState,
+  type SshServerCheckStatus,
+  type SshServerSource,
   type SshServerUpsertInput,
+  type SshSignInMode,
+  type SshTestResult,
+  type SshTrustHostKeyEntry,
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
-import { listSshConfigHosts, type Resolve } from './ssh-config'
+import {
+  defaultSshConfigFile,
+  listSshConfigEntries,
+  parseResolvedConfig,
+  readConfigAliasesWithSource,
+  RESOLVE_CONCURRENCY,
+  systemResolve,
+  type Resolve,
+} from './ssh-config'
+import {
+  formatKnownHostsHostPattern,
+  sshKnownHostsFile,
+  upsertKettuKnownHost,
+} from './ssh-known-hosts'
 import {
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
@@ -43,6 +64,7 @@ const MAX_CRED_NAME_CHARS = 80
 interface VaultFile {
   version: 1
   enabled: boolean
+  configSignInMigrated?: boolean
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
 }
@@ -82,6 +104,7 @@ function parseVaultFile(raw: unknown): VaultFile | null {
   return {
     version: 1,
     enabled: raw.enabled,
+    ...(raw.configSignInMigrated === true ? { configSignInMigrated: true } : {}),
     servers: raw.servers.filter(isValidStoredServer),
     credentials: raw.credentials.filter(isValidStoredCredential),
   }
@@ -121,36 +144,57 @@ function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
 
 export class SshVault {
   private enabled: boolean
+  private configSignInMigrated: boolean
   private servers: ManagedSshServer[]
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
+  private readonly knownHostsFile: string
 
   private constructor(
     private readonly file: string,
+    knownHostsFile: string,
     private readonly secrets: SshSecretsStore,
     private readonly onChanged: (snapshot: SshVaultSnapshot) => void,
     _log: Logger,
     state: VaultFile,
   ) {
+    this.knownHostsFile = knownHostsFile
     this.enabled = state.enabled
+    this.configSignInMigrated = state.configSignInMigrated === true
     this.servers = state.servers
     this.credentials = state.credentials
   }
 
   static async load(options: {
     file: string
+    knownHostsFile?: string
     secrets: SshSecretsStore
     changed: (snapshot: SshVaultSnapshot) => void
     log: Logger
+    sshConfig?: {
+      home?: string
+      file?: string
+      platform?: NodeJS.Platform
+      resolve?: Resolve
+    }
   }): Promise<SshVault> {
+    const knownHostsFile = options.knownHostsFile ?? sshKnownHostsFile(dirname(options.file))
     const read = await readJsonFile(options.file)
     if (read.kind === 'missing') {
-      return new SshVault(options.file, options.secrets, options.changed, options.log, {
-        version: 1,
-        enabled: false,
-        servers: [],
-        credentials: [],
-      })
+      return new SshVault(
+        options.file,
+        knownHostsFile,
+        options.secrets,
+        options.changed,
+        options.log,
+        {
+          version: 1,
+          enabled: false,
+          configSignInMigrated: true,
+          servers: [],
+          credentials: [],
+        },
+      )
     }
     if (read.kind === 'ok') {
       const version = (read.value as { version?: unknown } | null)?.version
@@ -159,18 +203,105 @@ export class SshVault {
       }
       const parsed = parseVaultFile(read.value)
       if (parsed) {
-        return new SshVault(options.file, options.secrets, options.changed, options.log, parsed)
+        const vault = new SshVault(
+          options.file,
+          knownHostsFile,
+          options.secrets,
+          options.changed,
+          options.log,
+          parsed,
+        )
+        if (!vault.configSignInMigrated) {
+          await vault.migrateCredentialLessConfigServers(options.sshConfig)
+        }
+        return vault
       }
     }
     const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
     options.log.warn(`ssh-servers.json is invalid${reason}; quarantining`)
     await quarantineFile(options.file)
-    return new SshVault(options.file, options.secrets, options.changed, options.log, {
-      version: 1,
-      enabled: false,
-      servers: [],
-      credentials: [],
-    })
+    return new SshVault(
+      options.file,
+      knownHostsFile,
+      options.secrets,
+      options.changed,
+      options.log,
+      {
+        version: 1,
+        enabled: false,
+        configSignInMigrated: true,
+        servers: [],
+        credentials: [],
+      },
+    )
+  }
+
+  /**
+   * One-time migration: moves existing credential-less servers whose alias resolves in
+   * `~/.ssh/config` to `signIn: 'ssh_config'`. Servers with a bound credential stay untouched.
+   */
+  private async migrateCredentialLessConfigServers(options?: {
+    home?: string
+    file?: string
+    platform?: NodeJS.Platform
+    resolve?: Resolve
+  }): Promise<void> {
+    const candidates = this.servers.filter(
+      (s) => !s.deletedAt && s.signIn === undefined && !s.credentialId,
+    )
+    if (candidates.length === 0) {
+      this.configSignInMigrated = true
+      return
+    }
+    const home = options?.home ?? homedir()
+    const platform = options?.platform ?? process.platform
+    const configFile = options?.file ?? defaultSshConfigFile(home, platform)
+    const read = await readConfigAliasesWithSource(configFile, { home, platform })
+    if ('failed' in read) {
+      this.configSignInMigrated = true
+      return
+    }
+    const byExact = new Map(read.entries.map((e) => [e.alias, e]))
+    const byLower = new Map(read.entries.map((e) => [e.alias.toLowerCase(), e]))
+    const matched = candidates
+      .map((server) => ({
+        server,
+        entry: byExact.get(server.alias) ?? byLower.get(server.alias.toLowerCase()),
+      }))
+      .filter(
+        (item): item is { server: ManagedSshServer; entry: { alias: string; file: string } } =>
+          Boolean(item.entry),
+      )
+
+    let changed = false
+    if (matched.length > 0) {
+      const resolve = options?.resolve ?? systemResolve
+      let next = 0
+      const now = Date.now()
+      const work = async (): Promise<void> => {
+        while (next < matched.length) {
+          const item = matched[next++]!
+          const answer = await resolve(item.entry.alias)
+          if (typeof answer !== 'object') continue
+          const resolved = parseResolvedConfig(answer.stdout, { home, platform })
+          if (!resolved) continue
+          item.server.signIn = 'ssh_config'
+          item.server.source = 'ssh_config'
+          item.server.configFile = item.entry.file
+          if (resolved.proxyJump && !item.server.proxyJump) {
+            item.server.proxyJump = resolved.proxyJump
+          }
+          item.server.updatedAt = now
+          changed = true
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(RESOLVE_CONCURRENCY, matched.length) }, work))
+    }
+
+    this.configSignInMigrated = true
+    if (changed) {
+      await this.persistAndEmit()
+    }
   }
 
   /** Client-safe snapshot containing only active servers and credential metadata (zero secrets). */
@@ -183,10 +314,30 @@ export class SshVault {
           ...s,
           groups: [...s.groups],
           ...(s.hostKey ? { hostKey: { ...s.hostKey } } : {}),
+          ...(s.lastCheck
+            ? {
+                lastCheck: {
+                  ...s.lastCheck,
+                  ...(s.lastCheck.offeredKey ? { offeredKey: { ...s.lastCheck.offeredKey } } : {}),
+                  ...(s.lastCheck.expectedKey
+                    ? { expectedKey: { ...s.lastCheck.expectedKey } }
+                    : {}),
+                },
+              }
+            : {}),
         })),
       credentials: this.credentials.filter((c) => !c.deletedAt).map((c) => ({ ...c })),
       plainTextSecrets: this.secrets.isPlainText(),
     }
+  }
+
+  /** Returns the trusted SSH config file path for a server (or default `~/.ssh/config`). */
+  configFileFor(serverId?: string): string {
+    if (serverId) {
+      const found = this.servers.find((s) => s.id === serverId && !s.deletedAt)
+      if (found?.configFile) return found.configFile
+    }
+    return defaultSshConfigFile()
   }
 
   async setEnabled(enabled: boolean): Promise<SshVaultSnapshot> {
@@ -237,22 +388,50 @@ export class SshVault {
     const jumpError = validateJumpChain(this.servers, existing?.id, jumpServerId)
     if (jumpError) throw new Error(jumpError)
 
-    const credentialId =
+    const requestedCredentialId =
       input.credentialId === null
         ? undefined
         : input.credentialId !== undefined
           ? input.credentialId || undefined
           : existing?.credentialId
+    const signIn: SshSignInMode =
+      input.signIn === 'ssh_config' || input.signIn === 'credential'
+        ? input.signIn
+        : input.credentialId !== undefined &&
+            input.credentialId !== null &&
+            input.credentialId !== ''
+          ? 'credential'
+          : (existing?.signIn ?? 'credential')
+    const credentialId = signIn === 'ssh_config' ? undefined : requestedCredentialId
     if (credentialId && !this.credentials.some((c) => c.id === credentialId && !c.deletedAt)) {
       throw new Error('Selected credential does not exist.')
     }
 
+    const source: SshServerSource =
+      input.source === 'ssh_config' || input.source === 'manual'
+        ? input.source
+        : (existing?.source ?? (signIn === 'ssh_config' ? 'ssh_config' : 'manual'))
+    const proxyJump =
+      input.proxyJump === null
+        ? undefined
+        : input.proxyJump !== undefined
+          ? input.proxyJump.trim() || undefined
+          : existing?.proxyJump
+    const configFile =
+      input.configFile === null
+        ? undefined
+        : input.configFile !== undefined
+          ? input.configFile.trim() || undefined
+          : existing?.configFile
+
     // Clear trusted host key if host or port changed so the new endpoint must be verified.
     const endpointChanged = existing && (existing.host !== host || existing.port !== port)
+    const authChanged =
+      existing && (serverSignInMode(existing) !== signIn || existing.credentialId !== credentialId)
     const now = Date.now()
     const firstServer = !existing && this.activeServerCount() === 0
 
-    // 跨机配置同步时允许保留远端稳定 id（含复活同 id 的软删记录），防止新机生成随机 UUID 造成漂移。
+    // Preserve remote stable id during cross-machine sync (including reviving a soft-deleted id).
     const preservedId =
       options?.preserveId === true &&
       typeof input.id === 'string' &&
@@ -276,6 +455,10 @@ export class SshVault {
       groups,
       tier: input.tier,
       note,
+      signIn,
+      source,
+      ...(proxyJump ? { proxyJump } : {}),
+      ...(configFile ? { configFile } : {}),
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
       ...(existing?.hostKey && !endpointChanged
@@ -283,6 +466,13 @@ export class SshVault {
         : !existing && options?.hostKey
           ? { hostKey: { ...options.hostKey } }
           : {}),
+      ...(existing?.remoteOs && !endpointChanged ? { remoteOs: existing.remoteOs } : {}),
+      ...(existing?.remoteOsLabel && !endpointChanged
+        ? { remoteOsLabel: existing.remoteOsLabel }
+        : {}),
+      ...(existing?.lastCheck && !endpointChanged && !authChanged
+        ? { lastCheck: { ...existing.lastCheck } }
+        : {}),
       updatedAt: now,
     }
 
@@ -326,9 +516,23 @@ export class SshVault {
         server.tier = patch.tier
         modified = true
       }
-      if (patch.credentialId !== undefined) {
-        if (patch.credentialId === null) delete server.credentialId
-        else server.credentialId = patch.credentialId
+      if (patch.signIn === 'ssh_config') {
+        server.signIn = 'ssh_config'
+        delete server.credentialId
+        delete server.lastCheck
+        modified = true
+      } else if (patch.credentialId !== undefined) {
+        if (patch.credentialId === null) {
+          delete server.credentialId
+        } else {
+          server.signIn = 'credential'
+          server.credentialId = patch.credentialId
+        }
+        delete server.lastCheck
+        modified = true
+      } else if (patch.signIn === 'credential') {
+        server.signIn = 'credential'
+        delete server.lastCheck
         modified = true
       }
       if (modified) server.updatedAt = now
@@ -363,23 +567,151 @@ export class SshVault {
     return this.snapshot()
   }
 
-  async trustHostKeys(
-    entries: readonly { serverId: string; algorithm: string; fingerprint: string }[],
-  ): Promise<SshVaultSnapshot> {
+  async trustHostKeys(entries: readonly SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot> {
     const now = Date.now()
     let changed = false
     for (const entry of entries) {
       const server = this.servers.find((s) => s.id === entry.serverId && !s.deletedAt)
       if (!server) continue
-      const hostKey: SshHostKey = {
-        algorithm: entry.algorithm,
-        fingerprint: entry.fingerprint,
-        verifiedAt: now,
+      if (serverSignInMode(server) === 'ssh_config') {
+        const publicKeyBase64 =
+          entry.publicKeyBase64 ?? server.lastCheck?.offeredKey?.publicKeyBase64
+        const hostPattern =
+          entry.hostPattern ??
+          server.lastCheck?.offeredKey?.hostPattern ??
+          formatKnownHostsHostPattern(server.host, server.port)
+        if (!publicKeyBase64) {
+          throw new Error(
+            `Cannot trust host key for "${server.alias}": public key payload is missing. Check the server again first.`,
+          )
+        }
+        const saved = await upsertKettuKnownHost(this.knownHostsFile, {
+          hostPattern,
+          algorithm: entry.algorithm,
+          publicKeyBase64,
+          replace: entry.replace,
+        })
+        server.hostKey = {
+          algorithm: saved.algorithm,
+          fingerprint: saved.fingerprint,
+          verifiedAt: now,
+          trustSource: 'kettu_known_hosts',
+          trustedFile: this.knownHostsFile,
+        }
+      } else {
+        server.hostKey = {
+          algorithm: entry.algorithm,
+          fingerprint: entry.fingerprint,
+          verifiedAt: now,
+          trustSource: 'vault',
+        }
       }
-      server.hostKey = hostKey
+      if (
+        server.lastCheck &&
+        (server.lastCheck.status === 'new_host_key' ||
+          server.lastCheck.status === 'host_key_changed')
+      ) {
+        delete server.lastCheck
+      }
       server.updatedAt = now
       changed = true
     }
+    if (changed) await this.persistAndEmit()
+    return this.snapshot()
+  }
+
+  /** Persists health-check outcomes (status, remote OS, known_hosts metadata) from agent-host probes. */
+  async applyProbeResults(results: readonly SshTestResult[]): Promise<SshVaultSnapshot> {
+    if (results.length === 0) return this.snapshot()
+    const now = Date.now()
+    let changed = false
+
+    for (const result of results) {
+      const server = this.servers.find((s) => s.id === result.serverId && !s.deletedAt)
+      if (!server) continue
+
+      const status: SshServerCheckStatus =
+        result.status === 'verified'
+          ? 'ready'
+          : result.status === 'new_fingerprint'
+            ? 'new_host_key'
+            : result.status === 'mismatch'
+              ? 'host_key_changed'
+              : result.status === 'auth_failed'
+                ? 'signin_failed'
+                : result.status === 'git_only'
+                  ? 'git_only'
+                  : 'unreachable'
+
+      const nextCheck: SshServerCheckState = {
+        status,
+        checkedAt: now,
+        ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
+        ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
+        ...(result.authReason ? { authReason: result.authReason } : {}),
+        ...(result.error ? { error: result.error } : {}),
+        ...((status === 'new_host_key' || status === 'host_key_changed') &&
+        result.algorithm &&
+        result.fingerprint
+          ? {
+              offeredKey: {
+                algorithm: result.algorithm,
+                fingerprint: result.fingerprint,
+                ...(result.publicKeyBase64 ? { publicKeyBase64: result.publicKeyBase64 } : {}),
+                ...(result.hostPattern ? { hostPattern: result.hostPattern } : {}),
+              },
+            }
+          : {}),
+        ...(status === 'host_key_changed' && result.expectedFingerprint
+          ? {
+              expectedKey: {
+                algorithm: result.expectedAlgorithm ?? 'ssh-key',
+                fingerprint: result.expectedFingerprint,
+                ...(result.expectedFile ? { trustedFile: result.expectedFile } : {}),
+              },
+            }
+          : {}),
+      }
+      server.lastCheck = nextCheck
+
+      if (result.remoteOs) server.remoteOs = result.remoteOs
+      if (result.remoteOsLabel) server.remoteOsLabel = result.remoteOsLabel
+
+      if (serverSignInMode(server) === 'ssh_config') {
+        if (result.resolvedHost && isValidSshHost(result.resolvedHost)) {
+          server.host = result.resolvedHost
+        }
+        if (result.resolvedPort && isValidSshPort(result.resolvedPort)) {
+          server.port = result.resolvedPort
+        }
+        if (result.resolvedUsername && isValidSshUsername(result.resolvedUsername)) {
+          server.username = result.resolvedUsername
+        }
+        if (result.resolvedProxyJump !== undefined) {
+          if (result.resolvedProxyJump) server.proxyJump = result.resolvedProxyJump
+          else delete server.proxyJump
+        }
+        if (
+          (result.status === 'verified' || result.status === 'auth_failed') &&
+          result.trustSource &&
+          result.algorithm &&
+          result.fingerprint
+        ) {
+          server.hostKey = {
+            algorithm: result.algorithm,
+            fingerprint: result.fingerprint,
+            verifiedAt:
+              server.hostKey?.fingerprint === result.fingerprint ? server.hostKey.verifiedAt : now,
+            trustSource: result.trustSource,
+            ...(result.trustedFile ? { trustedFile: result.trustedFile } : {}),
+          }
+        } else if (result.status === 'new_fingerprint') {
+          delete server.hostKey
+        }
+      }
+      changed = true
+    }
+
     if (changed) await this.persistAndEmit()
     return this.snapshot()
   }
@@ -445,7 +777,7 @@ export class SshVault {
         await this.secrets.delete(id)
       }
     } else if (input.authType === 'ssh_agent') {
-      const provider: SshAgentProvider = input.agentProvider ?? '1password'
+      const provider: SshAgentProvider = input.agentProvider ?? 'system'
       if (!isValidSshAgentProvider(provider)) {
         throw new Error('Unsupported SSH agent provider.')
       }
@@ -528,7 +860,7 @@ export class SshVault {
     return this.snapshot()
   }
 
-  /** Reads host topology from `~/.ssh/config` via the existing OpenSSH parser. */
+  /** Reads host topology from `~/.ssh/config` via the OpenSSH parser, including Git-only hosts. */
   async discoverFromSshConfig(options?: {
     home?: string
     file?: string
@@ -537,14 +869,14 @@ export class SshVault {
   }): Promise<
     { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
   > {
-    const result = await listSshConfigHosts({ known: [], ...options })
+    const result = await listSshConfigEntries(options)
     if (result.state !== 'ok') {
       return { state: 'failed', reason: result.reason }
     }
     const existingAliases = new Set(
       this.servers.filter((s) => !s.deletedAt).map((s) => s.alias.toLowerCase()),
     )
-    const candidates: SshImportCandidate[] = result.hosts
+    const candidates: SshImportCandidate[] = result.entries
       .filter(
         (h) => isValidSshAlias(h.alias) && isValidSshHost(h.hostname) && isValidSshUsername(h.user),
       )
@@ -555,13 +887,16 @@ export class SshVault {
         username: h.user,
         groups: [],
         tier: 'standard' as const,
+        source: 'ssh_config' as const,
+        configFile: h.configFile,
         ...(h.proxyJump ? { jumpAlias: h.proxyJump } : {}),
+        ...(h.gitOnly ? { gitOnly: true } : {}),
         alreadyAdded: existingAliases.has(h.alias.toLowerCase()),
       }))
     return { state: 'ok', candidates }
   }
 
-  /** Bulk imports candidates, wiring jump hosts by alias when present in the vault or batch. */
+  /** Bulk imports candidates, defaulting config imports to system SSH and wiring jump hosts. */
   async importServers(
     candidates: readonly SshImportCandidate[],
     options: SshBatchImportOptions = {},
@@ -594,6 +929,10 @@ export class SshVault {
       }
       existingAliases.add(lower)
       const groups = normalizeSshGroups([...c.groups, ...(options.group ? [options.group] : [])])
+      const fromConfig = c.source === 'ssh_config'
+      const signIn: SshSignInMode =
+        options.signIn ??
+        (options.credentialId ? 'credential' : fromConfig ? 'ssh_config' : 'credential')
       const record: ManagedSshServer = {
         id: randomUUID(),
         alias: c.alias,
@@ -603,7 +942,13 @@ export class SshVault {
         groups,
         tier: options.tier ?? c.tier,
         note: (c.note ?? '').trim().slice(0, MAX_NOTE_CHARS),
-        ...(options.credentialId ? { credentialId: options.credentialId } : {}),
+        signIn,
+        source: fromConfig ? 'ssh_config' : 'manual',
+        ...(fromConfig && c.jumpAlias ? { proxyJump: c.jumpAlias } : {}),
+        ...(c.configFile ? { configFile: c.configFile } : {}),
+        ...(signIn === 'credential' && options.credentialId
+          ? { credentialId: options.credentialId }
+          : {}),
         updatedAt: now,
       }
       this.servers.push(record)
@@ -641,6 +986,7 @@ export class SshVault {
     const fileData: VaultFile = {
       version: 1,
       enabled: this.enabled,
+      ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
       servers: this.servers,
       credentials: this.credentials,
     }
