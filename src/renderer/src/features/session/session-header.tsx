@@ -374,8 +374,7 @@ export const SessionHeader = memo(function SessionHeader({
         ref={groupRef}
         data-header-tier={layout.tier}
         className={cn(
-          // No min-w-0: the group keeps room for the title's shortest width and the chevron.
-          'ks-header-group ks-glide-zone overflow-x-clip',
+          'ks-header-group ks-glide-zone min-w-0 overflow-x-clip',
           compactBar ? 'gap-1' : 'gap-1.5',
         )}
       >
@@ -567,7 +566,7 @@ function TitleButton({
         }}
         title={`${label} · ${description}`}
         data-unfocused={focused ? undefined : ''}
-        className="ks-title inline-flex h-6.5 min-w-[min(4rem,max-content)] shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none"
+        className="ks-title inline-flex h-6.5 min-w-0 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none"
       >
         <span className="truncate">{label}</span>
       </span>
@@ -585,7 +584,7 @@ function TitleButton({
       data-regenerating-title={regenerating ? '' : undefined}
       aria-busy={regenerating || undefined}
       className={cn(
-        'ks-title -mx-1 h-6.5 min-w-[min(4rem,max-content)] shrink-10 justify-start rounded-[7px] px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0',
+        'ks-title -mx-1 h-6.5 min-w-0 shrink-10 justify-start rounded-[7px] px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0',
         regenerating && 'gap-1.5 text-tertiary',
       )}
       onClick={regenerating ? undefined : onRename}

@@ -4,9 +4,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
-  type Ref,
 } from 'react'
 import { PinIcon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -234,17 +234,9 @@ export function CornerControlsSpace({ className }: { className?: string; divided
 }
 
 /** Something clickable inside the drag region. */
-export function NoDrag({
-  children,
-  className,
-  ref,
-}: {
-  children: ReactNode
-  className?: string
-  ref?: Ref<HTMLDivElement>
-}) {
+export function NoDrag({ children, className, ref, ...props }: ComponentProps<'div'>) {
   return (
-    <div ref={ref} className={cn('app-region-no-drag flex items-center', className)}>
+    <div ref={ref} {...props} className={cn('app-region-no-drag flex items-center', className)}>
       {children}
     </div>
   )
