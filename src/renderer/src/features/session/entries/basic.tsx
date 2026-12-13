@@ -251,8 +251,11 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   if (writing && !wrote) setWrote(true)
   if (!entry) return null
   // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
+  // Skip while streaming so growing cons-strings are not flattened on every chunk.
   const inlineWarning =
-    entry.attachments.length === 0 ? parseAgyInlineWarning(entry.markdown) : null
+    !entry.streaming && entry.attachments.length === 0
+      ? parseAgyInlineWarning(entry.markdown)
+      : null
   if (inlineWarning) {
     return (
       <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>

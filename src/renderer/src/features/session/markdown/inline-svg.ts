@@ -161,6 +161,7 @@ export function fenceInlineSvgIncremental(
   if (
     previous &&
     previous.active &&
+    previous.settledInput.length > 0 &&
     markdown.length >= previous.settledInput.length &&
     (trustedAppend || markdown.startsWith(previous.settledInput))
   ) {
@@ -172,6 +173,17 @@ export function fenceInlineSvgIncremental(
       previous.fence,
     )
     const output = previous.settledOutput + tailOut
+    if (!live) {
+      return {
+        input: markdown,
+        live,
+        output,
+        active: true,
+        settledInput: '',
+        settledOutput: '',
+        fence: null,
+      }
+    }
     const settledInput =
       settledEnd > 0 ? markdown.slice(0, baseOffset + settledEnd) : previous.settledInput
     const settledOutput =
@@ -198,9 +210,9 @@ export function fenceInlineSvgIncremental(
     live,
     output: tailOut,
     active: true,
-    settledInput: settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
-    settledOutput: settledEnd > 0 ? settledTailOut : '',
-    fence: settledEnd > 0 ? settledFence : null,
+    settledInput: live && settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
+    settledOutput: live && settledEnd > 0 ? settledTailOut : '',
+    fence: live && settledEnd > 0 ? settledFence : null,
   }
 }
 

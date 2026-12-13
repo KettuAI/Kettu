@@ -2886,6 +2886,16 @@ const AGY_INLINE_WARNING = /^\n\u26a0 ([^\n]+)\n$/
  * ordinary `agent_message_chunk` (`"\n⚠ <message>\n"` without an emoji variation selector).
  */
 export function parseAgyInlineWarning(text: string): string | null {
+  // Fast prefix/suffix guard to skip regex execution on ordinary replies.
+  if (
+    text.length < 5 ||
+    text.charCodeAt(0) !== 10 ||
+    text.charCodeAt(1) !== 0x26a0 ||
+    text.charCodeAt(2) !== 32 ||
+    text.charCodeAt(text.length - 1) !== 10
+  ) {
+    return null
+  }
   const match = AGY_INLINE_WARNING.exec(text)
   const message = match?.[1]?.trim()
   return message ? message : null

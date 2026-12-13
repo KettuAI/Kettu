@@ -90,9 +90,9 @@ function consumeNormalizedLength(raw: string, start: number, normalizedLength: n
   return consumed === normalizedLength ? rawIdx - start : -1
 }
 
-/** 解除 V8 sliced-string 对大父字符串的强引用。 */
+/** Detaches a V8 sliced string from its parent backing string. */
 function detachSlice(value: string): string {
-  return ` ${value}`.slice(1)
+  return value.length === 0 ? '' : ` ${value}`.slice(1)
 }
 
 /**
@@ -162,19 +162,20 @@ export function splitIntoChunks(text: string, previous?: Chunks, trustedAppend =
   }
   if (kept && text.length < previous.retryAt)
     return {
-      chunks: [...chunks, rest],
+      chunks: [...chunks, offset > 0 ? detachSlice(rest) : rest],
       retryAt: previous.retryAt,
       settledLength: offset,
     }
   for (;;) {
     const length = settledLength(text, offset)
     if (length === 0) break
-    chunks.push(text.slice(offset, offset + length))
+    chunks.push(detachSlice(text.slice(offset, offset + length)))
     offset += length
   }
   const tail = text.length - offset
+  const tailChunk = offset > 0 ? detachSlice(text.slice(offset)) : text
   return {
-    chunks: [...chunks, text.slice(offset)],
+    chunks: [...chunks, tailChunk],
     // 若尾部超过 CHUNK_SIZE 仍无法稳定（例如单个超长代码块仍在输出），每增加半块再尝试一次。
     retryAt: tail > CHUNK_SIZE ? text.length + CHUNK_SIZE / 2 : offset + CHUNK_SIZE + 1,
     settledLength: offset,

@@ -304,6 +304,15 @@ describe('incremental preprocessors exact untrusted checks', () => {
     const s3 = fenceInlineSvgIncremental(editedSettled, true, s2, false)
     expect(s3.output).toContain('REWRITTEN_2:')
     expect(s3.output).not.toContain('Paragraph 2:')
+
+    // Settling drops incremental prefix buffers while preserving output and future rescans.
+    const settled = fenceInlineSvgIncremental(editedSettled, false, s3, true)
+    expect(settled.settledInput).toBe('')
+    expect(settled.settledOutput).toBe('')
+    expect(settled.output).toBe(s3.output)
+    const afterSettle = fenceInlineSvgIncremental(editedSettled + 'tail\n', false, settled, true)
+    expect(afterSettle.output).toContain('```svg\n<svg width="10" height="10"></svg>\n```')
+    expect(afterSettle.output.endsWith('tail\n')).toBe(true)
   })
 
   it('fenceBracketMathIncremental rescans on untrusted mid-text rewrite and reuses prefix on trusted append', () => {
@@ -326,5 +335,13 @@ describe('incremental preprocessors exact untrusted checks', () => {
     const m3 = fenceBracketMathIncremental(editedSettled, true, m2, false)
     expect(m3.output).toContain('REWRITTEN_2:')
     expect(m3.output).not.toContain('Paragraph 2:')
+
+    const settled = fenceBracketMathIncremental(editedSettled, false, m3, true)
+    expect(settled.settledInput).toBe('')
+    expect(settled.settledOutput).toBe('')
+    expect(settled.output).toBe(m3.output)
+    const afterSettle = fenceBracketMathIncremental(editedSettled + 'tail\n', false, settled, true)
+    expect(afterSettle.output).toContain('$$\nx^2 + y^2 = z^2\n$$')
+    expect(afterSettle.output.endsWith('tail\n')).toBe(true)
   })
 })
