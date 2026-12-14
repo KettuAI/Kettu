@@ -1397,7 +1397,13 @@ export class RemoteDesktopHostService {
     request: IncomingLaneRequest,
     channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
   ): Promise<void> {
-    if (request.viaOfficialRelay === true || request.viaMainRelay === true) {
+    const blockedRdRelay =
+      request.acceptVia !== undefined
+        ? request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+        : request.viaCommunityRelay === true ||
+          request.viaMainRelay === true ||
+          request.viaOfficialRelay === true
+    if (blockedRdRelay) {
       request.reject(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
       return
     }

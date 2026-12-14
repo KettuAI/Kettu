@@ -4,7 +4,7 @@
 
 import { setGlobalProxyFromEnv } from 'node:http'
 import type { Platform } from '@shared/platform'
-import type { ProxySettings, SettingsFile } from '@shared/settings'
+import { orderedEnabledOwnRelays, type ProxySettings, type SettingsFile } from '@shared/settings'
 import type { Env } from '../agent-host/find-command'
 import { applyProxy } from '../agent-host/shell-env'
 
@@ -23,34 +23,77 @@ function daemonPlatform(platform: NodeJS.Platform = process.platform): Platform 
   return 'linux'
 }
 
-/**
- * Returns the active self-hosted relay URL from settings when `ownRelayEnabled` is on, or `null`
- * otherwise. Used to automatically add the relay's host/IP to `NO_PROXY`.
- */
-export function ownRelayBypassUrl(
-  settings:
-    { remote?: Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'> } | null | undefined,
-): string | null {
-  const remote = settings?.remote
-  if (!remote?.ownRelayEnabled || !remote.ownRelay?.url) return null
-  return remote.ownRelay.url
+export type OwnRelayBypassInput = string | readonly string[] | null | undefined
+
+function normalizeOwnRelayBypassUrls(input: OwnRelayBypassInput): string[] {
+  if (!input) return []
+  if (typeof input === 'string') return input.trim() ? [input.trim()] : []
+  const out: string[] = []
+  for (const url of input) {
+    const trimmed = url.trim()
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed)
+  }
+  return out
 }
 
 /**
- * Computes the effective proxy environment variables (including loopback and optional `ownRelay`
+ * Returns all enabled self-hosted relay URLs in priority order for automatic `NO_PROXY` bypass.
+ */
+export function ownRelayBypassUrls(
+  settings:
+    | {
+        remote?: Partial<
+          Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay' | 'ownRelays' | 'relayOrder'>
+        >
+      }
+    | null
+    | undefined,
+): string[] {
+  const remote = settings?.remote
+  if (!remote) return []
+  if (Array.isArray(remote.ownRelays) && remote.ownRelays.length > 0) {
+    return orderedEnabledOwnRelays({
+      ownRelays: remote.ownRelays,
+      relayOrder: remote.relayOrder ?? [],
+    }).map((entry) => entry.url)
+  }
+  if (!remote.ownRelayEnabled || !remote.ownRelay?.url) return []
+  return [remote.ownRelay.url]
+}
+
+/**
+ * Returns the primary active self-hosted relay URL from settings when enabled, or `null`
+ * otherwise. Kept for legacy single-URL callers.
+ */
+export function ownRelayBypassUrl(
+  settings:
+    | {
+        remote?: Partial<
+          Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay' | 'ownRelays' | 'relayOrder'>
+        >
+      }
+    | null
+    | undefined,
+): string | null {
+  return ownRelayBypassUrls(settings)[0] ?? null
+}
+
+/**
+ * Computes the effective proxy environment variables (including loopback and all active `ownRelays`
  * bypasses) and applies them to Node's process-global `fetch` when changed.
  */
 export function applyDaemonProcessProxy(
   proxy: ProxySettings,
   env: NodeJS.ProcessEnv,
-  ownRelayUrl?: string | null,
+  ownRelayUrl?: OwnRelayBypassInput,
   platform: NodeJS.Platform = process.platform,
 ): Env {
+  const urls = normalizeOwnRelayBypassUrls(ownRelayUrl)
   const variables = applyProxy(
     env,
     proxy,
     daemonPlatform(platform),
-    ownRelayUrl ? { ownRelayUrl } : undefined,
+    urls.length > 0 ? { ownRelayUrl: urls[0], ownRelayUrls: urls } : undefined,
   )
   const chosen = JSON.stringify(PROXY_VARIABLES.map((name) => variables[name] ?? null))
   if (chosen !== applied) {
@@ -76,7 +119,7 @@ export function resetDaemonProcessProxyForTests(): void {
 export function proxiedFetch(
   proxy: () => ProxySettings,
   env: NodeJS.ProcessEnv,
-  ownRelayUrl?: () => string | null,
+  ownRelayUrl?: () => OwnRelayBypassInput,
 ): (url: string, init: RequestInit) => Promise<Response> {
   return (url, init) => {
     applyDaemonProcessProxy(proxy(), env, ownRelayUrl?.() ?? null)

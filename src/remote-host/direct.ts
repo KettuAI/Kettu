@@ -4,7 +4,7 @@
 // goes to the web server, which serves the web client and its channel as a WebSocket.
 // connectTransport is the other side, for a device or the desktop app.
 
-import { connect, createServer, type Server, type Socket } from 'node:net'
+import { connect, createServer, isIPv4, isIPv6, type Server, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import type { DirectStatus } from '@shared/host-control'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -300,7 +300,10 @@ export class DirectListener {
       return
     }
     socket.once('close', settle)
-    this.options.server.accept(directTransport(socket, settle))
+    this.options.server.accept(
+      directTransport(socket, settle),
+      address && isLanRemoteAddress(address) ? 'lan-direct' : 'direct',
+    )
   }
 
   private refresh(): void {
@@ -325,6 +328,30 @@ export class DirectListener {
       return {}
     }
   }
+}
+
+/** True when a socket remote address belongs to loopback, link-local, or private LAN space. */
+function isLanRemoteAddress(raw: string): boolean {
+  const address = raw.startsWith('::ffff:') ? raw.slice(7) : raw
+  if (isIPv4(address)) {
+    const parts = address.split('.').map(Number)
+    const a = parts[0] ?? -1
+    const b = parts[1] ?? -1
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254)
+    )
+  }
+  if (isIPv6(address)) {
+    const lower = address.toLowerCase()
+    if (lower === '::1') return true
+    const head = lower.startsWith('::') ? 0 : parseInt(lower.split(':')[0] ?? '0', 16)
+    return (head & 0xfe00) === 0xfc00 || (head & 0xffc0) === 0xfe80
+  }
+  return false
 }
 
 /** A socket's transport, whose close gives up on an end that does not close in turn. */

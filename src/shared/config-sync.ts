@@ -654,8 +654,31 @@ export interface ConfigSyncApi {
 /** 官方默认云端密文存储后端 ID。 */
 export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'
 
-/** 自建 Relay 零知识密文存储后端 ID。 */
+/** Legacy single self-hosted relay sync backend ID (resolves to `'default'` or first enabled sync-capable relay). */
 export const OWN_RELAY_SYNC_BACKEND_ID = 'own-relay'
+
+/** Prefix for per-entry self-hosted relay sync backend IDs (`own-relay:<id>`). */
+export const OWN_RELAY_SYNC_BACKEND_PREFIX = 'own-relay:'
+
+/** Builds the sync backend ID for a specific self-hosted relay entry. */
+export function ownRelaySyncBackendId(relayId: string): string {
+  return `${OWN_RELAY_SYNC_BACKEND_PREFIX}${relayId}`
+}
+
+/** Extracts the self-hosted relay entry ID from a sync backend ID, or null if not an own-relay backend. */
+export function parseOwnRelaySyncBackendId(backendId: string): string | null {
+  if (backendId === OWN_RELAY_SYNC_BACKEND_ID) return 'default'
+  if (backendId.startsWith(OWN_RELAY_SYNC_BACKEND_PREFIX)) {
+    const id = backendId.slice(OWN_RELAY_SYNC_BACKEND_PREFIX.length)
+    return id.length > 0 ? id : null
+  }
+  return null
+}
+
+/** True when `backendId` targets any self-hosted relay sync backend (`own-relay` or `own-relay:<id>`). */
+export function isOwnRelaySyncBackendId(backendId: string): boolean {
+  return parseOwnRelaySyncBackendId(backendId) !== null
+}
 
 /** 云同步设置页三种视图形态：开启态 / 首次引导态 / 未登录（需登录或选后端）引导态。 */
 export type SyncPageMode = 'active' | 'onboarding' | 'free'
@@ -683,21 +706,22 @@ export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean
   if (!state) return false
   return (
     state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
-    state.backendId !== OWN_RELAY_SYNC_BACKEND_ID &&
+    !isOwnRelaySyncBackendId(state.backendId) &&
     state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
   )
 }
 
-/** 判断当前是否正在使用可用的自建 Relay 密文同步后端。 */
+/** Returns whether an available self-hosted relay sync backend (`'own-relay'` or `'own-relay:<id>'`) is active. */
 export function isUsingOwnRelaySyncBackend(state: ConfigSyncState | null): boolean {
-  if (!state) return false
-  return (
-    state.backendId === OWN_RELAY_SYNC_BACKEND_ID &&
-    state.availableBackends.some(
-      (item) =>
-        item.id === OWN_RELAY_SYNC_BACKEND_ID && item.kind === 'own-relay' && !item.disabled,
-    )
+  if (!state || !isOwnRelaySyncBackendId(state.backendId)) return false
+  const exact = state.availableBackends.find(
+    (item) => item.id === state.backendId && item.kind === 'own-relay' && !item.disabled,
   )
+  if (exact) return true
+  if (state.backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+    return state.availableBackends.some((item) => item.kind === 'own-relay' && !item.disabled)
+  }
+  return false
 }
 
 /** 列出当前已安装的第三方同步存储后端插件选项。 */
@@ -761,15 +785,19 @@ export function buildSyncBackendOptions(
         label: labels.officialOption,
       }
     }
-    if (backend.id === OWN_RELAY_SYNC_BACKEND_ID) {
+    if (backend.kind === 'own-relay' || isOwnRelaySyncBackendId(backend.id)) {
       const reasonHint =
         backend.disabled && backend.unavailableReason
           ? labels.ownRelayUnavailableHints?.[backend.unavailableReason]?.trim()
           : undefined
       const hint = reasonHint || backend.description?.trim()
+      const label =
+        backend.id === OWN_RELAY_SYNC_BACKEND_ID
+          ? (labels.ownRelayOption ?? backend.name)
+          : backend.name
       return {
         value: backend.id,
-        label: labels.ownRelayOption ?? backend.name,
+        label,
         ...(hint ? { hint } : {}),
         ...(backend.disabled ? { disabled: true } : {}),
       }

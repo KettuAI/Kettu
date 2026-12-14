@@ -179,7 +179,13 @@ export function hostHasDualRelay(
 
 /** Localized label for a per-host relay route preference. */
 export function hostRelayRouteLabel(t: TFunction<'settings'>, route: HostRelayRoute): string {
-  return t(`hosts.page.relayPreference.${route}`)
+  if (route === 'own' || route.startsWith('prefer:own:')) {
+    return t('hosts.page.relayPreference.own')
+  }
+  if (route === 'official' || route === 'prefer:official' || route === 'prefer:community') {
+    return t('hosts.page.relayPreference.official')
+  }
+  return t('hosts.page.relayPreference.auto')
 }
 
 const SEP = ' \u00b7 '

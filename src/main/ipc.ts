@@ -40,8 +40,14 @@ import {
   revokeShortPairingCode,
   type ShortPairingFetch,
 } from '@shared/remote/short-pairing'
-import { isRelayHostId } from '@shared/remote/relay'
-import { parseOwnRelayInput } from './own-relay'
+import { isOwnRelayId, isRelayHostId } from '@shared/remote/relay'
+import {
+  parseAddOwnRelayInput,
+  parseOwnRelayInput,
+  parseRelayModeInput,
+  parseRelayOrderInput,
+  parseUpdateOwnRelayInput,
+} from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
@@ -1514,6 +1520,31 @@ export function registerIpcHandlers({
     const parsed = parseOwnRelayInput(input)
     if (!parsed) throw new Error('"remote:use-own-relay" takes an address, a key and a pin')
     return remoteHost.useOwnRelay(parsed)
+  })
+  handle('remote:add-own-relay', 1, (_, input) => {
+    const parsed = parseAddOwnRelayInput(input)
+    if (!parsed)
+      throw new Error('"remote:add-own-relay" takes an address, a key, a pin and optional name')
+    return remoteHost.addOwnRelay(parsed)
+  })
+  handle('remote:update-own-relay', 1, (_, input) => {
+    const parsed = parseUpdateOwnRelayInput(input)
+    if (!parsed) throw new Error('"remote:update-own-relay" takes an own relay id and valid fields')
+    return remoteHost.updateOwnRelay(parsed)
+  })
+  handle('remote:remove-own-relay', 1, async (_, id) => {
+    if (!isOwnRelayId(id)) throw new Error('"remote:remove-own-relay" takes a valid own relay id')
+    await remoteHost.removeOwnRelay(id)
+  })
+  handle('remote:reorder-relays', 1, async (_, order) => {
+    const parsed = parseRelayOrderInput(order)
+    if (!parsed) throw new Error('"remote:reorder-relays" takes an array of relay slot identifiers')
+    await remoteHost.reorderRelays(parsed)
+  })
+  handle('remote:set-relay-mode', 1, async (_, mode) => {
+    const parsed = parseRelayModeInput(mode)
+    if (!parsed) throw new Error('"remote:set-relay-mode" takes "priority" or "auto"')
+    await remoteHost.setRelayMode(parsed)
   })
   handle('remote:user-forwards-status', 0, () => userForwardsStatus())
   handle('remote:user-forwards-disconnect-all', 0, () => disconnectAllUserForwards())

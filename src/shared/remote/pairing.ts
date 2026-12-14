@@ -4,7 +4,15 @@
 import type { PairedDevice } from './device'
 import { currentPrimitives } from './primitives'
 import type { DirectAddress } from './protocol'
-import { relayIdBytes, relayOrigin, base32, decodeRelayBytes, encodeRelayBytes } from './relay'
+import {
+  relayIdBytes,
+  relayOrigin,
+  base32,
+  decodeRelayBytes,
+  encodeRelayBytes,
+  type RelayGroup,
+  type RelayPolicy,
+} from './relay'
 
 /**
  * The version of a code with the relay: 2 adds the host's relay id and relays, and is made only
@@ -25,6 +33,13 @@ export const PINNED_PAIRING_VERSION = 3
  * clients never send Kettu tokens to the own relay while still racing both transports.
  */
 export const DUAL_RELAY_PAIRING_VERSION = 4
+
+/**
+ * The version of a code carrying a multi-relay combination (multiple self-hosted relays, explicit
+ * cloud relay groups, or host priority routing policy). Simple single-own / default-policy hosts
+ * continue emitting versions 1-4 for compatibility with older clients.
+ */
+export const MULTI_RELAY_PAIRING_VERSION = 5
 
 /** The version of a code without the relay. */
 export const DIRECT_PAIRING_VERSION = 1
@@ -78,6 +93,17 @@ export const MAX_PAIRING_ADDRESSES = 16
 
 /** The most relays a code carries. */
 export const MAX_PAIRING_RELAYS = 4
+/** The most self-hosted relays a v5 pairing code carries. */
+export const MAX_PAIRING_OWN_RELAYS = 4
+/** The most routing order slots a v5 pairing code carries. */
+export const MAX_PAIRING_ORDER = 8
+
+const V5_FLAG_PRIORITY = 0x01
+const V5_FLAG_OFFICIAL = 0x02
+const V5_FLAG_COMMUNITY = 0x04
+const V5_SLOT_OFFICIAL = 0x00
+const V5_SLOT_COMMUNITY = 0x01
+const V5_SLOT_OWN_BASE = 0x10
 
 const KEY_BYTES = 32
 const HEADER_BYTES = 1 + KEY_BYTES + PAIRING_SECRET_BYTES
@@ -99,12 +125,18 @@ export interface PairingPayload {
 
 export interface PairingRelay {
   id: string
-  /** Each relay's origin, the main one first. */
+  /** Each cloud relay's origin, the main one first. */
   urls: string[]
   /** From version 3: the pin of the first relay's certificate, base64url. */
   pin?: string
-  /** From version 4: the host's self-hosted own relay origin and optional certificate pin. */
+  /** From version 4: the host's primary self-hosted own relay origin and optional certificate pin. */
   own?: { url: string; pin?: string }
+  /** From version 5: up to 4 enabled self-hosted own relays in host priority order. */
+  owns?: { url: string; pin?: string }[]
+  /** From version 5: cloud relay groups actively served by the host. */
+  groups?: RelayGroup[]
+  /** From version 5: host routing policy (mode and priority slot order). */
+  policy?: RelayPolicy
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -127,25 +159,50 @@ function isPort(port: number): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535
 }
 
+function pairingOwnsOf(relay: PairingRelay): { url: string; pin?: string }[] {
+  const out: { url: string; pin?: string }[] = []
+  const add = (entry: { url: string; pin?: string } | undefined): void => {
+    if (!entry || out.length >= MAX_PAIRING_OWN_RELAYS) return
+    if (out.some((existing) => existing.url === entry.url)) return
+    out.push(entry)
+  }
+  if (relay.owns) {
+    for (const entry of relay.owns) add(entry)
+  }
+  add(relay.own)
+  return out
+}
+
+function needsMultiRelayVersion(relay: PairingRelay): boolean {
+  const owns = pairingOwnsOf(relay)
+  if (owns.length >= 2) return true
+  if (relay.policy !== undefined) return true
+  if (relay.groups !== undefined) return true
+  return false
+}
+
 function isDualRelay(relay: PairingRelay): boolean {
-  if (!relay.own) return false
+  const own = relay.own ?? relay.owns?.[0]
+  if (!own) return false
   const urls = relay.urls.slice(0, MAX_PAIRING_RELAYS)
-  return urls.length === 0 || urls.length > 1 || urls[0] !== relay.own.url
+  return urls.length === 0 || urls.length > 1 || urls[0] !== own.url
 }
 
 /**
  * The payload as bytes in base64url: the version, the host's key and the secret; from version 2
  * the relay id's 16 bytes, the number of relays and each as its length and its origin in ASCII;
  * in version 3 the first relay's pin, its 32 bytes; in version 4 the own relay origin (length +
- * ASCII) followed by a 1-byte pin flag and optional 32-byte pin; then each address as its length,
- * its host in ASCII and its port in two bytes, big-endian.
+ * ASCII) followed by a 1-byte pin flag and optional 32-byte pin; in version 5 the 1-byte flags,
+ * official domain URLs (0..4), own relays (0..4) with optional pins, and routing order slots (0..8);
+ * then each address as its length, its host in ASCII and its port in two bytes, big-endian.
  */
 export function encodePairing(payload: PairingPayload): string {
   if (payload.hostKey.length !== KEY_BYTES || payload.secret.length !== PAIRING_SECRET_BYTES) {
     throw new RangeError('A pairing code takes a 32-byte key and a 32-byte secret')
   }
-  const dual = payload.relay ? isDualRelay(payload.relay) : false
-  const relay = payload.relay ? relayPart(payload.relay, dual) : null
+  const multi = payload.relay ? needsMultiRelayVersion(payload.relay) : false
+  const dual = !multi && payload.relay ? isDualRelay(payload.relay) : false
+  const relay = payload.relay ? relayPart(payload.relay, multi, dual) : null
   const addresses = payload.addresses.slice(0, MAX_PAIRING_ADDRESSES)
   const hosts = addresses.map(({ host }) => new TextEncoder().encode(host))
   const length =
@@ -153,11 +210,13 @@ export function encodePairing(payload: PairingPayload): string {
   const bytes = new Uint8Array(length)
   bytes[0] = !payload.relay
     ? DIRECT_PAIRING_VERSION
-    : dual
-      ? DUAL_RELAY_PAIRING_VERSION
-      : (payload.relay.pin ?? payload.relay.own?.pin)
-        ? PINNED_PAIRING_VERSION
-        : PAIRING_VERSION
+    : multi
+      ? MULTI_RELAY_PAIRING_VERSION
+      : dual
+        ? DUAL_RELAY_PAIRING_VERSION
+        : (payload.relay.pin ?? payload.relay.own?.pin ?? payload.relay.owns?.[0]?.pin)
+          ? PINNED_PAIRING_VERSION
+          : PAIRING_VERSION
   bytes.set(payload.hostKey, 1)
   bytes.set(payload.secret, 1 + KEY_BYTES)
   let offset = HEADER_BYTES
@@ -190,13 +249,83 @@ function encodeRelayOrigin(url: string): Uint8Array {
   return encoded
 }
 
-/** The relay's part of a version 2, 3, or 4 code. */
-function relayPart(relay: PairingRelay, dual: boolean): Uint8Array {
+/** The relay's part of a version 2, 3, 4, or 5 code. */
+function relayPart(relay: PairingRelay, multi: boolean, dual: boolean): Uint8Array {
   const id = relayIdBytes(relay.id)
   if (!id) throw new RangeError(`"${relay.id}" is not a relay id`)
   const urls = relay.urls.slice(0, MAX_PAIRING_RELAYS).map(encodeRelayOrigin)
+  if (multi) {
+    const owns = pairingOwnsOf(relay).map((entry) => {
+      const encodedUrl = encodeRelayOrigin(entry.url)
+      const decodedPin = entry.pin === undefined ? null : decodeRelayBytes(entry.pin)
+      if (decodedPin !== null && decodedPin?.length !== PIN_BYTES) {
+        throw new RangeError('A pin is 32 bytes')
+      }
+      if (decodedPin && !entry.url.startsWith('https:')) {
+        throw new RangeError('Only an https relay is pinned')
+      }
+      return { url: entry.url, encodedUrl, pin: decodedPin }
+    })
+    const groups = relay.groups ?? (urls.length > 0 ? ['community'] : [])
+    let flags = 0
+    if ((relay.policy?.mode ?? 'priority') === 'priority') flags |= V5_FLAG_PRIORITY
+    if (groups.includes('official')) flags |= V5_FLAG_OFFICIAL
+    if (groups.includes('community')) flags |= V5_FLAG_COMMUNITY
+
+    const orderTokens: number[] = []
+    for (const slot of relay.policy?.order ?? []) {
+      if (orderTokens.length >= MAX_PAIRING_ORDER) break
+      let token: number | null = null
+      if (slot === 'official') token = V5_SLOT_OFFICIAL
+      else if (slot === 'community') token = V5_SLOT_COMMUNITY
+      else if (slot.startsWith('own:')) {
+        const origin = slot.slice('own:'.length)
+        const idx = owns.findIndex((entry) => entry.url === origin)
+        if (idx >= 0) token = V5_SLOT_OWN_BASE + idx
+      }
+      if (token !== null && !orderTokens.includes(token)) orderTokens.push(token)
+    }
+
+    const totalLen =
+      RELAY_ID_BYTES +
+      1 + // flags
+      1 + // officialCount
+      urls.reduce((sum, url) => sum + 1 + url.length, 0) +
+      1 + // ownCount
+      owns.reduce(
+        (sum, entry) => sum + 1 + entry.encodedUrl.length + 1 + (entry.pin?.length ?? 0),
+        0,
+      ) +
+      1 + // orderCount
+      orderTokens.length
+
+    const bytes = new Uint8Array(totalLen)
+    bytes.set(id, 0)
+    let offset = RELAY_ID_BYTES
+    bytes[offset++] = flags
+    bytes[offset++] = urls.length
+    for (const url of urls) {
+      bytes[offset] = url.length
+      bytes.set(url, offset + 1)
+      offset += 1 + url.length
+    }
+    bytes[offset++] = owns.length
+    for (const entry of owns) {
+      bytes[offset] = entry.encodedUrl.length
+      bytes.set(entry.encodedUrl, offset + 1)
+      offset += 1 + entry.encodedUrl.length
+      bytes[offset++] = entry.pin ? 1 : 0
+      if (entry.pin) {
+        bytes.set(entry.pin, offset)
+        offset += PIN_BYTES
+      }
+    }
+    bytes[offset++] = orderTokens.length
+    for (const token of orderTokens) bytes[offset++] = token
+    return bytes
+  }
   if (dual) {
-    const own = relay.own!
+    const own = (relay.own ?? relay.owns?.[0])!
     const ownUrl = encodeRelayOrigin(own.url)
     const ownPin = own.pin === undefined ? null : decodeRelayBytes(own.pin)
     if (ownPin !== null && ownPin?.length !== PIN_BYTES) throw new RangeError('A pin is 32 bytes')
@@ -228,7 +357,7 @@ function relayPart(relay: PairingRelay, dual: boolean): Uint8Array {
     if (ownPin) bytes.set(ownPin, offset)
     return bytes
   }
-  const effectivePin = relay.pin ?? relay.own?.pin
+  const effectivePin = relay.pin ?? relay.own?.pin ?? relay.owns?.[0]?.pin
   const pin = effectivePin === undefined ? null : decodeRelayBytes(effectivePin)
   if (pin !== null && pin?.length !== PIN_BYTES) throw new RangeError('A pin is 32 bytes')
   if (pin && !relay.urls[0]?.startsWith('https:')) {
@@ -258,13 +387,82 @@ export function decodePairing(text: string): PairingPayload | null {
     version !== DIRECT_PAIRING_VERSION &&
     version !== PAIRING_VERSION &&
     version !== PINNED_PAIRING_VERSION &&
-    version !== DUAL_RELAY_PAIRING_VERSION
+    version !== DUAL_RELAY_PAIRING_VERSION &&
+    version !== MULTI_RELAY_PAIRING_VERSION
   ) {
     return null
   }
   let offset = HEADER_BYTES
   let relay: PairingRelay | undefined
-  if (version !== DIRECT_PAIRING_VERSION) {
+  if (version === MULTI_RELAY_PAIRING_VERSION) {
+    if (offset + RELAY_ID_BYTES + 2 > bytes.length) return null
+    const id = base32(bytes.subarray(offset, offset + RELAY_ID_BYTES))
+    offset += RELAY_ID_BYTES
+    const flags = bytes[offset++]!
+    if ((flags & ~(V5_FLAG_PRIORITY | V5_FLAG_OFFICIAL | V5_FLAG_COMMUNITY)) !== 0) return null
+    const officialCount = bytes[offset++]!
+    if (officialCount > MAX_PAIRING_RELAYS) return null
+    const urls: string[] = []
+    for (let i = 0; i < officialCount; i++) {
+      const length = bytes[offset]
+      if (!length || offset + 1 + length > bytes.length) return null
+      const url = String.fromCharCode(...bytes.subarray(offset + 1, offset + 1 + length))
+      offset += 1 + length
+      if (relayOrigin(url) !== url) return null
+      urls.push(url)
+    }
+    if (offset >= bytes.length) return null
+    const ownCount = bytes[offset++]!
+    if (ownCount > MAX_PAIRING_OWN_RELAYS) return null
+    const owns: { url: string; pin?: string }[] = []
+    for (let i = 0; i < ownCount; i++) {
+      const ownLength = bytes[offset]
+      if (!ownLength || offset + 1 + ownLength + 1 > bytes.length) return null
+      const ownUrl = String.fromCharCode(...bytes.subarray(offset + 1, offset + 1 + ownLength))
+      offset += 1 + ownLength
+      if (relayOrigin(ownUrl) !== ownUrl) return null
+      const hasPin = bytes[offset++]!
+      if (hasPin !== 0 && hasPin !== 1) return null
+      if (hasPin === 1) {
+        if (offset + PIN_BYTES > bytes.length || !ownUrl.startsWith('https:')) return null
+        const ownPin = encodeRelayBytes(bytes.subarray(offset, offset + PIN_BYTES))
+        offset += PIN_BYTES
+        owns.push({ url: ownUrl, pin: ownPin })
+      } else {
+        owns.push({ url: ownUrl })
+      }
+    }
+    if (offset >= bytes.length) return null
+    const orderCount = bytes[offset++]!
+    if (orderCount > MAX_PAIRING_ORDER || offset + orderCount > bytes.length) return null
+    const order: string[] = []
+    for (let i = 0; i < orderCount; i++) {
+      const token = bytes[offset++]!
+      let slot: string | null = null
+      if (token === V5_SLOT_OFFICIAL) slot = 'official'
+      else if (token === V5_SLOT_COMMUNITY) slot = 'community'
+      else if (token >= V5_SLOT_OWN_BASE && token < V5_SLOT_OWN_BASE + ownCount) {
+        slot = `own:${owns[token - V5_SLOT_OWN_BASE]!.url}`
+      }
+      if (slot === null || order.includes(slot)) return null
+      order.push(slot)
+    }
+    const groups: RelayGroup[] = []
+    if ((flags & V5_FLAG_OFFICIAL) !== 0) groups.push('official')
+    if ((flags & V5_FLAG_COMMUNITY) !== 0) groups.push('community')
+    const policy: RelayPolicy = {
+      mode: (flags & V5_FLAG_PRIORITY) !== 0 ? 'priority' : 'auto',
+      order,
+    }
+    relay = {
+      id,
+      urls,
+      ...(owns[0] ? { own: owns[0] } : {}),
+      ...(owns.length > 0 ? { owns } : {}),
+      groups,
+      policy,
+    }
+  } else if (version !== DIRECT_PAIRING_VERSION) {
     if (offset + RELAY_ID_BYTES + 1 > bytes.length) return null
     const id = base32(bytes.subarray(offset, offset + RELAY_ID_BYTES))
     offset += RELAY_ID_BYTES
@@ -354,8 +552,15 @@ export function hostedPairingLink(payload: PairingPayload): string | null {
  * serves at `origin`. Null when no relay is present or when the relay is certificate-pinned.
  */
 export function ownRelayPairingLink(payload: PairingPayload, origin: string): string | null {
-  if (!payload.relay || payload.relay.pin || payload.relay.own?.pin) return null
-  if (!payload.relay.own && payload.relay.urls[0] === origin) {
+  if (!payload.relay) return null
+  const matchingOwn = pairingOwnsOf(payload.relay).find((entry) => entry.url === origin)
+  if (matchingOwn?.pin) return null
+  if (!matchingOwn && (payload.relay.pin || payload.relay.own?.pin)) return null
+  if (
+    !needsMultiRelayVersion(payload.relay) &&
+    !payload.relay.own &&
+    payload.relay.urls[0] === origin
+  ) {
     return `${origin}${BROWSER_PAIRING_PATH}#${encodePairing(payload)}`
   }
   const ownOnly: PairingPayload = {

@@ -23,7 +23,7 @@ import {
 } from '../main/native-plugins/host'
 import type { DownloadRouteOptions, NativePluginFetcher } from '../main/native-plugins/manifest'
 import type { SourceChoice } from '../main/update-sources'
-import { ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
 /** 无头守护进程数据目录下存放 Tier 3 受管原生插件与 registry.json 的子目录名。 */
 export const DAEMON_NATIVE_PLUGINS_DIR = 'native-plugins'
@@ -34,7 +34,9 @@ export interface DaemonNativePluginsSettings {
     cloud: { enabled: boolean }
     updates: { source: SourceChoice }
     proxy: ProxySettings
-    remote?: Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'>
+    remote?: Partial<
+      Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay' | 'ownRelays' | 'relayOrder'>
+    >
   }
 }
 
@@ -91,7 +93,7 @@ export class DaemonNativePlugins {
             const fetchWithProxy = proxiedFetch(
               () => options.settings!.get().proxy,
               options.env ?? process.env,
-              () => ownRelayBypassUrl(options.settings!.get()),
+              () => ownRelayBypassUrls(options.settings!.get()),
             )
             return (url, init) => fetchWithProxy(url, init ?? {})
           })()

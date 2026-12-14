@@ -7,6 +7,7 @@ import {
   hostedPairingLink,
   isPairingState,
   MAX_PAIRING_ADDRESSES,
+  MULTI_RELAY_PAIRING_VERSION,
   pairingCode,
   pairingLink,
   parseBrowserPairingLink,
@@ -68,6 +69,7 @@ describe('pairing codes', () => {
         .replace(/=+$/, '')
     expect(decodePairing(encode(Uint8Array.of(4, ...bytes.subarray(1))))).toBeNull()
     expect(decodePairing(encode(Uint8Array.of(5, ...bytes.subarray(1))))).toBeNull()
+    expect(decodePairing(encode(Uint8Array.of(6, ...bytes.subarray(1))))).toBeNull()
     expect(decodePairing(encode(bytes.subarray(0, 64)))).toBeNull()
     expect(decodePairing(encode(bytes.subarray(0, bytes.length - 1)))).toBeNull()
     expect(decodePairing('not base64!')).toBeNull()
@@ -340,6 +342,117 @@ describe('pairing codes', () => {
     function rawZeroPrefix(source: Uint8Array): Uint8Array {
       return source.subarray(0, 81)
     }
+  })
+
+  it('encodes and decodes multi-relay combination v5 payloads with exact binary layout', () => {
+    const vector = vectors.ownRelay.pairing
+    const pin = vector.relay.pin
+    const hostKey = hex(vector.hostKey)
+    const secret = hex(vector.secret)
+    const relayId = vector.relay.id
+    const decodeRaw = (text: string): Uint8Array =>
+      Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+    const encodeRaw = (b: Uint8Array): string =>
+      btoa(String.fromCharCode(...b))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+
+    const multi: PairingPayload = {
+      version: MULTI_RELAY_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://relay.kettu.sh', 'https://hk.relay.kettu.sh'],
+        own: { url: 'https://relay-a.example.com' },
+        owns: [
+          { url: 'https://relay-a.example.com' },
+          { url: 'https://203.0.113.7:7443', pin },
+          { url: 'https://relay-c.example.com' },
+        ],
+        groups: ['official', 'community'],
+        policy: {
+          mode: 'priority',
+          order: [
+            'own:https://relay-a.example.com',
+            'official',
+            'own:https://203.0.113.7:7443',
+            'community',
+            'own:https://relay-c.example.com',
+          ],
+        },
+      },
+      addresses: [{ host: '192.168.1.8', port: 47821 }],
+    }
+    const text = encodePairing(multi)
+    const raw = decodeRaw(text)
+    expect(raw[0]).toBe(MULTI_RELAY_PAIRING_VERSION)
+    // Flags: 0x01 (priority) | 0x02 (official) | 0x04 (community) = 0x07.
+    expect(raw[81]).toBe(0x07)
+    expect(raw[82]).toBe(2)
+    expect(decodePairing(text)).toEqual(multi)
+
+    // Auto mode with official-only group (0x02 flag, priority bit clear).
+    const officialAuto: PairingPayload = {
+      version: MULTI_RELAY_PAIRING_VERSION,
+      hostKey,
+      secret,
+      relay: {
+        id: relayId,
+        urls: ['https://hk.relay.kettu.sh'],
+        groups: ['official'],
+        policy: { mode: 'auto', order: ['official'] },
+      },
+      addresses: [],
+    }
+    const officialAutoText = encodePairing(officialAuto)
+    expect(decodeRaw(officialAutoText)[0]).toBe(MULTI_RELAY_PAIRING_VERSION)
+    expect(decodeRaw(officialAutoText)[81]).toBe(0x02)
+    expect(decodePairing(officialAutoText)).toEqual(officialAuto)
+
+    // Own relays clamp at MAX_PAIRING_OWN_RELAYS (4) cleanly on encode.
+    const sixOwns = Array.from({ length: 6 }, (_, i) => ({
+      url: `https://relay-${i}.example.com`,
+    }))
+    const clamped = decodePairing(
+      encodePairing({
+        version: MULTI_RELAY_PAIRING_VERSION,
+        hostKey,
+        secret,
+        relay: {
+          id: relayId,
+          urls: [],
+          owns: sixOwns,
+          groups: [],
+          policy: { mode: 'priority', order: sixOwns.map((o) => `own:${o.url}`) },
+        },
+        addresses: [],
+      }),
+    )!
+    expect(clamped.version).toBe(MULTI_RELAY_PAIRING_VERSION)
+    expect(clamped.relay?.owns).toEqual(sixOwns.slice(0, 4))
+    expect(clamped.relay?.own).toEqual(sixOwns[0])
+
+    // Rejects malformed v5 buffers: unknown flag bits, invalid order token, truncated pin.
+    const badFlags = Uint8Array.from(raw)
+    badFlags[81] = 0x80
+    expect(decodePairing(encodeRaw(badFlags))).toBeNull()
+    expect(decodePairing(encodeRaw(raw.subarray(0, raw.length - 5)))).toBeNull()
+
+    // Construct a v5 buffer referencing own index 2 when only 1 own relay is present.
+    const ownUrlBytes = new TextEncoder().encode('https://relay-a.example.com')
+    const badSlot = new Uint8Array(65 + 16 + 1 + 1 + 1 + 1 + ownUrlBytes.length + 1 + 1 + 1)
+    badSlot.set(raw.subarray(0, 81), 0)
+    badSlot[81] = 0x01
+    badSlot[82] = 0 // officialCount
+    badSlot[83] = 1 // ownCount
+    badSlot[84] = ownUrlBytes.length
+    badSlot.set(ownUrlBytes, 85)
+    badSlot[85 + ownUrlBytes.length] = 0 // hasPin
+    badSlot[86 + ownUrlBytes.length] = 1 // orderCount
+    badSlot[87 + ownUrlBytes.length] = 0x12 // out-of-range own index 2
+    expect(decodePairing(encodeRaw(badSlot))).toBeNull()
   })
 
   it('refuses to carry a host that is not one', () => {

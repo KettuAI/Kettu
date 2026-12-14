@@ -37,7 +37,7 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
-import { isRelayHostId } from '@shared/remote/relay'
+import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import {
   parseReportRequest,
   ReportRequestError,
@@ -192,6 +192,16 @@ export interface ControlCalls {
   'relay.get': { params: undefined; result: RelayReport }
   /** Checks the owner's own relay from the link it printed, and uses it once the check passed. */
   'relay.use': { params: { link: string }; result: OwnRelayCheck }
+  /** Checks and adds a self-hosted relay entry (with optional display name). */
+  'relay.add': { params: { link: string; name?: string }; result: OwnRelayCheck }
+  /** Removes a saved self-hosted relay by ID or URL and purges its stored access key. */
+  'relay.remove': { params: { target: string }; result: RelayReport }
+  /** Enables or disables a relay pool (`official`, `community`) or a self-hosted relay (by ID or URL). */
+  'relay.toggle': { params: { target: string; enabled: boolean }; result: RelayReport }
+  /** Reorders the host's relay priority slots (`official`, `community`, `own:<id>`, id, or URL). */
+  'relay.order': { params: { targets: string[] }; result: RelayReport }
+  /** Switches the host's routing mode (`priority` or `auto`). */
+  'relay.mode': { params: { mode: RelayRoutingMode }; result: RelayReport }
   /** Enables or disables the official Kettu relay and/or the owner's own relay. */
   'relay.set': {
     params: { choice?: 'kettu' | 'off'; official?: boolean; own?: boolean }
@@ -275,8 +285,10 @@ export interface ProxyReport {
   effectiveUrl: string | null
   /** Effective `NO_PROXY` value including loopback and auto-bypassed ownRelay host, or null if no proxy active. */
   effectiveNoProxy: string | null
-  /** Hostname/IP of the active self-hosted relay automatically added to `NO_PROXY`, or null if none. */
+  /** Hostname/IP of the primary active self-hosted relay automatically added to `NO_PROXY`, or null if none. */
   ownRelayHost: string | null
+  /** All active self-hosted relay hostnames/IPs automatically added to `NO_PROXY`. */
+  ownRelayHosts?: string[]
   /** True when served by a live running daemon; false when read/written offline. */
   live: boolean
 }
@@ -467,6 +479,52 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
       throw new ControlError('invalid_params', 'link must be the link the relay printed')
     }
     return { link }
+  },
+  'relay.add': (raw) => {
+    const { link, name } = record(raw)
+    if (typeof link !== 'string' || link.length > 2048) {
+      throw new ControlError('invalid_params', 'link must be the link the relay printed')
+    }
+    if (name !== undefined && (typeof name !== 'string' || name.length > 128)) {
+      throw new ControlError('invalid_params', 'name must be a short string')
+    }
+    return { link, ...(name !== undefined ? { name } : {}) }
+  },
+  'relay.remove': (raw) => {
+    const { target } = record(raw)
+    if (typeof target !== 'string' || target.trim().length === 0 || target.length > 2048) {
+      throw new ControlError('invalid_params', 'target must be a relay id or URL')
+    }
+    return { target: target.trim() }
+  },
+  'relay.toggle': (raw) => {
+    const { target, enabled } = record(raw)
+    if (typeof target !== 'string' || target.trim().length === 0 || target.length > 2048) {
+      throw new ControlError('invalid_params', 'target must be a relay name, id, or URL')
+    }
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { target: target.trim(), enabled }
+  },
+  'relay.order': (raw) => {
+    const { targets } = record(raw)
+    if (
+      !Array.isArray(targets) ||
+      targets.length === 0 ||
+      targets.length > 32 ||
+      !targets.every((t) => typeof t === 'string' && t.trim().length > 0 && t.length <= 2048)
+    ) {
+      throw new ControlError('invalid_params', 'targets must be a non-empty list of relay slots')
+    }
+    return { targets: targets.map((t) => t.trim()) }
+  },
+  'relay.mode': (raw) => {
+    const { mode } = record(raw)
+    if (!isRelayRoutingMode(mode)) {
+      throw new ControlError('invalid_params', 'mode must be priority or auto')
+    }
+    return { mode }
   },
   'relay.set': (raw) => {
     const { choice, official, own } = record(raw)

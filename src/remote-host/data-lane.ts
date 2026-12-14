@@ -45,11 +45,18 @@ import type { Via } from './dial'
 import type { AcceptVia } from './server'
 
 /** Relay policy for dialing or reusing a Data Lane connection. */
-export type DataLaneRelayPolicy = 'any' | 'no-main' | 'no-official'
+export type DataLaneRelayPolicy = 'any' | 'no-main' | 'no-community' | 'no-official'
 
 /** Effective transport route used by a client Data Lane connection. */
 export type DataLaneRouteKind =
-  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'official-relay' | 'main-relay'
+  | 'lan-direct'
+  | 'direct'
+  | 'ssh'
+  | 'p2p'
+  | 'own-relay'
+  | 'official-relay'
+  | 'community-relay'
+  | 'main-relay'
 
 /** Resolves a relay policy from `relayPolicy` and legacy `disallowMainRelay` flags. */
 export function resolveDataLaneRelayPolicy(options?: {
@@ -62,22 +69,26 @@ export function resolveDataLaneRelayPolicy(options?: {
   return 'any'
 }
 
-/** Picks the stricter of two relay policies (`no-official` > `no-main` > `any`). */
+/** Picks the stricter of two relay policies (`no-official` > `no-community` > `no-main` > `any`). */
 export function stricterRelayPolicy(
   a: DataLaneRelayPolicy,
   b: DataLaneRelayPolicy,
 ): DataLaneRelayPolicy {
   if (a === 'no-official' || b === 'no-official') return 'no-official'
+  if (a === 'no-community' || b === 'no-community') return 'no-community'
   if (a === 'no-main' || b === 'no-main') return 'no-main'
   return 'any'
 }
 
 /** True when a Data Lane satisfies `policy`. */
 export function laneSatisfiesRelayPolicy(
-  lane: { viaOfficialRelay: boolean; viaMainRelay: boolean },
+  lane: { viaOfficialRelay: boolean; viaCommunityRelay?: boolean; viaMainRelay: boolean },
   policy: DataLaneRelayPolicy,
 ): boolean {
-  if (policy === 'no-official') return !lane.viaOfficialRelay && !lane.viaMainRelay
+  if (policy === 'no-official') {
+    return !lane.viaOfficialRelay && !lane.viaCommunityRelay && !lane.viaMainRelay
+  }
+  if (policy === 'no-community') return !lane.viaCommunityRelay && !lane.viaMainRelay
   if (policy === 'no-main') return !lane.viaMainRelay
   return true
 }
@@ -89,11 +100,13 @@ export interface IncomingLaneRequest {
   readonly device: PairedDevice
   /** 该数据面连接的接入路径：直连或中继。 */
   readonly via: 'direct' | 'relay'
-  /** Explicit inbound transport origin (`direct`, `p2p`, `own-relay`, `official-relay`, `main-relay`). */
+  /** Explicit inbound transport origin (`lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, `official-relay`, `community-relay`, `main-relay`). */
   readonly acceptVia?: AcceptVia
-  /** True when the Data Lane arrived via any official relay (regional or primary fallback). */
+  /** True when the Data Lane arrived via any Kettu cloud relay (official, community, or primary fallback). */
   readonly viaOfficialRelay?: boolean
-  /** 是否经由官方保底主中继接入（仅允许会话控制与配置同步，禁止持续视频推流）。 */
+  /** True when the Data Lane arrived via a free community relay pool node. */
+  readonly viaCommunityRelay?: boolean
+  /** True when the Data Lane arrived via the primary fallback main relay. */
   readonly viaMainRelay?: boolean
   /** Optional hook exposing underlying transport send-buffer bytes (e.g., SCTP `bufferedAmount`). */
   readonly bufferedBytes?: () => number
@@ -231,6 +244,7 @@ export interface HostDataLaneOptions {
   via: 'direct' | 'relay'
   acceptVia?: AcceptVia
   viaOfficialRelay?: boolean
+  viaCommunityRelay?: boolean
   viaMainRelay?: boolean
   version: number
   channel: Channel
@@ -251,6 +265,7 @@ export class HostDataLane {
   readonly via: 'direct' | 'relay'
   readonly acceptVia: AcceptVia
   readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
   readonly mux: StreamMux
 
@@ -268,17 +283,22 @@ export class HostDataLane {
   constructor(options: HostDataLaneOptions) {
     this.device = options.device
     this.via = options.via
-    this.viaMainRelay = options.viaMainRelay === true
-    this.viaOfficialRelay = options.viaOfficialRelay === true || this.viaMainRelay
+    this.viaMainRelay = options.viaMainRelay === true || options.acceptVia === 'main-relay'
+    this.viaCommunityRelay =
+      options.viaCommunityRelay === true || options.acceptVia === 'community-relay'
+    this.viaOfficialRelay =
+      options.viaOfficialRelay === true || this.viaCommunityRelay || this.viaMainRelay
     this.acceptVia =
       options.acceptVia ??
       (this.viaMainRelay
         ? 'main-relay'
-        : this.viaOfficialRelay
-          ? 'official-relay'
-          : options.via === 'relay'
-            ? 'own-relay'
-            : 'direct')
+        : this.viaCommunityRelay
+          ? 'community-relay'
+          : this.viaOfficialRelay
+            ? 'official-relay'
+            : options.via === 'relay'
+              ? 'own-relay'
+              : 'direct')
     this.channel = options.channel
     this.transport = options.transport
     this.router = options.router
@@ -375,6 +395,7 @@ export class HostDataLane {
       via: this.via,
       acceptVia: this.acceptVia,
       viaOfficialRelay: this.viaOfficialRelay,
+      viaCommunityRelay: this.viaCommunityRelay,
       viaMainRelay: this.viaMainRelay,
       bufferedBytes: () => this.transport.buffered(),
       target: request.target,
@@ -419,6 +440,7 @@ export interface ClientDataLaneOptions {
   channel: DeviceChannel
   via: Via
   viaOfficialRelay?: boolean
+  viaCommunityRelay?: boolean
   viaMainRelay?: boolean
   routeKind?: DataLaneRouteKind
   welcome: Welcome
@@ -438,6 +460,7 @@ export class ClientDataLane {
   readonly hostId: string
   readonly via: Via
   readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
   readonly routeKind: DataLaneRouteKind
   readonly welcome: Welcome
@@ -457,8 +480,11 @@ export class ClientDataLane {
   constructor(options: ClientDataLaneOptions) {
     this.hostId = options.hostId
     this.via = options.via
-    this.viaMainRelay = options.viaMainRelay === true
-    this.viaOfficialRelay = options.viaOfficialRelay === true || this.viaMainRelay
+    this.viaMainRelay = options.viaMainRelay === true || options.routeKind === 'main-relay'
+    this.viaCommunityRelay =
+      options.viaCommunityRelay === true || options.routeKind === 'community-relay'
+    this.viaOfficialRelay =
+      options.viaOfficialRelay === true || this.viaCommunityRelay || this.viaMainRelay
     this.routeKind =
       options.routeKind ??
       ('peer' in options.via
@@ -468,7 +494,9 @@ export class ClientDataLane {
             ? 'own-relay'
             : this.viaMainRelay
               ? 'main-relay'
-              : 'official-relay'
+              : this.viaCommunityRelay
+                ? 'community-relay'
+                : 'official-relay'
           : 'direct')
     this.welcome = options.welcome
     this.rateLimited = options.rateLimited
@@ -659,9 +687,11 @@ export interface DialDataLaneOptions {
 export interface DialedDataLane {
   channel: DeviceChannel
   via: Via
-  /** True when established over any official relay (primary or regional). */
+  /** True when established over any Kettu cloud relay (official, community, or primary fallback). */
   viaOfficialRelay?: boolean
-  /** 是否经由官方保底主中继建立连接。 */
+  /** True when established over a community relay pool node. */
+  viaCommunityRelay?: boolean
+  /** True when established over the primary fallback main relay. */
   viaMainRelay?: boolean
   /** Effective route classification for viewer telemetry and diagnostics. */
   routeKind?: DataLaneRouteKind
@@ -880,13 +910,16 @@ export class ClientDataLanePool {
       : null
 
     let unsubscribeDrain: (() => void) | null = null
-    const viaMainRelay = dialed.viaMainRelay === true
-    const viaOfficialRelay = dialed.viaOfficialRelay === true || viaMainRelay
+    const viaMainRelay = dialed.viaMainRelay === true || dialed.routeKind === 'main-relay'
+    const viaCommunityRelay =
+      dialed.viaCommunityRelay === true || dialed.routeKind === 'community-relay'
+    const viaOfficialRelay = dialed.viaOfficialRelay === true || viaCommunityRelay || viaMainRelay
     const lane = new ClientDataLane({
       hostId,
       channel: dialed.channel,
       via: dialed.via,
       viaOfficialRelay,
+      viaCommunityRelay,
       viaMainRelay,
       ...(dialed.routeKind ? { routeKind: dialed.routeKind } : {}),
       welcome: dialed.welcome,
@@ -919,6 +952,7 @@ export class ClientDataLanePool {
           !previous.closed &&
           !previous.draining &&
           ((viaOfficialRelay && !previous.viaOfficialRelay) ||
+            (viaCommunityRelay && !previous.viaCommunityRelay) ||
             (viaMainRelay && !previous.viaMainRelay))
         if (degradesPrevious) {
           // Do not replace a stronger non-official / non-main lane with a more restricted relay lane.

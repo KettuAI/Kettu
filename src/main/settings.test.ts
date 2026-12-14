@@ -2851,6 +2851,7 @@ describe('host remote read-only vs writable setting split', () => {
   it('projects both writable and read-only remote keys in hostSettingsPart without dropping either', () => {
     const file = structuredClone(DEFAULT_SETTINGS)
     file.remote = {
+      ...file.remote,
       enabled: true,
       name: 'Lab Mac',
       direct: {
@@ -2866,6 +2867,16 @@ describe('host remote read-only vs writable setting split', () => {
       autoUpdateSshDaemons: true,
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
+      ownRelays: [
+        {
+          id: 'default',
+          name: null,
+          url: 'https://relay.example.com',
+          pin: null,
+          enabled: true,
+        },
+      ],
+      relayOrder: ['official', 'community', 'own:default'],
       discoverable: false,
       webRemoteAdmin: false,
       preventSleep: 'ac',
@@ -2893,6 +2904,16 @@ describe('host remote read-only vs writable setting split', () => {
       relayRegions: ['gz-1', 'sh-1'],
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
+      ownRelays: [
+        {
+          id: 'default',
+          name: null,
+          url: 'https://relay.example.com',
+          pin: null,
+          enabled: true,
+        },
+      ],
+      relayOrder: ['official', 'community', 'own:default'],
       discoverable: false,
       webRemoteAdmin: false,
       preventSleep: 'ac',

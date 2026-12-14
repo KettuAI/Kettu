@@ -81,9 +81,15 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
+import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
-import { relayReport, type RelayReport, type RemoteStatus } from '@shared/remote/status'
-import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
+import {
+  relayReport,
+  type OwnRelayReport,
+  type RelayReport,
+  type RemoteStatus,
+} from '@shared/remote/status'
+import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
@@ -94,6 +100,7 @@ import type {
 } from '@shared/remote/user-forwards'
 import {
   DEFAULT_INBOX_DIR_NAME,
+  orderedEnabledOwnRelays,
   type DirectSettings,
   type RemoteInboxSettings,
   type SettingsFile,
@@ -177,6 +184,8 @@ function isRemoteStatus(value: unknown): value is RemoteHostStatus {
     direct,
     sshPort,
     relays,
+    officialRelays,
+    communityRelays,
     availableRelays,
   } = value as Record<string, unknown>
   const isText = (item: unknown): boolean => typeof item === 'string' && item.length <= MAX_STRING
@@ -200,6 +209,8 @@ function isRemoteStatus(value: unknown): value is RemoteHostStatus {
     isDirectStatus(direct) &&
     (sshPort === undefined || sshPort === null || isPort(sshPort)) &&
     parseRelayStatuses(relays) !== null &&
+    (officialRelays === undefined || parseRelayStatuses(officialRelays) !== null) &&
+    (communityRelays === undefined || parseRelayStatuses(communityRelays) !== null) &&
     (availableRelays === undefined || parseRelayRegionStatuses(availableRelays) !== null)
   )
 }
@@ -260,8 +271,12 @@ export interface HostsOptions {
   newIdentity(): Promise<string>
   /** The Ed25519 seed the host signs in to the relay with, in base64; null without one. */
   relayKey: string | null
-  /** The own relay's access key now, null for none. */
+  /** The own relay's access key now, null for none (legacy single-key accessor). */
   accessKey(): string | null
+  /** Per-entry self-hosted relay access keys keyed by `OwnRelayConfig.id`. */
+  accessKeys?(): Readonly<Record<string, string>>
+  /** Account relay groups currently granted (e.g. `['official', 'community']`). */
+  relayGroups?(): RelayGroup[]
   /** Replaces the relay key, as resetting remote access does; its seed. */
   newRelayKey(): Promise<string>
   /** The main relay's origin. */
@@ -757,6 +772,27 @@ export class Hosts {
     }))
   }
 
+  /** Per-ID access key map for self-hosted relays, falling back to legacy single-key accessor. */
+  private ownRelayKeys(): Readonly<Record<string, string>> {
+    const map = this.options.accessKeys?.()
+    if (map) return map
+    const legacy = this.options.accessKey()
+    return legacy ? { default: legacy } : {}
+  }
+
+  /** Primary enabled (or first saved) self-hosted relay access key, or null. */
+  private primaryOwnRelayKey(file: SettingsFile = this.settings()): string | null {
+    const keys = this.ownRelayKeys()
+    const enabled = orderedEnabledOwnRelays(file.remote)
+    for (const entry of enabled) {
+      if (keys[entry.id]) return keys[entry.id]!
+    }
+    for (const entry of file.remote.ownRelays) {
+      if (keys[entry.id]) return keys[entry.id]!
+    }
+    return this.options.accessKey()
+  }
+
   /** Remote access as Settings shows it, which is on while the remote host runs. */
   remoteAccess(): RemoteStatus {
     const status = this.remoteStatus
@@ -770,35 +806,84 @@ export class Hosts {
       service: true,
       direct: status?.direct ?? { state: 'off' },
       relay: this.relayReport(),
-      ownRelayKeyEnd: accessKeyEnd(this.options.accessKey()),
+      ownRelayKeyEnd: accessKeyEnd(this.primaryOwnRelayKey()),
       account: this.options.accountId?.() ?? null,
     }
   }
 
   /** The relays as Settings and `kettu status` show them. */
   relayReport(): RelayReport {
-    const { relay, ownRelayEnabled, ownRelay } = this.settings().remote
+    const remote = this.settings().remote
+    const keys = this.ownRelayKeys()
+    const liveOwnById = new Map(
+      (this.remoteStatus?.ownRelays ?? []).map((entry) => [entry.id ?? 'default', entry]),
+    )
+    const liveOwnByUrl = new Map(
+      (this.remoteStatus?.ownRelays ?? [])
+        .filter((entry) => typeof entry.url === 'string')
+        .map((entry) => [entry.url!, entry]),
+    )
+    const ownRelays: OwnRelayReport[] = remote.ownRelays.map((config) => {
+      const live = liveOwnById.get(config.id) ?? liveOwnByUrl.get(config.url) ?? null
+      const cachedFeatures = this.ownRelayCaps.peek(config.url, config.pin)
+      const features = live?.features ?? (cachedFeatures ? [...cachedFeatures] : undefined)
+      return {
+        id: config.id,
+        name: config.name,
+        url: config.url,
+        enabled: config.enabled,
+        pinned: config.pin !== null,
+        version: live?.version ?? null,
+        rtt: live?.rtt ?? null,
+        web: live?.web ?? false,
+        keyEnd: accessKeyEnd(keys[config.id] ?? null),
+        ...(live?.connection ? { connection: live.connection } : {}),
+        ...(features ? { features } : {}),
+      }
+    })
     return relayReport({
-      official: relay,
-      ownEnabled: ownRelayEnabled,
+      official: remote.relay,
+      officialEnabled: remote.officialRelay,
+      communityEnabled: remote.communityRelay,
+      mode: remote.relayMode,
+      order: remote.relayOrder,
+      ownEnabled: remote.ownRelayEnabled,
       // The daemon has no switch for Kettu's services.
       cloud: true,
       signedIn: this.options.signedIn(),
       relays: this.remoteStatus?.relays ?? [],
+      ...(this.remoteStatus?.officialRelays
+        ? { officialRelays: this.remoteStatus.officialRelays }
+        : {}),
+      ...(this.remoteStatus?.communityRelays
+        ? { communityRelays: this.remoteStatus.communityRelays }
+        : {}),
       ...(this.remoteStatus?.availableRelays
         ? { available: this.remoteStatus.availableRelays }
         : {}),
-      own: ownRelay,
+      own: remote.ownRelay,
       ownStatus: this.remoteStatus?.ownRelay ?? null,
-      keyEnd: accessKeyEnd(this.options.accessKey()),
+      keyEnd: accessKeyEnd(this.primaryOwnRelayKey()),
+      ...(ownRelays.length > 0 ? { ownRelays } : {}),
     })
   }
 
-  /** The relay to sign in to, as the settings and the key are now. */
-  private relayInit(): { enabled: boolean; own: OwnRelayInit | null; regions: string[] | null } {
+  /** The relays and routing policy to sign in to, as the settings and keys are now. */
+  private relayInit(): {
+    enabled: boolean
+    officialEnabled: boolean
+    communityEnabled: boolean
+    mode: RelayRoutingMode
+    order: string[]
+    own: OwnRelayInit | null
+    owns: OwnRelayInit[]
+    relayGroups: RelayGroup[]
+    regions: string[] | null
+  } {
     const remote = this.settings().remote
     return {
-      ...relayChoiceInit(remote, true, this.options.accessKey()),
+      ...relayComboInit(remote, true, this.ownRelayKeys()),
+      relayGroups: this.options.relayGroups?.() ?? [],
       regions: remote.relayRegions,
     }
   }
@@ -814,27 +899,38 @@ export class Hosts {
     this.options.ownRelayCapsChanged?.()
   }
 
-  /** 读取已探测缓存的自建中继特性列表（用于判断 `sync` 与 `webhooks` 支持）。 */
+  /** Reads cached feature flags for a self-hosted relay (used for `sync` and `webhooks` support). */
   ownRelayFeatures(url: string, pin: string | null): readonly string[] | null {
     return this.ownRelayCaps.peek(url, pin)
   }
 
-  /** 按需幂等探测自建中继能力（缓存有效直接返回；超时先返回，后台完成后再推送更新）。 */
+  /** Idempotently probes capabilities for all enabled self-hosted relays within `waitMs`. */
   async ensureOwnRelayCapabilities(
     waitMs = OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
   ): Promise<readonly string[] | null> {
     const file = this.settings()
-    const own = file.remote.ownRelay
-    if (!file.remote.ownRelayEnabled || !own?.url || !this.options.accessKey()) return null
-    const before = this.ownRelayCaps.peek(own.url, own.pin)
-    return this.ownRelayCaps.ensureWithin(own.url, own.pin, waitMs, (features, timedOut) => {
-      if (!sameRelayFeatureList(before, features)) {
-        this.pushAgentSettings()
-        if (timedOut) {
-          this.options.ownRelayCapsChanged?.()
-        }
-      }
-    })
+    const keys = this.ownRelayKeys()
+    const active = orderedEnabledOwnRelays(file.remote).filter((entry) => Boolean(keys[entry.id]))
+    if (active.length === 0) return null
+    const results = await Promise.all(
+      active.map((entry) => {
+        const before = this.ownRelayCaps.peek(entry.url, entry.pin)
+        return this.ownRelayCaps.ensureWithin(
+          entry.url,
+          entry.pin,
+          waitMs,
+          (features, timedOut) => {
+            if (!sameRelayFeatureList(before, features)) {
+              this.pushAgentSettings()
+              if (timedOut) {
+                this.options.ownRelayCapsChanged?.()
+              }
+            }
+          },
+        )
+      }),
+    )
+    return results[0] ?? null
   }
 
   /** 订阅出向已配对主机列表在线状态变化，供云同步感知在线对端设备。 */
@@ -1007,6 +1103,16 @@ export class Hosts {
   }
 
   private buildHostSettings(file: SettingsFile = this.settings()) {
+    const keys = this.ownRelayKeys()
+    const orderedOwn = orderedEnabledOwnRelays(file.remote)
+    const ownRelays = orderedOwn.map((entry) => ({
+      id: entry.id,
+      url: entry.url,
+      pin: entry.pin,
+      enabled: entry.enabled,
+      key: keys[entry.id] ?? null,
+      features: this.ownRelayCaps.peek(entry.url, entry.pin),
+    }))
     const own = file.remote.ownRelay
     const resolved = resolveBotWebhookRoute({
       cloudEnabled: true,
@@ -1015,8 +1121,10 @@ export class Hosts {
       officialAccessToken: null,
       ownRelayEnabled: file.remote.ownRelayEnabled,
       ownRelay: own,
-      ownRelayKey: this.options.accessKey(),
+      ownRelayKey: this.primaryOwnRelayKey(file),
       ownRelayFeatures: own ? this.ownRelayCaps.peek(own.url, own.pin) : null,
+      ownRelays,
+      webhookRelayId: file.remote.webhookRelayId,
     })
     return {
       ...hostSettings(file, this.options.systemLocale),
@@ -1033,13 +1141,15 @@ export class Hosts {
 
   private refreshOwnRelayCapabilities(): Promise<readonly string[] | null> {
     const file = this.settings()
-    const own = file.remote.ownRelay
-    if (!file.remote.ownRelayEnabled || !own) return Promise.resolve(null)
-    return this.ownRelayCaps.ensure(own.url, own.pin).then((features) => {
-      this.pushAgentSettings()
-      this.options.ownRelayCapsChanged?.()
-      return features
-    })
+    const active = orderedEnabledOwnRelays(file.remote)
+    if (active.length === 0) return Promise.resolve(null)
+    return Promise.all(active.map((entry) => this.ownRelayCaps.ensure(entry.url, entry.pin))).then(
+      (results) => {
+        this.pushAgentSettings()
+        this.options.ownRelayCapsChanged?.()
+        return results[0] ?? null
+      },
+    )
   }
 
   /** Tells the remote host when the relay to use changed; each start reads it. */
@@ -1051,7 +1161,13 @@ export class Hosts {
         this.remote.post({
           type: 'remote-host:relay',
           enabled: relay.enabled,
+          officialEnabled: relay.officialEnabled,
+          communityEnabled: relay.communityEnabled,
+          mode: relay.mode,
+          order: relay.order,
           own: relay.own,
+          owns: relay.owns,
+          relayGroups: relay.relayGroups,
           regions: relay.regions,
         })
       ) {
@@ -1059,8 +1175,7 @@ export class Hosts {
       }
     }
     this.pushAgentSettings()
-    const { ownRelayEnabled, ownRelay } = this.settings().remote
-    if (ownRelayEnabled && ownRelay) {
+    if (orderedEnabledOwnRelays(this.settings().remote).length > 0) {
       void this.refreshOwnRelayCapabilities()
     } else {
       this.options.ownRelayCapsChanged?.()
@@ -1798,10 +1913,11 @@ export class Hosts {
 
   /** The direct connections as the remote host applies them, held on while no relay is usable. */
   private direct(): DirectSettings {
-    const { direct, relay, ownRelayEnabled, ownRelay } = this.settings().remote
-    const hasOwn = ownRelayEnabled && ownRelay !== null && this.options.accessKey() !== null
-    const relayUsed = (relay && this.options.signedIn()) || hasOwn
-    return relayUsed ? direct : { ...direct, enabled: true }
+    const remote = this.settings().remote
+    const keys = this.ownRelayKeys()
+    const hasOwn = orderedEnabledOwnRelays(remote).some((entry) => Boolean(keys[entry.id]))
+    const relayUsed = (remote.relay && this.options.signedIn()) || hasOwn
+    return relayUsed ? remote.direct : { ...remote.direct, enabled: true }
   }
 
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
@@ -2023,19 +2139,33 @@ export class Hosts {
           ? await this.options.accessToken().catch(() => null)
           : null
         const file = this.settings()
-        const own = file.remote.ownRelay
-        const ownRelayKey = this.options.accessKey()
-        if (file.remote.ownRelayEnabled && own && ownRelayKey) {
-          const ownFeatures = await this.ownRelayCaps.ensure(own.url, own.pin)
+        const keys = this.ownRelayKeys()
+        const activeOwn = orderedEnabledOwnRelays(file.remote).filter((entry) =>
+          Boolean(keys[entry.id]),
+        )
+        if (activeOwn.length > 0) {
+          const ownRelays = await Promise.all(
+            activeOwn.map(async (entry) => ({
+              id: entry.id,
+              url: entry.url,
+              pin: entry.pin,
+              enabled: entry.enabled,
+              key: keys[entry.id] ?? null,
+              features: await this.ownRelayCaps.ensure(entry.url, entry.pin),
+            })),
+          )
+          const first = ownRelays[0]!
           const resolved = resolveBotWebhookRoute({
             cloudEnabled: true,
             signedIn: this.options.signedIn(),
             officialRelayEnabled: file.remote.relay,
             officialAccessToken: accessToken,
             ownRelayEnabled: true,
-            ownRelay: own,
-            ownRelayKey,
-            ownRelayFeatures: ownFeatures,
+            ownRelay: { url: first.url, pin: first.pin },
+            ownRelayKey: first.key,
+            ownRelayFeatures: first.features,
+            ownRelays,
+            webhookRelayId: file.remote.webhookRelayId,
           })
           return {
             hostId: this.hostName() || this.options.hostName,
@@ -2129,7 +2259,13 @@ export class Hosts {
     return {
       url: this.options.relayUrl,
       enabled: relay.enabled,
+      officialEnabled: relay.officialEnabled,
+      communityEnabled: relay.communityEnabled,
+      mode: relay.mode,
+      order: relay.order,
       own: relay.own,
+      owns: relay.owns,
+      relayGroups: relay.relayGroups,
       regions: relay.regions,
       preference,
       token: this.token,

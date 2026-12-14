@@ -3889,7 +3889,11 @@
           "protocol": "This relay speaks another version of the relay protocol. Update the relay, or Kettu.",
           "no_access_key": "This relay takes no access key. Update kettu-relay on the server.",
           "key_refused": "The relay refused this key. On the relay,",
-          "key_refusedEnd": "prints the link with its current key."
+          "key_refusedEnd": "prints the link with its current key.",
+          "duplicate": "This self-hosted relay address is already configured.",
+          "limit_reached": "The maximum number of self-hosted relays has been reached.",
+          "not_found": "That self-hosted relay could not be found.",
+          "invalid_name": "Relay name must be at most 64 characters without control characters."
         },
         "keyHint_web": "Kept on {{host}} only. Devices, this one included, never get it back."
       }

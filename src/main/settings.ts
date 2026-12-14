@@ -1,7 +1,13 @@
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
-import type { AddedAgent, OwnRelaySettings, SettingsFile } from '@shared/settings'
+import type {
+  AddedAgent,
+  OwnRelayConfig,
+  OwnRelaySettings,
+  RelayRoutingMode,
+  SettingsFile,
+} from '@shared/settings'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
@@ -27,6 +33,11 @@ import {
   withInboxDir,
   withShellPath,
   withOwnRelay,
+  withAddedOwnRelay,
+  withUpdatedOwnRelay,
+  withoutOwnRelay,
+  withRelayOrder,
+  withRelayMode,
 } from './settings-schema'
 
 const log = createLogger('settings')
@@ -297,6 +308,49 @@ export class SettingsStore {
   /** The owner's own relay passed its check: save it and enable own relay independently. */
   useOwnRelay(own: OwnRelaySettings): SettingsFile {
     return this.replace(withOwnRelay(this.current, own))
+  }
+
+  /** Appends a verified self-hosted relay entry and inserts its slot into `relayOrder`. */
+  addOwnRelay(entry: {
+    id?: string
+    name?: string | null
+    url: string
+    pin: string | null
+    enabled?: boolean
+  }): OwnRelayConfig {
+    const { settings, added } = withAddedOwnRelay(this.current, entry)
+    this.replace(settings)
+    return added
+  }
+
+  /** Updates an existing self-hosted relay entry by ID. */
+  updateOwnRelay(patch: {
+    id: string
+    name?: string | null
+    url?: string
+    pin?: string | null
+    enabled?: boolean
+  }): OwnRelayConfig {
+    const { settings, updated } = withUpdatedOwnRelay(this.current, patch)
+    this.replace(settings)
+    return updated
+  }
+
+  /** Removes a self-hosted relay entry by ID; returns the removed entry or null. */
+  removeOwnRelay(id: string): OwnRelayConfig | null {
+    const { settings, removed } = withoutOwnRelay(this.current, id)
+    if (removed) this.replace(settings)
+    return removed
+  }
+
+  /** Updates the host relay slot order (`'official'`, `'community'`, `'own:<id>'`). */
+  reorderRelays(order: readonly string[]): SettingsFile {
+    return this.replace(withRelayOrder(this.current, order))
+  }
+
+  /** Updates the host relay routing mode (`'priority'` or `'auto'`). */
+  setRelayMode(mode: RelayRoutingMode): SettingsFile {
+    return this.replace(withRelayMode(this.current, mode))
   }
 
   setShellPath(shellPath: string): SettingsFile {

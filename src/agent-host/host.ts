@@ -1321,7 +1321,10 @@ export class AgentHost {
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
-    this.env.setOwnRelayUrl(options.settings.ownRelayUrl ?? null)
+    this.env.setOwnRelayUrls(
+      options.settings.ownRelayUrls ??
+        (options.settings.ownRelayUrl ? [options.settings.ownRelayUrl] : []),
+    )
     this.env.setAgentProxies(options.settings.agentProxies ?? {})
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     // 只查文件，在 shell 环境就绪后探测一次：没有设备工具的主机不必向 agent 列出 device_* 工具。
@@ -5083,10 +5086,13 @@ export class AgentHost {
       this.pushPluginState()
     }
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
-    const ownRelayChanged = (previous.ownRelayUrl ?? null) !== (next.ownRelayUrl ?? null)
+    const prevOwnUrls =
+      previous.ownRelayUrls ?? (previous.ownRelayUrl ? [previous.ownRelayUrl] : [])
+    const nextOwnUrls = next.ownRelayUrls ?? (next.ownRelayUrl ? [next.ownRelayUrl] : [])
+    const ownRelayChanged = JSON.stringify(prevOwnUrls) !== JSON.stringify(nextOwnUrls)
     if (proxyChanged || ownRelayChanged) {
       if (proxyChanged) this.env.setProxy(next.proxy)
-      if (ownRelayChanged) this.env.setOwnRelayUrl(next.ownRelayUrl ?? null)
+      if (ownRelayChanged) this.env.setOwnRelayUrls(nextOwnUrls)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       if (proxyChanged) void this.bots.reconnectChannels()
       void this.protocolBridge.refreshProxy()

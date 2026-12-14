@@ -31,7 +31,7 @@ import {
 } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
-import { ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
 /** What of the hosts the owner's calls and the settings reach. */
 export type DaemonHosts = Pick<
@@ -95,6 +95,11 @@ export interface DaemonAdminOptions {
   sync?: HostAdminDeps['sync']
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
+  addOwnRelay?: AdminRemote['addOwnRelay']
+  updateOwnRelay?: AdminRemote['updateOwnRelay']
+  removeOwnRelay?: AdminRemote['removeOwnRelay']
+  reorderRelays?: AdminRemote['reorderRelays']
+  setRelayMode?: AdminRemote['setRelayMode']
 }
 
 /** A server has no trash, so a folder Kettu made moves into one of the daemon's own. */
@@ -134,6 +139,11 @@ export async function startDaemonAdmin({
   themes: sharedThemes,
   sync = null,
   useOwnRelay,
+  addOwnRelay,
+  updateOwnRelay,
+  removeOwnRelay,
+  reorderRelays,
+  setRelayMode,
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
   const themesDir = path.join(dataPath, 'themes')
@@ -144,7 +154,7 @@ export async function startDaemonAdmin({
   const avatarFetch = proxiedFetch(
     () => settings.get().proxy,
     env,
-    () => ownRelayBypassUrl(settings.get()),
+    () => ownRelayBypassUrls(settings.get()),
   )
   const avatars = new Avatars(avatarFetch)
   const themes =
@@ -218,6 +228,11 @@ export async function startDaemonAdmin({
       retryRelay: () => hosts.retryRelay(),
       measureRelays: () => hosts.measureRelays(),
       useOwnRelay,
+      ...(addOwnRelay ? { addOwnRelay } : {}),
+      ...(updateOwnRelay ? { updateOwnRelay } : {}),
+      ...(removeOwnRelay ? { removeOwnRelay } : {}),
+      ...(reorderRelays ? { reorderRelays } : {}),
+      ...(setRelayMode ? { setRelayMode } : {}),
     },
     remoteStatus: () => hosts.remoteAccess(),
     info: async () => {
@@ -238,6 +253,7 @@ export async function startDaemonAdmin({
         remoteReset: true,
         ownRelay: true,
         dualRelay: true,
+        multiRelay: true,
         relayMeasure: true,
         thumbnails: false,
         partThumbnails: false,

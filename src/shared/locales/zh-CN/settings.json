@@ -3841,7 +3841,11 @@
           "protocol": "这个中继的协议版本不同。请更新中继或 Kettu。",
           "no_access_key": "这个中继不收访问密钥。请在服务器上更新 kettu-relay。",
           "key_refused": "中继拒绝了这个密钥。在中继上运行",
-          "key_refusedEnd": "会打印带当前密钥的链接。"
+          "key_refusedEnd": "会打印带当前密钥的链接。",
+          "duplicate": "这个自建中继地址已经添加过了。",
+          "limit_reached": "已达到自建中继的数量上限。",
+          "not_found": "找不到对应的自建中继。",
+          "invalid_name": "中继名称不能超过 64 个字符，且不能包含控制字符。"
         },
         "keyHint_web": "只存在 {{host}} 上，任何设备（包括这台）都读不回来。"
       }

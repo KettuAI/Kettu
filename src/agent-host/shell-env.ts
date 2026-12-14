@@ -132,8 +132,10 @@ export function stripProxyEnv(env: Env): Env {
 }
 
 export interface ApplyProxyOptions {
-  /** Active self-hosted relay URL whose hostname/IP should automatically bypass the proxy. */
+  /** Legacy primary self-hosted relay URL whose hostname/IP should automatically bypass the proxy. */
   ownRelayUrl?: string | null
+  /** All active self-hosted relay URLs whose hostnames/IPs should automatically bypass the proxy. */
+  ownRelayUrls?: readonly string[]
   /** Additional hostnames or IPs to merge into NO_PROXY when a proxy is active. */
   extraNoProxy?: readonly string[]
 }
@@ -159,6 +161,12 @@ function extraNoProxyHosts(options?: ApplyProxyOptions): string[] {
   const hosts: string[] = []
   const relayHost = extractNoProxyHost(options?.ownRelayUrl)
   if (relayHost) hosts.push(relayHost)
+  if (options?.ownRelayUrls) {
+    for (const url of options.ownRelayUrls) {
+      const host = extractNoProxyHost(url)
+      if (host && !hosts.includes(host)) hosts.push(host)
+    }
+  }
   if (options?.extraNoProxy) {
     for (const entry of options.extraNoProxy) {
       if (typeof entry === 'string' && entry.trim() !== '') hosts.push(entry)
@@ -684,7 +692,7 @@ export class EnvironmentService {
   private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
-  private ownRelayUrl: string | null = null
+  private ownRelayUrls: string[] = []
   private terminalShellPath: string | null = null
   private agentProxies: Partial<Record<AgentId, AgentProxySettings>> = {}
   private configFolders: Partial<Record<AgentId, ConfigFolder>> = {}
@@ -753,7 +761,11 @@ export class EnvironmentService {
   }
 
   setOwnRelayUrl(url: string | null): void {
-    this.ownRelayUrl = url
+    this.ownRelayUrls = url ? [url] : []
+  }
+
+  setOwnRelayUrls(urls: readonly string[]): void {
+    this.ownRelayUrls = urls.filter((url) => typeof url === 'string' && url.trim().length > 0)
   }
 
   /** Updates the configured terminal shell path and re-normalizes Windows Git Bash env live. */
@@ -783,7 +795,10 @@ export class EnvironmentService {
   agentEnv(agentId?: AgentId): Env {
     const { platform } = this.deps
     const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
-    const proxyOptions = this.ownRelayUrl ? { ownRelayUrl: this.ownRelayUrl } : undefined
+    const proxyOptions =
+      this.ownRelayUrls.length > 0
+        ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }
+        : undefined
     const applied = agentId
       ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
       : applyProxy(base, this.proxy, platform, proxyOptions)

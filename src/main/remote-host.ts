@@ -66,7 +66,13 @@ import {
   type JoinedVia,
 } from '@shared/remote/host-admin'
 import type { DirectAddress, WelcomeDaemonClientInfo } from '@shared/remote/protocol'
-import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from '@shared/remote/own-relay'
+import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
@@ -114,14 +120,33 @@ export interface RemoteHostDeps {
   /** The push gateway's origin. */
   pushUrl: string
   /**
-   * The relay to sign in to, as the settings are now: the Kettu relay while it may be used,
-   * explicit official relay regions (or null for automatic), and the owner's own relay.
+   * The relays to sign in to, as the settings and per-ID access keys are now.
    */
-  relay(): { enabled: boolean; own: OwnRelayInit | null; regions?: string[] | null }
+  relay(): {
+    enabled: boolean
+    officialEnabled?: boolean
+    communityEnabled?: boolean
+    relayGroups?: RelayGroup[]
+    mode?: RelayRoutingMode
+    order?: string[]
+    own: OwnRelayInit | null
+    owns?: OwnRelayInit[]
+    regions?: string[] | null
+  }
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
   relayPreference?(): string
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+  /** Adds a new verified self-hosted relay entry. */
+  addOwnRelay?(input: AddOwnRelayInput): Promise<OwnRelayCheck>
+  /** Updates an existing self-hosted relay entry by ID. */
+  updateOwnRelay?(input: UpdateOwnRelayInput): Promise<OwnRelayCheck>
+  /** Removes a saved self-hosted relay entry and purges its access key. */
+  removeOwnRelay?(id: string): Promise<void>
+  /** Updates the host relay slot priority order. */
+  reorderRelays?(order: string[]): Promise<void>
+  /** Updates the host relay routing mode (`'priority'` or `'auto'`). */
+  setRelayMode?(mode: RelayRoutingMode): Promise<void>
   /** Whether devices of the account find this computer on the relay, as the setting is now. */
   discoverable(): boolean
   /**
@@ -234,10 +259,22 @@ const folded = (host: HostStatus): boolean =>
 
 function isStatus(value: unknown): value is RemoteHostStatus {
   if (typeof value !== 'object' || value === null) return false
-  const { publicKey, plainTextKey, devices, online, refused, direct, relays, availableRelays } =
-    value as Record<string, unknown>
+  const {
+    publicKey,
+    plainTextKey,
+    devices,
+    online,
+    refused,
+    direct,
+    relays,
+    officialRelays,
+    communityRelays,
+    availableRelays,
+  } = value as Record<string, unknown>
   return (
     parseRelayStatuses(relays) !== null &&
+    (officialRelays === undefined || parseRelayStatuses(officialRelays) !== null) &&
+    (communityRelays === undefined || parseRelayStatuses(communityRelays) !== null) &&
     (availableRelays === undefined || parseRelayRegionStatuses(availableRelays) !== null) &&
     typeof publicKey === 'string' &&
     typeof plainTextKey === 'boolean' &&
@@ -704,7 +741,15 @@ export class RemoteHost {
       this.host?.post({
         type: 'remote-host:relay',
         enabled: relay.enabled,
+        ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
+        ...(relay.communityEnabled !== undefined
+          ? { communityEnabled: relay.communityEnabled }
+          : {}),
+        ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
+        ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
+        ...(relay.order !== undefined ? { order: relay.order } : {}),
         own: relay.own,
+        ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
         regions: relay.regions ?? null,
       })
     ) {
@@ -856,6 +901,33 @@ export class RemoteHost {
   /** Checks the owner's own relay and its key, and switches to it once both pass. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck> {
     return this.deps.useOwnRelay(input)
+  }
+
+  /** Validates and adds a new self-hosted relay entry. */
+  addOwnRelay(input: AddOwnRelayInput): Promise<OwnRelayCheck> {
+    if (!this.deps.addOwnRelay) return Promise.resolve({ ok: false, problem: 'unreachable' })
+    return this.deps.addOwnRelay(input)
+  }
+
+  /** Updates an existing self-hosted relay entry by ID. */
+  updateOwnRelay(input: UpdateOwnRelayInput): Promise<OwnRelayCheck> {
+    if (!this.deps.updateOwnRelay) return Promise.resolve({ ok: false, problem: 'unreachable' })
+    return this.deps.updateOwnRelay(input)
+  }
+
+  /** Removes a saved self-hosted relay entry and immediately purges its access key. */
+  async removeOwnRelay(id: string): Promise<void> {
+    await this.deps.removeOwnRelay?.(id)
+  }
+
+  /** Updates the host relay slot order. */
+  async reorderRelays(order: string[]): Promise<void> {
+    await this.deps.reorderRelays?.(order)
+  }
+
+  /** Updates the host relay routing mode (`'priority'` or `'auto'`). */
+  async setRelayMode(mode: RelayRoutingMode): Promise<void> {
+    await this.deps.setRelayMode?.(mode)
   }
 
   /** Tries every relay now, after a conflict or an error. */
@@ -1521,7 +1593,13 @@ export class RemoteHost {
     return {
       url: this.deps.relayUrl,
       enabled: relay.enabled,
+      ...(relay.officialEnabled !== undefined ? { officialEnabled: relay.officialEnabled } : {}),
+      ...(relay.communityEnabled !== undefined ? { communityEnabled: relay.communityEnabled } : {}),
+      ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
+      ...(relay.mode !== undefined ? { mode: relay.mode } : {}),
+      ...(relay.order !== undefined ? { order: relay.order } : {}),
       own: relay.own,
+      ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
       regions: relay.regions ?? null,
       preference,
       token: this.token,

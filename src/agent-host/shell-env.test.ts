@@ -368,6 +368,16 @@ describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => 
 
     service.setOwnRelayUrl(null)
     expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
+
+    service.setOwnRelayUrls(['https://home.relay.internal:4443', 'https://10.20.30.40:8443'])
+    expect(service.agentEnv().NO_PROXY).toBe(
+      '.corp.local,localhost,127.0.0.1,::1,home.relay.internal,10.20.30.40',
+    )
+    expect(service.agentEnv('claude-code').NO_PROXY).toBe(
+      '.ai.local,localhost,127.0.0.1,::1,home.relay.internal,10.20.30.40',
+    )
+    service.setOwnRelayUrls([])
+    expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
   })
 })
 
