@@ -1434,6 +1434,8 @@ export interface SessionSummary {
   dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
+  /** Confirmed active reasoning effort of this session; null when unsupported or unconfirmed, absent on older hosts. */
+  effort?: string | null
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only

@@ -87,6 +87,7 @@ import {
   syncGrantedHtmlImages,
 } from './markdown-reader-html-images'
 import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
+import { MarkdownFindBar } from './markdown-find-bar'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
 const codec = new DocumentCodec()
@@ -290,6 +291,7 @@ export default function MarkdownReader({
   const shell = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
+  const doc = useRef<HTMLElement>(null)
   const tocResizerRef = useRef<HTMLDivElement>(null)
   const tocDragCleanupRef = useRef<(() => void) | null>(null)
   const [shellWidth, setShellWidth] = useState(0)
@@ -823,9 +825,11 @@ export default function MarkdownReader({
   return (
     <div
       ref={shell}
+      data-markdown-reader={viewKey}
       className="absolute inset-0 flex min-h-0 min-w-0 bg-app"
       style={{ '--k-toc-width': `${tocWidth}px` } as CSSProperties}
     >
+      <MarkdownFindBar readerKey={viewKey} contentKey={text} viewportRef={box} contentRef={doc} />
       {hasToc && (
         <MarkdownTocPanel
           id={tocPanelId}
@@ -856,7 +860,8 @@ export default function MarkdownReader({
       )}
       <div
         ref={box}
-        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-app"
+        tabIndex={-1}
+        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-app outline-none"
         data-selectable=""
         onWheel={releasePickLock}
         onTouchStart={releasePickLock}
@@ -867,6 +872,7 @@ export default function MarkdownReader({
       >
         <div ref={page} className="kd-page">
           <article
+            ref={doc}
             className="kd-doc"
             data-mode="view"
             data-compact=""

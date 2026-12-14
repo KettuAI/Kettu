@@ -532,6 +532,8 @@ export interface SessionRecord {
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Confirmed active reasoning effort (`thought_level`) from the agent's session config. */
+  effort?: string
   /** 本会话显式选用的第三方模型服务商；缺省表示不注入服务商覆盖。 */
   provider?: SessionProviderView
   /** 仅当用户显式从第三方服务商切回官方订阅时置为 true，此时允许隔离终端第三方配置。 */

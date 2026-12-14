@@ -175,7 +175,8 @@
       "tokens": "{{tokens}} tokens",
       "cacheHit": "缓存命中",
       "details": "详情",
-      "hideDetails": "收起"
+      "hideDetails": "收起",
+      "suggestionSkippedLimit": "上下文已达 {{limit}} tokens，本轮已跳过 Tab 下一条消息建议以节省开销。"
     },
     "breakdown": {
       "loading": "正在读取上下文明细",

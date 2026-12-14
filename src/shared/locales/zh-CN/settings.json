@@ -109,7 +109,7 @@
     },
     "promptSuggestions": {
       "name": "建议下一条消息",
-      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存。",
+      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
       "keywords": "建议 预测 下一条 消息 补全 输入框 suggestion predict next prompt tab autocomplete"
     },
     "strictPermissions": {
@@ -2623,6 +2623,15 @@
     "retry": "重试",
     "emptyTitle": "没有页面权限",
     "emptyHint": "页面请求读取项目文件或向你的智能体提问、你允许后，会列在这里。",
+    "builtinMcp": {
+      "group": "内置能力",
+      "name": "在智能体中启用产物",
+      "description": "在「Kettu 内置能力」中统一管理产物 MCP 工具。关闭「产物」能力组会同步停用内置 kettu-artifacts 技能与引导词，对新建会话生效。",
+      "keywords": "关闭产物 禁用 产物 mcp 工具 技能 kettu-artifacts 内置能力 开关 精简编码 disable artifacts builtin",
+      "enabled": "已开启",
+      "disabled": "已关闭",
+      "manage": "前往管理"
+    },
     "documents": {
       "group": "文档",
       "projectFiles": {

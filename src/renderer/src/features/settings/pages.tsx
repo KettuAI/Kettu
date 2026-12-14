@@ -16,6 +16,7 @@ import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
+import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
@@ -506,7 +507,16 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       description: t('pages.artifactsSection'),
       icon: artifacts.icon,
     },
-    [...take(artifacts, ['document-project-files']), ...part(sharing)],
+    [
+      {
+        id: 'builtin-mcp',
+        setting: 'artifacts.builtin-mcp',
+        group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
+        render: () => <ArtifactsBuiltinMcpControl />,
+      },
+      ...take(artifacts, ['document-project-files']),
+      ...part(sharing),
+    ],
     [artifacts, sharing],
   )
 

@@ -28,6 +28,7 @@ import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
+import type { SuggestionSkippedReason } from './prompt-suggestions'
 import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
@@ -250,6 +251,11 @@ export interface SessionView {
    * composer offers; null once the next turn starts.
    */
   suggestion?: string | null
+  /**
+   * Ephemeral: why next-message suggestion generation was skipped after the latest eligible turn
+   * (such as exceeding the fork-route context threshold); null once cleared or a suggestion arrives.
+   */
+  suggestionSkippedReason?: SuggestionSkippedReason | null
   /** Questions asked beside the session, never part of its conversation. Absent for subagents. */
   sideChat?: SideChatView
   /** Ephemeral: a program outside Kettu, such as a terminal, has the agent's session open. */

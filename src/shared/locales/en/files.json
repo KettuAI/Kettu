@@ -386,6 +386,13 @@
       "important": "Important",
       "warning": "Warning",
       "caution": "Caution"
+    },
+    "find": {
+      "label": "Find in file",
+      "placeholder": "Find in file…",
+      "previous": "Previous match (Shift+Enter)",
+      "next": "Next match (Enter)",
+      "close": "Close (Esc)"
     }
   },
   "office": {

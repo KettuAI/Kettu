@@ -110,7 +110,7 @@
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
-      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache.",
+      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache. Agents that need an extra request skip suggestions at 80k tokens or near a plan limit.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
     "strictPermissions": {
@@ -2647,6 +2647,15 @@
     "retry": "Try again",
     "emptyTitle": "No page permissions",
     "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here.",
+    "builtinMcp": {
+      "group": "Built-in capabilities",
+      "name": "Enable Artifacts for agents",
+      "description": "Manage the Artifacts MCP tools in Kettu built-in capabilities. Turning off the Artifacts group also disables the built-in kettu-artifacts skill and instructions for new sessions.",
+      "keywords": "disable artifacts enable turn off mcp tools skill kettu-artifacts built-in capabilities coding preset",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "manage": "Manage"
+    },
     "documents": {
       "group": "Documents",
       "projectFiles": {

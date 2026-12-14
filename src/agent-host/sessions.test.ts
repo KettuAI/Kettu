@@ -12525,6 +12525,284 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(JSON.stringify(diagnostics.logEntries())).not.toContain('private-token-9921')
   })
 
+  it('reports suggestionSkippedReason at >= 80k tokens for fork suggestions and clears after context drops (#5295)', async () => {
+    const repo = path.join(dir, 'repo-pi-fork-suggest-80k')
+    await mkdir(repo, { recursive: true })
+    const piConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' }],
+      },
+    ]
+    const targets = new Map<string, SessionTarget>()
+    let nextUsed = 79_999
+    let createdCount = 0
+    const piConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: (acpId: string, next: SessionTarget) => {
+        targets.set(acpId, next)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `pi-80k-${++createdCount}`, config: piConfig }),
+      resumeSession: async () => ({ config: piConfig }),
+      forkSession: vi.fn(async () => ({ sessionId: 'pi-80k-fork', config: piConfig })),
+      setConfigOption: vi.fn(async () => piConfig),
+      collect: vi.fn(async () => ['Run targeted tests']),
+      removeHidden: vi.fn(async () => {}),
+      prompt: async (acpSessionId: string) => {
+        targets.get(acpSessionId)?.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: { usage: { used: nextUsed, size: 272_000, cost: null, tokens: null } },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const piRuntime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.8.0',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: piConnection,
+    }
+    const agents = {
+      has: (id: string) => id === 'pi',
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => piRuntime,
+      ensureReady: vi.fn(async () => piRuntime),
+    }
+
+    const hostSettings = { promptSuggestions: true }
+    const { sessions } = manager({}, { agents, settings: hostSettings })
+    await sessions.load()
+
+    // 1. 79,999 tokens: still allows fork suggestion and sets no skip reason.
+    nextUsed = 79_999
+    const session = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Turn under limit' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason ?? null).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
+
+    // 2. 80,000 tokens: skips fork suggestion and reports context_limit.
+    nextUsed = 80_000
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn at 80k limit' }])
+    await vi.waitFor(async () => {
+      const snap = await sessions.snapshot(session.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.suggestionSkippedReason).toBe('context_limit')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestion).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
+
+    // 3. After context drops below 80k (e.g. compaction), next eligible turn runs fork again and clears skip reason.
+    nextUsed = 24_000
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn after compact' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+
+    // 4. Disabled setting or backgrounded session at >= 80k must not report context_limit.
+    nextUsed = 94_000
+    hostSettings.promptSuggestions = false
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn with feature off' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+
+    hostSettings.promptSuggestions = true
+    const other = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Foreground session' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(other.id)).session.status).toBe('ready')
+    })
+    sessions.show([other.id], 'win-1')
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Background turn over 80k' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('exposes confirmed effective reasoning effort on SessionSummary and clears it for non-reasoning models (#5447)', async () => {
+    const repo = path.join(dir, 'repo-summary-effective-effort')
+    await mkdir(repo, { recursive: true })
+    const reasoningConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-5.3-codex',
+        choices: [
+          { value: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+          { value: 'gpt-4o-mini', name: 'gpt-4o-mini' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Xhigh' },
+        ],
+      },
+    ]
+    const nonReasoningConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-4o-mini',
+        choices: [
+          { value: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+          { value: 'gpt-4o-mini', name: 'gpt-4o-mini' },
+        ],
+      },
+    ]
+    let currentConfig = reasoningConfig
+    let seq = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `codex-eff-${++seq}`, config: currentConfig }),
+      resumeSession: async () => ({ config: currentConfig }),
+      setConfigOption: vi.fn(async (_sid: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'model' && value === 'gpt-4o-mini') {
+          currentConfig = nonReasoningConfig
+          return currentConfig
+        }
+        currentConfig = currentConfig.map((opt) => (opt.id === optionId ? { ...opt, value } : opt))
+        return currentConfig
+      }),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          forkSession: false,
+          resumeSession: true,
+          deleteSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: (id: string) => id === 'codex',
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: vi.fn(async () => runtime),
+    }
+    const pushed: Array<{ id: string; effort: string | null | undefined }> = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        events: {
+          summary: (s: { id: string; effort?: string | null }) =>
+            pushed.push({ id: s.id, effort: s.effort }),
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Confirmed reasoning model exposes its effective effort on SessionSummary.
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Check effort summary' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    })
+    expect(sessions.summary(created.id).effort).toBe('high')
+
+    // 2. Updating effort pushes updated SessionSummary.effort immediately.
+    await sessions.setConfigOption(created.id, 'reasoning_effort', 'xhigh')
+    expect(sessions.summary(created.id).effort).toBe('xhigh')
+    expect(pushed.some((item) => item.id === created.id && item.effort === 'xhigh')).toBe(true)
+
+    // 3. Switching to a model without thought_level clears effort to null.
+    await sessions.setConfigOption(created.id, 'model', 'gpt-4o-mini')
+    expect(sessions.summary(created.id).effort).toBeNull()
+    expect(pushed.at(-1)).toEqual({ id: created.id, effort: null })
+
+    // 4. A session that starts on a non-reasoning model keeps effort as null.
+    currentConfig = nonReasoningConfig
+    const plain = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Plain model session' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(plain.id)).session.status).toBe('ready')
+    })
+    expect(sessions.summary(plain.id).effort).toBeNull()
+  })
+
   it('scopes promptSuggestions to foreground user sessions, skips third-party Claude providers, and pauses backgrounded Claude sessions', async () => {
     const repo = path.join(dir, 'repo-prompt-suggestions-scope')
     await mkdir(repo, { recursive: true })

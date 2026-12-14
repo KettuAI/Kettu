@@ -2958,6 +2958,16 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
+  'artifacts.builtin-mcp': {
+    section: 'artifacts',
+    row: 'builtin-mcp',
+    group: 'artifacts.builtinMcp.group',
+    name: 'artifacts.builtinMcp.name',
+    description: 'artifacts.builtinMcp.description',
+    keywords: 'artifacts.builtinMcp.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'artifacts.document-project-files': {
     section: 'artifacts',
     row: 'document-project-files',

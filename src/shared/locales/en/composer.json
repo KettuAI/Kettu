@@ -175,7 +175,8 @@
       "tokens": "{{tokens}} tokens",
       "cacheHit": "Cache hit",
       "details": "Details",
-      "hideDetails": "Hide"
+      "hideDetails": "Hide",
+      "suggestionSkippedLimit": "Context reached {{limit}} tokens; skipped Tab next-message suggestion this turn to save usage."
     },
     "breakdown": {
       "loading": "Reading what fills the context",

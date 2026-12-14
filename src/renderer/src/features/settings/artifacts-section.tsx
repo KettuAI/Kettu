@@ -2,12 +2,36 @@ import { useState } from 'react'
 import { RefreshIcon, ShapesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
+import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
+import { openBuiltinMcpGroup } from '@renderer/features/marketplace/actions'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, Pill, SetButton } from './controls'
 import { EmptyCard, ItemLine, Notice, PendingCard, Thing } from './rows'
+
+const EMPTY_DISABLED_GROUPS: readonly KettuBuiltinGroup[] = []
+
+/** Status pill and shortcut button jumping directly to Kettu's built-in MCP `artifacts` group. */
+export function ArtifactsBuiltinMcpControl() {
+  const { t } = useTranslation('settings')
+  const { hostId, useSettingsStore } = useHostScope()
+  const disabledGroups = useSettingsStore(
+    (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_GROUPS,
+  )
+  const enabled = !disabledGroups.includes('artifacts')
+  return (
+    <>
+      <Pill tone={enabled ? 'success' : 'neutral'}>
+        {t(enabled ? 'artifacts.builtinMcp.enabled' : 'artifacts.builtinMcp.disabled')}
+      </Pill>
+      <SetButton onClick={() => openBuiltinMcpGroup('artifacts', hostId)}>
+        {t('artifacts.builtinMcp.manage')}
+      </SetButton>
+    </>
+  )
+}
 
 /** An artifact the user allowed something: what, and Revoke, which takes all of it back. */
 export function ConsentRow({ row, where }: { row: ArtifactConsentRow; where: string }) {
