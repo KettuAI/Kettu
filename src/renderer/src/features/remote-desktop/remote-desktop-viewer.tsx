@@ -31,6 +31,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   avcCodecFromConfig,
+  planRemoteDesktopKeyEvent,
   RemoteDesktopOpenEventBuffer,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
@@ -71,34 +72,6 @@ interface CursorOverlayState {
   visible: boolean
   shape: RemoteDesktopCursorShape
 }
-
-const CAPTURE_BYPASS_CODES = new Set([
-  'Tab',
-  'Escape',
-  'F1',
-  'F2',
-  'F3',
-  'F4',
-  'F5',
-  'F6',
-  'F7',
-  'F8',
-  'F9',
-  'F10',
-  'F11',
-  'F12',
-  'Space',
-  'Backspace',
-  'Delete',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  'Home',
-  'End',
-  'PageUp',
-  'PageDown',
-])
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
@@ -747,44 +720,48 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   )
 
   const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
-      if (modeRef.current !== 'control') return
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      const hasSystemMod = event.metaKey || event.ctrlKey || event.altKey
-      if (!captureShortcuts && hasSystemMod && (event.code === 'KeyW' || event.code === 'KeyQ')) {
-        return
-      }
-      // Allow native paste handler to forward full clipboard text on Cmd/Ctrl+V when not capturing all shortcuts.
-      if (!captureShortcuts && (event.metaKey || event.ctrlKey) && event.code === 'KeyV') {
-        return
-      }
-      if (captureShortcuts || CAPTURE_BYPASS_CODES.has(event.code) || hasSystemMod) {
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const plan = planRemoteDesktopKeyEvent(
+        'down',
+        {
+          code: event.code,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          isComposing: event.nativeEvent.isComposing,
+          keyCode: event.keyCode,
+        },
+        { mode: modeRef.current, captureShortcuts },
+      )
+      if (plan.intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
-      if (event.code) {
-        sendInput({
-          kind: 'key',
-          code: event.code,
-          action: 'down',
-          modifiers: modifiersOf(event),
-        })
+      if (plan.event) {
+        sendInput(plan.event)
       }
     },
     [captureShortcuts, sendInput],
   )
 
   const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
-      if (modeRef.current !== 'control') return
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (event.code) {
-        sendInput({
-          kind: 'key',
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const plan = planRemoteDesktopKeyEvent(
+        'up',
+        {
           code: event.code,
-          action: 'up',
-          modifiers: modifiersOf(event),
-        })
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          isComposing: event.nativeEvent.isComposing,
+          keyCode: event.keyCode,
+        },
+        { mode: modeRef.current },
+      )
+      if (plan.event) {
+        sendInput(plan.event)
       }
     },
     [sendInput],
@@ -1085,8 +1062,6 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           onPaste={handlePaste}

@@ -190,6 +190,9 @@ export class RemoteDesktopHostService {
 
   private activeControllerId: string | null = null
   private pluginState: RemoteDesktopPluginState
+  private hasProbedState: boolean
+  private initialProbeInFlight: Promise<boolean> | null = null
+  private probeEpoch = 0
   private lastIndicatorJson: string | null = null
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
@@ -213,8 +216,12 @@ export class RemoteDesktopHostService {
     }
 
     this.pluginState = this.bridge.state
+    this.hasProbedState = this.pluginState.version !== null
     this.unsubBridgeState = this.bridge.onStateChange((state) => {
       this.pluginState = state
+      if (state.version !== null) {
+        this.hasProbedState = true
+      }
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
@@ -244,28 +251,42 @@ export class RemoteDesktopHostService {
           this.runStateListeners.delete(listener)
         }
       },
-      sync: async ({ installed, enabled }) => {
+      sync: async ({ installed, enabled, binaryPath }) => {
         if (!installed || !enabled) {
+          this.probeEpoch++
+          this.initialProbeInFlight = null
           await this.disconnectAll('plugin_stopped')
           await this.bridge.stop()
+          this.hasProbedState = this.bridge.state.version !== null
+        } else {
+          await this.ensureInitialStatusProbed(binaryPath)
         }
         this.broadcastStatus()
       },
       restart: async ({ installed, enabled, binaryPath }) => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
         if (installed && enabled && binaryPath && this.deps.getSettings().enabled) {
-          await this.ensurePluginStarted(binaryPath)
+          await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
         }
         this.broadcastStatus()
       },
       stop: async () => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
       },
       onUninstall: async () => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
         this.deps.disableRemoteDesktopSetting?.()
         this.broadcastStatus()
       },
@@ -338,6 +359,11 @@ export class RemoteDesktopHostService {
       }
     }
     this.broadcastStatus()
+    if (next.enabled && !this.hasProbedState) {
+      void this.ensureInitialStatusProbed().then((changed) => {
+        if (changed) this.broadcastStatus()
+      })
+    }
   }
 
   /** Notified by main when Computer Use hold changes. */
@@ -524,6 +550,8 @@ export class RemoteDesktopHostService {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.probeEpoch++
+    this.initialProbeInFlight = null
     await this.disconnectAll('plugin_stopped')
     this.unsubBridgeState?.()
     this.unsubBridgeRunState?.()
@@ -555,8 +583,11 @@ export class RemoteDesktopHostService {
     }
 
     switch (method) {
-      case 'remoteDesktop.status':
+      case 'remoteDesktop.status': {
+        const changed = await this.ensureInitialStatusProbed()
+        if (changed) this.broadcastStatus()
         return this.getStatus()
+      }
 
       case 'remoteDesktop.probePermissions':
         return this.handleProbePermissions()
@@ -997,6 +1028,7 @@ export class RemoteDesktopHostService {
     if (!plugin.installed || !plugin.binaryPath) return this.getStatus()
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
     this.pluginState = await this.bridge.probe()
+    this.hasProbedState = true
     this.broadcastStatus()
     return this.getStatus()
   }
@@ -1019,6 +1051,7 @@ export class RemoteDesktopHostService {
     }
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
     this.pluginState = await this.bridge.requestPermission(permission)
+    this.hasProbedState = true
     this.broadcastStatus()
     return this.getStatus()
   }
@@ -1599,12 +1632,61 @@ export class RemoteDesktopHostService {
     return viewer
   }
 
+  private async ensureInitialStatusProbed(binaryPathOverride?: string | null): Promise<boolean> {
+    if (this.disposed || !this.deps.supported || this.hasProbedState) return false
+    const plugin = this.deps.getInstalledBinary()
+    const binaryPath = binaryPathOverride ?? plugin.binaryPath
+    if (!plugin.installed || !plugin.enabled || !binaryPath || !this.deps.getSettings().enabled) {
+      return false
+    }
+
+    if (this.initialProbeInFlight) {
+      return this.initialProbeInFlight
+    }
+
+    const epoch = this.probeEpoch
+    const beforeJson = JSON.stringify(this.pluginState)
+    const run = (async (): Promise<boolean> => {
+      try {
+        const startedState = await this.ensurePluginStarted(binaryPath, plugin.version)
+        if (this.disposed || this.probeEpoch !== epoch) return false
+        if (startedState.version === null) {
+          const probedState = await this.bridge.probe()
+          if (this.disposed || this.probeEpoch !== epoch) return false
+          this.pluginState = probedState
+        }
+        this.hasProbedState = true
+        return JSON.stringify(this.pluginState) !== beforeJson
+      } catch (error) {
+        this.log.warn(
+          `Failed to probe initial Remote Desktop status: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return false
+      } finally {
+        if (this.probeEpoch === epoch) {
+          this.initialProbeInFlight = null
+        }
+      }
+    })()
+
+    this.initialProbeInFlight = run
+    return run
+  }
+
   private async ensurePluginStarted(
     binaryPath: string,
     version?: string,
   ): Promise<RemoteDesktopPluginState> {
+    const epoch = this.probeEpoch
     const state = await this.bridge.ensureStarted(binaryPath, version)
-    this.pluginState = state
+    if (!this.disposed && this.probeEpoch === epoch) {
+      this.pluginState = state
+      if (state.version !== null) {
+        this.hasProbedState = true
+      }
+    }
     return state
   }
 
