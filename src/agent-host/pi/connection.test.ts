@@ -3629,4 +3629,275 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
       .map((entry) => entry.markdown)
     expect(both).toEqual(['INNER'])
   })
+
+  it('preserves clean subagent titles across live sync and offline load despite session_info entries and formats workflow Return JSON (#5856)', async () => {
+    const workflowFinalOutput = [
+      'Workflow completed with 2 child run(s). Return: {"ok":true,"children":[{"key":"delegate","status":"completed"},{"key":"scout","status":"completed"}]}',
+      'Emitted: 2 event(s)',
+      'Trace: delegate -> scout',
+    ].join('\n')
+
+    const { connection, spawned, cwd, agentDir } = await connect({
+      version: '1.10.0',
+      script: (pi) => {
+        pi.handlers.prompt = (command) => {
+          const msg = String(command.message ?? '')
+          const match = /^\/subagents-inspect-rpc (\S+) (\S+)(?: (\S+))? --lines \d+$/.exec(msg)
+          if (match) {
+            const [, requestId, asyncId] = match
+            const payload = {
+              kind: 'pi-subagents.inspect-reply',
+              version: 1,
+              requestId,
+              asyncId,
+              status: 'completed',
+              label: 'delegate, scout',
+              messages: [],
+              finalOutput: workflowFinalOutput,
+            }
+            setTimeout(() => {
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-5856-1-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+                widgetLines: [`${SUBAGENT_INSPECT_PREFIX}${JSON.stringify(payload)}`],
+              })
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-5856-2-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+              })
+            }, 5)
+            return { disposition: 'handled' }
+          }
+          return { disposition: 'started' }
+        }
+      },
+    })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-14T10-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+
+    const childFile = path.join(parentBase, 'wf-5856', 'delegate', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(childFile), { recursive: true })
+    await writeFile(
+      parentFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd }),
+        JSON.stringify({
+          type: 'custom_message',
+          id: 'p_notify_5856',
+          parentId: null,
+          customType: 'subagent-notify',
+          content: 'Workflow completed',
+          display: false,
+          details: {
+            runs: [
+              {
+                runId: 'wf-5856',
+                workflowRunId: 'wf-5856',
+                agent: 'workflow',
+                label: 'delegate, scout',
+                status: 'completed',
+                source: 'async',
+                childRuns: [
+                  {
+                    runId: 'child-del-1',
+                    workflowKey: 'delegate',
+                    agent: 'delegate',
+                    status: 'completed',
+                    sessionValue: childFile,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Subagent .jsonl writes pi-subagents internal `subagent-delegate-<uuid>` into session_info.
+    await writeFile(
+      childFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-del-1',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'session_info',
+          id: 'si-init',
+          parentId: null,
+          name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_u1',
+          parentId: 'si-init',
+          message: { role: 'user', content: 'Check auth flow' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a1',
+          parentId: 'c_u1',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Auth looks clean.' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // 1. Live sync (initial + subsequent appended session_info after forkResolved) must keep 'delegate'.
+    const childAcpId = piSubagentSessionId(opened.sessionId, ['wf-5856', 'delegate'])
+    const childWatch = watch()
+    childWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(childAcpId, childWatch.target)
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+    expect(childWatch.thread().session.title).toBe('delegate')
+    expect(childWatch.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      childWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Auth looks clean.'),
+    ).toBe(true)
+
+    // Append another session_info + reply after initial sync (exercises the post-forkResolved path).
+    await appendFile(
+      childFile,
+      [
+        JSON.stringify({
+          type: 'session_info',
+          id: 'si-late',
+          parentId: 'c_a1',
+          name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a2',
+          parentId: 'si-late',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Follow-up complete.' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+    expect(childWatch.thread().session.title).toBe('delegate')
+    expect(childWatch.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      childWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Follow-up complete.'),
+    ).toBe(true)
+
+    // 2. Workflow parent node falls back to /subagents-inspect-rpc and formats Return JSON cleanly.
+    const wfAcpId = piSubagentSessionId(opened.sessionId, ['wf-5856'])
+    const wfWatch = watch()
+    wfWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate, scout',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(wfAcpId, wfWatch.target)
+    await connection.ensureSubagentLoaded(wfAcpId, opened.sessionId)
+    expect(wfWatch.thread().session.title).toBe('delegate, scout')
+    const wfAgentEntry = wfWatch.entries().find((e) => e.kind === 'agent')
+    expect(wfAgentEntry).toBeDefined()
+    expect(wfAgentEntry?.kind === 'agent' ? wfAgentEntry.markdown : '').toBe(
+      [
+        'Workflow completed with 2 child run(s).',
+        '',
+        'Return:',
+        '',
+        '```json',
+        '{',
+        '  "ok": true,',
+        '  "children": [',
+        '    {',
+        '      "key": "delegate",',
+        '      "status": "completed"',
+        '    },',
+        '    {',
+        '      "key": "scout",',
+        '      "status": "completed"',
+        '    }',
+        '  ]',
+        '}',
+        '```',
+        '',
+        'Emitted: 2 event(s)',
+        'Trace: delegate -> scout',
+      ].join('\n'),
+    )
+
+    await connection.closeSession(opened.sessionId)
+
+    // 3. Offline loadStandaloneSubagent keeps clean title AND repairs previously leaked machine titles.
+    const cold = await connect({
+      version: '1.10.0',
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    })
+    const cleanOffline = watch()
+    cleanOffline.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    cold.connection.register(childAcpId, cleanOffline.target)
+    await cold.connection.loadStandaloneSubagent(childAcpId, cwd)
+    expect(cleanOffline.thread().session.title).toBe('delegate')
+    expect(cleanOffline.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      cleanOffline
+        .entries()
+        .some((e) => e.kind === 'agent' && e.markdown === 'Follow-up complete.'),
+    ).toBe(true)
+
+    cold.connection.unregister(childAcpId, cleanOffline.target)
+    const pollutedOffline = watch()
+    pollutedOffline.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    cold.connection.register(childAcpId, pollutedOffline.target)
+    await cold.connection.loadStandaloneSubagent(childAcpId, cwd)
+    expect(pollutedOffline.thread().session.title).toBe('delegate')
+    expect(pollutedOffline.effects.some((e) => e.kind === 'title')).toBe(false)
+  })
 })
