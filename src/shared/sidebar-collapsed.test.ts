@@ -220,6 +220,24 @@ describe('collectCollapsedFolderStatus', () => {
     )
     expect(collectCollapsedFolderStatus([interruptedNode, unreadNode])?.kind).toBe('interrupted')
     expect(collectCollapsedFolderStatus([unreadNode])?.kind).toBe('unread')
+
+    // Explicit `stillRunning: null` on a `waiting_background` unread session (e.g. passive daemon
+    // preview server or idle Swarm workers) surfaces unread instead of background dots (#5478/#5796).
+    const passiveWaitUnread = makeNode({
+      id: 'passive-wait',
+      status: 'running',
+      phase: 'waiting_background',
+      attention: 'unread',
+      stillRunning: null,
+    })
+    expect(classifyCollapsedFolderSession(passiveWaitUnread)).toBe('unread')
+    expect(collectCollapsedFolderStatus([passiveWaitUnread])).toMatchObject({
+      kind: 'unread',
+      hasWaiting: false,
+      hasRunning: false,
+      background: null,
+      counts: { background: 0, unread: 1 },
+    })
   })
 
   it('surfaces waiting approval alongside running work when both exist across sessions, sub-agents, or tasks', () => {

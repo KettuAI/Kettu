@@ -561,4 +561,193 @@ describe('AgySubagents swarm kill and restart convergence (#5490)', () => {
       fx.subagents.stop()
     }
   })
+
+  it('converges worker out of running when swarm_wait completes, blocks stale SQLite RUNNING, and wakes on board mention or new activity (#5773)', async () => {
+    vi.useFakeTimers()
+    const fx = setup()
+    try {
+      fx.setRows([
+        {
+          id: 'worker-verifier',
+          parentId: fx.coordId,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'verifier',
+          title: 'Verifier',
+        },
+      ])
+
+      fx.subagents.noted(
+        fx.coordId,
+        swarmToolUpdate('tc-add-verifier', {
+          action: 'add',
+          name: 'verifier',
+          workspace: 'inherit',
+          brief: 'Verify changes',
+        }),
+        false,
+      )
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.subagents.memberState('worker-verifier')).toEqual({ running: true, killed: false })
+
+      fx.coord.effects.length = 0
+      fx.ended.length = 0
+      fx.settled.length = 0
+
+      // Worker posts its report and invokes swarm_wait in the same step, then SQLite stays RUNNING.
+      fx.subagents.noted(
+        'worker-verifier',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-post-1',
+          name: 'post_message',
+          title: 'Run post_message',
+          kind: 'other',
+          rawInput: { text: '@coordinator [done] Verified' },
+          status: 'in_progress',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      fx.subagents.noted(
+        'worker-verifier',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-wait-1',
+          name: 'swarm_wait',
+          title: 'Run swarm_wait',
+          kind: 'other',
+          rawInput: { since: 41 },
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      // Trailing completion update for the sibling post_message must not wake swarmWaiting.
+      fx.subagents.noted(
+        'worker-verifier',
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-post-1',
+          name: 'post_message',
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      expect(fx.subagents.memberState('worker-verifier')).toEqual({ running: false, killed: false })
+      expect(fx.coord.effects).toEqual([
+        {
+          kind: 'subagent',
+          sessionId: 'worker-verifier',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ])
+      expect(fx.ended).toEqual([{ parentId: fx.coordId, childId: 'worker-verifier' }])
+      expect(fx.settled).toEqual([fx.coordId])
+
+      // Stale SQLite CASCADE_RUN_STATUS_RUNNING polls must not resurrect verifier as running.
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS + READ_MS * 2)
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      expect(fx.coord.effects).toHaveLength(1)
+
+      // Waking via @verifier mention clears swarmWaiting so the next poll observes it running again.
+      fx.subagents.noted(
+        fx.coordId,
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-wake-post',
+          name: 'post_message',
+          title: 'Run post_message',
+          kind: 'other',
+          rawInput: { text: '@verifier please re-check the updated patch' },
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.subagents.memberState('worker-verifier')).toEqual({ running: true, killed: false })
+      expect(fx.coord.effects.at(-1)).toMatchObject({
+        sessionId: 'worker-verifier',
+        state: { kind: 'running' },
+      })
+
+      // Going back into waiting via syncSwarmSnapshot converges to idle without killing.
+      fx.subagents.syncSwarmSnapshot(
+        fx.coordId,
+        makeSwarmSnapshot(fx.coordId, [
+          {
+            name: 'verifier',
+            conversationId: 'worker-verifier',
+            state: 'waiting',
+            workspaceMode: 'inherit',
+          },
+        ]),
+      )
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      expect(fx.subagents.memberState('worker-verifier')).toEqual({ running: false, killed: false })
+      expect(fx.coord.effects.at(-1)).toMatchObject({
+        sessionId: 'worker-verifier',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+      })
+
+      // Direct streamed agent activity on the worker wakes it immediately too.
+      fx.subagents.noted(
+        'worker-verifier',
+        {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: 'Re-checking tests...' },
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.subagents.memberState('worker-verifier')).toEqual({ running: true, killed: false })
+    } finally {
+      fx.subagents.stop()
+    }
+  })
+
+  it('never starts a newly discovered worker as running when swarmMemberFor already marks it waiting (#5773)', async () => {
+    vi.useFakeTimers()
+    const fx = setup({
+      swarmMemberFor: (childId) =>
+        childId === 'w-waiting-disk'
+          ? {
+              name: 'verifier',
+              role: 'verifier',
+              model: 'gemini-4-neon',
+              workspaceMode: 'inherit',
+              killed: false,
+              state: 'waiting',
+            }
+          : null,
+    })
+    try {
+      fx.setRows([
+        {
+          id: 'w-waiting-disk',
+          parentId: fx.coordId,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'verifier',
+          title: 'Verifier',
+        },
+      ])
+
+      fx.subagents.noted(fx.coordId, swarmToolUpdate('tc-status', { action: 'status' }), false)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      expect(fx.subagents.memberState('w-waiting-disk')).toEqual({ running: false, killed: false })
+      expect(fx.coord.effects).toHaveLength(1)
+      expect(fx.coord.effects[0]).toMatchObject({
+        sessionId: 'w-waiting-disk',
+        state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        swarmMember: { name: 'verifier', killed: false, directPromptable: true },
+      })
+    } finally {
+      fx.subagents.stop()
+    }
+  })
 })

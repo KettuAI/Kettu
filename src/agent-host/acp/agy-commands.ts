@@ -374,6 +374,15 @@ export class AgyCommands {
       }
     }
 
+    let daemonUpdated = false
+    if (!created && known.entryKind === 'command' && !known.daemon) {
+      const parsedCommand = parseCommand(update)
+      if (parsedCommand?.daemon) {
+        known.daemon = true
+        daemonUpdated = true
+      }
+    }
+
     if (!known.taskId) {
       const extractedTaskId = extractTaskId(update)
       if (extractedTaskId) known.taskId = extractedTaskId
@@ -389,10 +398,10 @@ export class AgyCommands {
       if (extractedLogPath) known.logPath = extractedLogPath
     }
 
-    if (!status) return false
-
     const wasVisible = known.carried || known.shownInWait
-    if (!statusChanged) return false
+    if (!status) return daemonUpdated && wasVisible
+
+    if (!statusChanged) return daemonUpdated && wasVisible
 
     if (known.entryKind === 'schedule') {
       return this.updateScheduleStatus(known, status, text ?? updateTexts(update), now, wasVisible)
@@ -567,6 +576,7 @@ export class AgyCommands {
         entryId: `t:${task.toolCallId}`,
         stopCapability: task.entryKind === 'command' ? 'process_tree' : 'ask_agent',
         outputReadable: task.entryKind === 'command',
+        ...(task.daemon ? { daemon: true } : {}),
         ...(task.schedule ? { schedule: { ...task.schedule } } : {}),
       }))
   }

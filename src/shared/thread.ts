@@ -471,6 +471,8 @@ export interface BackgroundTaskView {
   stopCapability?: BackgroundTaskStopCapability
   /** 是否支持通过 sessions.taskOutput 读取任务实时输出；缺失时按历史约定推断（无 entryId 为 true）。 */
   outputReadable?: boolean
+  /** Whether this task is a passive daemon (e.g. dev/preview server or daemon cron) that outlives its turn without reporting completion back. */
+  daemon?: boolean
   /** Optional timer, cron, or timeout-watch metadata. */
   schedule?: BackgroundTaskSchedule
 }

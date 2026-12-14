@@ -15758,7 +15758,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
     }[] = []
     const fx = await setupAgyFixture({ agyStore: async () => subagents })
     try {
-      // 1. Persistent daemon background command (`stillRunning.commands > 0`).
+      // 1. Persistent daemon background command (kept on session.background, passive in stillRunning).
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'start server' }])
       await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
@@ -15780,10 +15780,19 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.status).toBe('ready')
-        expect(summary?.stillRunning?.commands).toBe(1)
+        expect(summary?.stillRunning).toBeNull()
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.background).toEqual([
+          expect.objectContaining({
+            id: 'bg-daemon-1',
+            kind: 'shell',
+            status: 'running',
+            daemon: true,
+          }),
+        ])
       })
 
       await expect(
@@ -15802,9 +15811,11 @@ describe('Antigravity full-access switching under prompts, background work, and 
           status: 'failed',
         },
       })
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.stillRunning).toBeNull()
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.background?.[0]?.status).toBe('failed')
       })
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -32168,6 +32179,11 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       effects: [{ kind: 'waitingBackground', waiting: true }],
     })
     expect(sessions.summary(created.id).attention).toBe('none')
+    expect(sessions.summary(created.id).stillRunning).toEqual({
+      commands: 0,
+      subagents: 1,
+      reportsBack: true,
+    })
     expect(attentions).toEqual([])
 
     // Phase 2: Worker finishes (waiting), preview dev server shell runs, coordinator wakes up and delivers summary.
@@ -32184,6 +32200,7 @@ describe('waitingBackground completion notification and unread state (#5478)', (
                 kind: 'shell',
                 title: 'Preview server',
                 status: 'running',
+                daemon: true,
                 startedAt: clock - 2_000,
                 endedAt: null,
                 summary: null,
@@ -32210,8 +32227,9 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       effects: [{ kind: 'waitingBackground', waiting: true }],
     })
 
-    // Session is not in foreground -> marked unread and emits turn-ended attention once.
+    // Session is not in foreground -> marked unread, clears stillRunning so unread blue dot is not hidden, and emits turn-ended attention once.
     expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
     expect(attentions).toHaveLength(1)
     expect(attentions[0]).toMatchObject({
       sessionId: created.id,
@@ -32366,5 +32384,94 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     expect(attentions).toHaveLength(2)
     expect(attentions[1]!.body).toBe('Follow-up summary ready.')
+  })
+
+  it('notifies unread and suppresses background-dots stillRunning for ordinary sessions running only a passive daemon preview server (#5796)', async () => {
+    const repo = path.join(dir, 'repo-daemon-preview')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ sessionId: string; kind: string; body: string }> = []
+    const hold = makeHoldAgent()
+    let clock = 1_764_400_200_000
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (sessionId, kind, _title, body) => {
+            attentions.push({ sessionId, kind, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Start local preview server' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // Ordinary (non-Swarm) session starts a passive daemon preview server and replies.
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              {
+                id: 'preview-1',
+                kind: 'shell',
+                title: 'npm run preview',
+                command: 'npm run preview',
+                status: 'running',
+                daemon: true,
+                startedAt: clock,
+                endedAt: null,
+                summary: null,
+                stopCapability: 'process_tree',
+                outputReadable: true,
+              },
+            ],
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-preview',
+            markdown: 'Preview server is running at http://127.0.0.1:4179/.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    // Fires turn-ended notification + unread blue dot, with stillRunning === null (no grey 9-dots).
+    expect(attentions).toHaveLength(1)
+    expect(attentions[0]).toMatchObject({
+      sessionId: created.id,
+      kind: 'turn-ended',
+      body: 'Preview server is running at http://127.0.0.1:4179/.',
+    })
+    expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
+
+    // Prompt resolves cleanly while the passive daemon keeps running on session.background.
+    clock += 2_000
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
+    expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(attentions).toHaveLength(1)
+    expect((await sessions.snapshot(created.id))?.session.background).toEqual([
+      expect.objectContaining({ id: 'preview-1', status: 'running', daemon: true }),
+    ])
   })
 })

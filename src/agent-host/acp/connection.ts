@@ -2694,6 +2694,7 @@ export class AcpConnection implements AgentConnection {
                   model: matched.model,
                   workspaceMode: matched.workspaceMode,
                   killed: matched.state === 'killed',
+                  state: matched.state,
                 }
               },
               log: (level, message) => this.hooks.log(level, message),
@@ -2712,7 +2713,12 @@ export class AcpConnection implements AgentConnection {
           rootOf: (id) => this.agyRootOf(id),
           sessionIdFor: (convId) => this.resolveKettuSessionId(convId),
           memberRuntimeState: (convId, coordinatorId) => {
-            if (this.prompting.has(convId)) return { running: true }
+            if (this.prompting.has(convId)) {
+              if (convId === coordinatorId && this.agyWait?.isWaiting(convId)) {
+                return { running: false }
+              }
+              return { running: true, directPrompting: true }
+            }
             if (convId === coordinatorId) return { running: false }
             return this.subagents?.memberState(convId) ?? null
           },
@@ -2770,6 +2776,10 @@ export class AcpConnection implements AgentConnection {
                 patches: [],
                 effects: [{ kind: 'waitingBackground', waiting }],
               })
+              const rootId = this.agyRootOf(sessionId)
+              if (this.agySwarm?.snapshotOf(rootId)) {
+                void this.agySwarm.refresh(rootId)
+              }
             },
           })
         : null
