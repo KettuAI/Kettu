@@ -209,8 +209,8 @@ export function ModelFamilyPicker({
           </span>
         </button>
         {open && (
-          <div className="kmp-vendor__b">
-            {visibleFams.map((fam) => renderFamilyRow(fam, true))}
+          <div className="kmp-vendor__b" data-mixed={!v.brandKey ? '' : undefined}>
+            {visibleFams.map((fam) => renderFamilyRow(fam, Boolean(v.brandKey)))}
             {hiddenFams > 0 && (
               <button
                 type="button"

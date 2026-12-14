@@ -1316,8 +1316,14 @@
   padding-left: 33px;
   grid-template-columns: 78px minmax(0, 1fr) 32px;
 }
+.kmp-vendor__b[data-mixed] .kmp-fam {
+  grid-template-columns: 100px minmax(0, 1fr) 32px;
+}
 .kmp-vendor__b .kmp-more {
   margin-left: 118px;
+}
+.kmp-vendor__b[data-mixed] .kmp-more {
+  margin-left: 140px;
 }
 
 .kmp-m3-legend {
