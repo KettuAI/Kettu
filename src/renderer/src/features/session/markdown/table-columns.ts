@@ -59,6 +59,7 @@ const BOLD_TAGS = new Set(['strong', 'b'])
 const COLUMN_GAP_PX = 18
 const NUMERIC_LEFT_PAD_PX = 16
 const INLINE_CHIP_OVERHEAD_PX = 10
+const LINK_ICON_OVERHEAD_PX = 24
 
 function textOf(node: HastNode | undefined): string {
   if (!node) return ''
@@ -265,9 +266,10 @@ function walkCellMeasure(
     const text = textOf(node).trim()
     if (!text) return
     const mono = node.tagName === 'code'
+    const overhead = node.tagName === 'a' ? LINK_ICON_OVERHEAD_PX : INLINE_CHIP_OVERHEAD_PX
     state.atomCount++
     const { px, hasBreak } = measureRunPx(text, fontSize, mono, bold)
-    const atomPx = px + INLINE_CHIP_OVERHEAD_PX
+    const atomPx = px + overhead
     state.currentLinePx += atomPx
     state.totalPx += atomPx
     if (hasBreak) state.hasBreak = true
@@ -276,7 +278,7 @@ function walkCellMeasure(
     } else {
       for (const word of text.replace(WIDE_CHAR_GLOBAL, ' ').split(/\s+/)) {
         if (!word) continue
-        const partPx = measureRunPx(word, fontSize, mono, bold).px + INLINE_CHIP_OVERHEAD_PX
+        const partPx = measureRunPx(word, fontSize, mono, bold).px + overhead
         if (partPx > state.longestUnbrokenPx) state.longestUnbrokenPx = partPx
       }
     }

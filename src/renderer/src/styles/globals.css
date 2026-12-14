@@ -1445,7 +1445,7 @@ span[data-slot='spinner'] {
   }
   &
     :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
-    :is([data-streamdown='inline-code'], [data-file-ref]) {
+    [data-streamdown='inline-code'] {
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
@@ -1457,7 +1457,31 @@ span[data-slot='spinner'] {
       [data-streamdown='table-header-cell'],
       [data-streamdown='table-cell']
     )[data-col-kind='short']
-    :is([data-streamdown='inline-code'], [data-file-ref]) {
+    [data-streamdown='inline-code'] {
+    white-space: nowrap;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) .ks-ref-page {
+    max-width: 100%;
+    vertical-align: text-bottom;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-file-ref] {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+    vertical-align: text-bottom;
+  }
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    [data-file-ref]
+    > [data-kettu-slot='link'] {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {

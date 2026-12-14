@@ -620,7 +620,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
         <div className="kc-box">
           {draft.quote && (
             <div className="kc-box__quote">
-              <blockquote aria-label={t('sideChat.quoted')}>{draft.quote}</blockquote>
+              <blockquote aria-label={t('sideChat.quoted')} data-selectable="">
+                {draft.quote}
+              </blockquote>
               <button
                 type="button"
                 className="kp-tool"
@@ -731,11 +733,15 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
           </div>
         </div>
         {error ? (
-          <p role="alert" className="kc-error">
+          <p role="alert" className="kc-error" data-selectable="">
             {error}
           </p>
         ) : imageBlockMessage ? (
-          <p role="status" className={unsupportedImages ? 'kc-notice' : 'kc-error'}>
+          <p
+            role="status"
+            className={unsupportedImages ? 'kc-notice' : 'kc-error'}
+            data-selectable=""
+          >
             {imageBlockMessage}
           </p>
         ) : null}
@@ -995,7 +1001,7 @@ function SideEntry({
 
   return (
     <section className="kc-entry">
-      <div className="kc-q">
+      <div className="kc-q" data-selectable="">
         {entry.quote && <blockquote className="kc-q__quote">{entry.quote}</blockquote>}
         {entry.images && entry.images.length > 0 && (
           <SideSentImages
@@ -1056,7 +1062,7 @@ function SideEntry({
         <div className="kc-steers">
           {entry.steers.map((steer) => (
             <div key={steer.id} className="kc-steer">
-              <div className="kc-q">
+              <div className="kc-q" data-selectable="">
                 {steer.quote && <blockquote className="kc-q__quote">{steer.quote}</blockquote>}
                 {steer.images && steer.images.length > 0 && (
                   <SideSentImages
@@ -1109,7 +1115,7 @@ function SideEntry({
       )}
       {entry.status === 'failed' && (
         <div className="kc-fail" role="alert">
-          <span>{entry.error}</span>
+          <span data-selectable="">{entry.error}</span>
           <button type="button" className="kc-link" disabled={!canRetry} onClick={onRetry}>
             {t('sideChat.retry')}
           </button>
@@ -1200,6 +1206,7 @@ function SideQueue({
                 )}
                 <p
                   className="kc-qi__text"
+                  data-selectable=""
                   title={item.quote ? `> ${item.quote}\n\n${label}` : label}
                 >
                   {label}

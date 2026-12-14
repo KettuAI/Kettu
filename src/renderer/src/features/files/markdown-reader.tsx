@@ -44,6 +44,7 @@ import {
   type MarkdownHeading,
 } from '@shared/markdown-toc'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
@@ -466,6 +467,7 @@ export default function MarkdownReader({
       onSelect(passage)
       if (!passage || !range || !root) return setSelected(null)
       const rect = range.getBoundingClientRect()
+      const firstLine = firstLineSelectionRect(range.getClientRects(), rect) ?? rect
       const origin = root.getBoundingClientRect()
       setSelected({
         passage,
@@ -475,6 +477,11 @@ export default function MarkdownReader({
           y: rect.top - origin.top,
           width: rect.width,
           height: rect.height,
+          bar: {
+            x: firstLine.left - origin.left,
+            y: firstLine.top - origin.top,
+            width: firstLine.width,
+          },
           range: range.cloneRange(),
         },
       })
