@@ -12,6 +12,7 @@
     "sync": "Cloud sync",
     "advanced": "Advanced",
     "about": "About",
+    "updates": "Updates",
     "archived": "Archived sessions",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
@@ -2390,7 +2391,13 @@
     },
     "updates": {
       "name": "Updates",
-      "keywords": "update check download restart version",
+      "keywords": "update check download restart version fleet remote daemon harness",
+      "viewUpdates": "View updates",
+      "summaryVersion": "Version {{version}}",
+      "summaryAttention_one": "1 update needs attention",
+      "summaryAttention_other": "{{count}} updates need attention",
+      "summaryAvailable_one": "1 update available",
+      "summaryAvailable_other": "{{count}} updates available",
       "upToDate": "You’re up to date",
       "notChecked": "Not checked yet",
       "checkedAgo": "Checked {{ago}}",
@@ -2477,6 +2484,7 @@
     "groups": {
       "web": "Web client",
       "updates": "Updates",
+      "preferences": "Preferences",
       "contact": "Contact us"
     }
   },
@@ -2495,7 +2503,9 @@
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
-    "about": "Kettu’s version, updates and how to reach us.",
+    "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
+    "updates_web": "View Kettu version and update status on {{host}}.",
+    "about": "Kettu’s version, repository and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
@@ -2745,6 +2755,7 @@
     }
   },
   "hosts": {
+    "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
     "connectPhone": {

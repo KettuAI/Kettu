@@ -12,6 +12,7 @@
     "sync": "云同步",
     "advanced": "高级",
     "about": "关于",
+    "updates": "更新",
     "archived": "已归档会话",
     "artifacts": "产物",
     "sharing": "分享",
@@ -2376,7 +2377,11 @@
     },
     "updates": {
       "name": "更新",
-      "keywords": "更新 检查 下载 重启 版本 update check download restart version",
+      "keywords": "更新 检查 下载 重启 版本 多电脑 远端 桌面端 daemon harness update check download restart version fleet remote",
+      "viewUpdates": "查看更新",
+      "summaryVersion": "当前版本 {{version}}",
+      "summaryAttention_other": "{{count}} 项更新待处理",
+      "summaryAvailable_other": "{{count}} 项更新可用",
       "upToDate": "已是最新版本",
       "notChecked": "还没有检查过",
       "checkedAgo": "上次检查：{{ago}}",
@@ -2462,6 +2467,7 @@
     "groups": {
       "web": "网页客户端",
       "updates": "更新",
+      "preferences": "更新偏好",
       "contact": "联系我们"
     }
   },
@@ -2480,7 +2486,9 @@
     "git": "顶栏的分支与更改、PR 和它的检查结果，都靠下面两个工具。",
     "advanced": "网络代理和诊断。",
     "advanced_web": "{{host}} 的网络代理和诊断。",
-    "about": "Kettu 的版本、更新和联系方式。",
+    "updates": "管理本机与已配对电脑的 Kettu 及智能体 Harness 更新，以及自动更新偏好。",
+    "updates_web": "查看 {{host}} 的 Kettu 版本与更新状态。",
+    "about": "Kettu 的版本、代码仓库和联系方式。",
     "archived": "从侧边栏移走但仍保留。恢复项目或会话即可放回原处。",
     "artifacts": "页面要读取项目文件或向你的智能体提问时会先问你。只保存自己数据的页面不会问。",
     "sharing": "把产物发布为链接，发布到 Kettu 或你自己的 Cloudflare 账号；发布到 Kettu 的可以选择谁能打开。",
@@ -2721,6 +2729,7 @@
     }
   },
   "hosts": {
+    "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
     "connectPhone": {

@@ -82,6 +82,8 @@ import { checkForUpdates, openUpdateDialog, setSettingsDot, useUpdatesStore } fr
 const RESTART_SESSIONS_KEY = 'fleetUpdates.restarts'
 const SSH_AUTO_ATTEMPTS_KEY = 'fleetUpdates.sshAutoAttempts'
 const DISMISSED_BANNER_KEY = 'fleetUpdates.dismissed'
+const DISMISSED_IDS_KEY = 'fleetUpdates.dismissedIds'
+const MAX_DISMISSED_IDS = 200
 const LEGACY_IDLE_POLL_MS = 3_000
 const LEGACY_IDLE_CONFIRM_STREAK = 2
 const AUTO_CHECK_COOLDOWN_MS = 5 * 60 * 1000
@@ -123,6 +125,8 @@ interface FleetUpdatesStore {
   lastCheckedAt: number | null
   /** Dismissed fleet banner version in the sidebar until a newer target version appears. */
   dismissedVersion: string | null
+  /** Stable per-task/per-offer IDs dismissed from the sidebar (subset-matched against polling). */
+  dismissedTaskIds: string[]
 }
 
 function readRestartSessions(): Record<string, FleetRestartSession> {
@@ -186,6 +190,20 @@ function persistDismissedBanner(key: string | null): void {
   writeJson(DISMISSED_BANNER_KEY, key)
 }
 
+function readDismissedTaskIds(): string[] {
+  if (isWeb) return []
+  const raw = readJson<unknown>(DISMISSED_IDS_KEY, [])
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    .slice(-MAX_DISMISSED_IDS)
+}
+
+function persistDismissedTaskIds(ids: readonly string[]): void {
+  if (isWeb) return
+  writeJson(DISMISSED_IDS_KEY, ids.slice(-MAX_DISMISSED_IDS))
+}
+
 export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   strategy: 'whenIdle',
   checkingAll: false,
@@ -203,6 +221,7 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   pendingConfirmHarnesses: {},
   lastCheckedAt: null,
   dismissedVersion: readDismissedBanner(),
+  dismissedTaskIds: readDismissedTaskIds(),
 }))
 
 // Track auto-confirmed request ids, consumed confirmations (to reject out-of-order stale RPC
@@ -1394,6 +1413,12 @@ export function initFleetUpdates(): () => void {
   return fleetCleanup
 }
 
+export interface FleetDismissSnapshot {
+  prevKey: string | null
+  prevIds: string[]
+  prevDot: boolean
+}
+
 export function dismissFleetBanner(key: string | null, markDot = false): void {
   if (key === null) {
     resetFleetCompleted()
@@ -1401,6 +1426,41 @@ export function dismissFleetBanner(key: string | null, markDot = false): void {
   persistDismissedBanner(key)
   useFleetUpdatesStore.setState({ dismissedVersion: key })
   if (markDot) setSettingsDot(true)
+}
+
+/**
+ * Persists stable dismissed task/offer IDs so background polling, host reconnects, or volatile
+ * requestId changes never bounce the sidebar card back. Returns a snapshot for instant Undo.
+ */
+export function dismissFleetTasks(
+  ids: readonly string[],
+  options: { dismissKey?: string | null; markDot?: boolean } = {},
+): FleetDismissSnapshot {
+  const prevState = useFleetUpdatesStore.getState()
+  const prevDot = useUpdatesStore.getState().settingsDot
+  const snapshot: FleetDismissSnapshot = {
+    prevKey: prevState.dismissedVersion,
+    prevIds: prevState.dismissedTaskIds,
+    prevDot,
+  }
+  const merged = [...new Set([...prevState.dismissedTaskIds, ...ids])].slice(-MAX_DISMISSED_IDS)
+  const nextKey = options.dismissKey ?? (merged.length > 0 ? merged.join('|') : null)
+  persistDismissedTaskIds(merged)
+  persistDismissedBanner(nextKey)
+  useFleetUpdatesStore.setState({ dismissedTaskIds: merged, dismissedVersion: nextKey })
+  if (options.markDot) setSettingsDot(true)
+  return snapshot
+}
+
+/** Reverts a sidebar dismissal captured by `dismissFleetTasks` (used by the Undo toast). */
+export function restoreFleetDismissed(snapshot: FleetDismissSnapshot): void {
+  persistDismissedTaskIds(snapshot.prevIds)
+  persistDismissedBanner(snapshot.prevKey)
+  useFleetUpdatesStore.setState({
+    dismissedTaskIds: snapshot.prevIds,
+    dismissedVersion: snapshot.prevKey,
+  })
+  setSettingsDot(snapshot.prevDot)
 }
 
 export function resetFleetCompleted(): void {
@@ -1427,7 +1487,12 @@ export async function checkAllFleetUpdates(): Promise<void> {
   if (isWeb) return
   if (useFleetUpdatesStore.getState().checkingAll) return
   persistDismissedBanner(null)
-  useFleetUpdatesStore.setState({ checkingAll: true, dismissedVersion: null })
+  persistDismissedTaskIds([])
+  useFleetUpdatesStore.setState({
+    checkingAll: true,
+    dismissedVersion: null,
+    dismissedTaskIds: [],
+  })
   try {
     const hosts = useHostsStore.getState().status?.hosts ?? []
     const online = hosts.filter((h) => h.connection.state === 'online')
@@ -2188,6 +2253,7 @@ export function useFleetCombinedView(): FleetSidebarState {
   const summary = useFleetSummary()
   const harnesses = useFleetHarnessSummary()
   const dismissedKey = useFleetUpdatesStore((s) => s.dismissedVersion)
+  const dismissedTaskIds = useFleetUpdatesStore((s) => s.dismissedTaskIds)
   const batchActive = useFleetUpdatesStore((s) => s.batchActive)
   const pendingConfirmHarnesses = useFleetUpdatesStore((s) => s.pendingConfirmHarnesses)
   const storeLastCheckedAt = useFleetUpdatesStore((s) => s.lastCheckedAt)
@@ -2198,10 +2264,11 @@ export function useFleetCombinedView(): FleetSidebarState {
     () =>
       deriveFleetCombinedView(summary, harnesses, {
         dismissedKey,
+        dismissedTaskIds,
         batchActive,
         pendingConfirmKeys: Object.keys(pendingConfirmHarnesses),
       }),
-    [summary, harnesses, dismissedKey, batchActive, pendingConfirmHarnesses],
+    [summary, harnesses, dismissedKey, dismissedTaskIds, batchActive, pendingConfirmHarnesses],
   )
 
   const lastCheckedAt = useMemo(() => {

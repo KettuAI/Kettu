@@ -79,6 +79,7 @@ export const SETTINGS_SECTIONS = [
   'usage',
   'storage',
   'advanced',
+  'updates',
   'about',
 ] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
@@ -3527,7 +3528,7 @@ const ENTRIES = {
     on: () => false,
   },
   'about.update': {
-    section: 'about',
+    section: 'updates',
     row: 'update',
     group: 'about.groups.updates',
     name: 'about.updates.name',
@@ -3536,7 +3537,7 @@ const ENTRIES = {
     kind: 'info',
   },
   'about.automatic': {
-    section: 'about',
+    section: 'updates',
     row: 'automatic',
     group: 'about.groups.updates',
     name: 'about.automatic.name',
@@ -3551,7 +3552,7 @@ const ENTRIES = {
     ),
   },
   'about.source': {
-    section: 'about',
+    section: 'updates',
     row: 'source',
     group: 'about.groups.updates',
     name: 'about.source.name',

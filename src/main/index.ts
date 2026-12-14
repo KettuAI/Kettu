@@ -721,9 +721,9 @@ async function start(): Promise<void> {
     },
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
-    // As the app menu's item does: About shows the answer, the window being closed or not.
+    // As the app menu's item does: Updates shows the answer, the window being closed or not.
     checkForUpdates: () => {
-      sendCommand({ kind: 'open-settings', section: 'about' })
+      sendCommand({ kind: 'open-settings', section: 'updates' })
       checkForUpdates()
     },
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),

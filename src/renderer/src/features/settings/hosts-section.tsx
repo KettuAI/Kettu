@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Add01Icon, Edit02Icon, QrCodeIcon, UserSwitchIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Edit02Icon,
+  QrCodeIcon,
+  UserSwitchIcon,
+} from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
@@ -7,13 +13,16 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { openFleetUpdatesSettings } from './host-sections'
 import { useApply } from './use-apply'
 import { AddHostDialog } from './host-add'
 import {
@@ -406,6 +415,44 @@ export function HostState({
   )
 }
 
+/** Quiet inline jump link to Settings › Updates when a computer has an available or blocked update. */
+function HostUpdateLink({ hostId }: { hostId: string | null }) {
+  const { t } = useTranslation('settings')
+  const fleet = useFleetCombinedView()
+  if (isWeb) return null
+  const node = fleet.summary.nodes.find((n) => n.id === hostId)
+  if (!node) return null
+  const hasAttention =
+    node.phase === 'failed' ||
+    node.phase === 'awaiting_confirmation' ||
+    node.phase === 'awaiting_host' ||
+    (node.phase === 'restarting' && node.restartTimedOut) ||
+    ((node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      Boolean(node.targetVersion))
+  const hasUpdate =
+    hasAttention ||
+    node.phase === 'available' ||
+    node.phase === 'ready' ||
+    node.phase === 'ready_self_hold' ||
+    node.phase === 'downloading' ||
+    node.phase === 'waiting_idle'
+  if (!hasUpdate) return null
+  return (
+    <button
+      type="button"
+      data-tone={hasAttention ? 'attention' : undefined}
+      className="k-host-update-link"
+      onClick={(event) => {
+        event.stopPropagation()
+        openFleetUpdatesSettings({ hostId })
+      }}
+    >
+      <span>{t('hosts.goToUpdates')}</span>
+      <Icon icon={ArrowRight01Icon} size={12} />
+    </button>
+  )
+}
+
 /**
  * A host's state at the end of its row: CPU and memory while it is online and reports them,
  * read every 2 s while the list shows, else whether it is online.
@@ -414,7 +461,12 @@ function HostEnd({ host }: { host: HostStatus }) {
   const online = host.connection.state === 'online'
   useLoadWatch(host.id, online)
   const live = useLiveLoad(host.id)
-  return online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />
+  return (
+    <span className="k-end">
+      <HostUpdateLink hostId={host.id} />
+      {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
+    </span>
+  )
 }
 
 /** This computer, first in the list; supports inline renaming synced with `remote.name`. */
@@ -464,11 +516,10 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
             .join(' \u00b7 ')}
         </ItemLine>
       </Thing>
-      {live && (
-        <span className="ui-sg-control k-load-self">
-          <LoadColumns load={live.load} />
-        </span>
-      )}
+      <span className="ui-sg-control k-load-self">
+        <HostUpdateLink hostId={null} />
+        {live && <LoadColumns load={live.load} />}
+      </span>
     </div>
   )
 }

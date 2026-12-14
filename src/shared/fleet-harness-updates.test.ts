@@ -7,7 +7,12 @@ import {
   deriveFleetHarnessSummary,
   deriveFleetPopoverSections,
   FLEET_UPDATE_ROW,
+  fleetClientDismissId,
+  fleetHarnessDismissId,
   fleetHarnessKey,
+  fleetNodeRowId,
+  fleetTaskRowId,
+  isLocalUpdateDismissed,
   MultiHostHarnessQueue,
   parseFleetHarnessKey,
   resolveFleetUpdatesNavigation,
@@ -678,16 +683,19 @@ describe('deriveFleetCombinedView & self restart holding', () => {
     expect(shown.overallPhase).toBe('attention')
     expect(shown.shouldShowSidebar).toBe(true)
     expect(shown.dismissKey).toBeTruthy()
+    expect(shown.activeDismissIds).toEqual([fleetClientDismissId('h1', '0.1.67')])
 
     const hidden = deriveFleetCombinedView(attentionClients, emptyHarnesses, {
       dismissedKey: shown.dismissKey,
+      dismissedTaskIds: shown.activeDismissIds,
       batchActive: true,
     })
     expect(hidden.shouldShowSidebar).toBe(false)
     expect(hidden.shouldShowSettingsCard).toBe(true)
 
-    // A new failure produces a different dismissKey so the banner reappears.
-    const nextFailedRemote = deriveFleetNode({
+    // Volatile error wording or confirmation requestId churn on the SAME host & version MUST NOT
+    // bounce the dismissed card back.
+    const nextFailedSameVersion = deriveFleetNode({
       id: 'h1',
       name: 'JJJJdesktop',
       platform: 'win32',
@@ -716,16 +724,120 @@ describe('deriveFleetCombinedView & self restart holding', () => {
       batchSkipped: false,
       now: 1_700_000_000_000,
     })
-    const nextAttentionClients = deriveFleetSummary([nextFailedRemote], {
-      checkingAll: false,
-      batchActive: true,
+    const stillDismissed = deriveFleetCombinedView(
+      deriveFleetSummary([nextFailedSameVersion], { checkingAll: false, batchActive: true }),
+      emptyHarnesses,
+      {
+        dismissedKey: shown.dismissKey,
+        dismissedTaskIds: shown.activeDismissIds,
+        batchActive: true,
+      },
+    )
+    expect(stillDismissed.activeDismissIds).toEqual(shown.activeDismissIds)
+    expect(stillDismissed.shouldShowSidebar).toBe(false)
+
+    // A newer version or brand-new failing host produces a new task ID and resurfaces cleanly.
+    const newerVersionNode = deriveFleetNode({
+      id: 'h1',
+      name: 'JJJJdesktop',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.66',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.66',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        state: { kind: 'error', message: 'download timed out', manual: false },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.68',
+      inBatch: true,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
     })
-    const resurfaced = deriveFleetCombinedView(nextAttentionClients, emptyHarnesses, {
-      dismissedKey: shown.dismissKey,
-      batchActive: true,
-    })
-    expect(resurfaced.dismissKey).not.toBe(shown.dismissKey)
+    const resurfaced = deriveFleetCombinedView(
+      deriveFleetSummary([newerVersionNode], { checkingAll: false, batchActive: true }),
+      emptyHarnesses,
+      {
+        dismissedKey: shown.dismissKey,
+        dismissedTaskIds: shown.activeDismissIds,
+        batchActive: true,
+      },
+    )
+    expect(resurfaced.activeDismissIds).toEqual([fleetClientDismissId('h1', '0.1.68')])
     expect(resurfaced.shouldShowSidebar).toBe(true)
+  })
+
+  it('keeps dismissed when remaining tasks shrink to a subset and suppresses covered local card items', () => {
+    const dismissedIds = [
+      fleetClientDismissId(null, '0.1.73'),
+      fleetClientDismissId('h1', '0.1.73'),
+      fleetHarnessDismissId(null, 'codex', '0.177.4'),
+    ]
+    const onlyH1Remaining = deriveFleetNode({
+      id: 'h1',
+      name: 'Windows PC',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.72',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.72',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        state: { kind: 'ready', version: '0.1.73' },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.73',
+      inBatch: false,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const emptyHarnesses = deriveFleetHarnessSummary({
+      hosts: [],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+
+    const subsetView = deriveFleetCombinedView(
+      deriveFleetSummary([onlyH1Remaining], { checkingAll: false, batchActive: false }),
+      emptyHarnesses,
+      { dismissedKey: null, dismissedTaskIds: dismissedIds, batchActive: false },
+    )
+    expect(subsetView.shouldShowSidebar).toBe(false)
+
+    // Covered local update items stay suppressed; a newer local version resurfaces immediately.
+    expect(
+      isLocalUpdateDismissed(
+        [fleetClientDismissId(null, '0.1.73'), fleetHarnessDismissId(null, 'codex', '0.177.4')],
+        dismissedIds,
+      ),
+    ).toBe(true)
+    expect(isLocalUpdateDismissed([fleetClientDismissId(null, '0.1.74')], dismissedIds)).toBe(false)
+    expect(isLocalUpdateDismissed([], dismissedIds)).toBe(false)
   })
 
   it('allows dismissing a done-phase sidebar banner that still has a manual/old_daemon task', () => {
@@ -805,7 +917,7 @@ describe('deriveFleetCombinedView & self restart holding', () => {
     })
     expect(shown.overallPhase).toBe('done')
     expect(shown.shouldShowSidebar).toBe(true)
-    expect(shown.dismissKey).toContain('s:h2:link_only:0.1.67')
+    expect(shown.dismissKey).toContain(fleetClientDismissId('h2', '0.1.67'))
 
     const hidden = deriveFleetCombinedView(summary, emptyHarnesses, {
       dismissedKey: shown.dismissKey,
@@ -1027,17 +1139,24 @@ describe('deriveFleetCardGroups, popover sections, navigation target, and surfac
     expect(mixedSections.showUpdateAll).toBe(true)
   })
 
-  it('always resets Settings host scope to local and targets the fleet-update anchor', () => {
+  it('always resets Settings host scope to local and targets the global Settings › Updates section', () => {
     const fromRemote = resolveFleetUpdatesNavigation('remote-host-1')
     expect(fromRemote).toEqual({
       hostId: null,
-      section: 'remote',
+      section: 'updates',
       item: null,
       row: FLEET_UPDATE_ROW,
       resetHostScope: true,
     })
     expect(resolveFleetUpdatesNavigation(null).resetHostScope).toBe(false)
-    expect(settingsPlace('hosts', null).section).toBe(fromRemote.section)
+    expect(settingsPlace('updates', null).section).toBe(fromRemote.section)
+
+    const taskTarget = resolveFleetUpdatesNavigation(null, fleetTaskRowId('confirm-unsaved:win'))
+    expect(taskTarget.row).toBe('fleet-task:confirm-unsaved:win')
+    const nodeTarget = resolveFleetUpdatesNavigation('win', fleetNodeRowId('win'))
+    expect(nodeTarget.section).toBe('updates')
+    expect(nodeTarget.row).toBe('fleet-node:win')
+    expect(nodeTarget.resetHostScope).toBe(true)
   })
 
   it('unmounts the ProtectedSurface wrapper when dismissed or once all pending tasks clear out', () => {
