@@ -3367,6 +3367,23 @@
       "name_web": "电脑的名字",
       "description": "你的设备上显示的这台电脑的名字。"
     },
+    "remoteDesktop": {
+      "name": "远程桌面",
+      "description": "让已配对设备通过端到端加密通道查看并操控这台电脑的桌面画面。",
+      "keywords": "远程桌面 远控 投屏 屏幕 共享 控制 remote desktop screen marketplace 插件",
+      "manage": "在市场中管理",
+      "install": "前往市场安装",
+      "openAria": "在 Marketplace 中管理远程桌面",
+      "installAria": "前往 Marketplace 安装远程桌面",
+      "status": {
+        "notInstalled": "未安装 · 可前往 Marketplace › 发现 › 插件 按需安装",
+        "permissionsRequired": "需要授权 · 前往市场授予屏幕录制与辅助功能权限",
+        "off": "已关闭 · 前往市场开启后允许已配对设备查看或控制桌面",
+        "ready": "已就绪 · 已配对设备可查看并控制此桌面",
+        "connected_one": "连接中 · 当前 {{count}} 台设备正在查看",
+        "connected_other": "连接中 · 当前 {{count}} 台设备正在查看"
+      }
+    },
     "devices": {
       "group": "设备",
       "emptyTitle": "还没有设备",

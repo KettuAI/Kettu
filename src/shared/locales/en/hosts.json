@@ -88,6 +88,7 @@
     "noH264": "The device does not encode H.264",
     "encoderFailed": "The device could not start its encoder",
     "videoDisabled": "The device disabled video",
+    "mainRelayRestricted": "Device screen streaming is disabled over the primary fallback relay (reserved for session and config sync). Connect via direct LAN/VPN, a regional relay node, or a self-hosted relay.",
     "helperErrors": {
       "no-device": "Connect the device with a USB cable",
       "unsupported-ios": "This iOS version has no screen service",
@@ -96,6 +97,9 @@
       "not-paired": "Trust this computer on the device",
       "camera-in-use": "An app on the device is using the camera or microphone"
     }
+  },
+  "remoteDesktop": {
+    "mainRelayRestricted": "Video streaming is disabled over the primary fallback relay (reserved for session and config sync). Connect via direct LAN/VPN, a regional relay node, or a self-hosted relay."
   },
   "push": {
     "deviceRequestTitle": "{{device}} wants to connect to {{host}}",

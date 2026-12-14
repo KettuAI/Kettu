@@ -279,6 +279,9 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
+/** How a device connection reached the host: direct/SSH, a regional or own relay, or the official primary fallback relay. */
+export type AcceptVia = 'direct' | 'relay' | 'main-relay'
+
 /** The host's side of every device connection. */
 export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
@@ -317,9 +320,9 @@ export class RemoteServer {
    * Takes a device's connection, which ends at its first message unless that names a device.
    * Only one the relay joined, and so signed in to the host's account, may ask to be added.
    */
-  accept(transport: Transport, via: 'direct' | 'relay' = 'direct'): void {
+  accept(transport: Transport, via: AcceptVia = 'direct'): void {
     if (this.stopped) return transport.close()
-    this.connections.add(new DeviceConnection(transport, this, via === 'relay'))
+    this.connections.add(new DeviceConnection(transport, this, via))
   }
 
   /** The host's Kettu account now, null while it is signed in to none. */
@@ -782,11 +785,16 @@ class DeviceConnection {
   /** The discovery messages before the welcome, each handled after the one before. */
   private steps: Promise<void> = Promise.resolve()
 
+  readonly viaRelay: boolean
+  readonly viaMainRelay: boolean
+
   constructor(
     readonly transport: Transport,
     private readonly server: RemoteServer,
-    readonly viaRelay: boolean,
+    via: AcceptVia,
   ) {
+    this.viaRelay = via === 'relay' || via === 'main-relay'
+    this.viaMainRelay = via === 'main-relay'
     const { options } = server
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
     transport.onClose(() => this.end())
@@ -1096,6 +1104,7 @@ class DeviceConnection {
       const lane = new HostDataLane({
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        viaMainRelay: this.viaMainRelay,
         version,
         channel: this.channel!,
         transport: this.transport,
@@ -1481,6 +1490,7 @@ class DeviceSession {
         name: this.device.name,
         ...(connection.deviceListWatch ? { deviceListWatch: true as const } : {}),
       },
+      viaMainRelay: () => this.connection?.viaMainRelay === true,
       open: (portDevice) => server.options.openDevicePort?.(portDevice) ?? Promise.resolve(null),
       send: (value) => this.send(value),
       log: server.options.log,
@@ -1488,6 +1498,7 @@ class DeviceSession {
     this.remoteDesktop = new DeviceRemoteDesktop({
       device: { id: this.device.id, name: this.device.name },
       via: () => (this.connection?.viaRelay ? 'relay' : 'direct'),
+      viaMainRelay: () => this.connection?.viaMainRelay === true,
       open: (portDevice, via) =>
         server.options.openRemoteDesktopPort?.(portDevice, via) ?? Promise.resolve(null),
       send: (value) => this.send(value),
@@ -1516,6 +1527,10 @@ class DeviceSession {
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
+    if (connection.viaMainRelay) {
+      this.remoteDesktop?.movedToMainRelay()
+      this.devices?.movedToMainRelay()
+    }
     if (!wasForeground && this.foreground) this.syncHostShown()
     // After the switch, so its end is not taken for this session's. The device stopped using the
     // previous one, even when it is this one, so what it had half sent there it sends again.
