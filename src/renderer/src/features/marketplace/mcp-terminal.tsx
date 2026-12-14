@@ -15,6 +15,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
 import {
+  formatMcpTerminalError,
   MCP_TERMINAL_APPS,
   terminalApp,
   type McpTerminalApp,
@@ -44,6 +45,7 @@ import {
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { useApply } from '@renderer/features/settings/use-apply'
 import { mediumAgo } from '@renderer/lib/format'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadSiteIcons, requestSiteIcon, useSiteIcon } from '@renderer/stores/site-icons'
@@ -142,8 +144,21 @@ function TargetIcon({ target }: { target: McpTerminalTarget }) {
   )
 }
 
+const TRANSLATED_PORT_ERROR_CODES = new Set([
+  'window_revoked',
+  'host_restarted',
+  'host_offline',
+  'timeout',
+  'terminal_not_allowed',
+])
+
 function failed(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  const code = errorCode(error)
+  if (code && TRANSLATED_PORT_ERROR_CODES.has(code)) {
+    return formatMcpTerminalError(errorMessage(error))
+  }
+  const formatted = formatMcpTerminalError(error)
+  return formatMcpTerminalError(errorMessage(formatted), formatted)
 }
 
 /** Each agent's terminal row, read once it is shown and again as the host says files changed. */
