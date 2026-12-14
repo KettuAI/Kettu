@@ -48,6 +48,7 @@ import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Collapsible,
   CollapsibleContent,
@@ -98,6 +99,15 @@ export type AddProviderStart =
   | { kind: 'preset'; preset: ProviderPreset }
   | { kind: 'custom' }
   | { kind: 'import'; draft: ProviderImportLink; nonce: number }
+
+export interface AddProviderFromAgentOfficialOption {
+  isNativeProviders: boolean
+  defaultChecked: boolean
+}
+
+export interface AddProviderCreateOptions {
+  disableOfficial?: boolean
+}
 
 type ScreenState =
   { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
@@ -235,6 +245,7 @@ export function AddProviderDialog({
   presets,
   existingProviders = [],
   fromAgentId = null,
+  fromAgentOfficialOption = null,
   onOpenChange,
   onTest,
   onCreate,
@@ -245,9 +256,14 @@ export function AddProviderDialog({
   existingProviders?: readonly ModelProvider[]
   /** When opened from an Agent's detail page, auto-enables on that agent and shows an inline note. */
   fromAgentId?: AgentId | null
+  /** Present only when opened from an agent whose official/native source is currently enabled. */
+  fromAgentOfficialOption?: AddProviderFromAgentOfficialOption | null
   onOpenChange: (open: boolean) => void
   onTest: (input: ProviderTestInput) => Promise<ProviderTestResult>
-  onCreate: (input: ProviderCreateInput) => Promise<ModelProvider>
+  onCreate: (
+    input: ProviderCreateInput,
+    options?: AddProviderCreateOptions,
+  ) => Promise<ModelProvider>
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId } = useHostScope()
@@ -292,6 +308,10 @@ export function AddProviderDialog({
   )
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const canOfferDisableOfficial = Boolean(fromAgentId && fromAgentOfficialOption)
+  const [disableOfficial, setDisableOfficial] = useState(() =>
+    Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked),
+  )
 
   const keyInputRef = useRef<HTMLInputElement>(null)
   const addressInputRef = useRef<HTMLInputElement>(null)
@@ -332,6 +352,7 @@ export function AddProviderDialog({
     setTestResult(null)
     setModels(next.kind === 'preset' ? buildInitialModelsFromPreset(next.preset) : [])
     setSaveError(null)
+    setDisableOfficial(Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked))
   }
 
   const applyImportDraft = (draft: ProviderImportLink) => {
@@ -454,6 +475,7 @@ export function AddProviderDialog({
       setLinkBarOpen(false)
       setLinkInput('')
       setLinkError(null)
+      setDisableOfficial(Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked))
       if (start.kind === 'import') {
         applyImportDraft(start.draft)
       } else {
@@ -738,7 +760,13 @@ export function AddProviderDialog({
               balanceSpec: finalBalanceSpec,
               models,
             }
-      await onCreate(input)
+      const shouldDisableOfficial =
+        canOfferDisableOfficial && (testPassed || canSubmit) && disableOfficial
+      if (canOfferDisableOfficial) {
+        await onCreate(input, { disableOfficial: shouldDisableOfficial })
+      } else {
+        await onCreate(input)
+      }
       onOpenChange(false)
     } catch (e) {
       setSaveError(errorMessage(e))
@@ -1601,6 +1629,37 @@ export function AddProviderDialog({
                   )}
                 </p>
               )}
+
+              {canOfferDisableOfficial &&
+                fromAgentId &&
+                fromAgentOfficialOption &&
+                (testPassed || canSubmit) && (
+                  <label className="kmp-m5-off">
+                    <Checkbox
+                      checked={disableOfficial}
+                      onCheckedChange={(checked) => setDisableOfficial(checked === true)}
+                    />
+                    <span className="kmp-m5-off__body">
+                      <span className="kmp-m5-off__title">
+                        {t(
+                          fromAgentOfficialOption.isNativeProviders
+                            ? 'providers.add.disableNativeTitle'
+                            : 'providers.add.disableOfficialTitle',
+                          { agent: agentName(fromAgentId, hostId) },
+                        )}
+                      </span>
+                      <span className="kmp-m5-off__desc">
+                        {t(
+                          fromAgentOfficialOption.defaultChecked
+                            ? 'providers.add.disableOfficialSignedOutDesc'
+                            : fromAgentOfficialOption.isNativeProviders
+                              ? 'providers.add.disableNativeDesc'
+                              : 'providers.add.disableOfficialDesc',
+                        )}
+                      </span>
+                    </span>
+                  </label>
+                )}
 
               <ControlError error={saveError} wrap />
             </div>

@@ -1930,6 +1930,17 @@
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
       "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
+      "modelSources": {
+        "label": "Model sources",
+        "officialEnabledHint": "Use this agent’s official account and native models",
+        "nativeEnabledHint": "Use the CLI’s built-in providers and models",
+        "emptyProvidersHint": "No Model APIs configured yet. You can add one on the agent detail page after adding.",
+        "effectProviderOnly_one": "Ready via {{count}} selected Model API — no official sign-in prompt and official models stay hidden.",
+        "effectProviderOnly_other": "Ready via {{count}} selected Model APIs — no official sign-in prompt and official models stay hidden.",
+        "effectNone": "Official source is off and no Model API is selected. Add and turn on a Model API on the agent detail page after adding.",
+        "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
+        "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
+      },
       "submit": "Add agent"
     },
     "key": {
@@ -4966,6 +4977,11 @@
       "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
       "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
+      "disableOfficialTitle": "Also turn off {{agent}}’s official account",
+      "disableNativeTitle": "Also turn off {{agent}}’s CLI native models",
+      "disableOfficialDesc": "Hide all official native models and run only with Model APIs. Your terminal sign-in stays intact and can be turned back on anytime.",
+      "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
+      "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
       "importLink": {
         "placeholder": "Paste a kettu://provider/import?... link",

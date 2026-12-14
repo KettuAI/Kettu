@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
@@ -95,6 +96,8 @@ export interface RoutineAgents {
   /** Reads the agent's plan limits again from its own report; nothing for an agent without one. */
   readLimits(agentId: AgentId): Promise<void>
   name(agentId: AgentId): string
+  /** Whether the agent's official/native source is disabled (bypassing official plan limits). */
+  isOfficialDisabled?(agentId: AgentId): boolean
 }
 
 export interface RoutineBotBridge {
@@ -680,22 +683,35 @@ export class RoutinesManager {
    */
   private held(routine: Routine): boolean {
     const model = this.modelOf(routine)
+    if (this.bypassesOfficialLimits(routine.agentId, model)) return false
     if (this.scheduler.pauseOf(routine.agentId, model)) return true
     return (
       !this.limitsStale(routine.agentId) && this.scheduler.check(routine.agentId, model) !== null
     )
   }
 
+  /** Whether this routine bypasses official plan-limit checks (third-party Model API or officialDisabled). */
+  private bypassesOfficialLimits(agentId: AgentId, model: string | null): boolean {
+    if (this.deps.agents.isOfficialDisabled?.(agentId) === true) return true
+    return model !== null && decodeProviderModelChoice(model) !== null
+  }
+
   /** The model a routine runs on: its own model option, else the agent's; null when unknown. */
   private modelOf(routine: Routine): string | null {
     const option = this.deps.agents.modelOption(routine.agentId)
-    if (!option) return null
-    const own = routine.options.find((o) => o.id === option.id)?.value ?? option.value
+    const own =
+      (option ? routine.options.find((o) => o.id === option.id)?.value : undefined) ??
+      routine.options.find((o) => o.id === 'model')?.value ??
+      routine.options.find(
+        (o) => typeof o.value === 'string' && decodeProviderModelChoice(o.value) !== null,
+      )?.value ??
+      option?.value
     return typeof own === 'string' ? own : null
   }
 
   /** The agent's plan limits that hold back `model`. */
   private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
+    if (this.bypassesOfficialLimits(agentId, model)) return []
     const limits = this.deps.agents.limits(agentId)
     const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
     return option ? limitsForModel(limits, option) : limits
@@ -1046,14 +1062,19 @@ export class RoutinesManager {
     this.emit(live.run)
     void this.publish(routine.id)
     this.setWorking()
-    if (scheduled && this.limitsStale(routine.agentId)) {
+    const routineModel = this.modelOf(routine)
+    if (
+      scheduled &&
+      !this.bypassesOfficialLimits(routine.agentId, routineModel) &&
+      this.limitsStale(routine.agentId)
+    ) {
       await this.readLimits(routine.agentId)
       if (this.runs.get(live.run.id) !== live || this.stopped) return
       if (live.intent) {
         this.finish(live, 'cancelled', {})
         return
       }
-      if (this.scheduler.check(routine.agentId, this.modelOf(routine))) {
+      if (this.scheduler.check(routine.agentId, routineModel)) {
         this.skipHeld(live)
         return
       }

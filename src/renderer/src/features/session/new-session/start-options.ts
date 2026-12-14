@@ -1,6 +1,12 @@
 import type { AgentOptions, AgentStatus, HarnessReason } from '@shared/agent-host'
-import { isStartMode } from '@shared/agents'
+import {
+  buildProviderEffortOption,
+  decodeProviderModelChoice,
+  providerEffortOptionId,
+} from '@shared/agent-providers'
+import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import type { ModelProvider } from '@shared/providers'
 import { isSpeedOption, modelHasNoSpeeds, speedValueForOption } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { harnessReason, programHere, sharedReason } from '@renderer/features/agents/harness-problem'
@@ -8,6 +14,7 @@ import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agen
 import {
   modelLists,
   moreInOrder,
+  resolveProviderModelName,
   type KeptModels,
   type ModelLists,
   type ModelRead,
@@ -466,6 +473,91 @@ export function agentLists(agent: MenuAgent): ModelLists | null {
   return modelLists(option.choices, String(option.value), agent.kept)
 }
 
+/** An agent's official/non-provider model lists alone, so Model API models stay outside More models. */
+export function officialAgentLists(agent: MenuAgent): ModelLists | null {
+  const option = agent.model
+  if (!option?.choices?.length) return null
+  const officialChoices = option.choices.filter((c) => decodeProviderModelChoice(c.value) === null)
+  if (officialChoices.length === 0) return null
+  return modelLists(officialChoices, String(option.value), agent.kept)
+}
+
+/** Resolves display metadata for an encoded Model API model choice, or null for native models. */
+export function resolveProviderChoiceLabel(
+  value: string | null | undefined,
+  providers: readonly ModelProvider[],
+  officialReads?: readonly ModelRead[],
+): {
+  providerId: string
+  providerName: string | null
+  modelId: string
+  modelName: string
+  fullName: string
+} | null {
+  if (!value) return null
+  const decoded = decodeProviderModelChoice(value)
+  if (!decoded) return null
+  const provider = providers.find((p) => p.id === decoded.providerId)
+  const entry = provider?.models.find((m) => m.id === decoded.modelId)
+  const modelName = resolveProviderModelName(decoded.modelId, entry?.name, officialReads)
+  return {
+    providerId: decoded.providerId,
+    providerName: provider?.name ?? null,
+    modelId: decoded.modelId,
+    modelName,
+    fullName: provider ? `${provider.name} · ${modelName}` : modelName,
+  }
+}
+
+/** Resolves a display name for an effort level on an encoded Model API model choice. */
+export function resolveProviderChoiceEffortLabel(
+  agentId: AgentId,
+  modelValue: string | null | undefined,
+  effortValue: string | null | undefined,
+  providers: readonly ModelProvider[],
+): string | null {
+  if (!effortValue || !modelValue) return null
+  const decoded = decodeProviderModelChoice(modelValue)
+  if (!decoded) return null
+  const provider = providers.find((p) => p.id === decoded.providerId)
+  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
+  const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
+  return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
+}
+
+/**
+ * Updates an agent's option map after choosing `(agentId, model)` in `AgentMenu`:
+ * works even when `entry` is uncached (using `'model'` and the harness's provider effort id),
+ * and preserves encoded Model API choices plus their effort without clamping to official lists.
+ */
+export function applyMenuModelChoice(
+  entry: AgentOptions | undefined,
+  agentId: AgentId,
+  seed: OptionValues,
+  model: string | null,
+): OptionValues {
+  const modelOpt = entry?.config.find((o) => o.category === 'model')
+  const modelId = modelOpt?.id ?? 'model'
+  const next: OptionValues = { ...seed }
+  if (model === null) {
+    delete next[modelId]
+    if (modelId !== 'model') delete next.model
+  } else {
+    next[modelId] = model
+    if (modelId !== 'model') delete next.model
+  }
+  if (!entry) return next
+  const decoded = model !== null ? decodeProviderModelChoice(model) : null
+  if (!decoded) return startValues(entry, next)
+  const settled = startValues(entry, next)
+  settled[modelId] = model!
+  const effortId = providerEffortOptionId(harnessOf(agentId))
+  if (effortId && typeof next[effortId] === 'string') {
+    settled[effortId] = next[effortId]
+  }
+  return settled
+}
+
 export interface MenuAgent {
   agentId: AgentId
   name: string
@@ -520,17 +612,28 @@ export function menuGroups(
     const lists = agentLists(agent)!
     if (!q) {
       const keys = (list: readonly ModelRead[]) => list.map((r) => itemKey(agent.agentId, r.value))
-      const items = keys(lists.main)
-      if (lists.more.length > 0) items.push(moreKey(agent.agentId))
-      if (expanded === agent.agentId) items.push(...keys(moreInOrder(lists.more)))
+      const official = officialAgentLists(agent)
+      const providerReads = lists.all.filter((r) => decodeProviderModelChoice(r.value) !== null)
+      const items: string[] = []
+      if (official) {
+        items.push(...keys(official.main))
+        if (official.more.length > 0) items.push(moreKey(agent.agentId))
+        if (expanded === agent.agentId) items.push(...keys(moreInOrder(official.more)))
+      }
+      if (providerReads.length > 0) items.push(...keys(providerReads))
       groups.push({ agentId: agent.agentId, items })
       continue
     }
     const items = lists.all
-      .filter(
-        ({ choice: c }) =>
-          byName || contains(`${c.name} ${c.value} ${c.description ?? ''} ${c.group ?? ''}`, q),
-      )
+      .filter(({ choice: c }) => {
+        if (byName) return true
+        const decoded = decodeProviderModelChoice(c.value)
+        const searchableId = decoded ? decoded.modelId : c.value
+        return contains(
+          `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''}`,
+          q,
+        )
+      })
       .map((r) => itemKey(agent.agentId, r.value))
     if (items.length > 0) groups.push({ agentId: agent.agentId, items })
   }

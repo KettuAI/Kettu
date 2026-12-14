@@ -2,8 +2,11 @@
 // the directory lists it under, and a step's pin as the agent menu's option values.
 
 import type { AgentOptions } from '@shared/agent-host'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
+import type { ModelProvider } from '@shared/providers'
 import {
   canRunWorkflowSteps,
   LEGACY_OFFICIAL,
@@ -19,9 +22,14 @@ import {
 } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { applyFastOption, explicitFastFromValues, fastValueFromConfig } from '@shared/workflow-fast'
-import { startConfig } from '@renderer/features/session/new-session/start-options'
+import {
+  resolveProviderChoiceEffortLabel,
+  resolveProviderChoiceLabel,
+  startConfig,
+} from '@renderer/features/session/new-session/start-options'
 import { i18n } from '@renderer/lib/i18n'
 import type { OptionValues } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { matchesText } from './model'
 
 /**
@@ -296,13 +304,17 @@ function levelOption(entry: AgentOptions, model: string | null): ConfigOption | 
 
 /** The agent menu's values for a pin: its model, effort and optional fast mode under the agent's option ids. */
 export function pinValues(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  if (!entry) return {}
   const values: OptionValues = {}
-  const model = modelOption(entry)
-  if (model && pick.model !== null) values[model.id] = pick.model
-  const level = levelOption(entry, pick.model)
-  if (level && pick.effort !== null) values[level.id] = pick.effort
-  applyFastOption(values, entry.config, pick.fast)
+  const model = entry ? modelOption(entry) : undefined
+  const modelId = model?.id ?? 'model'
+  if (pick.model !== null) values[modelId] = pick.model
+  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
+  const effortId =
+    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
+    (entry ? levelOption(entry, pick.model)?.id : undefined) ??
+    providerEffortOptionId(harnessOf(pick.agentId))
+  if (effortId && pick.effort !== null) values[effortId] = pick.effort
+  if (entry) applyFastOption(values, entry.config, pick.fast)
   return values
 }
 
@@ -316,13 +328,30 @@ export function pinOf(
   values: OptionValues,
   model: string | null = null,
 ): StepPick {
-  if (!entry) {
-    const explicitFast = explicitFastFromValues(values)
+  const modelOpt = entry ? modelOption(entry) : undefined
+  const modelId = modelOpt?.id ?? 'model'
+  const rawModel =
+    typeof values[modelId] === 'string'
+      ? (values[modelId] as string)
+      : modelId !== 'model' && typeof values.model === 'string'
+        ? (values.model as string)
+        : null
+  const effectiveRaw = rawModel ?? model
+  const isProviderModel = Boolean(effectiveRaw && decodeProviderModelChoice(effectiveRaw))
+  if (!entry || isProviderModel) {
+    const effortId =
+      providerEffortOptionId(harnessOf(agentId)) ??
+      (entry ? levelOption(entry, effectiveRaw)?.id : undefined)
+    const effort =
+      effortId && typeof values[effortId] === 'string' ? (values[effortId] as string) : null
+    const fast = entry
+      ? fastValueFromConfig(startConfig(entry, values))
+      : explicitFastFromValues(values)
     return {
       agentId,
-      model,
-      effort: null,
-      ...(explicitFast !== undefined ? { fast: explicitFast } : {}),
+      model: effectiveRaw,
+      effort,
+      ...(fast !== undefined ? { fast } : {}),
     }
   }
   const config = startConfig(entry, values)
@@ -341,7 +370,22 @@ export function pinOf(
 export function pinNames(
   entry: AgentOptions | undefined,
   pick: StepPick,
+  providers?: readonly ModelProvider[],
 ): { model: string | null; effort: string | null } {
+  const resolvedProviders =
+    providers ?? useAgentProvidersStore.getState().byHost.__local__?.providers ?? []
+  const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
+  if (providerModel) {
+    return {
+      model: providerModel.modelName,
+      effort: resolveProviderChoiceEffortLabel(
+        pick.agentId,
+        pick.model,
+        pick.effort,
+        resolvedProviders,
+      ),
+    }
+  }
   const model = entry ? modelOption(entry) : undefined
   const level = entry ? levelOption(entry, pick.model) : undefined
   const name = (option: ConfigOption | undefined, value: string | null) =>

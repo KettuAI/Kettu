@@ -307,6 +307,8 @@ export interface SideQuestionOverrides {
   effort?: string | null
   /** Optional fast-mode override (unset follows the session's fast mode or target default). */
   fast?: boolean | null
+  /** Optional Model API provider launch spec injected for hidden/forked side-chat sessions. */
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /** A side question as a connection answers it. */

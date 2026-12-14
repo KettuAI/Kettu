@@ -2483,7 +2483,15 @@ export class ClaudeConnection implements AgentConnection {
     options?: SideQuestionOverrides,
   ): Promise<string> {
     const sessionId = randomUUID()
-    const session = await this.open(sessionId, dir, { hidden: 'sample' }, { resume: false })
+    const session = await this.open(
+      sessionId,
+      dir,
+      {
+        hidden: 'sample',
+        ...(options?.providerLaunch ? { providerLaunch: options.providerLaunch } : {}),
+      },
+      { resume: false },
+    )
     const cancel = (): void => void this.cancel(sessionId).catch(() => {})
     try {
       signal.throwIfAborted()

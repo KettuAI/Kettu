@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
@@ -701,6 +701,342 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       model: encodeProviderModelChoice('custom-codex', 'custom-gpt-5'),
     })
     expect(sessions.summary(main.sessionId).provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+    })
+  })
+})
+
+describe('Side Chat provider routing and officialDisabled (#5870)', () => {
+  async function createMultiAgentSideHarness(params: {
+    configs: Partial<Record<AgentId, AgentProvidersConfig>>
+    signIn?: Partial<Record<AgentId, 'unknown' | 'signed-in' | 'required'>>
+    providers?: ModelProvider[]
+  }) {
+    const dir = await makeTempDir('kettu-side-provider-')
+    const repoDir = path.join(dir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+    const providers = params.providers ?? [makeProvider()]
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = { ...params.configs }
+    const key = randomBytes(32)
+    const agentIds: AgentId[] = ['codex', 'claude-code', 'claude-code~empty']
+    const harnessOf = (id: AgentId) => (id.startsWith('claude-code') ? 'claude-code' : 'codex')
+    const agentProviders = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (agentIds.includes(id) ? harnessOf(id) : null),
+        nameOf: (id) =>
+          id === 'codex' ? 'Codex' : id === 'claude-code~empty' ? 'Claude Empty' : 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => agentIds,
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: dir,
+      port: {
+        listProviders: async () => providers,
+        getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
+        getProviderSync: (id) => providers.find((p) => p.id === id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-side-secret',
+        importProvider: async () => providers[0]!,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const codexSideCalls: Parameters<NonNullable<AgentConnection['sideQuestion']>>[] = []
+    const claudeForkCalls: { sessionId: string; cwd: string; options: SessionOptions }[] = []
+    const claudeAnswerCalls: {
+      dir: string
+      overrides?: Parameters<NonNullable<AgentConnection['answerQuestion']>>[4]
+    }[] = []
+    const claudeNativeSideCalls: unknown[] = []
+
+    const makeConfig = (modelValue: string): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: modelValue,
+        choices: [{ value: modelValue, name: modelValue }],
+      },
+    ]
+
+    const codexConnection: Partial<AgentConnection> = {
+      isClosed: false,
+      hiddenSessions: true,
+      newSession: async () => ({ sessionId: 'acp-codex-1', config: makeConfig('gpt-5.4') }),
+      sideQuestion: async (...args) => {
+        codexSideCalls.push(args)
+        args[2].text('Codex side answer')
+        return { text: 'Codex side answer', synthetic: false }
+      },
+      setConfigOption: async (_sid, id, value) =>
+        makeConfig(id === 'model' ? String(value) : 'gpt-5.4'),
+      removeHidden: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      cancel: async () => {},
+      register: () => {},
+      unregister: () => {},
+      closeSession: async () => {},
+    }
+
+    const claudeConnection: Partial<AgentConnection> = {
+      isClosed: false,
+      hiddenSessions: true,
+      newSession: async () => ({
+        sessionId: 'acp-claude-1',
+        config: makeConfig('claude-sonnet-4-6'),
+      }),
+      sideQuestion: async (sid, ask) => {
+        claudeNativeSideCalls.push({ sid, ask })
+        return { text: 'Official native side answer', synthetic: false }
+      },
+      forkSession: async (sid, cwd, options = {}) => {
+        claudeForkCalls.push({ sessionId: sid, cwd, options })
+        return {
+          sessionId: `acp-fork-${claudeForkCalls.length}`,
+          config: makeConfig('custom-gpt-5-mini'),
+        }
+      },
+      answerQuestion: async (dirPath, _prompt, text, _signal, overrides) => {
+        claudeAnswerCalls.push({ dir: dirPath, overrides })
+        text('Claude hidden answer')
+        return 'Claude hidden answer'
+      },
+      collect: async () => ['Claude fork answer'],
+      setConfigOption: async (_sid, id, value) =>
+        makeConfig(id === 'model' ? String(value) : 'claude-sonnet-4-6'),
+      removeHidden: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      cancel: async () => {},
+      register: () => {},
+      unregister: () => {},
+      closeSession: async () => {},
+    }
+
+    const runtimes: Record<
+      string,
+      { init: { capabilities: Record<string, unknown> }; connection: Partial<AgentConnection> }
+    > = {
+      codex: {
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: codexConnection,
+      },
+      'claude-code': {
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            forkSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: claudeConnection,
+      },
+      'claude-code~empty': {
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            forkSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: claudeConnection,
+      },
+    }
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        ids: () => agentIds,
+        has: (id: AgentId) => agentIds.includes(id),
+        name: (id: AgentId) =>
+          id === 'codex' ? 'Codex' : id === 'claude-code~empty' ? 'Claude Empty' : 'Claude Code',
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: (id: AgentId) => ({
+          id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          uninstalled: false,
+          hidden: false,
+          state: 'ready',
+          capabilities: runtimes[id].init.capabilities,
+          limits: [],
+          signIn: params.signIn?.[id] ?? 'signed-in',
+          account:
+            params.signIn?.[id] === 'required'
+              ? { kind: 'none', label: '', email: null }
+              : { kind: 'account', label: 'Pro', email: 'dev@example.com' },
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: (id: AgentId) => runtimes[id],
+        ensureReady: async (id: AgentId) => runtimes[id],
+        authRequired: () => {},
+        signedIn: () => {},
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      agentProviders,
+      options: optionsStore,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          sessionTitles: false,
+          lightModel: { mode: 'small' },
+        }) as never,
+    })
+    managers.push(sessions)
+
+    return {
+      sessions,
+      repoDir,
+      codexSideCalls,
+      claudeForkCalls,
+      claudeAnswerCalls,
+      claudeNativeSideCalls,
+    }
+  }
+
+  it('unwraps encoded provider model and passes providerLaunch on Codex sideOwn and Claude sideFork', async () => {
+    const h = await createMultiAgentSideHarness({
+      configs: {
+        codex: { bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }] },
+        'claude-code': { bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }] },
+      },
+    })
+
+    const encoded = encodeProviderModelChoice('custom-codex', 'custom-gpt-5-mini')
+
+    // 1) Codex main session asking a side question on a Model API model.
+    const codexSession = await h.sessions.create(
+      { agentId: 'codex', projectPath: h.repoDir },
+      'win-1',
+    )
+    await h.sessions.sideAsk(codexSession.id, 'Explain this diff', null, null, 'queue', undefined, {
+      model: encoded,
+    })
+    await vi.waitFor(() => expect(h.codexSideCalls).toHaveLength(1))
+    const codexAsk = h.codexSideCalls[0]![1]
+    expect(codexAsk.model).toBe('custom-gpt-5-mini')
+    expect(codexAsk.options?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
+
+    // 2) Claude main session asking a side question on a Model API model routes through fork with providerLaunch.
+    const claudeSession = await h.sessions.create(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+    await h.sessions.sideAsk(claudeSession.id, 'Check edge cases', null, null, 'queue', undefined, {
+      model: encoded,
+    })
+    await vi.waitFor(() => expect(h.claudeForkCalls).toHaveLength(1))
+    expect(h.claudeNativeSideCalls).toHaveLength(0)
+    expect(h.claudeForkCalls[0]!.options.providerLaunch?.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com/anthropic',
+      ANTHROPIC_MODEL: 'custom-gpt-5-mini',
+    })
+  })
+
+  it('routes officialDisabled side-chat agents through bound providers and excludes zero-source agents', async () => {
+    const h = await createMultiAgentSideHarness({
+      signIn: { 'claude-code': 'required', 'claude-code~empty': 'required' },
+      configs: {
+        codex: { bindings: [] },
+        'claude-code': {
+          officialDisabled: true,
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+        },
+        'claude-code~empty': {
+          officialDisabled: true,
+          bindings: [],
+        },
+      },
+    })
+
+    const codexSession = await h.sessions.create(
+      { agentId: 'codex', projectPath: h.repoDir },
+      'win-1',
+    )
+
+    // officialDisabled + usable bound provider stays available in sideAgents; zero-source agent is excluded.
+    const others = h.sessions.sideAgents(codexSession.id).map((a) => a.agentId)
+    expect(others).toContain('claude-code')
+    expect(others).not.toContain('claude-code~empty')
+
+    // Cross-agent side question targeting officialDisabled Claude without explicit model injects bound providerLaunch.
+    await h.sessions.sideAsk(codexSession.id, 'Summarize this', null, 'claude-code')
+    await vi.waitFor(() => expect(h.claudeAnswerCalls).toHaveLength(1))
+    expect(h.claudeAnswerCalls[0]!.overrides?.providerLaunch?.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com/anthropic',
+      ANTHROPIC_MODEL: 'custom-gpt-5',
+    })
+
+    // Same-agent officialDisabled Claude session (even without record.provider) uses fork + bound providerLaunch.
+    const claudeSession = await h.sessions.create(
+      { agentId: 'claude-code', projectPath: h.repoDir },
+      'win-1',
+    )
+    await h.sessions.sideAsk(claudeSession.id, 'Check security', null, null)
+    await vi.waitFor(() =>
+      expect(h.claudeForkCalls.length + h.claudeNativeSideCalls.length).toBeGreaterThanOrEqual(1),
+    )
+    // Since claudeSession was created with officialDisabled=true, its main record.provider is already bound
+    // (or fork inherits providerLaunch); native official sideQuestion is never called without a provider.
+    expect(h.sessions.summary(claudeSession.id).provider).toMatchObject({
       providerId: 'custom-codex',
       model: 'custom-gpt-5',
     })

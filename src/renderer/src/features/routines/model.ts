@@ -1,6 +1,8 @@
 // How routines, their schedules and their runs read in the interface.
 
 import type { AgentOptions, Project } from '@shared/agent-host'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { markdownFirstLine } from '@shared/markdown-line'
 import {
   FAILED_RUN_STATUSES,
@@ -14,6 +16,7 @@ import {
   type RunView,
   type Schedule,
 } from '@shared/routines'
+import type { AgentId } from '@shared/thread'
 import { startConfig, startValues } from '@renderer/features/session/new-session/start-options'
 import { limitPhrase, shortDuration } from '@renderer/lib/format'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -545,12 +548,41 @@ export function optionValues(options: RoutineOption[]): OptionValues {
 }
 
 /** The model, model config and thought level values a routine saves for its agent. */
-export function routineOptions(entry: AgentOptions, values: OptionValues): RoutineOption[] {
+export function routineOptions(
+  entry: AgentOptions | undefined,
+  values: OptionValues,
+  agentId?: AgentId,
+): RoutineOption[] {
+  if (!entry) {
+    return Object.entries(values).map(([id, value]) => ({ id, value }))
+  }
   const wanted = startValues(entry, values)
   const kept = new Set(['model', 'model_config', 'thought_level'])
-  return startConfig(entry, values)
+  const out = startConfig(entry, values)
     .filter((option) => kept.has(option.category) && wanted[option.id] !== undefined)
     .map((option) => ({ id: option.id, value: wanted[option.id]! }))
+
+  const modelOpt = entry.config.find((o) => o.category === 'model')
+  const modelId = modelOpt?.id ?? 'model'
+  const rawModel =
+    typeof values[modelId] === 'string'
+      ? (values[modelId] as string)
+      : modelId !== 'model' && typeof values.model === 'string'
+        ? (values.model as string)
+        : null
+  if (rawModel && decodeProviderModelChoice(rawModel)) {
+    const upsert = (id: string, value: string | boolean) => {
+      const idx = out.findIndex((item) => item.id === id)
+      if (idx >= 0) out[idx] = { id, value }
+      else out.push({ id, value })
+    }
+    upsert(modelId, rawModel)
+    const effortId = providerEffortOptionId(harnessOf(agentId ?? entry.agentId))
+    if (effortId && typeof values[effortId] === 'string') {
+      upsert(effortId, values[effortId])
+    }
+  }
+  return out
 }
 
 /** The project a routine's runs work in, or null for its own scratch folder. */

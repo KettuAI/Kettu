@@ -1006,9 +1006,17 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         presets={presets}
         existingProviders={providers}
         fromAgentId={status.id}
+        fromAgentOfficialOption={
+          officialDisabled
+            ? null
+            : {
+                isNativeProviders,
+                defaultChecked: !isNativeProviders && status.signIn === 'required',
+              }
+        }
         onOpenChange={(next) => setAddState((prev) => ({ ...prev, open: next }))}
         onTest={providerActions.test}
-        onCreate={async (input) => {
+        onCreate={async (input, opts) => {
           const added = await providerActions.createProvider(input)
           await reloadHostProvidersList(hostId)
           try {
@@ -1029,6 +1037,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             })
             setAgentProviderConfig(hostId, status.id, nextCfg)
             ensureBridgeFor(added, nextCfg)
+            if (opts?.disableOfficial === true) {
+              await setAgentOfficialDisabled(hostId, status.id, true)
+            }
           } catch {
             await reloadAgentProviderConfig(hostId, status.id)
           }

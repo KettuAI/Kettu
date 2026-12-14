@@ -1921,6 +1921,15 @@
       "loginKeyHintDeepSeek": "DeepSeek 的 API key。",
       "loginKeyHintCodebuddy": "上面所选站点的 API key。",
       "loginKeyHintGlm": "Z.AI Coding Plan 的 API key。",
+      "modelSources": {
+        "label": "模型来源",
+        "officialEnabledHint": "使用该智能体的官方订阅与原生模型",
+        "nativeEnabledHint": "使用 CLI 内置的原生服务商与模型",
+        "emptyProvidersHint": "尚未配置模型 API，添加后可在智能体详情页添加。",
+        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型 API 运行，不提示官方登录，也不展示官方模型。",
+        "effectNone": "已关闭官方来源且尚未选择模型 API，建好后可在智能体详情页添加并开启模型 API。",
+        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
+      },
       "submit": "添加智能体"
     },
     "key": {
@@ -4891,6 +4900,11 @@
       "optionalEndpointPlaceholder": "可选 — 留空则自动探测",
       "nextFromAgent": "添加后会直接在 {{agent}} 里打开 {{provider}}。",
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
+      "disableOfficialTitle": "同时关闭 {{agent}} 的官方账号",
+      "disableNativeTitle": "同时关闭 {{agent}} 的 CLI 原生模型",
+      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
       "importLink": {
         "placeholder": "粘贴 kettu://provider/import?... 链接",
