@@ -62,9 +62,14 @@ import {
 import { clockTime, daysBefore, monthDay, monthDayTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
+import { WEBHOOKS_FEATURE } from '@shared/remote/relay'
+import { relayHostLabel } from '@shared/remote/relay-ui-model'
+import { isWeb } from '@renderer/lib/platform'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { useRemoteStore } from '@renderer/stores/remote'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { closeBotManage, openSession } from '@renderer/stores/view'
 import { Crumb, Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
@@ -98,22 +103,80 @@ function useCallTime() {
   }
 }
 
-/** Each webhook as a row with its state and a chevron to its page, then New webhook. */
+/** Each webhook as a row with its state and a chevron to its page, then ingress selector & New webhook. */
 export function WebhookRows({
   bot,
+  home = null,
   onOpen,
   onNew,
 }: {
   bot: BotView
+  home?: string | null
   onOpen: (id: string) => void
   onNew: () => void
 }) {
   const { t } = useTranslation('bots')
   const hooks = bot.webhooks ?? []
+  const ownRelays = useSettingsStore((s) => s.settings.remote.ownRelays)
+  const webhookRelayId = useSettingsStore((s) => s.settings.remote.webhookRelayId)
+  const ownReports = useRemoteStore((s) => s.status?.relay?.ownRelays ?? null)
+  const showRelaySelector =
+    !isWeb && home === null && (ownRelays.length >= 2 || webhookRelayId !== null)
   // A private Bot turns every call away, whatever each hook's own switch says.
   const off = isBotPrivate(bot)
+
+  const selectWebhookRelay = (next: string): void => {
+    const target = next === '' ? null : next
+    void window.kettu.settings
+      .update({ remote: { webhookRelayId: target } })
+      .catch((error: unknown) => warn(error))
+  }
+
   return (
     <RowGroup>
+      {showRelaySelector && (
+        <PlainRow name={t('manage.webhookRelayName')} line={t('manage.webhookRelayHint')}>
+          <SettingSelect
+            label={t('manage.webhookRelayName')}
+            value={
+              webhookRelayId && ownRelays.some((entry) => entry.id === webhookRelayId)
+                ? webhookRelayId
+                : ''
+            }
+            className="kbm-select"
+            options={[
+              {
+                value: '',
+                label: t('manage.webhookRelayAuto'),
+                hint: t('manage.webhookRelayAutoHint'),
+              },
+              ...ownRelays.map((entry) => {
+                const report =
+                  ownReports?.find((r) => r.id === entry.id) ??
+                  ownReports?.find((r) => r.url === entry.url)
+                const hostLabel = relayHostLabel(entry.url)
+                const display = entry.name?.trim()
+                  ? `${entry.name.trim()} (${hostLabel})`
+                  : hostLabel
+                const supportsWebhooks = report?.features?.includes(WEBHOOKS_FEATURE)
+                const hint = !entry.enabled
+                  ? t('manage.webhookRelayDisabled')
+                  : supportsWebhooks === true
+                    ? t('manage.webhookRelaySupported')
+                    : supportsWebhooks === false
+                      ? t('manage.webhookRelayUnsupported')
+                      : hostLabel
+                return {
+                  value: entry.id,
+                  label: display,
+                  hint,
+                }
+              }),
+            ]}
+            onChange={selectWebhookRelay}
+          />
+        </PlainRow>
+      )}
       {hooks.map((hook) => (
         <PlainRow
           key={hook.id}

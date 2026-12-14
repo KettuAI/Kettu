@@ -4,7 +4,7 @@
 //   3. Paste a list (CSV batch with live parse preview)
 // Every added server is automatically checked on the Servers page after closing.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -14,14 +14,17 @@ import {
   SquareLockPasswordIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
+  formatSshDialogError,
   MAX_SSH_ALIAS_CHARS,
   parseSshCsvBatch,
-  validateSshAlias,
+  validateManualSshServerInput,
   type ManagedSshServer,
   type SshCredentialMeta,
   type SshImportCandidate,
+  type SshManualServerField,
   type SshServerUpsertInput,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -41,11 +44,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from '../controls'
-import { displayConfigPath, formatCredentialType, formatServerAddress } from './ssh-format'
+import {
+  displayConfigPath,
+  formatCredentialType,
+  formatManualSshValidationError,
+  formatServerAddress,
+} from './ssh-format'
 import './ssh-servers.css'
 
 type AddTab = 'ssh-config' | 'manual' | 'csv'
@@ -102,6 +109,10 @@ function SshImportDialogBody({
 
   const [tab, setTab] = useState<AddTab>('ssh-config')
   const [saving, setSaving] = useState(false)
+  const [submitError, setSubmitError] = useState<{
+    field?: SshManualServerField
+    message: string
+  } | null>(null)
 
   // --- SSH config discovery ---
   const [discoverState, setDiscoverState] = useState<{
@@ -225,17 +236,30 @@ function SshImportDialogBody({
   }, [discoverState.candidates])
 
   const handleSubmit = async (): Promise<void> => {
+    if (saving) return
+    setSubmitError(null)
+
+    let validatedManual: {
+      alias: string
+      host: string
+      username: string
+      port: number
+      jumpServerId: string | null
+    } | null = null
+
     if (tab === 'manual') {
-      const trimmedAlias = alias.trim()
-      const aliasError = validateSshAlias(trimmedAlias)
-      if (aliasError) {
-        toast(t(`sshServers.aliasError.${aliasError}`, { max: MAX_SSH_ALIAS_CHARS }))
+      const checked = validateManualSshServerInput(
+        { alias, host, username, port, jumpServerId },
+        servers,
+      )
+      if (!checked.ok) {
+        setSubmitError({
+          field: checked.error.field,
+          message: formatManualSshValidationError(checked.error, alias, t),
+        })
         return
       }
-      if (servers.some((s) => s.alias.toLowerCase() === trimmedAlias.toLowerCase())) {
-        toast(t('sshServers.aliasError.duplicate', { alias: trimmedAlias }))
-        return
-      }
+      validatedManual = checked
     }
 
     setSaving(true)
@@ -252,17 +276,16 @@ function SshImportDialogBody({
         return
       }
 
-      if (tab === 'manual') {
-        const parsedPort = Number(port)
+      if (tab === 'manual' && validatedManual) {
         const groups = manualGroup.trim() ? [manualGroup.trim()] : []
         const input: SshServerUpsertInput = {
-          alias: alias.trim(),
-          host: host.trim(),
-          port: Number.isInteger(parsedPort) ? parsedPort : 22,
-          username: username.trim(),
+          alias: validatedManual.alias,
+          host: validatedManual.host,
+          port: validatedManual.port,
+          username: validatedManual.username,
           groups,
           tier: manualProduction ? 'production' : 'standard',
-          jumpServerId: jumpServerId || null,
+          jumpServerId: validatedManual.jumpServerId,
           source: 'manual',
           signIn: 'credential',
           credentialId: credentialId || null,
@@ -282,10 +305,17 @@ function SshImportDialogBody({
       onOpenChange(false)
       onImported(imported.map((s) => s.id))
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setSubmitError({ message: formatSshDialogError(error) })
     } finally {
       setSaving(false)
     }
+  }
+
+  const handleManualInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (!canSubmit) return
+    event.preventDefault()
+    void handleSubmit()
   }
 
   const canSubmit =
@@ -308,9 +338,9 @@ function SshImportDialogBody({
           : t('sshServers.add.submitNone')
 
   const inputClass =
-    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]'
+    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red) aria-invalid:focus:border-(--tone-red)'
   const selectClass =
-    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)]'
+    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red)'
 
   return (
     <DialogContent className="sm:max-w-[540px]">
@@ -336,7 +366,10 @@ function SshImportDialogBody({
           <SegmentedControl
             value={tab}
             segments={segments}
-            onChange={setTab}
+            onChange={(next) => {
+              setTab(next)
+              setSubmitError(null)
+            }}
             aria-label={t('sshServers.add.title')}
           />
         </div>
@@ -496,7 +529,12 @@ function SshImportDialogBody({
                 <input
                   type="text"
                   value={alias}
-                  onChange={(e) => setAlias(e.target.value)}
+                  aria-invalid={submitError?.field === 'alias' || undefined}
+                  onChange={(e) => {
+                    setAlias(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  onKeyDown={handleManualInputKeyDown}
                   placeholder="prod-web-01"
                   className={`${inputClass} font-mono`}
                   disabled={saving}
@@ -507,7 +545,12 @@ function SshImportDialogBody({
                 <input
                   type="text"
                   value={host}
-                  onChange={(e) => setHost(e.target.value)}
+                  aria-invalid={submitError?.field === 'host' || undefined}
+                  onChange={(e) => {
+                    setHost(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  onKeyDown={handleManualInputKeyDown}
                   placeholder="10.0.1.11 or host.example.com"
                   className={`${inputClass} font-mono`}
                   disabled={saving}
@@ -518,7 +561,12 @@ function SshImportDialogBody({
                 <input
                   type="text"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  aria-invalid={submitError?.field === 'username' || undefined}
+                  onChange={(e) => {
+                    setUsername(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  onKeyDown={handleManualInputKeyDown}
                   placeholder="deploy"
                   className={`${inputClass} font-mono`}
                   disabled={saving}
@@ -527,11 +575,16 @@ function SshImportDialogBody({
               <label className="ss-field">
                 <span>{t('sshServers.fields.port')}</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={65535}
+                  type="text"
+                  inputMode="numeric"
                   value={port}
-                  onChange={(e) => setPort(e.target.value)}
+                  aria-invalid={submitError?.field === 'port' || undefined}
+                  onChange={(e) => {
+                    setPort(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  onKeyDown={handleManualInputKeyDown}
+                  placeholder="22"
                   className={`${inputClass} font-mono tabular-nums`}
                   disabled={saving}
                 />
@@ -587,7 +640,12 @@ function SshImportDialogBody({
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
-                      <button type="button" className={selectClass} disabled={saving}>
+                      <button
+                        type="button"
+                        className={selectClass}
+                        aria-invalid={submitError?.field === 'jump' || undefined}
+                        disabled={saving}
+                      >
                         <span className="truncate">
                           {jumpServerId
                             ? (serverById.get(jumpServerId)?.alias ?? jumpServerId)
@@ -598,14 +656,25 @@ function SshImportDialogBody({
                     }
                   />
                   <DropdownMenuContent align="start" className="w-[240px]">
-                    <DropdownMenuItem onClick={() => setJumpServerId('')}>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setJumpServerId('')
+                        if (submitError) setSubmitError(null)
+                      }}
+                    >
                       <span className="ss-mi-text">
                         <b>{t('sshServers.fields.noJumpHost')}</b>
                       </span>
                       {!jumpServerId && <Icon icon={Tick02Icon} size={14} />}
                     </DropdownMenuItem>
                     {servers.map((srv) => (
-                      <DropdownMenuItem key={srv.id} onClick={() => setJumpServerId(srv.id)}>
+                      <DropdownMenuItem
+                        key={srv.id}
+                        onClick={() => {
+                          setJumpServerId(srv.id)
+                          if (submitError) setSubmitError(null)
+                        }}
+                      >
                         <span className="ss-mi-text">
                           <b>{srv.alias}</b>
                           <small>{formatServerAddress(srv)}</small>
@@ -664,7 +733,10 @@ function SshImportDialogBody({
               <textarea
                 rows={5}
                 value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
+                onChange={(e) => {
+                  setCsvText(e.target.value)
+                  if (submitError) setSubmitError(null)
+                }}
                 placeholder={CSV_PLACEHOLDER}
                 disabled={saving}
                 className="w-full min-w-0 rounded-lg border border-input bg-card p-2.5 font-mono text-[12px] text-foreground shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]"
@@ -740,6 +812,15 @@ function SshImportDialogBody({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {submitError && (
+          <div className="k-alert ss-form-error" data-tone="red" role="alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <span className="k-alert__body">
+              <small>{submitError.message}</small>
+            </span>
           </div>
         )}
 

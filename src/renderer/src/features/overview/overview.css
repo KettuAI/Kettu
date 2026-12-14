@@ -904,15 +904,85 @@ section:first-child > .k-home-group {
 
 .k-home-context {
   margin: 12px 0 0;
+  min-width: 0;
   font-size: 14px;
   line-height: 22px;
   color: var(--text);
   text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+p.k-home-context {
   white-space: pre-line;
 }
 
 .k-home-context--done {
   margin: -12px 0 0;
+}
+
+.k-home-context .markdown-compact {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+:where(.k-home-context) .markdown-compact :where(p) {
+  margin: 0 0 0.65em;
+}
+
+:where(.k-home-context) .markdown-compact [data-streamdown='heading-1'] {
+  margin: 0.9em 0 0.35em;
+  font-family: var(--font-sans);
+  font-size: 1.15em;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+}
+
+:where(.k-home-context) .markdown-compact [data-streamdown='heading-2'] {
+  margin: 0.85em 0 0.3em;
+  font-size: 1.07em;
+  line-height: 1.45;
+}
+
+:where(.k-home-context)
+  .markdown-compact
+  :is(
+    [data-streamdown='heading-3'],
+    [data-streamdown='heading-4'],
+    [data-streamdown='heading-5'],
+    [data-streamdown='heading-6']
+  ) {
+  margin: 0.75em 0 0.25em;
+  font-size: 1em;
+  line-height: 1.45;
+}
+
+:where(.k-home-context)
+  .markdown-compact
+  :is([data-streamdown='unordered-list'], [data-streamdown='ordered-list']) {
+  margin-block: 0.5em 0.65em;
+}
+
+:where(.k-home-context)
+  .markdown-compact
+  p
+  + :is([data-streamdown='unordered-list'], [data-streamdown='ordered-list']) {
+  margin-top: 0.25em;
+}
+
+:where(.k-home-context) .markdown-compact [data-streamdown='list-item'] {
+  margin-block: 0.25em 0;
+  line-height: 22px;
+}
+
+:where(.k-home-context) .markdown-compact [data-streamdown='blockquote'] {
+  margin-block: 0.6em;
+}
+
+:where(.k-home-context)
+  .markdown-compact
+  :is([data-block-frame], [data-math-block], [data-table-frame]) {
+  margin-block: 0.65em;
 }
 
 .k-home-nonblocking-hint {

@@ -15,6 +15,9 @@ import {
   type RefObject,
 } from "react";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
+import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 import { eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
@@ -945,8 +948,13 @@ function PopMenu({
   onClose: (refocus: boolean) => void;
 }) {
   const id = useId();
+  const menuRef = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLDivElement | null)[]>([]);
+  const protectedContainer = useProtectedContainer();
+  const ownerModalId = useHostModalLayerId();
+  const useTopLayer = protectedContainer === null;
+  const [layerId] = useState(() => nextTopLayerId("composer-menu"));
   const flat = sections.flatMap((section) => section.rows);
   const [active, setActive] = useState(0);
   const checkedIndex = role === "listbox" ? flat.findIndex((row) => row.checked) : -1;
@@ -975,6 +983,20 @@ function PopMenu({
   // Closed and done animating, the menu leaves the layout – so it never makes the page around it scroll
   const [parked, setParked] = useState(true);
 
+  // Promote into the controlled host Top Layer only while unparked so upward-opening composer
+  // menus cleanly cover inline protected approval cards without leaving an idle Top Layer node.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!useTopLayer || parked || !el) {
+      deactivateTopLayer(layerId);
+      return;
+    }
+    activateTopLayer({ id: layerId, element: el, tier: "popover", ownerId: ownerModalId });
+    return () => {
+      deactivateTopLayer(layerId);
+    };
+  }, [useTopLayer, parked, layerId, ownerModalId]);
+
   // Place the menu next to its button, always inside the visible frame (the nearest clipping ancestor, or the viewport), and focus it
   useLayoutEffect(() => {
     if (!open) {
@@ -990,10 +1012,14 @@ function PopMenu({
     const button = anchor.current.getBoundingClientRect();
     const box = container.current.getBoundingClientRect();
     const frame = clippingFrame(container.current);
-    // Inside a scaled preview (a CSS transform) the measured pixels are scaled too – work in those, then scale back
-    const scale = box.width / (container.current.offsetWidth || box.width) || 1;
+    // Inside a scaled preview (a CSS transform) the measured pixels are scaled too – work in those, then scale back.
+    // Top-layer popovers render in unscaled viewport pixels, so their effective scale is 1.
+    const scale = useTopLayer ? 1 : box.width / (container.current.offsetWidth || box.width) || 1;
     // Never wider than the visible frame
-    const layoutWidth = Math.min(wide ? container.current.offsetWidth : width, (frame.right - frame.left) / scale - 16);
+    const layoutWidth = Math.min(
+      wide ? (useTopLayer ? box.width : container.current.offsetWidth) : width,
+      (frame.right - frame.left) / scale - 16,
+    );
     panel.current.style.width = `${layoutWidth}px`;
     panel.current.style.maxHeight = "";
     const menuWidth = layoutWidth * scale;
@@ -1019,11 +1045,19 @@ function PopMenu({
     const fromLeft = clamp(button.left - left, 0, menuWidth - 1) / scale;
     const fromTop = (up ? clamp(height - button.height, 0, height - 1) : 0) / scale;
     panel.current.style.maxHeight = `${height / scale}px`;
-    setPlace({ top: (top - box.top) / scale, left: (left - box.left) / scale, width: layoutWidth, up, fromTop, fromLeft, fromRadius: 6 });
+    setPlace({
+      top: useTopLayer ? top : (top - box.top) / scale,
+      left: useTopLayer ? left : (left - box.left) / scale,
+      width: layoutWidth,
+      up,
+      fromTop,
+      fromLeft,
+      fromRadius: 6,
+    });
     setActive(Math.max(0, flat.findIndex((row) => row.checked)));
     setShown(false);
     setPlacing(true);
-  }, [open, parked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, parked, useTopLayer]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once the closed shape sits at the button, apply it, then open – so the browser has a start shape to morph from
   useLayoutEffect(() => {
@@ -1115,6 +1149,10 @@ function PopMenu({
   let index = -1;
   return (
     <div
+      ref={menuRef}
+      popover={useTopLayer ? "manual" : undefined}
+      data-kettu-top-layer={useTopLayer ? "popover" : undefined}
+      data-overlay-layer={visible ? "" : undefined}
       className="ui-ccc__menu"
       data-open={visible}
       data-placing={placing}
@@ -1858,6 +1896,8 @@ const css = /* css */ `
   width: 260px;
   transition: visibility 0s linear 0s;
 }
+:where(.ui-ccc__menu[popover]) { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; max-width: none; max-height: none; }
+.ui-ccc__menu[popover]:popover-open { position: fixed; }
 .ui-ccc__menu[data-open="false"] { visibility: hidden; pointer-events: none; transition: visibility 0s linear 300ms; }
 .ui-ccc__menu-panel {
   position: relative;

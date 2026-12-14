@@ -416,8 +416,8 @@ export function defaultUses(read: ModelRead, all: readonly ModelRead[]): string 
  */
 export function resolveProviderModelName(
   modelId: string,
-  modelName: string | undefined,
-  officialModels: readonly ModelRead[] | undefined,
+  modelName?: string,
+  officialModels?: readonly ModelRead[],
 ): string {
   const trimmedName = modelName?.trim()
   if (trimmedName && trimmedName !== modelId) return trimmedName

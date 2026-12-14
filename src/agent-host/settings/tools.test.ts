@@ -190,6 +190,27 @@ describe('standalone Harnesses settings section', () => {
   })
 })
 
+describe('dedicated global Updates settings section', () => {
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+
+  it('places updates right above about in SETTINGS_SECTIONS and routes update settings there', async () => {
+    expect(SETTINGS_SECTIONS).toContain('updates')
+    expect(SETTINGS_SECTIONS.indexOf('updates')).toBe(SETTINGS_SECTIONS.indexOf('about') - 1)
+    expect(settingsPlace('updates', null)).toEqual({ section: 'updates', item: null })
+
+    const { tools } = makeTools()
+    const res = await tools.call(caller, FIND_SETTINGS, { query: 'about.automatic.name' })
+    expect(res.isError).not.toBe(true)
+    const structured = res.structuredContent as {
+      rows: Array<{ id: string; place: string }>
+    }
+    const row = structured.rows.find((item) => item.id === 'about.automatic')
+    expect(row).toBeDefined()
+    expect(row?.place).toContain('sections.updates')
+    expect(row?.place).not.toContain('sections.about')
+  })
+})
+
 describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot_work refusal', () => {
   const caller = { sessionId: 'bot-main-1', agentId: 'codex' as const, project: '/bot-space' }
 

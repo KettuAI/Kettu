@@ -27,6 +27,7 @@ import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { HostRelayRoute } from '@shared/remote/hosts'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BUILTIN_THEME_ID, parseThemeFile, THEME_FORMAT, type Theme } from '@shared/themes'
 import { BotManager, type BotSessionBridge } from '../../agent-host/bots/manager'
@@ -2421,7 +2422,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     // 3. 验证 host_alias 在 hosts-network 域的读取、应用与删除
     const hostAliasesState = new Map<
       string,
-      { displayName?: string | null; relayRoute?: 'auto' | 'official' | 'own' }
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
     >([['host-gpu-1', { displayName: 'GPU Box', relayRoute: 'own' }]])
 
     const adapter = new DesktopLocalSyncAdapter({

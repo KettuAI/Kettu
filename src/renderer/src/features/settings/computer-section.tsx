@@ -19,6 +19,7 @@ import {
   ComputerUnavailable,
   PermissionRow,
   PermissionStatus,
+  RemoteAgentAutomationControl,
   StopShortcut,
 } from './computer-rows'
 import type { GroupDef, RowDef, SectionDef } from './model'
@@ -205,6 +206,25 @@ export function buildComputerUseSection({
       params: hostParams,
       group: main,
       render: () => <ComputerSwitch label={t('computer.enabled.name')} />,
+    },
+    {
+      id: 'allow-remote-agent-automation',
+      setting: 'computer-use.allow-remote-agent-automation',
+      params: hostParams,
+      ...(remote
+        ? {
+            description: hostName
+              ? t('computer.allowRemoteAgentAutomation.localOnlyNote', { host: hostName })
+              : t('computer.allowRemoteAgentAutomation.localOnlyNoteGeneric'),
+          }
+        : {}),
+      group: main,
+      render: () => (
+        <RemoteAgentAutomationControl
+          label={t('computer.allowRemoteAgentAutomation.name')}
+          remote={remote}
+        />
+      ),
     },
     {
       id: 'pause-on-use',

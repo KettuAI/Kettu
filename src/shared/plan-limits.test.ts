@@ -17,6 +17,7 @@ import {
   isLimitExhausted,
   limitsForModel,
   modelOptionForValue,
+  resolvePlanCardFaceLayout,
   shortLimitScope,
   shownPercent,
   summarizeAgentPlanLimits,
@@ -925,5 +926,29 @@ describe('formatCountdown, formatPlanResetShort, and formatPlanReset', () => {
       expect(formatPlanResetShort(at, NOW, zhCatalog)).toBe(c.zhShort)
       expect(formatPlanReset(at, NOW, zhCatalog)).toBe(c.zhFull)
     }
+  })
+})
+
+describe('resolvePlanCardFaceLayout', () => {
+  it('centers the ring and metrics body when a card has no amounts or balances footer rows', () => {
+    expect(resolvePlanCardFaceLayout({ amountCount: 0, balanceCount: 0 })).toEqual({
+      hasFooterRows: false,
+      centerBody: true,
+    })
+  })
+
+  it('keeps the body compact above footer rows when balances or window amounts are present', () => {
+    expect(resolvePlanCardFaceLayout({ amountCount: 0, balanceCount: 1 })).toEqual({
+      hasFooterRows: true,
+      centerBody: false,
+    })
+    expect(resolvePlanCardFaceLayout({ amountCount: 2, balanceCount: 0 })).toEqual({
+      hasFooterRows: true,
+      centerBody: false,
+    })
+    expect(resolvePlanCardFaceLayout({ amountCount: 1, balanceCount: 1 })).toEqual({
+      hasFooterRows: true,
+      centerBody: false,
+    })
   })
 })

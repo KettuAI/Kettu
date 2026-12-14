@@ -387,6 +387,7 @@
     "switcher": {
       "label": "切换产物",
       "inProject": "这个项目里",
+      "allArtifacts": "全部产物",
       "ask": {
         "document": "让智能体新建一份文档…",
         "slides": "让智能体新建一份幻灯片…",

@@ -12,7 +12,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
   BOT_NAME_CHARS,
   DEFAULT_BOT_LIMITS,

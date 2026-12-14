@@ -19,11 +19,19 @@
     "computer": {
       "agent": "{{agent}} 正在使用 <b>{{target}}</b>",
       "looking": "{{agent}} 正在查看 <b>{{target}}</b>",
-      "you": "<b>你接管了 {{held}}</b><i>·</i>{{agent}} 在等"
+      "you": "<b>你接管了 {{held}}</b><i>·</i>{{agent}} 在等",
+      "remoteAgent": "来自 <b>{{host}}</b> 的 <b>{{agent}}</b> 正在使用 <b>{{target}}</b>",
+      "remoteYou": "<b>你接管了 {{held}}</b><i>·</i>来自 {{host}} 的 {{agent}} 在等",
+      "remoteHostAgent": "{{agent}} 正在远端 <b>{{host}}</b> 上使用 <b>{{target}}</b>",
+      "remoteHostLooking": "{{agent}} 正在远端 <b>{{host}}</b> 上查看 <b>{{target}}</b>",
+      "remoteHostYou": "<b>你接管了 {{host}} 上的 {{held}}</b><i>·</i>{{agent}} 在等"
     },
     "remoteDesktop": {
       "controlling": "<b>{{device}}</b> 正在远程控制此电脑",
-      "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）"
+      "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）",
+      "collapse": "收起至屏幕顶边",
+      "tuckedControlling": "{{device}} 正在远程控制此电脑",
+      "tuckedViewing": "{{device}} 正在查看此屏幕（只读）"
     }
   },
   "target": {

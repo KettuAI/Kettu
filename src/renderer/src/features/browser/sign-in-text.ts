@@ -29,12 +29,13 @@ export function shortBrowserName(name: string): string {
   return name.replace(/^Google /, '').replace(/^Microsoft /, '')
 }
 
-/** Maps a desktop browser display name to its OS icon id. */
-export function browserMarkId(name: string | null): SignInBrowserId {
-  if (!name) return 'chrome'
+/** Maps a desktop browser display name to its OS icon id, or null for the generic browser glyph. */
+export function browserMarkId(name: string | null): SignInBrowserId | null {
+  if (!name) return null
   const lower = name.toLowerCase()
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
-  if (lower.includes('arc')) return 'arc'
-  return 'chrome'
+  if (/\barc\b/.test(lower)) return 'arc'
+  if (lower.includes('chrome') || lower.includes('chromium')) return 'chrome'
+  return null
 }

@@ -271,6 +271,18 @@
   flex: 1;
   min-width: 0;
 }
+.kbg-row .ui-sg-label b {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kbg-row__name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .kbg-row .ui-sg-label small {
   overflow: hidden;
   white-space: nowrap;
@@ -4352,10 +4364,8 @@
   font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
 }
-/* A production server's tag after its name */
+/* A grant's kind or production server tag after its name */
 .kbg-row .ui-sg-label b .ui-ss-badge {
-  margin-left: 6px;
-  vertical-align: 1px;
   font-size: var(--text-caption);
 }
 .kbg-pop__note {

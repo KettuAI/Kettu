@@ -309,9 +309,24 @@ function pickProbeModelForProtocol(
   return pool.find((m) => !/claude/i.test(m.id))?.id ?? pool[0]!.id
 }
 
+const UNSUPPORTED_ENDPOINT_EN_RE =
+  /\b(?:404|not found|(?:unknown|unsupported|invalid|disabled|deprecated|removed|unavailable)\s+(?:path|endpoint|route|api|protocol|interface)|(?:endpoint|path|route|api|protocol|interface)\s+(?:is\s+|has\s+been\s+)?(?:not\s+supported|unsupported|disabled|deprecated|removed|unavailable|closed)|(?:does\s+not|doesn't|do\s+not)\s+support\s+(?:this\s+|the\s+)?(?:endpoint|path|route|api|protocol|\/v\d+\/\S+)|\/v\d+\/(?:chat\/completions|responses|messages)\b[^.\n]{0,60}\b(?:not\s+supported|unsupported|disabled|deprecated|removed|unavailable))\b/i
+
+const UNSUPPORTED_ENDPOINT_ZH_PREFIX_RE =
+  /(?:已停用|停用|已禁用|禁用|已关闭|已關閉|已下线|已下線|已废弃|已廢棄|不支持|不支援|暂不支持|暫不支援|未开放|未開放|未启用|未啟用|无效|無效|未知)[^\n。！？；;,.，]{0,24}(?:接口|介面|端点|端點|路径|路徑|路由|协议|協議|API|\/v\d+\/(?:chat\/completions|responses|messages)|chat\/completions|\/responses|\/messages)/i
+
+const UNSUPPORTED_ENDPOINT_ZH_SUFFIX_RE =
+  /(?:接口|介面|端点|端點|路径|路徑|路由|协议|協議|API|\/v\d+\/(?:chat\/completions|responses|messages)|chat\/completions|\/responses|\/messages)[^\n。！？；;,.，]{0,24}(?:已停用|已禁用|已关闭|已關閉|已下线|已下線|已废弃|已廢棄|不可用|不存在|不支持|不支援|暂不支持|暫不支援|未开放|未開放|未启用|未啟用|未实现|未實現)/i
+
+const UNSUPPORTED_ENDPOINT_ZH_REDIRECT_RE =
+  /(?:请改用|請改用|请使用|請使用|改用|仅支持|僅支援|仅开放|僅開放)\s*`?\/(?:v\d+\/)?(?:chat\/completions|responses|messages)\b/i
+
 function looksUnsupportedBody(bodyText: string): boolean {
-  return /\b(?:404|not found|unknown (?:path|endpoint|route)|unsupported (?:endpoint|path|route))\b/i.test(
-    bodyText,
+  return (
+    UNSUPPORTED_ENDPOINT_EN_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_PREFIX_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_SUFFIX_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_REDIRECT_RE.test(bodyText)
   )
 }
 
@@ -449,7 +464,13 @@ async function runMinimalProbe(
         message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
       }
     }
-    if (response.ok || (response.status === 400 && !looksLikeAuthBody(bodyText))) {
+    if (
+      response.ok ||
+      (response.status === 400 &&
+        !looksLikeAuthBody(bodyText) &&
+        !INSUFFICIENT_BALANCE_BODY_RE.test(bodyText) &&
+        !looksUnsupportedBody(bodyText))
+    ) {
       return {
         outcome: 'ok',
         errorKind: null,
@@ -563,7 +584,7 @@ async function probeInferenceRoute(
       }
     }
     if (response.ok || response.status === 400 || response.status === 422) {
-      if (looksLikeAuthBody(bodyText)) {
+      if (!response.ok && looksLikeAuthBody(bodyText)) {
         return {
           models: [],
           result: {
@@ -577,7 +598,22 @@ async function probeInferenceRoute(
           },
         }
       }
-      if (looksUnsupportedBody(bodyText)) {
+      if (!response.ok && INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
+        return {
+          models: [],
+          result: {
+            protocol,
+            status: 'error',
+            url: baseUrl,
+            latencyMs,
+            httpStatus: response.status,
+            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+            errorKind: 'insufficient_balance',
+          },
+        }
+      }
+      if (!response.ok && looksUnsupportedBody(bodyText)) {
+        const error = sanitizeErrorText(bodyText, options.apiKey)
         return {
           models: [],
           result: {
@@ -586,6 +622,7 @@ async function probeInferenceRoute(
             url: baseUrl,
             latencyMs,
             httpStatus: response.status,
+            ...(error ? { error } : {}),
             errorKind: 'invalid_address',
           },
         }
@@ -886,39 +923,20 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
 
-  // Fallback: if `/v1/models` succeeded with 200 but none of the POST probes returned ok,
-  // assume standard OpenAI Chat compatibility unless auth/permission explicitly rejected them.
-  if (
-    Object.keys(detectedEndpoints).length === 0 &&
-    modelsOk &&
-    !abortive &&
-    !firstAuthInvalid &&
-    !firstForbidden
-  ) {
-    detectedEndpoints.chat = derived.chat
-    protocols.chat = {
-      protocol: 'chat',
-      status: 'ok',
-      url: derived.chat,
-      latencyMs: modelsLatency,
-      httpStatus: 200,
-    }
-  }
-
   const okProtocols = DETECTED_PROTOCOLS.map((p) => protocols[p]).filter(
     (r): r is ProviderProtocolTestResult => r?.status === 'ok',
   )
 
   if (okProtocols.length > 0) {
-    const bestLatency = okProtocols.reduce<number | null>((acc, r) => {
+    const inferenceLatency = okProtocols.reduce<number | null>((acc, r) => {
       if (r.latencyMs === null) return acc
       return acc === null ? r.latencyMs : Math.min(acc, r.latencyMs)
-    }, modelsLatency)
+    }, null)
     return {
       outcome: 'ok',
       errorKind: null,
       isLocal,
-      latencyMs: bestLatency,
+      latencyMs: inferenceLatency ?? modelsLatency,
       models,
       httpStatus: 200,
       message: null,
@@ -962,7 +980,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
       isLocal,
       latencyMs: firstError?.latencyMs ?? null,
-      models: [],
+      models: modelsOk ? models : [],
       httpStatus: null,
       message: firstError?.error ?? null,
       protocols,
@@ -972,11 +990,11 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
 
   const primary = firstError ?? protocols.chat ?? protocols.anthropic ?? null
   return {
-    outcome: primary?.errorKind === 'invalid_address' ? 'no_models_endpoint' : 'error',
+    outcome: primary?.errorKind === 'invalid_address' && !modelsOk ? 'no_models_endpoint' : 'error',
     errorKind: primary?.errorKind ?? 'invalid_address',
     isLocal,
     latencyMs: primary?.latencyMs ?? null,
-    models: [],
+    models: modelsOk ? models : [],
     httpStatus: primary?.httpStatus ?? 404,
     message: primary?.error ?? 'No supported protocol endpoint was detected at this address.',
     protocols,

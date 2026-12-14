@@ -1,5 +1,6 @@
 import { useMemo, useState, type PointerEvent } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { HourUsage, UsageScope } from '@shared/usage'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'

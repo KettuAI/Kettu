@@ -744,6 +744,11 @@ const VISIBILITY: Schema = {
   enum: ['bot_private', 'project'],
   description: 'Bot work visibility',
 }
+// Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
+const REPLACES: Schema = {
+  anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+  description: 'Idle child id(s) to auto-archive.',
+}
 const REPORT: Schema = {
   type: 'boolean',
   default: true,
@@ -1066,11 +1071,48 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'archive_session',
     title: 'Archive session',
     description:
-      'Archives your session once its running turn ends, or another idle session (local or on a ' +
-      'paired remote host) at once. Refused locally while background commands, subagents or ' +
-      'scheduled jobs of the session still run; the result names them.',
+      'Archives your session after its turn, or an idle local/remote session now. Refuses locally if background work is still running.',
     inputSchema: object({ id: ID, host: HOST }),
     outputSchema: output({ id: ID, archived: { type: 'string', enum: ['now', 'after_turn'] } }),
+    annotations: { destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'archive_completed_subsessions',
+    title: 'Archive completed sub-sessions',
+    description:
+      'Archives all idle/finished sub-sessions started by this session (local, or on a paired ' +
+      'remote host when host is set) in one call. Skips running sessions, sessions with active ' +
+      'background work, and unrelated user sessions.',
+    inputSchema: object({
+      host: HOST,
+      include_failed: {
+        type: 'boolean',
+        default: true,
+        description: 'Also archive failed idle sub-sessions; true by default.',
+      },
+      exclude: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: ID_CHARS },
+        maxItems: 50,
+        description: 'Sub-session ids to keep unarchived.',
+      },
+    }),
+    outputSchema: output(
+      {
+        archived: {
+          type: 'array',
+          items: object({ id: ID, title: { type: 'string' } }, ['id', 'title']),
+        },
+        skipped: {
+          type: 'array',
+          items: object({ id: ID, title: { type: 'string' }, reason: { type: 'string' } }, [
+            'id',
+            'reason',
+          ]),
+        },
+      },
+      ['archived', 'skipped'],
+    ),
     annotations: { destructiveHint: false, openWorldHint: false },
   },
   {
@@ -1131,6 +1173,7 @@ export const SESSION_TOOLS: Tool[] = [
         mode: MODE,
         role: ROLE,
         report: REPORT,
+        replaces: REPLACES,
         retry_of: RETRY_OF,
         after: AFTER,
         visibility: VISIBILITY,
@@ -1148,6 +1191,17 @@ export const SESSION_TOOLS: Tool[] = [
             held: { type: 'boolean' },
             role: { type: 'string' },
             request_id: { type: 'string' },
+            archived_replaced: {
+              type: 'array',
+              items: object({ id: ID, title: { type: 'string' } }, ['id', 'title']),
+            },
+            skipped_replaced: {
+              type: 'array',
+              items: object({ id: ID, title: { type: 'string' }, reason: { type: 'string' } }, [
+                'id',
+                'reason',
+              ]),
+            },
           },
           INFO_REQUIRED,
         ),
@@ -1338,9 +1392,9 @@ export function sessionRoleRestrictionNote(params: {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
       'dispatch tools (`start_session`, `list_targets`, `list_agents`, `send_message`, ' +
-      '`stop_session`, `unarchive_session`, `mark_session_read`) are intentionally unavailable ' +
-      'here; only self-management session tools (`get_session`, `read_session_history`, ' +
-      '`list_sessions`, `rename_session`, `archive_session`) are exposed.'
+      '`stop_session`, `archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) ' +
+      'are intentionally unavailable here; only self-management session tools (`get_session`, ' +
+      '`read_session_history`, `list_sessions`, `rename_session`, `archive_session`) are exposed.'
     )
   }
   if (origin === 'routine' && routineAllowSubsessions !== true) {
@@ -1650,6 +1704,62 @@ function visibilityArg(o: Args, required = false): BotWorkVisibility | undefined
   return value
 }
 
+const MAX_BATCH_IDS = 50
+
+function sessionIdListArg(
+  value: unknown,
+  name: string,
+  allowSingle: boolean,
+): string[] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'string') {
+    if (!allowSingle) throw invalid(`${name} must be an array of session ids.`)
+    const trimmed = value.trim()
+    if (trimmed.length === 0 || longer(trimmed, ID_CHARS)) {
+      throw invalid(`${name} must be a non-empty session id of at most ${ID_CHARS} characters.`)
+    }
+    return [trimmed]
+  }
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATCH_IDS) {
+    throw invalid(
+      `${name} must be ${allowSingle ? 'a session id or ' : ''}a non-empty array of at most ${MAX_BATCH_IDS} session ids.`,
+    )
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw invalid(`${name} entries must be non-empty session ids.`)
+    }
+    const trimmed = item.trim()
+    if (trimmed.length === 0 || longer(trimmed, ID_CHARS)) {
+      throw invalid(`${name} entries must be non-empty session ids of at most ${ID_CHARS} chars.`)
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+  }
+  return out
+}
+
+function replacesArg(o: Args): string[] | undefined {
+  return sessionIdListArg(o.replaces, 'replaces', true)
+}
+
+function excludeArg(o: Args): string[] | undefined {
+  const value = o.exclude
+  if (Array.isArray(value) && value.length === 0) return []
+  return sessionIdListArg(value, 'exclude', false)
+}
+
+function includeFailedArg(o: Args): boolean {
+  const value = o.include_failed
+  if (value === undefined || value === null) return true
+  if (typeof value !== 'boolean') throw invalid('include_failed must be true or false.')
+  return value
+}
+
 function roleRef(o: Args): string | undefined {
   const value = o.role
   if (value === undefined || value === null) return undefined
@@ -1905,6 +2015,11 @@ export class SessionTools {
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
         return this.archive(caller, args(input, ['id', 'host']))
+      case 'archive_completed_subsessions':
+        return this.archiveCompletedSubsessions(
+          caller,
+          args(input, ['host', 'include_failed', 'exclude']),
+        )
       case 'unarchive_session':
         return this.unarchive(caller, args(input, ['id', 'host']))
       case 'mark_session_read':
@@ -1928,6 +2043,7 @@ export class SessionTools {
             'mode',
             'role',
             'report',
+            'replaces',
             'retry_of',
             'after',
             'visibility',
@@ -1948,9 +2064,11 @@ export class SessionTools {
   private async resolveRemoteHost(
     host: string | null | undefined,
     requireOnline = true,
+    caller?: Caller,
   ): Promise<HostBridgeTarget | null> {
     if (host === undefined || host === null) return null
-    const lower = host.trim().toLowerCase()
+    const clean = host.trim()
+    const lower = clean.toLowerCase()
     if (lower === '' || lower === 'local' || lower === 'self' || lower === 'this') return null
     if (!this.deps.dispatcher) {
       throw new SessionToolError(
@@ -1962,7 +2080,45 @@ export class SessionTools {
     try {
       resolved = await this.deps.dispatcher.resolveHost(host)
     } catch (error) {
-      mapHostError(error)
+      // If the host bridge timed out on a cold dispatcher cache for a Bot caller, fall back to
+      // BotManager's target list (which preserves known paired hosts on discovery timeout).
+      const botId = caller && !caller.external ? this.callerBot(caller) : null
+      if (
+        botId &&
+        this.deps.botTargets &&
+        error instanceof HostError &&
+        error.code === 'not_found'
+      ) {
+        const botTargets = await this.deps.botTargets(botId, caller!.sessionId).catch(() => null)
+        const matched =
+          botTargets?.find((item) => item.hostId === clean) ??
+          botTargets?.find((item) => item.name.trim().toLowerCase() === lower)
+        if (matched) {
+          if (matched.self) return null
+          resolved = {
+            hostId: matched.hostId,
+            name: matched.name,
+            platform: matched.platform,
+            online: matched.online,
+            self: false,
+            projects: matched.projects,
+            agents: matched.agents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              harnessId: harnessOf(a.id),
+              harnessName: a.name,
+              ready: a.ready,
+              status: a.ready ? 'ready' : 'failed',
+              mcp: a.mcp,
+            })),
+            load: matched.load,
+          }
+        } else {
+          mapHostError(error)
+        }
+      } else {
+        mapHostError(error)
+      }
     }
     if (resolved.self) return null
     if (requireOnline && !resolved.online) {
@@ -2418,7 +2574,7 @@ export class SessionTools {
 
   private async listAgents(caller: Caller, o: Args): Promise<CallToolResult> {
     const only = agent(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     if (remoteHost && remoteHost.hostId) {
       return this.listRemoteAgents(caller, remoteHost, only)
     }
@@ -2799,7 +2955,7 @@ export class SessionTools {
         ? LIST_DEFAULT
         : wholeNumber(o, 'limit', 1, LIST_LIMIT)
     const projectFilter = projectFilterArg(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     let source: ToolSession[]
     let showProject = false
@@ -2917,7 +3073,7 @@ export class SessionTools {
       o.reply_limit === undefined || o.reply_limit === null
         ? undefined
         : wholeNumber(o, 'reply_limit', 1, MAX_REPLY_LIMIT)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     let session: ToolSession
     let whole: string | null
@@ -3017,7 +3173,7 @@ export class SessionTools {
   private async rename(caller: Caller, o: Args): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const value = title(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3084,7 +3240,7 @@ export class SessionTools {
     const agentName = caller.external
       ? caller.external.label
       : this.deps.agentName(caller.sessionId)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3158,6 +3314,358 @@ export class SessionTools {
       id: session.id,
       archived: 'now',
     })
+  }
+
+  /** Evaluates whether a local session can be safely auto-archived as an owned idle child. */
+  private async checkOwnedIdleChildLocal(
+    caller: Caller,
+    ownerId: string,
+    targetId: string,
+    options: { excludeId?: string; includeFailed?: boolean } = {},
+  ): Promise<
+    { ok: true; session: ToolSession } | { ok: false; id: string; title?: string; reason: string }
+  > {
+    if (options.excludeId && targetId === options.excludeId) {
+      return { ok: false, id: targetId, reason: 'cannot archive the newly started session' }
+    }
+    if (!caller.external && targetId === caller.sessionId) {
+      return { ok: false, id: targetId, reason: 'cannot archive the calling session' }
+    }
+    const session = this.deps.info(targetId)
+    if (!session) {
+      return { ok: false, id: targetId, reason: 'not found' }
+    }
+    const title = titleOf(session)
+    if (session.origin === 'subagent') {
+      return { ok: false, id: session.id, title, reason: 'managed subagent' }
+    }
+    if (session.origin === 'bot_main') {
+      return { ok: false, id: session.id, title, reason: 'cannot archive a Bot main conversation' }
+    }
+    if (session.startedBy !== ownerId) {
+      return {
+        ok: false,
+        id: session.id,
+        title,
+        reason: 'not a sub-session started by this session',
+      }
+    }
+    if (
+      !caller.external &&
+      isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))
+    ) {
+      return { ok: false, id: session.id, title, reason: 'cannot archive an ancestor session' }
+    }
+    if (session.archived) {
+      return { ok: false, id: session.id, title, reason: 'already archived' }
+    }
+    const botId = this.callerBot(caller)
+    if (botId) {
+      try {
+        await this.guardBot(caller, botId, session, null, 'manage')
+      } catch (error) {
+        return {
+          ok: false,
+          id: session.id,
+          title,
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
+    const policy = this.checkAutoArchiveAllowed(session)
+    if (!policy.allowed) {
+      return {
+        ok: false,
+        id: session.id,
+        title,
+        reason: autoArchiveRefusalMessage(policy.reason, title),
+      }
+    }
+    if (WORKING.has(session.status)) {
+      return {
+        ok: false,
+        id: session.id,
+        title,
+        reason: `still running (${toolStatus(session.status)})`,
+      }
+    }
+    if (options.includeFailed === false && toolStatus(session.status) === 'failed') {
+      return { ok: false, id: session.id, title, reason: 'failed (include_failed is false)' }
+    }
+    const running = workNames(this.deps.work(session.id), session.id, false)
+    if (running.length > 0) {
+      return {
+        ok: false,
+        id: session.id,
+        title,
+        reason: `has running background work (${running.join(', ')})`,
+      }
+    }
+    return { ok: true, session }
+  }
+
+  /**
+   * Auto-archives idle child sessions named in `start_session(replaces=...)` after the replacement
+   * session starts. Never archives running sessions or sessions not owned by the caller.
+   */
+  private async archiveReplacedSubsessions(
+    caller: Caller,
+    ownerId: string,
+    replaces: readonly string[] | undefined,
+    newSessionId: string | null,
+    remoteHost: HostBridgeTarget | null,
+  ): Promise<{
+    archived: Array<{ id: string; title: string }>
+    skipped: Array<{ id: string; title?: string; reason: string }>
+    textNote: string
+  }> {
+    if (!replaces || replaces.length === 0) {
+      return { archived: [], skipped: [], textNote: '' }
+    }
+    const agentName = caller.external
+      ? caller.external.label
+      : this.deps.agentName(caller.sessionId)
+    const botId = this.callerBot(caller)
+    const archived: Array<{ id: string; title: string }> = []
+    const skipped: Array<{ id: string; title?: string; reason: string }> = []
+
+    for (const targetId of replaces) {
+      const localSession = this.deps.info(targetId)
+      if (localSession || !remoteHost?.hostId || !this.deps.dispatcher) {
+        const check = await this.checkOwnedIdleChildLocal(caller, ownerId, targetId, {
+          excludeId: newSessionId ?? undefined,
+        })
+        if (!check.ok) {
+          skipped.push({
+            id: check.id,
+            ...(check.title ? { title: check.title } : {}),
+            reason: check.reason,
+          })
+          continue
+        }
+        try {
+          await this.deps.archiveNow(check.session.id, agentName)
+          archived.push({ id: check.session.id, title: titleOf(check.session) })
+        } catch (error) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+        continue
+      }
+
+      if (newSessionId && targetId === newSessionId) {
+        skipped.push({ id: targetId, reason: 'cannot archive the newly started session' })
+        continue
+      }
+      if (!this.deps.dispatcher.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)) {
+        skipped.push({ id: targetId, reason: 'not a sub-session started by this session' })
+        continue
+      }
+      try {
+        const remoteSession = await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId)
+        const title = titleOf(remoteSession)
+        if (remoteSession.origin === 'bot_main') {
+          skipped.push({
+            id: remoteSession.id,
+            title,
+            reason: 'cannot archive a Bot main conversation',
+          })
+          continue
+        }
+        if (remoteSession.archived) {
+          skipped.push({ id: remoteSession.id, title, reason: 'already archived' })
+          continue
+        }
+        if (WORKING.has(remoteSession.status)) {
+          skipped.push({
+            id: remoteSession.id,
+            title,
+            reason: `still running (${toolStatus(remoteSession.status)})`,
+          })
+          continue
+        }
+        if (botId) {
+          await this.guardBot(caller, botId, remoteSession, remoteHost, 'manage')
+        }
+        const policy = this.checkAutoArchiveAllowed(remoteSession)
+        if (!policy.allowed) {
+          skipped.push({
+            id: remoteSession.id,
+            title,
+            reason: autoArchiveRefusalMessage(policy.reason, title),
+          })
+          continue
+        }
+        await this.deps.dispatcher.archiveRemoteSession(
+          ownerId,
+          remoteHost.hostId,
+          remoteSession.id,
+          agentName,
+        )
+        archived.push({ id: remoteSession.id, title })
+      } catch (error) {
+        skipped.push({
+          id: targetId,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
+    const notes: string[] = []
+    if (archived.length > 0) {
+      notes.push(
+        `Auto-archived replaced sub-session(s): ${archived.map((item) => `"${item.title}" (${item.id})`).join(', ')}.`,
+      )
+    }
+    if (skipped.length > 0) {
+      notes.push(
+        `Skipped archiving replaced session(s): ${skipped.map((item) => `${item.id} (${item.reason})`).join(', ')}.`,
+      )
+    }
+    return {
+      archived,
+      skipped,
+      textNote: notes.length > 0 ? ` ${notes.join(' ')}` : '',
+    }
+  }
+
+  /** Archives all idle/finished sub-sessions started by the caller (local or on a paired host). */
+  private async archiveCompletedSubsessions(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const callerInfo = caller.external ? null : this.deps.info(caller.sessionId)
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot batch-archive sub-sessions.')
+    }
+    const includeFailed = includeFailedArg(o)
+    const excluded = new Set(excludeArg(o) ?? [])
+    const agentName = caller.external
+      ? caller.external.label
+      : this.deps.agentName(caller.sessionId)
+    const botId = this.callerBot(caller)
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
+    const archived: Array<{ id: string; title: string }> = []
+    const skipped: Array<{ id: string; title?: string; reason: string }> = []
+
+    if (remoteHost && remoteHost.hostId) {
+      let summaries: SessionSummary[]
+      try {
+        summaries = await this.deps.dispatcher!.listRemoteSessions(remoteHost.hostId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const owned = summaries.filter(
+        (item) =>
+          item.origin !== 'subagent' &&
+          item.archivedAt === null &&
+          this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, item.id),
+      )
+      for (const summary of owned) {
+        const session = summaryToToolSession(summary, true, ownerId)
+        const title = titleOf(session)
+        if (excluded.has(session.id)) {
+          skipped.push({ id: session.id, title, reason: 'excluded' })
+          continue
+        }
+        if (session.origin === 'bot_main') {
+          skipped.push({ id: session.id, title, reason: 'cannot archive a Bot main conversation' })
+          continue
+        }
+        if (WORKING.has(session.status)) {
+          skipped.push({
+            id: session.id,
+            title,
+            reason: `still running (${toolStatus(session.status)})`,
+          })
+          continue
+        }
+        if (!includeFailed && toolStatus(session.status) === 'failed') {
+          skipped.push({ id: session.id, title, reason: 'failed (include_failed is false)' })
+          continue
+        }
+        try {
+          if (botId) await this.guardBot(caller, botId, session, remoteHost, 'manage')
+          const policy = this.checkAutoArchiveAllowed(session)
+          if (!policy.allowed) {
+            skipped.push({
+              id: session.id,
+              title,
+              reason: autoArchiveRefusalMessage(policy.reason, title),
+            })
+            continue
+          }
+          await this.deps.dispatcher!.archiveRemoteSession(
+            ownerId,
+            remoteHost.hostId,
+            session.id,
+            agentName,
+          )
+          archived.push({ id: session.id, title })
+        } catch (error) {
+          skipped.push({
+            id: session.id,
+            title,
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+    } else {
+      const children = (this.deps.started?.(ownerId) ?? []).filter(
+        (item) => item.startedBy === ownerId && item.origin !== 'subagent' && !item.archived,
+      )
+      for (const child of children) {
+        if (excluded.has(child.id)) {
+          skipped.push({ id: child.id, title: titleOf(child), reason: 'excluded' })
+          continue
+        }
+        const check = await this.checkOwnedIdleChildLocal(caller, ownerId, child.id, {
+          includeFailed,
+        })
+        if (!check.ok) {
+          skipped.push({
+            id: check.id,
+            ...(check.title ? { title: check.title } : {}),
+            reason: check.reason,
+          })
+          continue
+        }
+        try {
+          await this.deps.archiveNow(check.session.id, agentName)
+          archived.push({ id: check.session.id, title: titleOf(check.session) })
+        } catch (error) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+    }
+
+    const where = remoteHost ? ` on "${remoteHost.name}"` : ''
+    const parts: string[] = []
+    if (archived.length > 0) {
+      parts.push(
+        `Archived ${count(archived.length, 'completed sub-session', 'completed sub-sessions')}${where}: ` +
+          `${archived.map((item) => `"${item.title}" (${item.id})`).join(', ')}.`,
+      )
+    } else {
+      parts.push(`No completed sub-sessions to archive${where}.`)
+    }
+    if (skipped.length > 0) {
+      parts.push(
+        `Skipped ${count(skipped.length, 'sub-session', 'sub-sessions')}: ` +
+          `${skipped.map((item) => `${item.title ? `"${item.title}" (${item.id})` : item.id} — ${item.reason}`).join(', ')}.`,
+      )
+    }
+    return result(parts.join(' '), { archived, skipped })
   }
 
   /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
@@ -3234,7 +3742,7 @@ export class SessionTools {
       throw notAllowed('A session started by another session cannot unarchive sessions.')
     }
     const targetId = id(o, true)!
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let resolvedTargetId = await this.resolveRemoteExternalTarget(
@@ -3363,7 +3871,7 @@ export class SessionTools {
     ) {
       throw notAllowed('A session started by another session cannot mark sessions as read.')
     }
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3445,7 +3953,7 @@ export class SessionTools {
       )
     }
     const visibility = visibilityArg(o, true)!
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
       const { session } = await this.inspectForBot(remoteHost, rawTargetId, caller)
@@ -3526,6 +4034,7 @@ export class SessionTools {
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
+    const replaces = replacesArg(o)
 
     const callerInfo = external ? null : this.deps.info(caller.sessionId)
     if (!external && !callerInfo) throw notFound(caller.sessionId)
@@ -3552,6 +4061,7 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(
       hostArg(o),
       botMainId === null && botFolderId === null,
+      caller,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
@@ -3582,6 +4092,7 @@ export class SessionTools {
         ...(visibility ? { visibility } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
+        ...(replaces ? { replaces } : {}),
       })
     }
     if (retryOf) {
@@ -3612,9 +4123,20 @@ export class SessionTools {
     }
 
     // Check optional working concurrency and unarchived child limits.
+    // Idle owned children named in `replaces` will be archived right after the replacement starts,
+    // so exclude them from the pre-flight unarchived count only when they are actually eligible.
     const localStarted = this.localStartedChildren(ownerId)
+    const replaceableLocalIds = new Set<string>()
+    if (replaces && replaces.length > 0) {
+      for (const targetId of replaces) {
+        const check = await this.checkOwnedIdleChildLocal(caller, ownerId, targetId)
+        if (check.ok) replaceableLocalIds.add(check.session.id)
+      }
+    }
     const candidates: StartCandidate[] = [
-      ...localStarted,
+      ...localStarted.map((item) =>
+        replaceableLocalIds.has(item.id) ? { ...item, archived: true } : item,
+      ),
       ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
     const limit = startLimit(ownerId, candidates, this.deps.limits())
@@ -3636,6 +4158,7 @@ export class SessionTools {
         roleRef: named,
         worktree: effectiveWorktree,
         ...(repositories ? { repositories } : {}),
+        ...(replaces ? { replaces } : {}),
         report: reported,
       })
     }
@@ -3764,6 +4287,7 @@ export class SessionTools {
     const lowered = wanted !== undefined && current !== null && current.id !== wanted
     const loweredNote = lowered ? await this.loweredText(caller, target, wanted, scope) : ''
     const held = this.deps.held(started)
+    const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
     return result(
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
@@ -3777,12 +4301,15 @@ export class SessionTools {
             'the user in that session, and no report comes until they send it.'
           : external
             ? ' Use get_session or read_session_history to check progress and read the reply.'
-            : ''),
+            : '') +
+        replaced.textNote,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
+        ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+        ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
       },
     )
   }
@@ -3868,6 +4395,7 @@ export class SessionTools {
       fromFolderWork?: true
       retryOf?: string
       after?: string
+      replaces?: string[]
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -3996,7 +4524,14 @@ export class SessionTools {
           : outcome.status === 'queued'
             ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
             : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
-    return result(`${baseMessage}${worktreeNote}`, {
+    const replaced = await this.archiveReplacedSubsessions(
+      caller,
+      this.ownerId(caller),
+      params.replaces,
+      outcome.sessionId,
+      params.remoteHost,
+    )
+    return result(`${baseMessage}${worktreeNote}${replaced.textNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
@@ -4011,6 +4546,8 @@ export class SessionTools {
       host_name: outcome.targetHostName,
       project: outcome.projectPath ?? projectPath,
       ...(worktreeForced ? { worktree_forced: true } : {}),
+      ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+      ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
     })
   }
 
@@ -4029,6 +4566,7 @@ export class SessionTools {
       roleRef?: string
       worktree: boolean
       repositories?: string[]
+      replaces?: string[]
       report: boolean
     },
   ): Promise<CallToolResult> {
@@ -4201,17 +4739,27 @@ export class SessionTools {
             ? resolvedProject.name
             : basenameOf(created.projectPath)))
     const whereProject = effectiveProjectName ? ` / ${effectiveProjectName}` : ' (no project)'
+    const replaced = await this.archiveReplacedSubsessions(
+      caller,
+      ownerId,
+      params.replaces,
+      created.id,
+      remoteHost,
+    )
     const text =
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}. ` +
       (external
         ? 'Use get_session or read_session_history to check progress and read the reply.'
-        : 'Kettu will report back when its turn ends; do not poll in a loop.')
+        : 'Kettu will report back when its turn ends; do not poll in a loop.') +
+      replaced.textNote
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
+      ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+      ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
     })
   }
 
@@ -4289,7 +4837,7 @@ export class SessionTools {
       o.limit === undefined || o.limit === null
         ? HISTORY_DEFAULT
         : wholeNumber(o, 'limit', 1, HISTORY_LIMIT)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
@@ -4382,7 +4930,7 @@ export class SessionTools {
     const value = text(o, 'text')
     const reported = external ? false : report(o)
     const urgent = now(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
@@ -4732,7 +5280,7 @@ export class SessionTools {
   private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const cascade = cascadeArg(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(

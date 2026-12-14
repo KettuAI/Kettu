@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import type { ArtifactSummary } from '@shared/artifacts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -290,134 +291,142 @@ export function ArtifactPickerPopover({
       }}
     >
       <Popover.Portal>
-        <Popover.Positioner
-          anchor={anchor}
-          side="top"
-          align="start"
-          sideOffset={10}
-          collisionBoundary={VIEWPORT_BOUNDARY}
-          collisionPadding={menuCollisionPadding}
-          className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-        >
-          <Popover.Popup
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            data-artifact-picker=""
-            initialFocus={searchInput}
-            finalFocus={false}
-            className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+        <HostPopoverTopLayer>
+          <Popover.Positioner
+            anchor={anchor}
+            side="top"
+            align="start"
+            sideOffset={10}
+            collisionBoundary={VIEWPORT_BOUNDARY}
+            collisionPadding={menuCollisionPadding}
+            className="isolate z-(--layer-menu) outline-none app-region-no-drag"
           >
-            <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
-              <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">
-                <HugeiconsIcon
-                  aria-hidden
-                  icon={StackStarIcon}
-                  strokeWidth={1.9}
-                  className="size-3.5 shrink-0 text-tertiary"
-                />
-                <span className="truncate">{t('composer:artifacts.pickerTitle')}</span>
-              </span>
-              <span className="max-w-40 truncate text-caption text-tertiary" title={scopeLabel}>
-                {scopeLabel}
-              </span>
-            </div>
-
-            <div className="relative mb-1.5 flex items-center px-1">
-              <HugeiconsIcon
-                aria-hidden
-                icon={Search01Icon}
-                strokeWidth={1.9}
-                className="pointer-events-none absolute left-3 size-3.5 text-tertiary"
-              />
-              <input
-                ref={searchInput}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={onSearchKeyDown}
-                placeholder={t('composer:artifacts.searchPlaceholder')}
-                aria-label={t('composer:artifacts.searchPlaceholder')}
-                aria-controls={listId}
-                aria-activedescendant={active >= 0 ? optionId(active) : undefined}
-                className="h-7.5 w-full rounded-lg bg-subtle pr-7 pl-7.5 text-menu text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] outline-none placeholder:text-tertiary focus:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label={t('artifacts:page.clearFilter')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setQuery('')}
-                  className="absolute right-2.5 flex size-5 items-center justify-center rounded-sm text-tertiary hover:text-primary"
-                >
+            <Popover.Popup
+              data-kettu-slot="popover"
+              data-overlay-layer=""
+              data-artifact-picker=""
+              initialFocus={searchInput}
+              finalFocus={false}
+              className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
+                <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">
                   <HugeiconsIcon
                     aria-hidden
-                    icon={Cancel01Icon}
+                    icon={StackStarIcon}
                     strokeWidth={1.9}
-                    className="size-3"
+                    className="size-3.5 shrink-0 text-tertiary"
                   />
-                </button>
-              )}
-            </div>
+                  <span className="truncate">{t('composer:artifacts.pickerTitle')}</span>
+                </span>
+                <span className="max-w-40 truncate text-caption text-tertiary" title={scopeLabel}>
+                  {scopeLabel}
+                </span>
+              </div>
 
-            {loading ? (
-              <div className="flex items-center gap-2 px-2.5 py-4 text-small text-tertiary">
-                <Spinner className="size-3.5" />
-                <span>{t('composer:artifacts.loading')}</span>
+              <div className="relative mb-1.5 flex items-center px-1">
+                <HugeiconsIcon
+                  aria-hidden
+                  icon={Search01Icon}
+                  strokeWidth={1.9}
+                  className="pointer-events-none absolute left-3 size-3.5 text-tertiary"
+                />
+                <input
+                  ref={searchInput}
+                  type="text"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={onSearchKeyDown}
+                  placeholder={t('composer:artifacts.searchPlaceholder')}
+                  aria-label={t('composer:artifacts.searchPlaceholder')}
+                  aria-controls={listId}
+                  aria-activedescendant={active >= 0 ? optionId(active) : undefined}
+                  className="h-7.5 w-full rounded-lg bg-subtle pr-7 pl-7.5 text-menu text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] outline-none placeholder:text-tertiary focus:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label={t('artifacts:page.clearFilter')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setQuery('')}
+                    className="absolute right-2.5 flex size-5 items-center justify-center rounded-sm text-tertiary hover:text-primary"
+                  >
+                    <HugeiconsIcon
+                      aria-hidden
+                      icon={Cancel01Icon}
+                      strokeWidth={1.9}
+                      className="size-3"
+                    />
+                  </button>
+                )}
               </div>
-            ) : rows.length === 0 ? (
-              <div className="px-2.5 py-5 text-center text-small text-tertiary">{emptyMessage}</div>
-            ) : (
-              <div
-                role="listbox"
-                id={listId}
-                aria-label={t('composer:artifacts.pickerTitle')}
-                className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
-              >
-                {rows.map((artifact, index) => {
-                  const kind = artifactKind(artifact)
-                  const highlighted = index === active
-                  const projectName = showProjectTag
-                    ? artifact.scratch
-                      ? t('composer:artifacts.noProject')
-                      : (projects.find((p) => p.path === artifact.project)?.name ??
-                        basename(artifact.project))
-                    : null
-                  return (
-                    <div
-                      key={artifact.id}
-                      role="option"
-                      id={optionId(index)}
-                      aria-selected={highlighted}
-                      data-highlighted={highlighted ? '' : undefined}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseMove={() => {
-                        if (index !== active) setHighlight({ key: listKey, index })
-                      }}
-                      onClick={() => choose(artifact)}
-                      className="flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected"
-                    >
-                      <HugeiconsIcon
-                        aria-hidden
-                        icon={KIND_ICON[kind]}
-                        strokeWidth={1.9}
-                        className="size-3.75 shrink-0 text-tertiary"
-                      />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate font-medium text-primary">{artifact.title}</span>
-                        {projectName && (
-                          <span className="truncate text-caption text-tertiary">{projectName}</span>
-                        )}
-                      </span>
-                      <span className="shrink-0 text-caption tabular text-tertiary">
-                        {mediumAgo(artifact.updatedAt, now)}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
+
+              {loading ? (
+                <div className="flex items-center gap-2 px-2.5 py-4 text-small text-tertiary">
+                  <Spinner className="size-3.5" />
+                  <span>{t('composer:artifacts.loading')}</span>
+                </div>
+              ) : rows.length === 0 ? (
+                <div className="px-2.5 py-5 text-center text-small text-tertiary">
+                  {emptyMessage}
+                </div>
+              ) : (
+                <div
+                  role="listbox"
+                  id={listId}
+                  aria-label={t('composer:artifacts.pickerTitle')}
+                  className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
+                >
+                  {rows.map((artifact, index) => {
+                    const kind = artifactKind(artifact)
+                    const highlighted = index === active
+                    const projectName = showProjectTag
+                      ? artifact.scratch
+                        ? t('composer:artifacts.noProject')
+                        : (projects.find((p) => p.path === artifact.project)?.name ??
+                          basename(artifact.project))
+                      : null
+                    return (
+                      <div
+                        key={artifact.id}
+                        role="option"
+                        id={optionId(index)}
+                        aria-selected={highlighted}
+                        data-highlighted={highlighted ? '' : undefined}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseMove={() => {
+                          if (index !== active) setHighlight({ key: listKey, index })
+                        }}
+                        onClick={() => choose(artifact)}
+                        className="flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected"
+                      >
+                        <HugeiconsIcon
+                          aria-hidden
+                          icon={KIND_ICON[kind]}
+                          strokeWidth={1.9}
+                          className="size-3.75 shrink-0 text-tertiary"
+                        />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate font-medium text-primary">
+                            {artifact.title}
+                          </span>
+                          {projectName && (
+                            <span className="truncate text-caption text-tertiary">
+                              {projectName}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-caption tabular text-tertiary">
+                          {mediumAgo(artifact.updatedAt, now)}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </Popover.Popup>
+          </Popover.Positioner>
+        </HostPopoverTopLayer>
       </Popover.Portal>
     </Popover.Root>
   )

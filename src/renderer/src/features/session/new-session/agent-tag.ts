@@ -6,7 +6,6 @@ import { holdingLimit } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { agentSignInEnd, signInEndSentence } from '@renderer/features/agents/sign-in-end'
 import { limitPhrase, limitShort, limitShortScope, resetDay, resetTime } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
@@ -121,9 +120,11 @@ export function agentTag(
     view: LimitView
     limits: readonly PlanLimit[]
     model: ConfigOption | undefined
+    officialDisabled?: boolean
+    hasBoundProvider?: boolean
   },
 ): AgentTag | null {
-  const { now, view, model } = options
+  const { now, view, model, officialDisabled = false, hasBoundProvider = false } = options
   const t = i18n.t.bind(i18n)
   const need = agentNeed(status)
   // An outdated program is told to update before its version is called unsupported.
@@ -166,7 +167,27 @@ export function agentTag(
       t('session:newSession.picker.failed'),
     )
   }
+  if (need === 'installing')
+    return tag(t('session:newSession.picker.tag.installing'), 'muted', null)
+  if (need === 'setup') {
+    return tag(
+      t('session:newSession.picker.tag.setsUp'),
+      'muted',
+      t('session:newSession.agentMenu.setsUp'),
+    )
+  }
+  if (officialDisabled) {
+    if (!hasBoundProvider) {
+      return tag(
+        t('session:newSession.picker.tag.noModelSources'),
+        'attention',
+        t('session:newSession.picker.noModelSources'),
+      )
+    }
+    return null
+  }
   if (need === 'sign-in') {
+    if (hasBoundProvider) return null
     const modelProviders = usesModelProviders(status)
     return tag(
       t(
@@ -182,15 +203,6 @@ export function agentTag(
       ),
     )
   }
-  if (need === 'installing')
-    return tag(t('session:newSession.picker.tag.installing'), 'muted', null)
-  if (need === 'setup') {
-    return tag(
-      t('session:newSession.picker.tag.setsUp'),
-      'muted',
-      t('session:newSession.agentMenu.setsUp'),
-    )
-  }
   if (balanceUsedUp(status, model)) {
     return tag(
       t('session:newSession.picker.tag.noBalance'),
@@ -198,16 +210,8 @@ export function agentTag(
       t('session:newSession.picker.balanceUsedUp'),
     )
   }
-  const end = agentSignInEnd(status, now)
-  if (end?.phase === 'ended') {
-    return tag(t('session:newSession.picker.tag.signInEnded'), 'attention', signInEndSentence(end))
-  }
   const held = holdingLimit(limitsOf(status, options.limits, model), model, now)
-  if (!held) {
-    return end?.phase === 'soon'
-      ? tag(t('session:newSession.picker.tag.signInEnding'), 'attention', signInEndSentence(end))
-      : null
-  }
+  if (!held) return null
   const limit = plain(held.limit)
   const window = limitShort(limit)
   const scope = limitShortScope(limit)

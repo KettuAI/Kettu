@@ -15,7 +15,8 @@ import {
   Tick02Icon,
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
   isRepositoryName,

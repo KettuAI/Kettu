@@ -1,14 +1,13 @@
 // Built-in Desktop & Web Remote Desktop Viewer:
-// - 40px minimalist header (Back, host name, live route/latency/fps chip, multi-display switcher,
-//   4-tier quality Segmented, Capture shortcuts toggle, Read-only toggle, Disconnect danger button)
-// - Hardware-accelerated WebCodecs H.264 decoding (`avcC` config + AVCC key/delta chunks) with
-//   immediate `remoteDesktop.ack` flow control, plus automatic plain-HTTP JPEG fallback
-// - Normalized [0..1] pointer/wheel, `KeyboardEvent.code` capture, paste/IME text forwarding,
-//   and zero-lag local cursor rendering when `cursorIncluded === false`.
+// Thin UI layer backed by the global keep-alive session store (`remote-desktop-sessions.ts`), so
+// navigating back to the Remote Desktop hub (`< Remote Desktop`) or switching to a chat session
+// suspends video streaming (`video.pause: true`, zero bandwidth) with a 5-minute keep-alive window
+// and resumes instantaneously on return. Explicit Disconnect tears down the connection cleanly.
 
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,33 +29,40 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  avcCodecFromConfig,
+  fitRemoteDesktopViewport,
+  normalizeRemoteDesktopCoords,
   planRemoteDesktopKeyEvent,
-  RemoteDesktopOpenEventBuffer,
-  type RemoteDesktopCloseReason,
-  type RemoteDesktopCodec,
-  type RemoteDesktopControllerInfo,
   type RemoteDesktopCursorShape,
-  type RemoteDesktopDisplay,
-  type RemoteDesktopEvent,
-  type RemoteDesktopInputEvent,
-  type RemoteDesktopMode,
   type RemoteDesktopModifier,
   type RemoteDesktopMouseButton,
-  type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopSize,
 } from '@shared/remote-desktop'
-import { canShow } from '@renderer/app/history'
+import { isLocalHost } from '@shared/remote/address'
+import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
-import { errorMessage } from '@renderer/lib/host'
 import { useHostsStore } from '@renderer/stores/hosts'
+import {
+  attachRemoteDesktopViewer,
+  changeRemoteDesktopQuality,
+  detachRemoteDesktopViewer,
+  disconnectRemoteDesktopSession,
+  reconnectRemoteDesktopSession,
+  remoteDesktopSessionKey,
+  selectRemoteDesktopDisplay,
+  sendRemoteDesktopInput,
+  setRemoteDesktopDocumentHidden,
+  takeOverRemoteDesktopSession,
+  toggleRemoteDesktopReadOnly,
+  useRemoteDesktopSessionsStore,
+} from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { goBack } from '@renderer/stores/view'
-import { requestRemoteDesktop, subscribeRemoteDesktop } from './remote-desktop-client'
+import { openRemoteDesktopHub } from '@renderer/stores/view'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
@@ -64,14 +70,7 @@ export interface RemoteDesktopViewerProps {
   hostName?: string
 }
 
-type ViewerPhase = 'connecting' | 'live' | 'closed' | 'error'
-
-interface CursorOverlayState {
-  x: number
-  y: number
-  visible: boolean
-  shape: RemoteDesktopCursorShape
-}
+const THUMBNAIL_MAX_WIDTH = 480
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
@@ -97,21 +96,41 @@ function modifiersOf(event: {
   return mods
 }
 
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  return Math.max(0, Math.min(1, value))
-}
-
 function normalizedCoords(
   canvas: HTMLCanvasElement,
   clientX: number,
   clientY: number,
 ): { x: number; y: number } {
-  const rect = canvas.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }
+  return normalizeRemoteDesktopCoords(canvas.getBoundingClientRect(), clientX, clientY)
+}
+
+function measureStageContentSize(stage: HTMLElement): RemoteDesktopSize {
+  const style = window.getComputedStyle(stage)
+  const padX =
+    (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+  const padY =
+    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
   return {
-    x: clamp01((clientX - rect.left) / rect.width),
-    y: clamp01((clientY - rect.top) / rect.height),
+    width: Math.max(0, stage.clientWidth - padX),
+    height: Math.max(0, stage.clientHeight - padY),
+  }
+}
+
+function captureCanvasThumbnail(canvas: HTMLCanvasElement | null): string | null {
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null
+  try {
+    const scale = Math.min(1, THUMBNAIL_MAX_WIDTH / canvas.width)
+    const width = Math.max(1, Math.round(canvas.width * scale))
+    const height = Math.max(1, Math.round(canvas.height * scale))
+    const offscreen = document.createElement('canvas')
+    offscreen.width = width
+    offscreen.height = height
+    const ctx = offscreen.getContext('2d')
+    if (!ctx) return null
+    ctx.drawImage(canvas, 0, 0, width, height)
+    return offscreen.toDataURL('image/jpeg', 0.72)
+  } catch {
+    return null
   }
 }
 
@@ -174,464 +193,290 @@ function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
   )
 }
 
+type P2pReasonCopyKey =
+  | 'viewer.p2p.symmetricNat'
+  | 'viewer.p2p.udpBlocked'
+  | 'viewer.p2p.timeout'
+  | 'viewer.p2p.rateLimited'
+  | 'viewer.p2p.unsupported'
+  | 'viewer.p2p.iceFailed'
+
+function p2pReasonCopyKey(reason: string | undefined): P2pReasonCopyKey {
+  switch (reason) {
+    case 'symmetric_nat':
+      return 'viewer.p2p.symmetricNat'
+    case 'udp_blocked':
+      return 'viewer.p2p.udpBlocked'
+    case 'timeout':
+      return 'viewer.p2p.timeout'
+    case 'rate_limited':
+      return 'viewer.p2p.rateLimited'
+    case 'unsupported':
+      return 'viewer.p2p.unsupported'
+    default:
+      return 'viewer.p2p.iceFailed'
+  }
+}
+
 export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
   const { t } = useTranslation('remoteDesktop')
   const cornered = useCornered()
+  const sessionKey = remoteDesktopSessionKey(hostId)
+  const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
+
   const desktopHost = useHostsStore((s) =>
     hostId ? (s.status?.hosts?.find((h) => h.id === hostId) ?? null) : null,
   )
   const webHost = useWebHostStore((s) => (hostId === null ? s.host : null))
 
   const displayName = hostName || desktopHost?.name || webHost?.name || t('title')
-  const routeKind: 'direct' | 'relay' | 'local' = useMemo(() => {
+  const fallbackRouteKind: RemoteDesktopRouteKind = useMemo(() => {
     if (hostId !== null) {
+      if (desktopHost?.ssh) return 'ssh'
       if (desktopHost?.connection.state === 'online') {
-        return 'address' in desktopHost.connection ? 'direct' : 'relay'
+        if ('peer' in desktopHost.connection) return 'p2p'
+        if ('address' in desktopHost.connection) {
+          return isLocalHost(desktopHost.connection.address.host) ? 'lan-direct' : 'direct'
+        }
+        return desktopHost.connection.own ? 'own-relay' : 'relay'
       }
       return 'relay'
     }
     if (webHost?.connection.state === 'online') {
-      return 'address' in webHost.connection ? 'direct' : 'relay'
+      if ('peer' in webHost.connection) return 'p2p'
+      if ('address' in webHost.connection) {
+        return isLocalHost(webHost.connection.address.host) ? 'lan-direct' : 'direct'
+      }
+      return webHost.connection.own ? 'own-relay' : 'relay'
     }
     return 'local'
   }, [hostId, desktopHost, webHost])
 
   const webCodecsAvailable = useMemo(() => supportsWebCodecs(), [])
-
-  const [phase, setPhase] = useState<ViewerPhase>('connecting')
-  const [viewerId, setViewerId] = useState<string | null>(null)
-  const [mode, setMode] = useState<RemoteDesktopMode>('control')
-  const [quality, setQuality] = useState<RemoteDesktopQuality>('auto')
-  const [codec, setCodec] = useState<RemoteDesktopCodec>(webCodecsAvailable ? 'h264' : 'jpeg')
-  const [displays, setDisplays] = useState<RemoteDesktopDisplay[]>([])
-  const [activeDisplayIndex, setActiveDisplayIndex] = useState<number>(0)
-  const [activeController, setActiveController] = useState<RemoteDesktopControllerInfo | null>(null)
-  const [agentOperator, setAgentOperator] = useState<{
-    sessionId: string
-    agentName: string
-  } | null>(null)
-  const [captureShortcuts, setCaptureShortcuts] = useState<boolean>(false)
-  const [hasFirstFrame, setHasFirstFrame] = useState<boolean>(false)
-  const [cursorIncluded, setCursorIncluded] = useState<boolean>(true)
-  const [cursor, setCursor] = useState<CursorOverlayState>({
-    x: 0.5,
-    y: 0.5,
-    visible: false,
-    shape: 'arrow',
-  })
-  const [notice, setNotice] = useState<{ code: RemoteDesktopNoticeCode; message: string } | null>(
-    null,
-  )
-  const [closedReason, setClosedReason] = useState<RemoteDesktopCloseReason | null>(null)
-  const [errorText, setErrorText] = useState<string | null>(null)
-  const [fps, setFps] = useState<number>(0)
-  const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const [reconnectToken, setReconnectToken] = useState<number>(0)
-  const [switching, setSwitching] = useState<boolean>(false)
+  const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
+  const [captureShortcuts, setCaptureShortcuts] = useState(false)
+  const [hudOpen, setHudOpen] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [localCursorVisible, setLocalCursorVisible] = useState(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const cursorElRef = useRef<HTMLSpanElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
-
-  const viewerIdRef = useRef<string | null>(null)
-  const modeRef = useRef<RemoteDesktopMode>('control')
-  const decoderRef = useRef<VideoDecoder | null>(null)
-  const decoderNeedsKeyRef = useRef<boolean>(true)
-  const decodeStartByTsRef = useRef<Map<number, { seq: number; startedAt: number }>>(new Map())
-  const frameTimestampsRef = useRef<number[]>([])
+  const hudWrapRef = useRef<HTMLDivElement | null>(null)
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null)
   const moveRafRef = useRef<number | null>(null)
-  const jpegBusyRef = useRef<boolean>(false)
-  const composingRef = useRef<boolean>(false)
-  const lastKeyframeReqAtRef = useRef<number>(0)
-  const cancelConnectRef = useRef<(() => void) | null>(null)
+  const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
+    null,
+  )
+  const wheelRafRef = useRef<number | null>(null)
+  const composingRef = useRef(false)
+  const hasDrawnLiveFrameRef = useRef(false)
 
-  useEffect(() => {
-    viewerIdRef.current = viewerId
-  }, [viewerId])
-
+  const phase = session?.phase ?? 'connecting'
+  const mode = session?.mode ?? 'control'
+  const quality = session?.quality ?? 'auto'
+  const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
+  const displays = session?.displays ?? []
+  const activeDisplayIndex = session?.activeDisplayIndex ?? 0
+  const activeController = session?.activeController ?? null
+  const agentOperator = session?.agentOperator ?? null
+  const hasFirstFrame = session?.hasFirstFrame ?? false
+  const cursorIncluded = session?.cursorIncluded ?? true
+  const cursor = session?.cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' as const }
+  const notice = session?.notice ?? null
+  const closedReason = session?.closedReason ?? null
+  const viewerError = session?.viewerError ?? null
+  const viewerId = session?.viewerId ?? null
+  const hostStats = session?.hostStats ?? null
+  const modeRef = useRef(mode)
   useEffect(() => {
     modeRef.current = mode
   }, [mode])
-
-  const closeDecoder = useCallback(() => {
-    const decoder = decoderRef.current
-    decoderRef.current = null
-    decoderNeedsKeyRef.current = true
-    decodeStartByTsRef.current.clear()
-    if (decoder && decoder.state !== 'closed') {
-      try {
-        decoder.close()
-      } catch {
-        // Ignore already-closed decoder errors.
-      }
-    }
-  }, [])
-
-  const recordFrameMetrics = useCallback((decodeMs?: number) => {
-    const now = performance.now()
-    const list = frameTimestampsRef.current
-    list.push(now)
-    const cutoff = now - 1000
-    while (list.length > 0 && list[0]! < cutoff) list.shift()
-    setFps(list.length)
-    if (decodeMs !== undefined && Number.isFinite(decodeMs)) {
-      setLatencyMs(Math.max(1, Math.round(decodeMs)))
-    }
-  }, [])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
       if (!canvas) return
+      hasDrawnLiveFrameRef.current = true
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
         canvas.height = height
+        canvasCtxRef.current = null
       }
-      const ctx = canvas.getContext('2d', { alpha: false })
+      let ctx = canvasCtxRef.current
+      if (!ctx) {
+        ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        canvasCtxRef.current = ctx
+      }
       if (!ctx) return
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
     },
     [],
   )
 
-  const sendAck = useCallback(
-    (seq: number, decodeMs?: number) => {
-      const id = viewerIdRef.current
-      if (!id) return
-      void requestRemoteDesktop(hostId, 'remoteDesktop.ack', {
-        viewerId: id,
-        seq,
-        ...(decodeMs !== undefined ? { decodeMs: Math.round(decodeMs * 10) / 10 } : {}),
-      }).catch(() => {})
-    },
-    [hostId],
-  )
+  const resizeCanvas = useCallback((width: number, height: number) => {
+    const canvas = canvasRef.current
+    if (!canvas || width <= 0 || height <= 0) return
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+      canvasCtxRef.current = null
+    }
+  }, [])
 
-  const requestFreshKeyframe = useCallback(() => {
-    const id = viewerIdRef.current
-    if (!id) return
-    const now = performance.now()
-    if (now - lastKeyframeReqAtRef.current < 1200) return
-    lastKeyframeReqAtRef.current = now
-    void requestRemoteDesktop(hostId, 'remoteDesktop.requestKeyframe', { viewerId: id }).catch(
-      async () => {
-        // Older hosts without `remoteDesktop.requestKeyframe` re-emit config + keyframe on resume.
-        if (viewerIdRef.current !== id) return
-        try {
-          await requestRemoteDesktop(hostId, 'remoteDesktop.pause', { viewerId: id, paused: true })
-          if (viewerIdRef.current !== id) return
-          await requestRemoteDesktop(hostId, 'remoteDesktop.pause', {
-            viewerId: id,
-            paused: false,
-          })
-        } catch {
-          // Ignore transient recovery failures; the watchdog or subsequent frames will retry.
-        }
-      },
-    )
-  }, [hostId])
-
-  const handleVideoFrame = useCallback(
-    (event: Extract<RemoteDesktopEvent, { type: 'remoteDesktop.frame' }>) => {
-      if (event.viewerId !== viewerIdRef.current) return
-      setCursorIncluded(event.cursorIncluded)
-
-      const bytes = event.data instanceof Uint8Array ? event.data : new Uint8Array(0)
-
-      if (event.kind === 'jpeg') {
-        if (jpegBusyRef.current) {
-          sendAck(event.seq)
-          return
-        }
-        jpegBusyRef.current = true
-        const startedAt = performance.now()
-        const copy = new Uint8Array(bytes.byteLength)
-        copy.set(bytes)
-        const blob = new Blob([copy], { type: 'image/jpeg' })
-        void createImageBitmap(blob)
-          .then((bitmap) => {
-            drawFrameToCanvas(bitmap, bitmap.width, bitmap.height)
-            bitmap.close()
-            const decodeMs = performance.now() - startedAt
-            setHasFirstFrame(true)
-            recordFrameMetrics(decodeMs)
-            sendAck(event.seq, decodeMs)
-          })
-          .catch(() => {
-            sendAck(event.seq)
-          })
-          .finally(() => {
-            jpegBusyRef.current = false
-          })
-        return
-      }
-
-      if (!supportsWebCodecs()) {
-        sendAck(event.seq)
-        return
-      }
-
-      if (event.kind === 'config') {
-        closeDecoder()
-        const codecString = avcCodecFromConfig(bytes)
-        const description = new Uint8Array(bytes.byteLength)
-        description.set(bytes)
-        try {
-          const decoder = new VideoDecoder({
-            output: (frame) => {
-              const meta = decodeStartByTsRef.current.get(frame.timestamp)
-              decodeStartByTsRef.current.delete(frame.timestamp)
-              const width = frame.displayWidth || frame.codedWidth
-              const height = frame.displayHeight || frame.codedHeight
-              drawFrameToCanvas(frame, width, height)
-              frame.close()
-              const decodeMs = meta ? performance.now() - meta.startedAt : undefined
-              setHasFirstFrame(true)
-              recordFrameMetrics(decodeMs)
-              if (meta) sendAck(meta.seq, decodeMs)
-            },
-            error: () => {
-              closeDecoder()
-              requestFreshKeyframe()
-            },
-          })
-          decoder.configure({
-            codec: codecString,
-            description,
-            hardwareAcceleration: 'prefer-hardware',
-            optimizeForLatency: true,
-          })
-          decoderRef.current = decoder
-          decoderNeedsKeyRef.current = true
-        } catch {
-          closeDecoder()
-          requestFreshKeyframe()
-        }
-        return
-      }
-
-      const decoder = decoderRef.current
-      if (!decoder || decoder.state !== 'configured') {
-        sendAck(event.seq)
-        requestFreshKeyframe()
-        return
-      }
-      if (decoderNeedsKeyRef.current && event.kind !== 'key') {
-        sendAck(event.seq)
-        requestFreshKeyframe()
-        return
-      }
-
-      try {
-        const chunkData = new Uint8Array(bytes.byteLength)
-        chunkData.set(bytes)
-        const ts = event.timestampUs || event.seq * 16_667
-        decodeStartByTsRef.current.set(ts, { seq: event.seq, startedAt: performance.now() })
-        if (decodeStartByTsRef.current.size > 16) {
-          const oldestKey = decodeStartByTsRef.current.keys().next().value
-          if (oldestKey !== undefined) decodeStartByTsRef.current.delete(oldestKey)
-        }
-        const chunk = new EncodedVideoChunk({
-          type: event.kind === 'key' ? 'key' : 'delta',
-          timestamp: ts,
-          data: chunkData,
-        })
-        decoder.decode(chunk)
-        decoderNeedsKeyRef.current = false
-      } catch {
-        sendAck(event.seq)
-        requestFreshKeyframe()
-      }
-    },
-    [closeDecoder, drawFrameToCanvas, recordFrameMetrics, requestFreshKeyframe, sendAck],
-  )
-
-  // Connect & open viewer session on mount or reconnect.
+  // Paint cached last frame immediately when resuming from a background keep-alive pause.
   useEffect(() => {
-    let disposed = false
-    let openedId: string | null = null
-    const openBuffer = new RemoteDesktopOpenEventBuffer()
-    frameTimestampsRef.current = []
-    lastKeyframeReqAtRef.current = 0
-
-    const cancelConnect = (): void => {
-      disposed = true
-      openBuffer.clear()
-    }
-    cancelConnectRef.current = cancelConnect
-
-    const applyEvent = (event: RemoteDesktopEvent): void => {
-      if (disposed) return
-      switch (event.type) {
-        case 'remoteDesktop.status':
-          setActiveController(event.status.activeController)
-          setAgentOperator(event.status.agentOperator)
-          if (event.status.displays.length > 0) setDisplays(event.status.displays)
-          break
-        case 'remoteDesktop.frame':
-          handleVideoFrame(event)
-          break
-        case 'remoteDesktop.cursor':
-          if (event.viewerId !== viewerIdRef.current) return
-          setCursor({
-            x: event.x,
-            y: event.y,
-            visible: event.visible,
-            shape: event.shape,
-          })
-          break
-        case 'remoteDesktop.displays':
-          if (event.viewerId !== viewerIdRef.current) return
-          setDisplays(event.displays)
-          setActiveDisplayIndex(event.activeDisplayIndex)
-          break
-        case 'remoteDesktop.modeChanged':
-          if (event.viewerId !== viewerIdRef.current) return
-          setMode(event.mode)
-          setActiveController(event.activeController)
-          break
-        case 'remoteDesktop.notice':
-          if (event.viewerId !== viewerIdRef.current) return
-          setNotice({ code: event.code, message: event.message })
-          break
-        case 'remoteDesktop.closed':
-          if (event.viewerId !== viewerIdRef.current) return
-          openedId = null
-          viewerIdRef.current = null
-          openBuffer.clear()
-          setViewerId(null)
-          setClosedReason(event.reason)
-          setPhase('closed')
-          closeDecoder()
-          break
+    const existing = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+    const dataUrl = existing?.lastFrameDataUrl
+    if (!dataUrl) return
+    let cancelled = false
+    const img = new Image()
+    img.onload = () => {
+      if (cancelled || hasDrawnLiveFrameRef.current) return
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const width = existing.resolution?.width || img.naturalWidth
+      const height = existing.resolution?.height || img.naturalHeight
+      if (width > 0 && height > 0) {
+        canvas.width = width
+        canvas.height = height
+        canvasCtxRef.current = null
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        canvasCtxRef.current = ctx
+        ctx?.drawImage(img, 0, 0, width, height)
       }
     }
+    img.src = dataUrl
+    return () => {
+      cancelled = true
+    }
+  }, [sessionKey])
 
-    const unsub = subscribeRemoteDesktop(hostId, (event) => {
-      if (disposed) return
-      openBuffer.push(event, applyEvent)
-    })
-
-    const requestedCodec: RemoteDesktopCodec = webCodecsAvailable ? 'h264' : 'jpeg'
-
-    void requestRemoteDesktop(hostId, 'remoteDesktop.open', {
-      mode: 'control',
-      quality: 'auto',
-      codec: requestedCodec,
-    })
-      .then((res) => {
-        if (disposed) {
-          openBuffer.clear()
-          void requestRemoteDesktop(hostId, 'remoteDesktop.close', {
-            viewerId: res.viewerId,
-          }).catch(() => {})
-          return
-        }
-        openedId = res.viewerId
-        viewerIdRef.current = res.viewerId
-        if (canvasRef.current && res.width > 0 && res.height > 0) {
-          canvasRef.current.width = res.width
-          canvasRef.current.height = res.height
-        }
-        setViewerId(res.viewerId)
-        setMode(res.mode)
-        setCodec(res.codec)
-        setDisplays(res.displays)
-        setActiveDisplayIndex(res.activeDisplayIndex)
-        setActiveController(res.activeController)
-        setPhase('live')
-        openBuffer.resolve(res.viewerId, applyEvent)
-      })
-      .catch((err) => {
-        openBuffer.clear()
-        if (disposed) return
-        setErrorText(errorMessage(err))
-        setPhase('error')
-      })
-
-    void requestRemoteDesktop(hostId, 'remoteDesktop.status', {})
-      .then((st) => {
-        if (!disposed) {
-          setAgentOperator(st.agentOperator)
-        }
-      })
-      .catch(() => {})
+  // Attach to (or start) the global keep-alive session on mount; suspend on unmount.
+  useEffect(() => {
+    hasDrawnLiveFrameRef.current = false
+    const canvas = canvasRef.current
+    const sink = {
+      drawFrame: drawFrameToCanvas,
+      resizeCanvas,
+    }
+    attachRemoteDesktopViewer(hostId, displayName, sink)
 
     return () => {
-      disposed = true
-      openBuffer.clear()
-      if (cancelConnectRef.current === cancelConnect) {
-        cancelConnectRef.current = null
-      }
-      unsub()
-      closeDecoder()
       if (moveRafRef.current !== null) {
         cancelAnimationFrame(moveRafRef.current)
         moveRafRef.current = null
       }
-      const toClose = openedId ?? viewerIdRef.current
-      viewerIdRef.current = null
-      if (toClose) {
-        void requestRemoteDesktop(hostId, 'remoteDesktop.close', { viewerId: toClose }).catch(
-          () => {},
-        )
+      if (wheelRafRef.current !== null) {
+        cancelAnimationFrame(wheelRafRef.current)
+        wheelRafRef.current = null
       }
+      const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
+      detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
-  }, [hostId, reconnectToken, webCodecsAvailable, handleVideoFrame, closeDecoder])
-
-  // Watchdog: if live without a rendered first frame, ask the host for a fresh config + keyframe.
-  useEffect(() => {
-    if (phase !== 'live' || hasFirstFrame) return
-    const firstTimer = window.setTimeout(() => {
-      if (!document.hidden) requestFreshKeyframe()
-    }, 1500)
-    const retryTimer = window.setTimeout(() => {
-      if (!document.hidden) requestFreshKeyframe()
-    }, 4000)
-    return () => {
-      window.clearTimeout(firstTimer)
-      window.clearTimeout(retryTimer)
-    }
-  }, [phase, hasFirstFrame, requestFreshKeyframe])
+  }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
 
   // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
   useEffect(() => {
     const onVisibility = (): void => {
-      const id = viewerIdRef.current
-      if (!id) return
-      void requestRemoteDesktop(hostId, 'remoteDesktop.pause', {
-        viewerId: id,
-        paused: document.hidden,
-      }).catch(() => {})
+      setRemoteDesktopDocumentHidden(hostId, document.hidden)
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [hostId])
 
-  const sendInput = useCallback(
-    (event: RemoteDesktopInputEvent) => {
-      const id = viewerIdRef.current
-      if (!id || modeRef.current !== 'control') return
-      void requestRemoteDesktop(hostId, 'remoteDesktop.input', {
-        viewerId: id,
-        event,
-      }).catch(() => {})
-    },
-    [hostId],
-  )
+  // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
+  // proportionally (both down and up) to fill the stage at any quality tier or window size.
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const updateSize = (width: number, height: number): void => {
+      const nextWidth = Number.isFinite(width) && width > 0 ? width : 0
+      const nextHeight = Number.isFinite(height) && height > 0 ? height : 0
+      setStageSize((prev) =>
+        prev && prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      )
+    }
+    const syncFromDom = (): void => {
+      const measured = measureStageContentSize(stage)
+      updateSize(measured.width, measured.height)
+    }
+    syncFromDom()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        const box = entry.contentBoxSize?.[0]
+        const width = box ? box.inlineSize : entry.contentRect.width
+        const height = box ? box.blockSize : entry.contentRect.height
+        updateSize(width, height)
+      })
+      observer.observe(stage)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize', syncFromDom)
+    return () => window.removeEventListener('resize', syncFromDom)
+  }, [])
+
+  // Close diagnostics popover on outside pointerdown or Escape.
+  useEffect(() => {
+    if (!hudOpen) return
+    const onPointerDown = (event: globalThis.PointerEvent): void => {
+      if (hudWrapRef.current && !hudWrapRef.current.contains(event.target as Node)) {
+        setHudOpen(false)
+      }
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setHudOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [hudOpen])
+
+  const flushPendingPointerMove = useCallback(() => {
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = null
+    }
+    const pt = pendingMoveRef.current
+    pendingMoveRef.current = null
+    if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
+  }, [hostId])
 
   const focusInputSink = useCallback(() => {
     imeRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const updateLocalCursorPos = useCallback((x: number, y: number) => {
+    const el = cursorElRef.current
+    if (el) {
+      el.style.left = `${x * 100}%`
+      el.style.top = `${y * 100}%`
+    }
   }, [])
 
   const handlePointerMove = useCallback(
     (event: PointerEvent<HTMLCanvasElement>) => {
       const canvas = canvasRef.current
       if (!canvas || modeRef.current !== 'control') return
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
+      const native = event.nativeEvent as globalThis.PointerEvent & {
+        getCoalescedEvents?: () => globalThis.PointerEvent[]
+      }
+      const coalesced =
+        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null
+      const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1]! : event
+      const coords = normalizedCoords(canvas, latest.clientX, latest.clientY)
       if (!cursorIncluded) {
-        setCursor((prev) => ({ ...prev, x: coords.x, y: coords.y, visible: true }))
+        updateLocalCursorPos(coords.x, coords.y)
+        setLocalCursorVisible(true)
       }
       pendingMoveRef.current = coords
       if (moveRafRef.current === null) {
@@ -639,11 +484,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           moveRafRef.current = null
           const pt = pendingMoveRef.current
           pendingMoveRef.current = null
-          if (pt) sendInput({ kind: 'mouseMove', x: pt.x, y: pt.y })
+          if (pt) sendRemoteDesktopInput(hostId, { kind: 'mouseMove', x: pt.x, y: pt.y })
         })
       }
     },
-    [cursorIncluded, sendInput],
+    [cursorIncluded, hostId, updateLocalCursorPos],
   )
 
   const handlePointerDown = useCallback(
@@ -653,8 +498,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       focusInputSink()
       if (modeRef.current !== 'control') return
       event.preventDefault()
+      flushPendingPointerMove()
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendInput({
+      if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
+      sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
         button: mouseButtonOf(event.button),
         action: 'down',
@@ -663,7 +510,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         modifiers: modifiersOf(event),
       })
     },
-    [focusInputSink, sendInput],
+    [cursorIncluded, flushPendingPointerMove, focusInputSink, hostId, updateLocalCursorPos],
   )
 
   const handlePointerUp = useCallback(
@@ -671,8 +518,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       const canvas = canvasRef.current
       if (!canvas || modeRef.current !== 'control') return
       event.preventDefault()
+      flushPendingPointerMove()
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendInput({
+      if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
+      sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
         button: mouseButtonOf(event.button),
         action: 'up',
@@ -681,7 +530,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         modifiers: modifiersOf(event),
       })
     },
-    [sendInput],
+    [cursorIncluded, flushPendingPointerMove, hostId, updateLocalCursorPos],
   )
 
   const handleDoubleClick = useCallback(
@@ -689,8 +538,9 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       const canvas = canvasRef.current
       if (!canvas || modeRef.current !== 'control') return
       event.preventDefault()
+      flushPendingPointerMove()
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendInput({
+      sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
         button: mouseButtonOf(event.button),
         action: 'doubleClick',
@@ -699,7 +549,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         modifiers: modifiersOf(event),
       })
     },
-    [sendInput],
+    [flushPendingPointerMove, hostId],
   )
 
   const handleWheel = useCallback(
@@ -708,15 +558,38 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       if (!canvas || modeRef.current !== 'control') return
       event.preventDefault()
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
-      sendInput({
-        kind: 'wheel',
-        deltaX: event.deltaX,
-        deltaY: event.deltaY,
-        x: coords.x,
-        y: coords.y,
-      })
+      const prev = pendingWheelRef.current
+      pendingWheelRef.current = prev
+        ? {
+            deltaX: prev.deltaX + event.deltaX,
+            deltaY: prev.deltaY + event.deltaY,
+            x: coords.x,
+            y: coords.y,
+          }
+        : {
+            deltaX: event.deltaX,
+            deltaY: event.deltaY,
+            x: coords.x,
+            y: coords.y,
+          }
+      if (wheelRafRef.current === null) {
+        wheelRafRef.current = requestAnimationFrame(() => {
+          wheelRafRef.current = null
+          const accumulated = pendingWheelRef.current
+          pendingWheelRef.current = null
+          if (accumulated && (accumulated.deltaX !== 0 || accumulated.deltaY !== 0)) {
+            sendRemoteDesktopInput(hostId, {
+              kind: 'wheel',
+              deltaX: accumulated.deltaX,
+              deltaY: accumulated.deltaY,
+              x: accumulated.x,
+              y: accumulated.y,
+            })
+          }
+        })
+      }
     },
-    [sendInput],
+    [hostId],
   )
 
   const handleKeyDown = useCallback(
@@ -739,10 +612,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         event.stopPropagation()
       }
       if (plan.event) {
-        sendInput(plan.event)
+        sendRemoteDesktopInput(hostId, plan.event)
       }
     },
-    [captureShortcuts, sendInput],
+    [captureShortcuts, hostId],
   )
 
   const handleKeyUp = useCallback(
@@ -761,10 +634,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         { mode: modeRef.current },
       )
       if (plan.event) {
-        sendInput(plan.event)
+        sendRemoteDesktopInput(hostId, plan.event)
       }
     },
-    [sendInput],
+    [hostId],
   )
 
   const handleCompositionStart = useCallback(() => {
@@ -777,10 +650,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       const text = event.data
       if (imeRef.current) imeRef.current.value = ''
       if (text && modeRef.current === 'control') {
-        sendInput({ kind: 'text', text })
+        sendRemoteDesktopInput(hostId, { kind: 'text', text })
       }
     },
-    [sendInput],
+    [hostId],
   )
 
   const handlePaste = useCallback(
@@ -789,103 +662,48 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       const text = event.clipboardData.getData('text/plain')
       if (!text) return
       event.preventDefault()
-      sendInput({ kind: 'text', text })
+      sendRemoteDesktopInput(hostId, { kind: 'text', text })
     },
-    [sendInput],
+    [hostId],
   )
 
-  const handleDisconnect = useCallback(async () => {
-    cancelConnectRef.current?.()
-    const id = viewerIdRef.current
-    viewerIdRef.current = null
-    setViewerId(null)
-    setPhase('closed')
-    setClosedReason('host_disconnected')
-    closeDecoder()
-    if (id) {
-      await requestRemoteDesktop(hostId, 'remoteDesktop.close', { viewerId: id }).catch(() => {})
-    }
-  }, [hostId, closeDecoder])
+  // Return to the Remote Desktop hub without disconnecting (unmount suspends with video.pause).
+  const handleBackToHub = useCallback(() => {
+    backTo({ kind: 'remote-desktop-hub' }, () => openRemoteDesktopHub({ forceList: true }))
+  }, [])
 
-  const handleBack = useCallback(() => {
-    void handleDisconnect().finally(() => {
-      goBack(canShow)
-    })
-  }, [handleDisconnect])
+  const handleDisconnect = useCallback(() => {
+    disconnectRemoteDesktopSession(hostId, 'user')
+  }, [hostId])
 
   const handleTakeOver = useCallback(async () => {
-    const id = viewerIdRef.current
-    if (!id) return
     setSwitching(true)
     try {
-      const res = await requestRemoteDesktop(hostId, 'remoteDesktop.takeOver', { viewerId: id })
-      setMode(res.mode)
-      setActiveController(res.activeController)
+      await takeOverRemoteDesktopSession(hostId)
     } finally {
       setSwitching(false)
     }
   }, [hostId])
 
   const handleToggleReadOnly = useCallback(async () => {
-    const id = viewerIdRef.current
-    if (!id) return
     setSwitching(true)
     try {
-      if (mode === 'control') {
-        const res = await requestRemoteDesktop(hostId, 'remoteDesktop.setMode', {
-          viewerId: id,
-          mode: 'view',
-        })
-        setMode(res.mode)
-        setActiveController(res.activeController)
-      } else if (activeController && activeController.viewerId !== id) {
-        const res = await requestRemoteDesktop(hostId, 'remoteDesktop.takeOver', { viewerId: id })
-        setMode(res.mode)
-        setActiveController(res.activeController)
-      } else {
-        const res = await requestRemoteDesktop(hostId, 'remoteDesktop.setMode', {
-          viewerId: id,
-          mode: 'control',
-        })
-        setMode(res.mode)
-        setActiveController(res.activeController)
-      }
+      await toggleRemoteDesktopReadOnly(hostId)
     } finally {
       setSwitching(false)
     }
-  }, [hostId, mode, activeController])
+  }, [hostId])
 
   const handleSelectDisplay = useCallback(
     async (index: number) => {
-      const id = viewerIdRef.current
-      if (!id) return
-      setActiveDisplayIndex(index)
-      try {
-        const res = await requestRemoteDesktop(hostId, 'remoteDesktop.selectDisplay', {
-          viewerId: id,
-          displayIndex: index,
-        })
-        setActiveDisplayIndex(res.activeDisplayIndex)
-      } catch {
-        // Ignore transient display change failures.
-      }
+      await selectRemoteDesktopDisplay(hostId, index)
     },
     [hostId],
   )
 
   const handleChangeQuality = useCallback(
     async (next: RemoteDesktopQuality) => {
-      const id = viewerIdRef.current
-      setQuality(next)
-      if (!id) return
-      try {
-        await requestRemoteDesktop(hostId, 'remoteDesktop.setQuality', {
-          viewerId: id,
-          quality: next,
-        })
-      } catch {
-        // Ignore transient quality failures.
-      }
+      await changeRemoteDesktopQuality(hostId, next)
     },
     [hostId],
   )
@@ -898,13 +716,84 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       ? activeController
       : null
 
-  const routeLabel = t(`viewer.route.${routeKind}`)
+  const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
+  const routeLabel = t(`viewer.route.${effectiveRouteKind}`)
+  const effectiveRttMs =
+    session?.rttMs ??
+    (hostStats && hostStats.rttMs > 0 ? Math.max(1, Math.round(hostStats.rttMs)) : null)
+  const effectiveDecodeMs =
+    session?.decodeMs ??
+    (hostStats && hostStats.decodeMs > 0 ? Math.max(1, Math.round(hostStats.decodeMs)) : null)
+  const effectiveFps =
+    (session?.fps ?? 0) > 0 ? (session?.fps ?? 0) : hostStats ? Math.round(hostStats.fps) : 0
+  const headlineLatency = effectiveRttMs ?? effectiveDecodeMs
   const statsLabel =
-    latencyMs !== null
-      ? t('viewer.statsLatency', { route: routeLabel, latency: latencyMs, fps })
-      : t('viewer.stats', { route: routeLabel, fps })
+    headlineLatency !== null
+      ? t('viewer.statsLatency', {
+          route: routeLabel,
+          latency: headlineLatency,
+          fps: effectiveFps,
+        })
+      : t('viewer.stats', { route: routeLabel, fps: effectiveFps })
 
-  const showLocalCursor = phase === 'live' && hasFirstFrame && !cursorIncluded && cursor.visible
+  const formatRateKbps = (kbps: number): string =>
+    kbps >= 1000
+      ? t('viewer.hud.mbpsValue', { value: (kbps / 1000).toFixed(1) })
+      : kbps > 0
+        ? t('viewer.hud.kbpsValue', { value: Math.round(kbps) })
+        : t('viewer.hud.na')
+
+  const effectiveBitrateKbps =
+    (session?.bitrateKbps ?? 0) > 0
+      ? (session?.bitrateKbps ?? 0)
+      : hostStats
+        ? Math.round(hostStats.bitrateBps / 1000)
+        : 0
+  const bitrateLabel = formatRateKbps(effectiveBitrateKbps)
+  const bweLabel = hostStats
+    ? formatRateKbps(Math.round(hostStats.estimatedBandwidthBps / 1000))
+    : t('viewer.hud.na')
+  const encodeLabel = hostStats
+    ? `${t('viewer.hud.msValue', { value: (Math.round(hostStats.timing.encodeMs * 10) / 10).toFixed(1) })} · ${t(hostStats.hardware ? 'viewer.hud.hw' : 'viewer.hud.sw')}`
+    : t('viewer.hud.na')
+  const sessionResolution = session?.resolution ?? null
+  const hostStatsWidth = hostStats?.width ?? 0
+  const hostStatsHeight = hostStats?.height ?? 0
+  const effectiveResolution = useMemo<RemoteDesktopSize | null>(
+    () =>
+      sessionResolution ??
+      (hostStatsWidth > 0 && hostStatsHeight > 0
+        ? { width: hostStatsWidth, height: hostStatsHeight }
+        : null),
+    [sessionResolution, hostStatsWidth, hostStatsHeight],
+  )
+  const viewportSize = useMemo(
+    () => fitRemoteDesktopViewport(stageSize, effectiveResolution),
+    [stageSize, effectiveResolution],
+  )
+  const viewportStyle = useMemo(
+    () =>
+      viewportSize
+        ? { width: `${viewportSize.width}px`, height: `${viewportSize.height}px` }
+        : undefined,
+    [viewportSize],
+  )
+  const effectiveIdrPerMin = Math.max(session?.idrPerMin ?? 0, hostStats?.keyframesLastMinute ?? 0)
+  const effectiveDroppedFrames = (session?.droppedFrames ?? 0) + (hostStats?.droppedFrames ?? 0)
+
+  const showLocalCursor =
+    phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
+  const isRestrictedError =
+    viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted'
+
+  const connectingMessage =
+    phase === 'reconnecting-p2p'
+      ? t('viewer.reconnectingP2p')
+      : phase === 'p2p'
+        ? t('viewer.connectingP2p', { host: displayName })
+        : phase === 'connecting'
+          ? t('viewer.connecting', { host: displayName })
+          : t('viewer.waitingFrame')
 
   return (
     <div className="k-rd-page">
@@ -913,18 +802,83 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         <div className="k-rd-header__left app-region-no-drag">
           <button
             type="button"
-            className="k-rd-back"
-            aria-label={t('viewer.back')}
-            title={t('viewer.back')}
-            onClick={handleBack}
+            className="k-rd-back-pill"
+            aria-label={t('viewer.backToHubHint')}
+            title={t('viewer.backToHubHint')}
+            onClick={handleBackToHub}
           >
-            <Icon icon={ArrowLeft01Icon} size={15} />
+            <Icon icon={ArrowLeft01Icon} size={14} />
+            <span>{t('title')}</span>
           </button>
-          <span className="k-rd-host-name">{displayName}</span>
-          <span className="k-rd-stats" aria-live="off">
-            <span className="k-rd-stats__dot" data-live={phase === 'live'} aria-hidden />
-            <span>{statsLabel}</span>
+          <span className="k-rd-crumb-sep" aria-hidden>
+            /
           </span>
+          <span className="k-rd-host-name">{displayName}</span>
+          <div ref={hudWrapRef} className="k-rd-stats-wrap">
+            <button
+              type="button"
+              className="k-rd-stats"
+              aria-expanded={hudOpen}
+              aria-haspopup="dialog"
+              title={t('viewer.hud.buttonTitle')}
+              onClick={() => setHudOpen((open) => !open)}
+            >
+              <span
+                className="k-rd-stats__dot"
+                data-live={phase === 'live'}
+                data-reconnecting={phase === 'p2p' || phase === 'reconnecting-p2p'}
+                aria-hidden
+              />
+              <span>{statsLabel}</span>
+            </button>
+            {hudOpen && (
+              <div className="k-rd-hud-popover" role="dialog" aria-label={t('viewer.hud.title')}>
+                <p className="k-rd-hud-popover__title">{t('viewer.hud.title')}</p>
+                <dl className="k-rd-hud-grid">
+                  <dt>{t('viewer.hud.transport')}</dt>
+                  <dd>{routeLabel}</dd>
+                  <dt>{t('viewer.hud.rtt')}</dt>
+                  <dd>
+                    {effectiveRttMs !== null
+                      ? t('viewer.hud.msValue', { value: effectiveRttMs })
+                      : t('viewer.hud.na')}
+                  </dd>
+                  <dt>{t('viewer.hud.decode')}</dt>
+                  <dd>
+                    {effectiveDecodeMs !== null
+                      ? t('viewer.hud.msValue', { value: effectiveDecodeMs })
+                      : t('viewer.hud.na')}
+                  </dd>
+                  {hostStats && (
+                    <>
+                      <dt>{t('viewer.hud.encode')}</dt>
+                      <dd>{encodeLabel}</dd>
+                    </>
+                  )}
+                  <dt>{t('viewer.hud.fps')}</dt>
+                  <dd>{t('viewer.hud.fpsValue', { value: effectiveFps })}</dd>
+                  <dt>{t('viewer.hud.bitrate')}</dt>
+                  <dd>{bitrateLabel}</dd>
+                  {hostStats && (
+                    <>
+                      <dt>{t('viewer.hud.bwe')}</dt>
+                      <dd>{bweLabel}</dd>
+                    </>
+                  )}
+                  <dt>{t('viewer.hud.resolution')}</dt>
+                  <dd>
+                    {effectiveResolution
+                      ? `${effectiveResolution.width} × ${effectiveResolution.height}`
+                      : t('viewer.hud.na')}
+                  </dd>
+                  <dt>{t('viewer.hud.idrRate')}</dt>
+                  <dd>{effectiveIdrPerMin}</dd>
+                  <dt>{t('viewer.hud.dropped')}</dt>
+                  <dd>{effectiveDroppedFrames}</dd>
+                </dl>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="k-rd-header__right app-region-no-drag">
@@ -983,7 +937,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             type="button"
             className="k-rd-disconnect"
             disabled={phase === 'closed'}
-            onClick={() => void handleDisconnect()}
+            onClick={handleDisconnect}
           >
             <Icon icon={StopCircleIcon} size={13} />
             <span>{t('viewer.disconnect')}</span>
@@ -1066,12 +1020,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           onCompositionEnd={handleCompositionEnd}
           onPaste={handlePaste}
           onChange={(e) => {
-            // Non-IME text input is already sent via `KeyboardEvent.code`; clear buffer.
             if (!composingRef.current) e.target.value = ''
           }}
         />
 
-        <div className="k-rd-viewport">
+        <div className="k-rd-viewport" style={viewportStyle}>
           <canvas
             ref={canvasRef}
             className="k-rd-canvas"
@@ -1087,6 +1040,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           />
           {showLocalCursor && (
             <span
+              ref={cursorElRef}
               className="k-rd-cursor"
               style={{
                 left: `${cursor.x * 100}%`,
@@ -1098,15 +1052,14 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           )}
         </div>
 
-        {(phase === 'connecting' || (phase === 'live' && !hasFirstFrame)) && (
+        {(phase === 'connecting' ||
+          phase === 'p2p' ||
+          phase === 'reconnecting-p2p' ||
+          (phase === 'live' && !hasFirstFrame)) && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
               <LoadingDots decorative className="size-4 text-(--accent)" />
-              <p>
-                {phase === 'connecting'
-                  ? t('viewer.connecting', { host: displayName })
-                  : t('viewer.waitingFrame')}
-              </p>
+              <p>{connectingMessage}</p>
             </div>
           </div>
         )}
@@ -1117,27 +1070,38 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               <span className="k-rd-empty__icon" aria-hidden>
                 <Icon icon={phase === 'error' ? Alert02Icon : ComputerIcon} size={18} />
               </span>
-              <h2>{phase === 'error' ? t('viewer.errorTitle') : t('viewer.disconnected')}</h2>
+              <h2>
+                {phase === 'error'
+                  ? isRestrictedError
+                    ? t('viewer.p2p.restrictedTitle')
+                    : t('viewer.errorTitle')
+                  : t('viewer.disconnected')}
+              </h2>
               <p>
                 {phase === 'error'
-                  ? errorText
+                  ? isRestrictedError
+                    ? viewerError?.p2pReason
+                      ? t(p2pReasonCopyKey(viewerError.p2pReason))
+                      : t('viewer.p2p.restrictedSummary')
+                    : viewerError?.message
                   : closedReason
                     ? t(`viewer.closed.${closedReason}`)
                     : t('viewer.disconnected')}
               </p>
+              {phase === 'error' && isRestrictedError && (
+                <div className="k-rd-guidance">
+                  <p className="k-rd-guidance__title">{t('viewer.p2p.guidanceTitle')}</p>
+                  <ul>
+                    <li>{t('viewer.p2p.guidanceLan')}</li>
+                    <li>{t('viewer.p2p.guidanceIpv6')}</li>
+                    <li>{t('viewer.p2p.guidanceOwnRelay')}</li>
+                  </ul>
+                </div>
+              )}
               <Button
                 size="sm"
                 variant="primary"
-                onClick={() => {
-                  setPhase('connecting')
-                  setErrorText(null)
-                  setClosedReason(null)
-                  setNotice(null)
-                  setHasFirstFrame(false)
-                  setFps(0)
-                  setLatencyMs(null)
-                  setReconnectToken((n) => n + 1)
-                }}
+                onClick={() => reconnectRemoteDesktopSession(hostId, displayName)}
               >
                 {t('viewer.reconnect')}
               </Button>

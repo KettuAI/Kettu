@@ -119,7 +119,13 @@ import type {
   ThemeCallResult,
 } from '@shared/host-control'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
-import type { ComputerFrame } from '@shared/computer-use'
+import {
+  isComputerScreenToolName,
+  type ComputerFrame,
+  type ComputerHold,
+  type RemoteComputerCallResult,
+  type RemoteComputerHoldSnapshot,
+} from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
@@ -168,6 +174,7 @@ import {
 } from '@shared/agent-inbox'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
+import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { toolAgentStatus } from './session-tools'
@@ -247,6 +254,7 @@ import {
   supportsHiddenCandidate,
   THOUGHT_TRANSLATION_ERROR_KEYS,
   type LightAgentCandidateInfo,
+  type LightTarget,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
 import { runThoughtTranslationWithFallback } from './thought-translation'
@@ -434,6 +442,7 @@ import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
+import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
@@ -447,6 +456,7 @@ import {
   type ProtocolBridgeAnswer,
   type SpawnBridgeHelper,
 } from './bridge'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
@@ -510,6 +520,7 @@ import {
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
+  formatMcpTerminalError,
   isTerminalTarget,
   MCP_TERMINAL_APPS,
   terminalApp,
@@ -835,6 +846,10 @@ export class AgentHost {
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
+  /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
+  private readonly computerRouter: ComputerToolsRouter
+  private localComputerHold: ComputerHold | null = null
+  private remoteComputerHold: ComputerHold | null = null
   /** What the user allowed the artifacts' pages, and the questions asking for it. */
   private readonly consents: ArtifactConsents
   /** The page runtime's requests in flight, from main and from devices' remote hosts. */
@@ -1296,7 +1311,9 @@ export class AgentHost {
       platform,
       nodeRuntime: options.nodeRuntime,
       baseEnv: options.baseEnv,
-      // 全新安装首次启动时在 Windows 上同步读取注册表 PATH，避免从旧进程安装器拉起时漏检刚装好的 CLI。
+      terminalShellPath: options.settings.terminalShellPath ?? null,
+      onGitBashWarning: (warning) => log('warn', warning),
+      // On a fresh Windows install, read registry PATH once so newly installed CLIs are visible.
       ...(!options.settings.initialSetupDone ? { readRegistryOnStart: true } : {}),
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
       ...(options.probeNode ? { probe: options.probeNode } : {}),
@@ -1304,7 +1321,10 @@ export class AgentHost {
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
-    this.env.setOwnRelayUrl(options.settings.ownRelayUrl ?? null)
+    this.env.setOwnRelayUrls(
+      options.settings.ownRelayUrls ??
+        (options.settings.ownRelayUrl ? [options.settings.ownRelayUrl] : []),
+    )
     this.env.setAgentProxies(options.settings.agentProxies ?? {})
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     // 只查文件，在 shell 环境就绪后探测一次：没有设备工具的主机不必向 agent 列出 device_* 工具。
@@ -2191,7 +2211,15 @@ export class AgentHost {
             id: this.sessions.sessionAgent(sessionId) ?? '',
             name: this.sessions.agentName(sessionId),
           }),
-          held: (hold) => options.send({ type: 'host:computer-hold', hold }),
+          held: (hold) => {
+            this.localComputerHold = hold
+            options.send({
+              type: 'host:computer-hold',
+              hold: this.localComputerHold ?? this.remoteComputerHold,
+            })
+          },
+          hostName: () => this.localHostName(),
+          strictPermissions: () => this.settings.strictPermissions === true,
           log,
         })
       : null
@@ -2306,6 +2334,28 @@ export class AgentHost {
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
+      log,
+    })
+    this.computerRouter = new ComputerToolsRouter({
+      local: this.computer,
+      resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
+      bridge: (call) => this.hostBridgeCall(call),
+      localHostName: () => this.localHostName(),
+      turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
+      sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
+      agent: (sessionId) => ({
+        id: this.sessions.sessionAgent(sessionId) ?? '',
+        name: this.sessions.agentName(sessionId),
+      }),
+      using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
+      stopped: (sessionId) => this.sessions.computerStopped(sessionId),
+      held: (hold) => {
+        this.remoteComputerHold = hold
+        options.send({
+          type: 'host:computer-hold',
+          hold: this.localComputerHold ?? this.remoteComputerHold,
+        })
+      },
       log,
     })
     this.artifactService = new ArtifactService({
@@ -2461,7 +2511,7 @@ export class AgentHost {
       },
       sessionProject: (sessionId) => this.sessions.sessionProject(sessionId),
       sessionFolder: (sessionId) => this.sessions.sessionFolder(sessionId),
-      ...(this.computer ? { computer: this.computer } : {}),
+      ...(this.computer ? { computer: this.computerRouter } : {}),
       market: this.marketTools,
       extensions: this.extensionTools,
       settings: this.settingsTools,
@@ -2747,6 +2797,7 @@ export class AgentHost {
       },
       envKeyIsSet: (agentId, variable) =>
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
+      isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -2869,8 +2920,11 @@ export class AgentHost {
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
+        this.routines?.limitsChanged(agentId)
       },
       onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
+      onTerminalConfigChanged: (agentId, cleared) =>
+        this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
     this.sessions = new SessionManager({
       platform,
@@ -3183,6 +3237,7 @@ export class AgentHost {
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
+          this.computerRouter.forget(sessionId)
           this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
         },
@@ -3204,6 +3259,7 @@ export class AgentHost {
         turnEnded: (sessionId) => {
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
+          this.computerRouter.turnEnded(sessionId)
           this.browserTurnEnded(sessionId)
           this.marketTools.turnEnded(sessionId)
           this.settingsTools.turnEnded(sessionId)
@@ -3550,8 +3606,19 @@ export class AgentHost {
               reason: kind,
             })
           }
-          // A Bot's chats and work notify only for the moments its settings keep on.
+          // Bot work sessions (`bot_work`) stay silent on turn-ended/error unless opted in;
+          // a Bot's chats and opted-in work still obey the Bot's own notification switches.
           const bot = this.sessions.botRefOf(sessionId)
+          const isBotWork = this.sessions.isBotWork(sessionId) || bot?.role === 'work'
+          if (
+            shouldSuppressBotWorkAttention(
+              kind,
+              isBotWork,
+              this.settings.botWorkNotifications === true,
+            )
+          ) {
+            return
+          }
           const moment =
             kind === 'turn-ended'
               ? 'done'
@@ -3622,6 +3689,7 @@ export class AgentHost {
           this.agentOptions.get(agentId)?.config.find((option) => option.category === 'model'),
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
+        isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       },
       bots: {
         prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
@@ -3666,6 +3734,7 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
         this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
+      isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
@@ -4014,6 +4083,7 @@ export class AgentHost {
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         hasPending: (sessionId) => this.sessions.hasPending(sessionId),
+        pendingRequests: (sessionId) => this.sessions.pendingRequests(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
@@ -4061,8 +4131,19 @@ export class AgentHost {
           marketplace: this.settings.marketplace,
           customModels: this.settings.workflow.customModels,
           customModelTiers: this.settings.workflow.customModelTiers,
+          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+          providers: this.providers.list(),
         }),
-      readAgentOptions: (agentId) => this.agents.readFirstOptions(agentId),
+      readAgentOptions: async (agentId) => {
+        if (this.agentProviders?.isOfficialDisabled(agentId)) return
+        if (
+          this.agentOptions.known(agentId) &&
+          !(await this.agents.hasStaleConfigOptions(agentId))
+        ) {
+          return
+        }
+        await this.agents.readFirstOptions(agentId)
+      },
       roleHint: async (ref) => {
         const role = await this.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
@@ -4459,6 +4540,13 @@ export class AgentHost {
         `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
       )
     })
+    await host.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'providers',
+        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
+      )
+    })
     host.routines.start()
     void host.marketSkills.sync()
     host.plugins.start()
@@ -4511,7 +4599,6 @@ export class AgentHost {
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
     host.agents.startLimitReads()
-    host.agents.startSignInEndReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
     void agentsDetected.then(() => {
@@ -4568,6 +4655,7 @@ export class AgentHost {
             providerId: item.providerId,
             model: item.defaultModel,
           },
+          ...(prev.officialDisabled === true ? { officialDisabled: true } : {}),
         }
       }
       this.agents.clearLegacyApiKeyFlag(item.agentId)
@@ -4998,10 +5086,13 @@ export class AgentHost {
       this.pushPluginState()
     }
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
-    const ownRelayChanged = (previous.ownRelayUrl ?? null) !== (next.ownRelayUrl ?? null)
+    const prevOwnUrls =
+      previous.ownRelayUrls ?? (previous.ownRelayUrl ? [previous.ownRelayUrl] : [])
+    const nextOwnUrls = next.ownRelayUrls ?? (next.ownRelayUrl ? [next.ownRelayUrl] : [])
+    const ownRelayChanged = JSON.stringify(prevOwnUrls) !== JSON.stringify(nextOwnUrls)
     if (proxyChanged || ownRelayChanged) {
       if (proxyChanged) this.env.setProxy(next.proxy)
-      if (ownRelayChanged) this.env.setOwnRelayUrl(next.ownRelayUrl ?? null)
+      if (ownRelayChanged) this.env.setOwnRelayUrls(nextOwnUrls)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       if (proxyChanged) void this.bots.reconnectChannels()
       void this.protocolBridge.refreshProxy()
@@ -5009,6 +5100,9 @@ export class AgentHost {
     if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
       this.env.setAgentProxies(next.agentProxies ?? {})
       void this.protocolBridge.refreshProxy()
+    }
+    if ((previous.terminalShellPath ?? null) !== (next.terminalShellPath ?? null)) {
+      void this.env.setTerminalShellPath(next.terminalShellPath ?? null)
     }
     if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
@@ -5132,6 +5226,9 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    if (addedChanged || foldersChanged) {
+      void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
+    }
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     const gone = [...removed, ...turnedOff]
     if (gone.length > 0) await this.sessions.agentsRemoved(gone)
@@ -5523,7 +5620,9 @@ export class AgentHost {
         ? 'Archived'
         : open.kind === 'default_chosen' && params.answer !== 'decline'
           ? 'Kept the default'
-          : 'Declined'
+          : params.answer === 'decline'
+            ? 'Declined'
+            : 'Archived'
     const item = this.agentInbox.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
@@ -6067,8 +6166,10 @@ export class AgentHost {
       return await run()
     } catch (error) {
       if (error instanceof HostError) throw error
-      if (error instanceof McpTerminalStale) throw new HostError('conflict', error.message)
-      throw new HostError('unavailable', (error as Error).message)
+      if (error instanceof McpTerminalStale) {
+        throw new HostError('conflict', formatMcpTerminalError(error))
+      }
+      throw new HostError('unavailable', formatMcpTerminalError(error))
     }
   }
 
@@ -6541,6 +6642,7 @@ export class AgentHost {
       this.providerLibrary.setSecretKeys({}, false)
     }
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
+    void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
     this.botWebhookSecrets =
       typeof webhookSecrets === 'object' &&
@@ -7374,6 +7476,7 @@ export class AgentHost {
   /** The floating label's buttons and the stop shortcut, from main. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.computer?.control(sessionId, action)
+    this.computerRouter.control(sessionId, action)
   }
 
   /** `host:computer-frame-request`: where the window the holding session uses is now. */
@@ -7550,6 +7653,26 @@ export class AgentHost {
     return ordered
   }
 
+  /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
+  private runLightWithProvider<T>(
+    target: LightTarget,
+    preferredAgentId: AgentId | null,
+    preferredProvider: { providerId: string; model?: string | null } | null,
+    execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
+  ): Promise<T> {
+    const status = this.agents.status(target.agentId)
+    const missingOfficialSignIn = status.signIn === 'required' || status.account?.kind === 'none'
+    return this.agentProviders.runLightTaskWithProvider(
+      {
+        agentId: target.agentId,
+        model: target.model,
+        preferredProvider: target.agentId === preferredAgentId ? preferredProvider : null,
+        missingOfficialSignIn,
+      },
+      execute,
+    )
+  }
+
   /**
    * Generates a Git commit message for the given paths, automatically falling back across
    * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
@@ -7568,12 +7691,15 @@ export class AgentHost {
         log: (line) => this.diagnostics.log('warn', line),
         run: async (runtime, target) => {
           await mkdir(dir, { recursive: true })
-          return writeCommitMessage(runtime, {
-            dir,
-            context,
-            model: target.model,
-            log: (line) => this.diagnostics.log('warn', line),
-          })
+          return this.runLightWithProvider(target, null, null, (providerLaunch) =>
+            writeCommitMessage(runtime, {
+              dir,
+              context,
+              model: target.model,
+              log: (line) => this.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
         },
       })
       return value
@@ -7616,12 +7742,15 @@ export class AgentHost {
         log: (line) => this.diagnostics.log('warn', line),
         run: async (runtime, chosen) => {
           await mkdir(dir, { recursive: true })
-          return writePullRequestDraft(runtime, {
-            dir,
-            context,
-            model: chosen.model,
-            log: (line) => this.diagnostics.log('warn', line),
-          })
+          return this.runLightWithProvider(chosen, null, null, (providerLaunch) =>
+            writePullRequestDraft(runtime, {
+              dir,
+              context,
+              model: chosen.model,
+              log: (line) => this.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
         },
       })
       const agentName = (id: AgentId): string => this.agents.name(id)
@@ -7681,6 +7810,8 @@ export class AgentHost {
     const agentId = known && !this.agents.isDisabled(about) ? about : preferred
     // Keep the session's model only when the final target matches the session's own agent.
     const model = session && session.agentId === agentId ? session.model : null
+    const preferredProvider =
+      session && session.agentId === agentId ? (session.provider ?? null) : null
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
       const {
@@ -7698,12 +7829,15 @@ export class AgentHost {
         log: (line) => this.diagnostics.log('info', line),
         run: async (runtime, chosen) => {
           await mkdir(dir, { recursive: true })
-          return writeReportDraft(runtime, {
-            dir,
-            prompt,
-            model: chosen.model,
-            log: (line) => this.diagnostics.log('warn', line),
-          })
+          return this.runLightWithProvider(chosen, agentId, preferredProvider, (providerLaunch) =>
+            writeReportDraft(runtime, {
+              dir,
+              prompt,
+              model: chosen.model,
+              log: (line) => this.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
         },
       })
       const agentName = (id: AgentId): string => this.agents.name(id)
@@ -7796,6 +7930,8 @@ export class AgentHost {
           await mkdir(dir, { recursive: true })
           return this.agents.ensureReady(agentId)
         },
+        runWithProvider: (target, execute) =>
+          this.runLightWithProvider(target, session.agentId, session.provider ?? null, execute),
         agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
       })
@@ -8378,7 +8514,11 @@ export class AgentHost {
     }
     const callId = this.nextHostBridgeCall++
     const timeoutMs =
-      call.kind === 'list_targets' ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS : HOST_BRIDGE_CALL_TIMEOUT_MS
+      call.kind === 'list_targets'
+        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
+        : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
+          ? 95_000
+          : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostBridgeCalls.delete(callId)) return
@@ -8664,6 +8804,7 @@ export class AgentHost {
         }),
         this.autofix.dispose(),
         this.computer?.shutdown(),
+        this.computerRouter.shutdown(),
       ])
       await Promise.all([
         this.artifactService.stop(),
@@ -8935,7 +9076,8 @@ export class AgentHost {
         this.mcpTerminalCall(() => this.mcpTerminal.drifts(target)),
       'market.mcpTerminalResolve': ({ target, choices }) =>
         this.mcpTerminalCall(() => this.mcpTerminal.resolve(target, choices)),
-      'market.mcpTerminalBackups': ({ target }) => this.mcpTerminal.backups(target),
+      'market.mcpTerminalBackups': ({ target }) =>
+        this.mcpTerminalCall(() => this.mcpTerminal.backups(target)),
       'market.mcpTerminalRestore': ({ target, backupId }) =>
         this.mcpTerminalCall(() => this.mcpTerminal.restore(target, backupId)),
       'market.previewMcp': ({ text }, { portId }) => this.previewMcp(text, portId),
@@ -9340,6 +9482,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissInterrupted(sessionId)
       },
+      'sessions.dismissNotice': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissNotice(sessionId, entryId)
+      },
       'sessions.rewind': ({ sessionId, entryId, draft }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.rewind(sessionId, entryId, draft)
@@ -9473,7 +9619,8 @@ export class AgentHost {
           const missing =
             (agentId !== undefined ||
               status.harnessId === 'cursor' ||
-              status.harnessId === 'hermes') &&
+              status.harnessId === 'hermes' ||
+              status.harnessId === 'zcode') &&
             !this.agentOptions.get(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
@@ -9677,6 +9824,11 @@ export class AgentHost {
         sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
       },
+      'sessions.archiveCompletedSubsessions': ({ sessionId, includeFailed, excludeIds }) =>
+        sessions.archiveCompletedSubsessions(sessionId, {
+          ...(includeFailed === undefined ? {} : { includeFailed }),
+          ...(excludeIds === undefined ? {} : { excludeIds }),
+        }),
       'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
@@ -9975,7 +10127,10 @@ export class AgentHost {
         this.tasks.recheck()
         return entry
       },
-      'workflows.settings': () => this.workflowSettings(),
+      'workflows.settings': () => {
+        void agents.refreshStaleConfigOptions()
+        return this.workflowSettings()
+      },
       'workflows.setSettings': (change) => {
         const suggested = this.workflowLibrary.suggest
         this.workflowLibrary.setSettings(change)
@@ -10686,14 +10841,17 @@ export class AgentHost {
       'computer.stop': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.stop(sessionId)
+        this.computerRouter.control(sessionId, 'stop')
       },
       'computer.takeOver': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.takeOver(sessionId)
+        this.computerRouter.control(sessionId, 'take-over')
       },
       'computer.handBack': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.handBack(sessionId)
+        this.computerRouter.control(sessionId, 'hand-back')
       },
       'computer.show': async ({ sessionId }, { device }) => {
         // The window comes forward on this computer, for someone in front of it.
@@ -10705,6 +10863,65 @@ export class AgentHost {
         if (!this.computer?.declineSetup(requestId)) {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
+      },
+      'computer.remoteCall': async ({ caller, tool, input }, { device }) => {
+        if (!device) {
+          throw new HostError(
+            'forbidden',
+            'computer.remoteCall is only available to paired computers.',
+          )
+        }
+        if (isComputerScreenToolName(tool)) {
+          const answer = await this.hostBridgeCall({
+            kind: 'remote_desktop_agent_call',
+            deviceId: device.id,
+            caller,
+            tool,
+            input,
+          })
+          if (!answer.ok) {
+            return {
+              content: [{ type: 'text' as const, text: answer.message }],
+              structuredContent: {
+                code: answer.code === 'conflict' ? 'busy' : 'unavailable',
+                message: answer.message,
+              },
+              isError: true,
+              hold: null,
+            }
+          }
+          return answer.data as RemoteComputerCallResult
+        }
+        if (!this.computer) {
+          const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the Kettu desktop app.`
+          return {
+            content: [{ type: 'text' as const, text: message }],
+            structuredContent: { code: 'unavailable', message },
+            isError: true,
+            hold: null,
+          }
+        }
+        return this.computer.callRemote(device.id, caller, tool, input)
+      },
+      'computer.remoteControl': async ({ sourceSessionId, action }, { device }) => {
+        if (!device) {
+          throw new HostError(
+            'forbidden',
+            'computer.remoteControl is only available to paired computers.',
+          )
+        }
+        const windowHold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
+        const screenAnswer = await this.hostBridgeCall({
+          kind: 'remote_desktop_agent_control',
+          deviceId: device.id,
+          sourceSessionId,
+          action,
+        }).catch(() => null)
+        const screenHold =
+          screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
+            ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
+            : null
+        return { hold: windowHold ?? screenHold }
       },
       'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))
@@ -10809,7 +11026,10 @@ export class AgentHost {
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
-      'providers.remove': ({ providerId }) => this.providers.remove(providerId),
+      'providers.remove': async ({ providerId }) => {
+        await this.providers.remove(providerId)
+        await this.agentProviders.handleProviderRemoved(providerId)
+      },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
@@ -10842,6 +11062,8 @@ export class AgentHost {
         this.agentProviders.disconnectProvider(agentId, providerId),
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
+      'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>
+        this.agentProviders.setOfficialDisabled(agentId, disabled),
       'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
       'agentProviders.import': async (params) => {
         const result = await this.agentProviders.importDiscoveredProvider(params)

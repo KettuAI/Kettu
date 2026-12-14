@@ -47,6 +47,7 @@ const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
 const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
+const RemoteDesktopHub = lazy(() => import('@renderer/features/remote-desktop/remote-desktop-hub'))
 const RemoteDesktopViewer = lazy(
   () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
 )
@@ -73,6 +74,8 @@ function mainResetKey(main: MainView): string {
       return `task:${main.taskId}:${main.flow ? '1' : '0'}`
     case 'workflow-editor':
       return `workflow:${main.hostId ?? ''}:${main.workflowId ?? 'new'}`
+    case 'remote-desktop-hub':
+      return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${main.hostId ?? 'self'}`
     default:
@@ -363,6 +366,15 @@ function MainAreaContent() {
           hostId={main.hostId ?? null}
         />
       </Suspense>
+    )
+  }
+  if (main.kind === 'remote-desktop-hub') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <RemoteDesktopHub />
+        </Suspense>
+      </PageSheet>
     )
   }
   if (main.kind === 'remote-desktop') {

@@ -1,27 +1,47 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PortRequestError } from '@shared/port-rpc'
+import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import {
   agentInboxHost,
   artifactHost,
   artifactRefOf,
   botHost,
+  botKey,
   botWorkspaceHost,
   dispatchShowOnHosts,
   errorLogSummary,
+  followRemoteHosts,
+  forgetBotHost,
   forgetHostSessions,
   fromHost,
   fromHostEvent,
+  fromLocalHost,
+  fromLocalHostEvent,
+  hasBotOnHost,
   hintArtifactHost,
+  hostOfBotKey,
+  isWindowRevokedError,
   learnArtifactHost,
   learnBotHost,
   learnBotWorkspaceHost,
   learnRoutineHost,
+  rawBotId,
   routeOf,
   routineHost,
   sessionHost,
   toHost,
 } from './host'
 import { onHost } from './host-paths'
+import {
+  botByHandle,
+  botsHostClosed,
+  botsOn,
+  followBotHosts,
+  isSummaryBotWorkReadOnly,
+  requestsOfBot,
+  shownProjectBotIdsKey,
+  useBotsStore,
+} from '@renderer/stores/bots'
 
 const HOST_A = 'a'.repeat(32)
 const HOST_B = 'b'.repeat(32)
@@ -814,9 +834,13 @@ describe('remote Bot memory and workspace routing', () => {
       routeOf('memory.remove', { scope: { layer: 'bot', botId: remoteBot }, id: 'note-1' }),
     ).toBe(HOST_B)
 
-    // Local Bot memory and global memory stay on this computer, even if a remote host claims the id.
-    expect(learnBotHost(localBot, HOST_B)).toBe(false)
+    // Local Bot memory and global memory stay on this computer even when a remote host runs a
+    // synced Bot with the same raw id; the remote Bot routes via its host-scoped key instead.
+    expect(learnBotHost(localBot, HOST_B)).toBe(true)
     expect(routeOf('memory.list', { scope: { layer: 'bot', botId: localBot } })).toBeNull()
+    expect(
+      routeOf('memory.list', { scope: { layer: 'bot', botId: botKey(HOST_B, localBot) } }),
+    ).toBe(HOST_B)
     expect(routeOf('memory.list', { scope: { layer: 'global' } })).toBeNull()
 
     // Project-scoped memory routes by qualified project path and strips the host prefix in toHost.
@@ -858,7 +882,7 @@ describe('remote Bot memory and workspace routing', () => {
     const botFromList = 'bot-ws-list-1'
     const wsFromList = '/root/.local/share/kettu/bots/bot-ws-list-1/workspace'
 
-    // bots.workspaceList keeps displayPath host-native while learning the workspace route.
+    // bots.workspaceList keeps displayPath host-native while qualifying botId and learning the route.
     const wsRes = fromHost(HOST_B, 'bots.workspaceList', {
       botId: botFromList,
       displayPath: wsFromList,
@@ -866,8 +890,9 @@ describe('remote Bot memory and workspace routing', () => {
       entries: [],
       totalBytes: 0,
     })
-    expect(wsRes).toMatchObject({ botId: botFromList, displayPath: wsFromList })
+    expect(wsRes).toMatchObject({ botId: botKey(HOST_B, botFromList), displayPath: wsFromList })
     expect(botHost(botFromList)).toBe(HOST_B)
+    expect(botHost(botKey(HOST_B, botFromList))).toBe(HOST_B)
     expect(botWorkspaceHost(wsFromList)).toBe(HOST_B)
     expect(botWorkspaceHost(`${wsFromList}/`)).toBe(HOST_B)
     expect(botWorkspaceHost(`${wsFromList}/drafts`)).toBe(HOST_B)
@@ -1157,9 +1182,11 @@ describe('remote lazy archived session qualification and routing', () => {
     }) as {
       byProject: Record<string, number>
       byProjectTopLevel: Record<string, number>
+      byBot: Record<string, { mainChats: number; workSessions: number }>
     }
     expect(stats.byProject).toEqual({ [onHost(HOST_A, '/work/repo')]: 3 })
     expect(stats.byProjectTopLevel).toEqual({ [onHost(HOST_A, '/work/repo')]: 2 })
+    expect(stats.byBot).toEqual({ [botKey(HOST_A, 'bot1')]: { mainChats: 1, workSessions: 0 } })
 
     expect(
       toHost('sessions.listArchived', { projectPath: onHost(HOST_A, '/work/repo'), limit: 20 }, 0),
@@ -1298,5 +1325,579 @@ describe('errorLogSummary', () => {
     expect(errorLogSummary(new Error('Connection closed'))).toBe('Connection closed')
     expect(errorLogSummary(new Error('[object Object]'))).toBe('unknown_error')
     expect(errorLogSummary('Plain failure')).toBe('Plain failure')
+  })
+})
+
+function makeBotView(overrides: Partial<BotView> & { id: string }): BotView {
+  return {
+    name: 'Synced Bot',
+    handle: 'dev',
+    description: '',
+    roleMarkdown: '',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    agentId: 'codex',
+    model: null,
+    effort: null,
+    grants: [],
+    authorizedHosts: [],
+    unassignedTargetPolicy: 'ask',
+    targetMode: 'selected',
+    targets: [],
+    scope: { level: 'read', web: true },
+    limits: {
+      maxConcurrent: 2,
+      maxDaily: 20,
+      timeLimitMinutes: 60,
+      maxUnattendedRounds: null,
+    },
+    paused: false,
+    unread: false,
+    status: 'idle',
+    mainSessionId: null,
+    chats: [],
+    activeCount: 0,
+    needsYouCount: 0,
+    pendingHostCount: 0,
+    todayCount: 0,
+    memoryCount: 0,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    lastActivityAt: null,
+    ...overrides,
+  }
+}
+
+function makeBotRequest(
+  overrides: Partial<BotRequest> & { id: string; botId: string },
+): BotRequest {
+  return {
+    title: 'Check build',
+    prompt: 'Run tests',
+    source: { kind: 'main' },
+    targetHostId: null,
+    targetHostName: 'Mac',
+    targetPlatform: 'darwin',
+    projectPath: '/work/app',
+    projectName: 'app',
+    agentId: 'codex',
+    model: null,
+    scope: { level: 'read', web: true },
+    worktree: false,
+    branch: null,
+    sessionId: null,
+    status: 'running',
+    summary: null,
+    error: null,
+    dedupKey: null,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    startedAt: 1_000,
+    endedAt: null,
+    archivedAt: null,
+    ...overrides,
+  }
+}
+
+function makeChannelView(
+  channelKey: string,
+  defaultBotId: string | null,
+  connectionBotId?: string,
+): BotChannelView {
+  return {
+    channelKey,
+    pluginId: 'plug-chat',
+    pluginTitle: 'Chat',
+    title: 'Chat',
+    capabilities: { direct: true, group: true },
+    state: 'connected',
+    missingRequiredSettings: [],
+    config: { enabled: true, defaultBotId, ownerIds: [] },
+    ...(connectionBotId
+      ? {
+          connections: [
+            {
+              botId: connectionBotId,
+              active: true,
+              state: 'connected',
+              owners: [],
+              groups: [],
+            },
+          ],
+        }
+      : {}),
+  } as unknown as BotChannelView
+}
+
+describe('synced Bots sharing botId across hosts', () => {
+  const SELF = 'f'.repeat(32)
+
+  it('scopes botKey, learnBotHost, botHost, workspaces, routeOf and toHost by (hostId, botId)', () => {
+    const sharedId = 'bot-synced-01'
+    const remoteKeyA = botKey(HOST_A, sharedId)
+    const remoteKeyB = botKey(HOST_B, sharedId)
+
+    expect(botKey(null, sharedId)).toBe(sharedId)
+    expect(remoteKeyB).toBe(onHost(HOST_B, sharedId))
+    expect(botKey(HOST_B, remoteKeyB)).toBe(remoteKeyB)
+    expect(hostOfBotKey(sharedId)).toBeNull()
+    expect(hostOfBotKey(remoteKeyB)).toBe(HOST_B)
+    expect(rawBotId(remoteKeyB)).toBe(sharedId)
+    expect(rawBotId(`kettu-host:${HOST_A}:${remoteKeyB}`)).toBe(sharedId)
+
+    // Register local, HOST_A, and HOST_B all owning the same raw botId.
+    expect(learnBotHost(sharedId, null)).toBe(true)
+    expect(learnBotHost(remoteKeyB, HOST_B)).toBe(true)
+    expect(learnBotHost(sharedId, HOST_A)).toBe(true)
+    // Mismatched host prefix is rejected.
+    expect(learnBotHost(remoteKeyA, HOST_B)).toBe(false)
+    expect(learnBotHost(remoteKeyA, null)).toBe(false)
+
+    expect(hasBotOnHost(sharedId, null)).toBe(true)
+    expect(hasBotOnHost(remoteKeyB, HOST_B)).toBe(true)
+    expect(hasBotOnHost(remoteKeyA, HOST_A)).toBe(true)
+
+    // Bare local id always stays local; host-scoped keys route to their own remote host.
+    expect(botHost(sharedId)).toBeNull()
+    expect(botHost(remoteKeyA)).toBe(HOST_A)
+    expect(botHost(remoteKeyB)).toBe(HOST_B)
+    expect(routeOf('bots.sendMain', { botId: sharedId, text: 'hi local' })).toBeNull()
+    expect(routeOf('bots.sendMain', { botId: remoteKeyA, text: 'hi A' })).toBe(HOST_A)
+    expect(routeOf('bots.sendMain', { botId: remoteKeyB, text: 'hi B' })).toBe(HOST_B)
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: sharedId } })).toBeNull()
+    expect(routeOf('memory.list', { scope: { layer: 'bot', botId: remoteKeyB } })).toBe(HOST_B)
+
+    // Outgoing RPC parameters strip the renderer host prefix back to host-native raw botIds.
+    expect(toHost('bots.sendMain', { botId: remoteKeyB, text: 'hi B' }, 0)).toEqual({
+      botId: sharedId,
+      text: 'hi B',
+    })
+    expect(
+      toHost(
+        'bots.update',
+        {
+          botId: remoteKeyB,
+          changes: { collab: { private: true, exceptions: [botKey(HOST_B, 'bot-other')] } },
+        },
+        0,
+      ),
+    ).toEqual({
+      botId: sharedId,
+      changes: { collab: { private: true, exceptions: ['bot-other'] } },
+    })
+    expect(toHost('bots.dismissIdle', { botIds: [remoteKeyB] }, 0)).toEqual({
+      botIds: [sharedId],
+    })
+    expect(
+      toHost(
+        'bots.answerChange',
+        { sessionId: 's1', entryId: 'e1', decision: 'confirm', createdBotId: remoteKeyB },
+        0,
+      ),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e1',
+      decision: 'confirm',
+      createdBotId: sharedId,
+    })
+    expect(
+      toHost(
+        'bots.channelConfigure',
+        { channelKey: 'plugin:tg:bot', config: { defaultBotId: remoteKeyB } },
+        0,
+      ),
+    ).toEqual({
+      channelKey: 'plugin:tg:bot',
+      config: { defaultBotId: sharedId },
+    })
+    expect(toHost('memory.list', { scope: { layer: 'bot', botId: remoteKeyB } }, 0)).toEqual({
+      scope: { layer: 'bot', botId: sharedId },
+    })
+    expect(toHost('routines.create', { botId: remoteKeyB, name: 'Daily' }, 0)).toEqual({
+      botId: sharedId,
+      name: 'Daily',
+    })
+
+    // Local and remote synced Bots with distinct workspace paths route independently.
+    const localWs = '/Users/me/Library/Application Support/Kettu/bots/bot-synced-01/workspace'
+    const remoteWsB = '/home/ops/.local/share/kettu/bots/bot-synced-01/workspace'
+    learnBotWorkspaceHost(sharedId, localWs, null)
+    learnBotWorkspaceHost(remoteKeyB, remoteWsB, HOST_B)
+    expect(botWorkspaceHost(localWs)).toBeNull()
+    expect(botWorkspaceHost(remoteWsB)).toBe(HOST_B)
+
+    // Ambiguous bare lookup across two remote hosts (when no local Bot owns it) refuses to guess.
+    const remoteOnlyDup = 'bot-synced-remote-dup'
+    learnBotHost(remoteOnlyDup, HOST_A)
+    learnBotHost(remoteOnlyDup, HOST_B)
+    expect(botHost(remoteOnlyDup)).toBeNull()
+    expect(botHost(botKey(HOST_A, remoteOnlyDup))).toBe(HOST_A)
+    expect(botHost(botKey(HOST_B, remoteOnlyDup))).toBe(HOST_B)
+
+    // Forgetting HOST_A removes only HOST_A ownership, leaving local and HOST_B intact.
+    forgetHostSessions(HOST_A)
+    expect(hasBotOnHost(remoteKeyA, HOST_A)).toBe(false)
+    expect(hasBotOnHost(remoteKeyB, HOST_B)).toBe(true)
+    expect(hasBotOnHost(sharedId, null)).toBe(true)
+    expect(botHost(remoteOnlyDup)).toBe(HOST_B)
+
+    // Cleanup for shared module state.
+    forgetBotHost(sharedId, null)
+    forgetHostSessions(HOST_B)
+    expect(hasBotOnHost(sharedId, null)).toBe(false)
+    expect(hasBotOnHost(remoteKeyB, HOST_B)).toBe(false)
+  })
+
+  it('qualifies remote Bot lists, events, and cross-host session Bot refs cleanly', () => {
+    const sharedId = 'bot-synced-02'
+    const peerId = 'bot-peer-02'
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B)
+    try {
+      learnBotHost(sharedId, null)
+
+      const list = fromHost(HOST_B, 'bots.list', {
+        bots: [
+          makeBotView({
+            id: sharedId,
+            name: 'Remote Dev',
+            mainSessionId: 'sess-remote-main-2',
+            collab: { private: true, acceptHandoffs: true, exceptions: [peerId] },
+            handoffs: [
+              {
+                id: 'ho-1',
+                fromBotId: peerId,
+                toBotId: sharedId,
+                title: 'Review',
+                status: 'completed',
+                createdAt: 100,
+              } as never,
+            ],
+          }),
+        ],
+        requests: [
+          makeBotRequest({
+            id: 'req-remote-2',
+            botId: sharedId,
+            handoffChain: [peerId, sharedId],
+          }),
+        ],
+        channels: [makeChannelView('plugin:tg:bot', sharedId, sharedId)],
+      }) as {
+        bots: BotView[]
+        requests: BotRequest[]
+        channels: BotChannelView[]
+      }
+
+      const remoteKeyB = botKey(HOST_B, sharedId)
+      const peerKeyB = botKey(HOST_B, peerId)
+      expect(list.bots[0]?.id).toBe(remoteKeyB)
+      expect(list.bots[0]?.collab?.exceptions).toEqual([peerKeyB])
+      expect(list.bots[0]?.handoffs?.[0]).toMatchObject({
+        fromBotId: peerKeyB,
+        toBotId: remoteKeyB,
+      })
+      expect(list.requests[0]?.botId).toBe(remoteKeyB)
+      expect(list.requests[0]?.handoffChain).toEqual([peerKeyB, remoteKeyB])
+      expect(list.channels[0]?.config.defaultBotId).toBe(remoteKeyB)
+      expect(list.channels[0]?.connections?.[0]?.botId).toBe(remoteKeyB)
+      expect(sessionHost('sess-remote-main-2')).toBe(HOST_B)
+      expect(routeOf('bots.cancelRequest', { requestId: 'req-remote-2' })).toBe(HOST_B)
+
+      // Bot events qualify their botId in place.
+      const removedEvt = fromHostEvent(HOST_B, { type: 'bot.removed', botId: sharedId })
+      expect(removedEvt).toEqual({ type: 'bot.removed', botId: remoteKeyB })
+      const proposalsEvt = fromHostEvent(HOST_B, {
+        type: 'bot.memoryProposals',
+        botId: sharedId,
+        proposals: [],
+      })
+      expect(proposalsEvt).toEqual({
+        type: 'bot.memoryProposals',
+        botId: remoteKeyB,
+        proposals: [],
+      })
+
+      // Cross-host session.bot refs resolve homeHostId from the renderer's perspective.
+      const remoteSessions = fromHost(HOST_B, 'sessions.list', [
+        {
+          id: 'sess-remote-own',
+          agentId: 'codex',
+          projectPath: '/remote/ws',
+          origin: 'bot_main',
+          bot: { botId: sharedId, role: 'main', homeHostId: null },
+        },
+        {
+          id: 'sess-local-bot-work-on-b',
+          agentId: 'codex',
+          projectPath: '/remote/repo',
+          origin: 'bot_work',
+          bot: { botId: sharedId, role: 'work', homeHostId: SELF },
+        },
+        {
+          id: 'sess-host-a-bot-work-on-b',
+          agentId: 'codex',
+          projectPath: '/remote/repo2',
+          origin: 'bot_work',
+          bot: { botId: sharedId, role: 'work', homeHostId: HOST_A },
+        },
+      ]) as Array<{ bot?: { botId: string } }>
+      expect(remoteSessions[0]?.bot?.botId).toBe(remoteKeyB)
+      expect(remoteSessions[1]?.bot?.botId).toBe(sharedId)
+      expect(remoteSessions[2]?.bot?.botId).toBe(botKey(HOST_A, sharedId))
+
+      // Local work session dispatched by HOST_B's synced Bot links to HOST_B's Bot key.
+      const localSessions = fromLocalHost('sessions.list', [
+        {
+          id: 'sess-remote-bot-work-on-local',
+          agentId: 'codex',
+          projectPath: '/local/repo',
+          origin: 'bot_work',
+          bot: { botId: sharedId, role: 'work', homeHostId: HOST_B },
+        },
+        {
+          id: 'sess-local-own-work',
+          agentId: 'codex',
+          projectPath: '/local/repo',
+          origin: 'bot_work',
+          bot: { botId: sharedId, role: 'work', homeHostId: null },
+        },
+      ]) as Array<{ bot?: { botId: string } }>
+      expect(localSessions[0]?.bot?.botId).toBe(remoteKeyB)
+      expect(localSessions[1]?.bot?.botId).toBe(sharedId)
+
+      const localEvt = fromLocalHostEvent({
+        type: 'session.summary',
+        summary: {
+          id: 'sess-local-evt-work',
+          agentId: 'codex',
+          projectPath: '/local/repo',
+          origin: 'bot_work',
+          bot: { botId: sharedId, role: 'work', homeHostId: HOST_B },
+        } as never,
+      })
+      expect(localEvt.type === 'session.summary' ? localEvt.summary.bot?.botId : undefined).toBe(
+        remoteKeyB,
+      )
+    } finally {
+      followRemoteHosts(() => true)
+      forgetBotHost(sharedId, null)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
+  it('keeps duplicate synced Bot entries, requests, proposals, and channels isolated in useBotsStore', () => {
+    const sharedId = 'bot-synced-store-01'
+    const remoteKeyB = botKey(HOST_B, sharedId)
+    const store = useBotsStore.getState()
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      syncedAt: {},
+      memoryProposals: {},
+      channels: [],
+      remoteChannels: {},
+      channelGrace: {},
+      pendingMain: {},
+      pendingChat: {},
+      emptyStart: {},
+      chatShown: {},
+      loaded: false,
+      error: null,
+    })
+    followBotHosts(() => true)
+
+    try {
+      // 1. Hydrate local and remote snapshots with the exact same raw botId and handle.
+      store.receiveBotList(
+        {
+          bots: [
+            makeBotView({
+              id: sharedId,
+              name: 'Local Dev',
+              handle: 'dev',
+              showWorkInProjects: true,
+            }),
+          ],
+          requests: [makeBotRequest({ id: 'req-local-1', botId: sharedId, title: 'Local task' })],
+          channels: [makeChannelView('plugin:tg:bot', sharedId, sharedId)],
+        },
+        null,
+      )
+      store.receiveBotList(
+        {
+          bots: [
+            makeBotView({
+              id: sharedId,
+              name: 'Remote Dev',
+              handle: 'dev',
+              showWorkInProjects: false,
+            }),
+          ],
+          requests: [makeBotRequest({ id: 'req-remote-1', botId: sharedId, title: 'Remote task' })],
+          channels: [makeChannelView('plugin:tg:bot', sharedId, sharedId)],
+        },
+        HOST_B,
+      )
+
+      let state = useBotsStore.getState()
+      expect(Object.keys(state.byId).sort()).toEqual([sharedId, remoteKeyB].sort())
+      expect(state.byId[sharedId]?.name).toBe('Local Dev')
+      expect(state.byId[remoteKeyB]?.name).toBe('Remote Dev')
+      expect(state.homes[sharedId]).toBeNull()
+      expect(state.homes[remoteKeyB]).toBe(HOST_B)
+      expect(botsOn(state.byId, state.homes, null).map((b) => b.name)).toEqual(['Local Dev'])
+      expect(botsOn(state.byId, state.homes, HOST_B).map((b) => b.name)).toEqual(['Remote Dev'])
+      expect(requestsOfBot(state.requestsById, sharedId).map((r) => r.id)).toEqual(['req-local-1'])
+      expect(requestsOfBot(state.requestsById, remoteKeyB).map((r) => r.id)).toEqual([
+        'req-remote-1',
+      ])
+      expect(state.remoteChannels[HOST_B]?.[0]?.config.defaultBotId).toBe(remoteKeyB)
+      expect(state.remoteChannels[HOST_B]?.[0]?.connections?.[0]?.botId).toBe(remoteKeyB)
+
+      // Per-host work visibility and @handle resolution stay distinct.
+      expect(shownProjectBotIdsKey(state.byId)).toBe(sharedId)
+      expect(
+        isSummaryBotWorkReadOnly(
+          { origin: 'bot_work', bot: { botId: sharedId, role: 'work' } },
+          state.byId,
+        ),
+      ).toBe(false)
+      expect(
+        isSummaryBotWorkReadOnly(
+          { origin: 'bot_work', bot: { botId: remoteKeyB, role: 'work' } },
+          state.byId,
+        ),
+      ).toBe(true)
+      expect(
+        botByHandle(state.byId, 'dev', { homes: state.homes, preferredHostId: HOST_B })?.id,
+      ).toBe(remoteKeyB)
+      expect(
+        botByHandle(state.byId, 'dev', { homes: state.homes, preferredHostId: null })?.id,
+      ).toBe(sharedId)
+
+      // 2. Remote events update only HOST_B's Bot without overwriting or rejecting local state.
+      store.receiveBot(
+        makeBotView({ id: sharedId, name: 'Remote Dev v2', handle: 'dev', status: 'running' }),
+        HOST_B,
+      )
+      store.receiveRequest(
+        makeBotRequest({ id: 'req-remote-2', botId: sharedId, title: 'Remote task 2' }),
+        HOST_B,
+      )
+      store.receiveMemoryProposals(
+        sharedId,
+        [
+          {
+            sessionId: 's-rem',
+            entryId: 'e-rem',
+            title: 'Remote mem',
+            description: '',
+            createdAt: 1,
+          },
+        ],
+        HOST_B,
+      )
+      store.receiveMemoryProposals(
+        sharedId,
+        [
+          {
+            sessionId: 's-loc',
+            entryId: 'e-loc',
+            title: 'Local mem',
+            description: '',
+            createdAt: 1,
+          },
+        ],
+        null,
+      )
+
+      // Spoofed/unowned host events are rejected.
+      store.receiveBot(makeBotView({ id: remoteKeyB, name: 'Spoofed' }), HOST_A)
+      store.receiveRequest(makeBotRequest({ id: 'req-rogue', botId: sharedId }), HOST_A)
+      store.receiveMemoryProposals(
+        sharedId,
+        [{ sessionId: 's-bad', entryId: 'e-bad', title: 'Rogue', description: '', createdAt: 1 }],
+        HOST_A,
+      )
+
+      state = useBotsStore.getState()
+      expect(state.byId[sharedId]?.name).toBe('Local Dev')
+      expect(state.byId[remoteKeyB]?.name).toBe('Remote Dev v2')
+      expect(state.byId[remoteKeyB]?.status).toBe('running')
+      expect(
+        requestsOfBot(state.requestsById, remoteKeyB)
+          .map((r) => r.id)
+          .sort(),
+      ).toEqual(['req-remote-1', 'req-remote-2'])
+      expect(state.requestsById['req-rogue']).toBeUndefined()
+      expect(state.memoryProposals[sharedId]?.[0]?.title).toBe('Local mem')
+      expect(state.memoryProposals[remoteKeyB]?.[0]?.title).toBe('Remote mem')
+
+      // 3. Removing a request or Bot on HOST_B never removes local Bot's state.
+      store.receiveRequestsRemoved(sharedId, ['req-remote-2', 'req-local-1'], HOST_B)
+      state = useBotsStore.getState()
+      expect(state.requestsById['req-remote-2']).toBeUndefined()
+      expect(state.requestsById['req-local-1']).toBeDefined()
+
+      store.receiveRemoved(sharedId, HOST_B)
+      state = useBotsStore.getState()
+      expect(state.byId[remoteKeyB]).toBeUndefined()
+      expect(state.byId[sharedId]?.name).toBe('Local Dev')
+      expect(state.requestsById['req-local-1']).toBeDefined()
+      expect(state.requestsById['req-remote-1']).toBeUndefined()
+
+      // 4. Closing HOST_B after re-adding drops only HOST_B's entry while keeping local intact.
+      store.receiveBot(makeBotView({ id: sharedId, name: 'Remote Dev v3', handle: 'dev' }), HOST_B)
+      followBotHosts((id) => id !== HOST_B)
+      botsHostClosed(HOST_B)
+      state = useBotsStore.getState()
+      expect(state.byId[remoteKeyB]).toBeUndefined()
+      expect(state.byId[sharedId]?.name).toBe('Local Dev')
+      expect(state.remoteChannels[HOST_B]).toBeUndefined()
+    } finally {
+      followBotHosts(() => true)
+      forgetBotHost(sharedId, null)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+      useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        memoryProposals: {},
+        channels: [],
+        remoteChannels: {},
+        channelGrace: {},
+        pendingMain: {},
+        pendingChat: {},
+        emptyStart: {},
+        chatShown: {},
+      })
+    }
+  })
+})
+
+describe('isWindowRevokedError', () => {
+  it('detects both window_revoked port errors and main untrusted-sender IPC rejections', () => {
+    expect(
+      isWindowRevokedError(
+        new PortRequestError({ code: 'window_revoked', message: 'Window access was paused' }),
+      ),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(
+        new Error(
+          'Error invoking remote method: Rejected "remote:discovery-answer" call from untrusted sender',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(new Error('Rejected "settings:get" message from untrusted sender')),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(new PortRequestError({ code: 'host_offline', message: 'offline' })),
+    ).toBe(false)
+    expect(isWindowRevokedError(new Error('Network timeout'))).toBe(false)
   })
 })

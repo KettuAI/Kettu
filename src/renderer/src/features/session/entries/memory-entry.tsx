@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'

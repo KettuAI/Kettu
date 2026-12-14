@@ -1,6 +1,8 @@
 // The Kettu account a client signs in to for the project's cloud services. Signing in is optional:
 // everything else works without it.
 
+import type { RelayGroup } from './remote/relay'
+
 /** Why the client is signed out although nobody signed it out here. */
 export type SignedOutReason =
   /** This computer was signed out from the account page. */
@@ -82,7 +84,9 @@ export type AccountStatus =
       pointsUrl: string
       /** The sign-in is kept without the system's encryption, as on Linux without a keyring. */
       plainText: boolean
-      /** 最近一次刷新账号凭证/状态失败的原因（健康时省略）。 */
+      /** Cloud relay pools this account is entitled to use (`'community'` by default while signed in). */
+      relayGroups?: RelayGroup[]
+      /** Reason the last account refresh failed, omitted when healthy. */
       refreshProblem?: AccountRefreshProblem
     }
 

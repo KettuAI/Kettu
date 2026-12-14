@@ -11,6 +11,7 @@ class FakePty implements PtyProcess {
   process = 'zsh'
   readonly ptsName = '/dev/ttys042'
   readonly written: string[] = []
+  readonly resizes: Array<{ cols: number; rows: number }> = []
   pauseCalls = 0
   resumeCalls = 0
   killCalls = 0
@@ -36,7 +37,9 @@ class FakePty implements PtyProcess {
   emitExit(exitCode = 0, signal?: number): void {
     this.exit?.({ exitCode, ...(signal !== undefined ? { signal } : {}) })
   }
-  resize(): void {}
+  resize(cols: number, rows: number): void {
+    this.resizes.push({ cols, rows })
+  }
   kill(): void {
     this.killCalls += 1
   }
@@ -769,6 +772,184 @@ describe('a terminal waiting for a password', () => {
       },
     })
   })
+
+  it('keeps Windows password waiting state intact across ConPTY resize redraw bursts and trailing blanks (#5786)', async () => {
+    const ptys: FakePty[] = []
+    const infos: TerminalInfo[] = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows' },
+      projects,
+      findOnPath: async (program) =>
+        program === 'pwsh.exe' ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : null,
+      loadPty: async () => () => {
+        const pty = new FakePty(5001)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: (info) => infos.push(info),
+        removed: () => undefined,
+      },
+    })
+
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      cols: 88,
+      rows: 31,
+    })
+    const pty = ptys[0]!
+    pty.emit("PS C:\\work\\app> ssh root@probe-host\r\nroot@probe-host's password: ")
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+
+    // Redundant resize with identical dimensions is a no-op.
+    manager.resize(created.id, 88, 31)
+    expect(pty.resizes).toEqual([])
+
+    // Simulate ConPTY resize repaint with full-screen redraw and >1 KiB of trailing blank lines.
+    infos.length = 0
+    manager.resize(created.id, 88, 30)
+    expect(pty.resizes).toEqual([{ cols: 88, rows: 30 }])
+    const blankLines = `${' '.repeat(88)}\r\n`.repeat(20)
+    pty.emit(
+      `\x1b[?25l\x1b[2J\x1b[HPS C:\\work\\app> ssh root@probe-host\r\nroot@probe-host's password: \r\n${blankLines}\x1b[2;29H\x1b[?25h`,
+    )
+    await vi.advanceTimersByTimeAsync(160)
+    // Must not flicker or clear waiting while ConPTY repaints.
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    expect(infos.some((info) => info.waiting === null)).toBe(false)
+
+    // Second burst with pure ANSI / blank padding still keeps waiting active once settled.
+    pty.emit(`\x1b[?25l${blankLines}\x1b[?25h`)
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    expect(infos.some((info) => info.waiting === null)).toBe(false)
+
+    // Typing secret password characters keeps the prompt strip visible; pressing Enter dismisses it at once.
+    manager.input(created.id, 's')
+    manager.input(created.id, 'ecret')
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    manager.input(created.id, '\r')
+    expect((await manager.list())[0]?.waiting).toBeNull()
+    expect(infos.at(-1)?.waiting).toBeNull()
+  })
+
+  it('clears Windows password waiting immediately on Ctrl+C, or after resize settles onto non-prompt output (#5786)', async () => {
+    const ptys: FakePty[] = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows' },
+      projects,
+      findOnPath: async () => 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+      loadPty: async () => () => {
+        const pty = new FakePty(5002)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      cols: 88,
+      rows: 31,
+    })
+    const pty = ptys[0]!
+
+    // Case 1: Resize immediately after prompt output (before PASSWORD_CHECK_MS) still detects password.
+    pty.emit("root@probe-host's password: ")
+    await vi.advanceTimersByTimeAsync(50)
+    manager.resize(created.id, 88, 30)
+    pty.emit('\r\n\r\n   \r\n')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+
+    // Case 2: Ctrl+C aborts and dismisses the password strip immediately even inside the resize window.
+    manager.input(created.id, '\x03')
+    expect((await manager.list())[0]?.waiting).toBeNull()
+
+    // Case 3: Genuine non-prompt output during a resize window clears waiting once output settles.
+    pty.emit('Enter passphrase for key: ')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    manager.resize(created.id, 88, 29)
+    pty.emit('\r\nConnection closed by remote host\r\nPS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBeNull()
+  })
+
+  it('spawns Windows Git Bash via bin\\bash.exe with login args, cwd/PATH env, and exposes shell in agent list (#5867)', async () => {
+    const spawned: Array<{ file: string; args: string[]; env: Record<string, string> }> = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const existing = new Set(['c:\\program files\\git\\bin\\bash.exe'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32' },
+      projects,
+      resolveShellOptions: {
+        isFile: async (filePath) => existing.has(filePath.toLowerCase()),
+      },
+      loadPty: async () => (file, args, options) => {
+        spawned.push({ file, args, env: options.env })
+        const pty = new FakePty(6001)
+        pty.process = 'bash.exe'
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    manager.setShellPath('C:\\Program Files\\Git\\git-bash.exe')
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-win-gitbash',
+      cols: 100,
+      rows: 24,
+    })
+
+    expect(created.shell).toBe('bash')
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.file).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(spawned[0]!.args).toEqual(['--login', '-i'])
+    expect(spawned[0]!.env.CHERE_INVOKING).toBe('1')
+    expect(spawned[0]!.env.MSYS2_PATH_TYPE).toBe('inherit')
+
+    const listed = await manager.agentCall({ kind: 'list', sessionId: 's-win-gitbash' })
+    expect(listed).toMatchObject({
+      result: {
+        kind: 'list',
+        terminals: [{ id: created.id, shell: 'bash' }],
+      },
+    })
+
+    // Invalid configured Git Bash path reports a clear diagnostic error instead of silent fallback.
+    manager.setShellPath('D:\\Removed\\Git\\bin\\bash.exe')
+    await expect(
+      manager.create('win', { projectPath: 'C:\\work\\app', cols: 100, rows: 24 }),
+    ).rejects.toThrow(/D:\\Removed\\Git\\bin\\bash\.exe/)
+  })
 })
 
 describe('Windows busy terminal detection', () => {
@@ -1385,6 +1566,182 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     })
     expect(ptys).toHaveLength(1)
     expect(ptys[0]!.written).toEqual(['pnpm dev\r', 'pnpm test\r'])
+
+    // Explicit terminalId reuse without passing name preserves the existing tab name.
+    await finishCommand(ptys[0]!)
+    const reusedWithoutName = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm lint',
+      terminalId: id,
+    })
+    expect(reusedWithoutName).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id, name: 'Tests', namedBy: 'agent', title: 'pnpm lint' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+  })
+
+  it('auto-reuses idle agent terminals across differing or omitted names, prefers exact matches, clears stale agent names, and skips user-named or busy terminals (#5907)', async () => {
+    const { manager, ptys, projectPath } = limitedHost({ maxSessionAgentTerminals: 4 })
+
+    // 1. Auto-reuse when name differs updates name and title on the same terminal.
+    const firstId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'pnpm build',
+        name: 'Build',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    await finishCommand(ptys[0]!)
+
+    const renamedReuse = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm test',
+      name: 'Test',
+    })
+    expect(renamedReuse).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: 'Test', namedBy: 'agent', title: 'pnpm test' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+
+    // 2. Implicit auto-reuse without name clears a stale agent-assigned name so the tab shows the command.
+    await finishCommand(ptys[0]!)
+    const unnamedReuse = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm check',
+    })
+    expect(unnamedReuse).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: null, namedBy: null, title: 'pnpm check' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+
+    // 3. With multiple idle agent terminals, exact name match beats most-recently-used fallback.
+    // Keep firstId busy briefly so a second named agent terminal is opened alongside it.
+    ptys[0]!.process = 'node'
+    ptys[0]!.emit('checking\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const secondId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'pnpm dev',
+        name: 'Build',
+      }),
+    )
+    await promptShown(ptys[1]!)
+    await finishCommand(ptys[1]!)
+    // Finish firstId later so firstId (unnamed) is more recently used than secondId ('Build').
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[0]!)
+    expect(ptys).toHaveLength(2)
+
+    const exactNamed = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm build:only',
+      name: 'Build',
+    })
+    expect(exactNamed).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: secondId, name: 'Build', namedBy: 'agent', title: 'pnpm build:only' },
+      },
+    })
+
+    // Finish secondId later so secondId ('Build') is now more recently used than firstId (unnamed).
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[1]!)
+
+    // Unnamed request prefers exact unnamed match (firstId) over newer named terminal (secondId).
+    const exactUnnamed = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm format:check',
+    })
+    expect(exactUnnamed).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: null, namedBy: null, title: 'pnpm format:check' },
+      },
+    })
+
+    // Finish firstId so firstId is most recently used; an unrelated new name falls back to firstId.
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[0]!)
+    const mruFallback = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm typecheck',
+      name: 'Types',
+    })
+    expect(mruFallback).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: 'Types', namedBy: 'agent', title: 'pnpm typecheck' },
+      },
+    })
+
+    // 4. Never auto-reuses user-named, busy, or user-held terminals.
+    await finishCommand(ptys[0]!)
+    manager.rename(firstId, 'Pinned by user')
+    ptys[1]!.process = 'node'
+    ptys[1]!.emit('still running\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const fresh = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm lint',
+      name: 'Lint',
+    })
+    const thirdId = terminalOf(fresh)
+    expect(thirdId).not.toBe(firstId)
+    expect(thirdId).not.toBe(secondId)
+    expect(fresh).toMatchObject({ result: { kind: 'terminal' } })
+    expect('result' in fresh && 'reused' in fresh.result).toBe(false)
+    expect((await manager.list()).find((t) => t.id === firstId)).toMatchObject({
+      name: 'Pinned by user',
+      namedBy: 'user',
+    })
+    expect(ptys).toHaveLength(3)
   })
 
   it('evicts the oldest idle agent terminal when hitting the per-session cap, refuses when all are busy, and never evicts user terminals', async () => {
@@ -1408,7 +1765,9 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
       }),
     )
     await promptShown(ptys[1]!)
-    await finishCommand(ptys[1]!)
+    ptys[1]!.process = 'node'
+    ptys[1]!.emit('serving-1\r\n')
+    await vi.advanceTimersByTimeAsync(150)
 
     const t2 = terminalOf(
       await manager.agentCall({
@@ -1422,10 +1781,12 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     )
     await promptShown(ptys[2]!)
     ptys[2]!.process = 'node'
-    ptys[2]!.emit('serving\r\n')
+    ptys[2]!.emit('serving-2\r\n')
     await vi.advanceTimersByTimeAsync(150)
 
-    // 达到单会话上限 2：不同名称需要新开终端，自动 LRU 回收已完成空闲的 t1，保留活跃的 t2 和用户终端。
+    // Once t1's shell exits it can no longer be reused; hitting the per-session cap of 2 evicts
+    // exited t1 while preserving active t2 and the user-opened terminal.
+    ptys[1]!.emitExit(0)
     const t3 = terminalOf(
       await manager.agentCall({
         kind: 'run',
@@ -1557,15 +1918,33 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     // 多次创建终端只应探测一次 pwsh.exe 路径。
     expect(findOnPath).toHaveBeenCalledTimes(1)
 
-    // 开第 3 个终端时：识别出 t2 空闲并回收 t2，绝不误杀运行中的 t1。
+    // With relaxed auto-reuse, an idle Windows agent terminal is reused even when name differs,
+    // without killing the running t1 or re-probing pwsh.exe.
+    const reused = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'npm run lint',
+      name: 'Lint',
+    })
+    expect(reused).toMatchObject({
+      result: { kind: 'terminal', reused: true, terminal: { id: t2, name: 'Lint' } },
+    })
+    expect(removed).toEqual([])
+    expect((await manager.list()).map((t) => t.id)).toEqual([t1, t2])
+    expect(findOnPath).toHaveBeenCalledTimes(1)
+
+    // Once t2 exits, opening another terminal evicts exited t2 while keeping running t1 intact.
+    ptys[1]!.emitExit(0)
     const t3 = terminalOf(
       await manager.agentCall({
         kind: 'run',
         sessionId: 's1',
         agentId: 'pi',
         folder: projectPath,
-        command: 'npm run lint',
-        name: 'Lint',
+        command: 'npm run build',
+        name: 'Build',
       }),
     )
     expect(removed).toEqual([t2])

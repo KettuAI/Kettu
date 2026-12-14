@@ -73,6 +73,7 @@
       "openArtifacts": "打开产物",
       "openRoutines": "打开定时任务",
       "openMarketplace": "打开市场",
+      "openRemoteDesktop": "打开远程桌面",
       "openSettings": "打开设置",
       "showShortcuts": "显示快捷键",
       "toggleSidebar": "显示或隐藏侧边栏",
@@ -602,14 +603,6 @@
     "noticesName": "通知：{{list}}",
     "listSeparator": "，"
   },
-  "signInEnds": {
-    "inDays_other": "{{name}} 登录 {{count}} 天后到期",
-    "anyDay": "{{name}} 登录随时可能到期",
-    "ended": "{{name}} 登录可能已过期",
-    "detail": "登录最晚 {{latest}}到期，最早可能 {{earliest}}。重新登录即可续期。",
-    "endedDetail": "登录最晚应在 {{latest}}到期，现在可能已经失效。重新登录后才能继续使用。",
-    "signIn": "重新登录"
-  },
   "countdown": {
     "minutes": "{{count}} 分钟",
     "hours": "{{count}} 小时",
@@ -619,7 +612,12 @@
   },
   "pinned": {
     "label": "已置顶",
-    "sortLabel": "已置顶排序方式"
+    "sortLabel": "已置顶排序方式",
+    "placementLabel": "多电脑置顶位置",
+    "placement": {
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    }
   },
   "sort": {
     "pin": "置顶顺序",

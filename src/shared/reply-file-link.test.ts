@@ -5,6 +5,7 @@ import {
   isBareFileWithLine,
   parseReplyFileRef,
   safeDecodePercent,
+  shouldPreserveFileLinkLabel,
   type ReplyProjectIndex,
 } from './reply-file-link'
 
@@ -413,5 +414,136 @@ describe('classifyReplyProjectRef', () => {
 
     const lineOnFolder = parseReplyFileRef('reports:1', MAC_ROOT, true, 'darwin')
     expect(lineOnFolder).toBeNull()
+  })
+})
+
+describe('shouldPreserveFileLinkLabel', () => {
+  it('preserves author-written short aliases and custom descriptions on local file links', () => {
+    expect(
+      shouldPreserveFileLinkLabel('#01', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'file:///Users/dev/project/docs/long-example-filename.md#L10',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('#67', {
+        path: 'docs/consensus.md',
+        rawHref: 'C:/ExampleProject/docs/consensus.md:67',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('见第 10 行', {
+        path: 'docs/long-example-filename.md',
+        rawHref: './docs/long-example-filename.md#L10-L20',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('#L10', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'docs/long-example-filename.md#L10',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('session/index.ts', {
+        path: 'src/features/session/index.ts',
+        rawHref: 'src/features/session/index.ts',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('notes.md (L10)', {
+        path: 'docs/notes.md',
+        rawHref: 'file:///Users/dev/project/docs/notes.md#L10',
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldPreserveFileLinkLabel('Plan', {
+        path: '/Users/dev/.claude/plans/my-plan.md',
+        rawHref: 'file:///Users/dev/.claude/plans/my-plan.md#L5',
+      }),
+    ).toBe(true)
+  })
+
+  it('uses the default filename and line chip when the label only echoes the path, filename, or href', () => {
+    expect(
+      shouldPreserveFileLinkLabel('', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'docs/long-example-filename.md:10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('   ', {
+        path: 'docs/long-example-filename.md',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('long-example-filename.md', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'docs/long-example-filename.md:10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('long-example-filename.md:10', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'docs/long-example-filename.md#L10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('long-example-filename.md#L10-L20', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'docs/long-example-filename.md#L10-L20',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('./docs/long-example-filename.md', {
+        path: 'docs/long-example-filename.md',
+        rawHref: './docs/long-example-filename.md',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('file:///Users/dev/project/docs/long-example-filename.md#L10', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'file:///Users/dev/project/docs/long-example-filename.md#L10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('c:\\exampleproject\\docs\\long-example-filename.md:10', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'C:/ExampleProject/docs/long-example-filename.md:10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('file:///C:/ExampleProject/docs/long-example-filename.md:10', {
+        path: 'docs/long-example-filename.md',
+        rawHref: 'C:/ExampleProject/docs/long-example-filename.md:10',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('%E6%9C%88%E6%8A%A5.xlsx', {
+        path: 'reports/月报.xlsx',
+        rawHref: './reports/%E6%9C%88%E6%8A%A5.xlsx',
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldPreserveFileLinkLabel('docs/', {
+        path: 'docs',
+        rawHref: './docs/',
+      }),
+    ).toBe(false)
   })
 })

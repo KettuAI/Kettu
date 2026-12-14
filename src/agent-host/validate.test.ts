@@ -5120,4 +5120,48 @@ describe('static model provider requests', () => {
       rejects(() => posix['sessions.show']({ sessionIds: ['sess-1'], focused: bad }))
     }
   })
+
+  it('validates sessions.archiveCompletedSubsessions', () => {
+    const fn = posix['sessions.archiveCompletedSubsessions']
+    expect(fn({ sessionId: 'parent-1', extra: 1 })).toEqual({ sessionId: 'parent-1' })
+    expect(
+      fn({
+        sessionId: 'parent-1',
+        includeFailed: false,
+        excludeIds: [' child-1 ', 'child-2'],
+      }),
+    ).toEqual({
+      sessionId: 'parent-1',
+      includeFailed: false,
+      excludeIds: ['child-1', 'child-2'],
+    })
+    rejects(() => fn({}))
+    rejects(() => fn({ sessionId: '' }))
+    rejects(() => fn({ sessionId: 'parent-1', includeFailed: 'false' }))
+    rejects(() => fn({ sessionId: 'parent-1', excludeIds: 'child-1' }))
+    rejects(() => fn({ sessionId: 'parent-1', excludeIds: [''] }))
+    rejects(() => fn({ sessionId: 'parent-1', excludeIds: ['   '] }))
+    rejects(() => fn({ sessionId: 'parent-1', excludeIds: [123] }))
+    rejects(() =>
+      fn({
+        sessionId: 'parent-1',
+        excludeIds: Array.from({ length: 51 }, (_, i) => `c-${i}`),
+      }),
+    )
+  })
+
+  it('validates sessions.dismissNotice', () => {
+    const fn = posix['sessions.dismissNotice']
+    expect(fn({ sessionId: 'sess-1', entryId: 'e:42', extra: true })).toEqual({
+      sessionId: 'sess-1',
+      entryId: 'e:42',
+    })
+    rejects(() => fn({}))
+    rejects(() => fn({ sessionId: 'sess-1' }))
+    rejects(() => fn({ entryId: 'e:42' }))
+    rejects(() => fn({ sessionId: '', entryId: 'e:42' }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: '' }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: 42 }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: 'x'.repeat(1_025) }))
+  })
 })

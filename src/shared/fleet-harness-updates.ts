@@ -5,7 +5,7 @@ import type { AgentStatus, AgentTask } from './agent-host'
 import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import type { Platform } from './platform'
 import { harnessOf, type AgentId, type HarnessId } from './thread'
-import type { FleetOverallPhase, FleetSummary } from './fleet-updates'
+import type { FleetNodeSnapshot, FleetOverallPhase, FleetSummary } from './fleet-updates'
 
 export const FLEET_HARNESS_SELF_KEY = '__self__'
 
@@ -150,6 +150,8 @@ export interface FleetCombinedView {
   overallPhase: FleetOverallPhase
   progressPercent: number
   dismissKey: string | null
+  /** Stable per-task/per-offer IDs active in this view, used for subset-based anti-bounce dismissal. */
+  activeDismissIds: string[]
   hasRemoteParticipation: boolean
   totalTriggerable: number
   totalFailed: number
@@ -158,6 +160,194 @@ export interface FleetCombinedView {
   totalWaiting: number
   totalUpdated: number
   totalScope: number
+}
+
+export type FleetCardPhase = 'available' | 'updating' | 'attention' | 'done'
+
+export interface FleetCardGroups {
+  /** Kettu client nodes to list in the Kettu group (actionable, active, manual-trailing, or unchecked). */
+  kettuNodes: FleetNodeSnapshot[]
+  /** Triggerable Kettu client nodes eligible for group-level "Update all Kettu". */
+  kettuTriggerableNodes: FleetNodeSnapshot[]
+  /** Non-skipped harness items across this computer and online remote hosts. */
+  harnessItems: FleetHarnessItem[]
+  /** Triggerable harness items eligible for group-level "Update all Harnesses". */
+  harnessTriggerableItems: FleetHarnessItem[]
+  /** Whether the card header should show the top "Update all" button. */
+  showTopUpdateAll: boolean
+  /** Whether the card header should show the "Check for updates" button (always visible). */
+  showCheckUpdates: boolean
+}
+
+export interface FleetSidebarSurfaceInput {
+  shouldShowSidebar: boolean
+  viewState: FleetCardPhase
+  taskCount: number
+  programCount: number
+  totalUpdated: number
+  dismissed: boolean
+}
+
+export const FLEET_UPDATE_ROW = 'fleet-update'
+
+/** Stable anchor ID for a specific pending task row in Settings › Updates. */
+export function fleetTaskRowId(taskId: string): string {
+  return `fleet-task:${taskId}`
+}
+
+/** Stable anchor ID for a specific computer row in Settings › Updates. */
+export function fleetNodeRowId(hostId: string | null): string {
+  return `fleet-node:${fleetHarnessHostKey(hostId)}`
+}
+
+/** Stable dismissal key for a Kettu client update or attention state, immune to requestId/error churn. */
+export function fleetClientDismissId(hostId: string | null, version: string | null): string {
+  return `client:${fleetHarnessHostKey(hostId)}:${version ?? ''}`
+}
+
+/** Stable dismissal key for a harness update or attention state on a given host. */
+export function fleetHarnessDismissId(
+  hostId: string | null,
+  agentId: AgentId,
+  version: string,
+): string {
+  return `harness:${fleetHarnessHostKey(hostId)}:${agentId}:${version}`
+}
+
+/**
+ * Whether every active local sidebar update item is already covered by `dismissedTaskIds`,
+ * suppressing the fallback single-host UpdateCardView after dismissing the fleet card.
+ */
+export function isLocalUpdateDismissed(
+  localDismissIds: readonly string[],
+  dismissedTaskIds: readonly string[],
+): boolean {
+  if (localDismissIds.length === 0 || dismissedTaskIds.length === 0) return false
+  const dismissed = new Set(dismissedTaskIds)
+  return localDismissIds.every((id) => dismissed.has(id))
+}
+
+/** Settings navigation target that opens the global Settings › Updates section. */
+export const FLEET_UPDATE_SETTINGS_TARGET = {
+  hostId: null as string | null,
+  section: 'updates' as const,
+  item: null as string | null,
+  row: FLEET_UPDATE_ROW,
+} as const
+
+export interface FleetUpdatesNavigationTarget {
+  hostId: null
+  section: 'updates'
+  item: null
+  row: string
+  /** True when navigation switches Settings back from a paired remote host scope to local. */
+  resetHostScope: boolean
+}
+
+/**
+ * Resolves the Settings navigation target when jumping from the sidebar update card, popover,
+ * or another Settings page. Opens the global `Settings › Updates` section and focuses `focusRow`.
+ */
+export function resolveFleetUpdatesNavigation(
+  currentHostId: string | null = null,
+  focusRow: string = FLEET_UPDATE_ROW,
+): FleetUpdatesNavigationTarget {
+  return {
+    hostId: null,
+    section: 'updates',
+    item: null,
+    row: focusRow,
+    resetHostScope: currentHostId !== null,
+  }
+}
+
+export interface FleetPopoverSections<TTask = unknown, TProgram = unknown> {
+  showTasks: boolean
+  tasks: readonly TTask[]
+  showPrograms: boolean
+  programs: readonly TProgram[]
+  showDividerBetween: boolean
+  hasContent: boolean
+  showViewAll: boolean
+  showUpdateAll: boolean
+  showRestartSelf: boolean
+}
+
+/**
+ * Derives what sections and footer actions `FleetReviewPopover` renders so pending attention tasks
+ * are always displayed (even when `programs` is empty) and top-level batch actions stay accessible.
+ */
+export function deriveFleetPopoverSections<TTask, TProgram>(input: {
+  viewState: FleetCardPhase
+  tasks: readonly TTask[]
+  programs: readonly TProgram[]
+  canUpdateAll: boolean
+  onlyRestartSelf: boolean
+}): FleetPopoverSections<TTask, TProgram> {
+  const showTasks = input.tasks.length > 0
+  const showPrograms = input.programs.length > 0
+  return {
+    showTasks,
+    tasks: input.tasks,
+    showPrograms,
+    programs: input.programs,
+    showDividerBetween: showTasks && showPrograms,
+    hasContent: showTasks || showPrograms,
+    showViewAll: input.viewState === 'attention' && !input.onlyRestartSelf,
+    showUpdateAll: !input.onlyRestartSelf && input.canUpdateAll && input.viewState !== 'updating',
+    showRestartSelf: input.onlyRestartSelf,
+  }
+}
+
+/**
+ * Splits fleet updates into distinct Kettu client and Agent Harness groups for Settings cards,
+ * keeping per-computer updates, group-level batch triggers, permanent Check for updates, and
+ * non-suppressed top "Update all" visibility whenever automatic updates remain eligible.
+ */
+export function deriveFleetCardGroups(
+  clients: FleetSummary,
+  harnesses: FleetHarnessSummary,
+  options: { cardState: FleetCardPhase; canUpdateAll: boolean },
+): FleetCardGroups {
+  const kettuNodes = clients.nodes.filter((node) => {
+    if (node.inPrimaryList) return true
+    if (node.phase === 'unknown') return true
+    if (
+      (node.skipReason === 'old_daemon' ||
+        node.skipReason === 'link_only' ||
+        node.skipReason === 'development' ||
+        node.skipReason === 'package_manager') &&
+      Boolean(node.targetVersion)
+    ) {
+      return true
+    }
+    return false
+  })
+  const kettuTriggerableNodes = kettuNodes.filter((node) => node.canTrigger)
+  const harnessItems = harnesses.items.filter((item) => !item.skipped)
+  const harnessTriggerableItems = harnesses.triggerableItems
+
+  return {
+    kettuNodes,
+    kettuTriggerableNodes,
+    harnessItems,
+    harnessTriggerableItems,
+    showTopUpdateAll: options.canUpdateAll && options.cardState !== 'updating',
+    showCheckUpdates: true,
+  }
+}
+
+/**
+ * Whether FleetSidebarCard should mount its ProtectedSurface wrapper in the sidebar footer.
+ * Returns false once dismissed or once all pending tasks clear out with no completed batch to
+ * announce, so ProtectedSurface unmounts completely and releases its reserved footer height.
+ */
+export function shouldMountFleetSidebarSurface(input: FleetSidebarSurfaceInput): boolean {
+  if (input.dismissed || !input.shouldShowSidebar) return false
+  if (input.viewState === 'attention') return input.taskCount > 0
+  if (input.viewState === 'done') return input.totalUpdated > 0
+  if (input.viewState === 'available') return input.programCount > 0
+  return true
 }
 
 /** Stable string key for a host (null maps to `__self__`). */
@@ -608,11 +798,19 @@ export function deriveFleetCombinedView(
   harnesses: FleetHarnessSummary,
   options: {
     dismissedKey: string | null
+    dismissedTaskIds?: readonly string[]
     batchActive: boolean
     pendingConfirmKeys?: readonly string[]
   },
 ): FleetCombinedView {
-  const hasRemoteClients = clients.primaryNodes.some((node) => !node.isSelf)
+  const manualRemoteClients = clients.skippedNodes.filter(
+    (node) =>
+      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      Boolean(node.targetVersion),
+  )
+  const hasRemoteClients =
+    clients.primaryNodes.some((node) => !node.isSelf) ||
+    manualRemoteClients.some((node) => !node.isSelf)
   const hasRemoteParticipation =
     hasRemoteClients || options.batchActive || harnesses.hasRemoteActionable
 
@@ -676,13 +874,20 @@ export function deriveFleetCombinedView(
     totalUpdated > 0
   ) {
     overallPhase = 'done'
-  } else if (totalTriggerable > 0 || harnesses.counts.manual > 0) {
+  } else if (
+    totalTriggerable > 0 ||
+    harnesses.counts.manual > 0 ||
+    manualRemoteClients.length > 0
+  ) {
     overallPhase = 'available'
   }
 
-  const attentionParts: string[] = []
+  // Collect strictly stable task/offer IDs (host + program + target version) without volatile
+  // confirmation requestIds, transient error wording, or background polling phases.
+  const activeDismissSet = new Set<string>()
   for (const node of clients.primaryNodes) {
     if (
+      node.phase === 'available' ||
       node.phase === 'failed' ||
       node.phase === 'awaiting_confirmation' ||
       node.phase === 'awaiting_host' ||
@@ -690,49 +895,61 @@ export function deriveFleetCombinedView(
       node.phase === 'ready' ||
       (node.phase === 'restarting' && node.restartTimedOut)
     ) {
-      attentionParts.push(
-        `n:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.phase}:${node.targetVersion ?? ''}:${node.confirmation?.requestId ?? ''}:${node.error ?? ''}`,
+      activeDismissSet.add(
+        fleetClientDismissId(
+          node.id,
+          node.targetVersion ?? clients.highestTargetVersion ?? node.currentVersion,
+        ),
       )
     }
   }
   for (const node of clients.skippedNodes) {
-    if (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') {
-      attentionParts.push(
-        `s:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.skipReason}:${node.targetVersion ?? ''}`,
-      )
+    if (
+      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      node.targetVersion
+    ) {
+      activeDismissSet.add(fleetClientDismissId(node.id, node.targetVersion))
     }
   }
+  const harnessByKey = new Map<string, FleetHarnessItem>()
   for (const item of harnesses.items) {
-    if (item.phase === 'failed' || item.phase === 'manual') {
-      attentionParts.push(`h:${item.key}:${item.phase}:${item.to}:${item.failure?.error ?? ''}`)
+    harnessByKey.set(item.key, item)
+    if (item.phase === 'available' || item.phase === 'failed' || item.phase === 'manual') {
+      activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
     }
   }
   for (const key of options.pendingConfirmKeys ?? []) {
-    attentionParts.push(`p:${key}`)
+    const item = harnessByKey.get(key)
+    if (item) {
+      activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
+    } else {
+      const parsed = parseFleetHarnessKey(key)
+      if (parsed) {
+        activeDismissSet.add(fleetHarnessDismissId(parsed.hostId, parsed.agentId, ''))
+      }
+    }
   }
-  attentionParts.sort()
-
-  const clientParts = [
-    clients.highestTargetVersion ? `c:${clients.highestTargetVersion}` : null,
-    harnesses.fingerprint ? `h:${harnesses.fingerprint}` : null,
-    attentionParts.length > 0
-      ? `a:${attentionParts.join(',')}`
-      : overallPhase === 'attention' || overallPhase === 'self_ready' || overallPhase === 'done'
-        ? `a:${overallPhase}`
-        : null,
-  ].filter((part): part is string => part !== null)
-  const dismissKey = clientParts.length > 0 ? clientParts.join('||') : null
+  const activeDismissIds = [...activeDismissSet].sort()
+  const dismissKey =
+    activeDismissIds.length > 0
+      ? activeDismissIds.join('|')
+      : overallPhase === 'done' && totalUpdated > 0
+        ? `done:${totalUpdated}`
+        : null
 
   const isDismissible =
     overallPhase === 'available' ||
     overallPhase === 'attention' ||
     overallPhase === 'self_ready' ||
     overallPhase === 'done'
-  const isDismissed =
-    isDismissible &&
-    options.dismissedKey !== null &&
-    dismissKey !== null &&
-    options.dismissedKey === dismissKey
+  const dismissedIdSet = new Set(options.dismissedTaskIds ?? [])
+  const dismissedByIds =
+    activeDismissIds.length > 0 &&
+    dismissedIdSet.size > 0 &&
+    activeDismissIds.every((id) => dismissedIdSet.has(id))
+  const dismissedByKey =
+    options.dismissedKey !== null && dismissKey !== null && options.dismissedKey === dismissKey
+  const isDismissed = isDismissible && (dismissedByIds || dismissedByKey)
 
   const shouldShowSidebar =
     hasRemoteParticipation && overallPhase !== 'idle' && overallPhase !== 'checking' && !isDismissed
@@ -749,6 +966,7 @@ export function deriveFleetCombinedView(
     overallPhase,
     progressPercent,
     dismissKey,
+    activeDismissIds,
     hasRemoteParticipation,
     totalTriggerable,
     totalFailed,

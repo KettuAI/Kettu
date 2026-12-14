@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Message01Icon, Store01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { Workflow, WireWorkflowEntry } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import {

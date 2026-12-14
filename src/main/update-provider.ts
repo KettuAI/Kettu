@@ -146,7 +146,7 @@ export function sourcesProvider(
     // electron-updater passes a custom provider its options and itself before these.
     constructor(_options: unknown, _updater: unknown, runtime: ProviderRuntimeOptions) {
       super(runtime)
-      deps.downloader((url, destination, { signal, onProgress }) => {
+      deps.downloader((url, destination, { signal, onProgress, sha512 }) => {
         const token = new Token()
         const cancel = (): void => token.cancel()
         signal.addEventListener('abort', cancel, { once: true })
@@ -155,6 +155,7 @@ export function sourcesProvider(
           .download(new URL(url), destination, {
             headers: this.fileExtraDownloadHeaders,
             cancellationToken: token,
+            ...(sha512 ? { sha512 } : {}),
             onProgress: ({ percent }) => onProgress(percent),
           })
           .then(() => undefined)

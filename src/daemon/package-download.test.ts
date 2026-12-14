@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   downloadVerifiedPackage,
   PackageDownloadError,
+  RESUME_CACHE_DIR_NAME,
+  STAGE_DIR_PREFIX,
   type PackageDownloadProgress,
 } from './package-download'
+import { partFilePaths, writePartMeta } from '../main/update-range-resume'
 
 const FILE_NAME = 'kettu-daemon-linux-x64.tar.gz'
 const SOURCE_A = 'https://download.kettu.sh'
@@ -135,7 +139,7 @@ describe('downloadVerifiedPackage', () => {
     expect(readdirSync(tmpDir)).toEqual([])
   })
 
-  it('检测到响应体长度截断时拒绝落盘并清理临时目录', async () => {
+  it('检测到响应体长度截断时拒绝落盘，清理暂存目录但保留可续传 .part', async () => {
     const tmpDir = makeTmpRoot()
     const truncated = PAYLOAD.subarray(0, 100)
     const mockFetch = (async () =>
@@ -154,7 +158,14 @@ describe('downloadVerifiedPackage', () => {
         tmpDir,
       }),
     ).rejects.toThrow(/Incomplete download/)
-    expect(readdirSync(tmpDir)).toEqual([])
+    expect(readdirSync(tmpDir).filter((name) => name.startsWith(STAGE_DIR_PREFIX))).toEqual([])
+    const { partPath } = partFilePaths(path.join(tmpDir, RESUME_CACHE_DIR_NAME), {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    expect(existsSync(partPath)).toBe(true)
+    expect(readFileSync(partPath).equals(truncated)).toBe(true)
   })
 
   it('建连超时或流停滞超时时自动切换到下一可用源', async () => {
@@ -329,6 +340,433 @@ describe('downloadVerifiedPackage', () => {
     ).rejects.toThrow(/user aborted/)
 
     expect(requested).toEqual([`${SOURCE_A}/download/v0.2.0/${FILE_NAME}`])
-    expect(readdirSync(tmpDir)).toEqual([])
+    expect(readdirSync(tmpDir).filter((name) => name.startsWith(STAGE_DIR_PREFIX))).toEqual([])
+  })
+})
+
+interface RecordedRequest {
+  url: string
+  range: string | undefined
+  ifRange: string | undefined
+}
+
+function sendPartialThenDrop(res: http.ServerResponse, chunk: Buffer): void {
+  res.flushHeaders()
+  res.write(chunk, () => {
+    setTimeout(() => res.destroy(), 25)
+  })
+}
+
+async function startRangeServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse, count: number) => void,
+): Promise<{ baseUrl: string; requests: RecordedRequest[]; close: () => Promise<void> }> {
+  const requests: RecordedRequest[] = []
+  let count = 0
+  const server = http.createServer((req, res) => {
+    count++
+    requests.push({
+      url: req.url ?? '/',
+      range: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+      ifRange: typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined,
+    })
+    handler(req, res, count)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Expected TCP address')
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.()
+        server.close((err) => (err ? reject(err) : resolve()))
+      }),
+  }
+}
+
+describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server (#5804)', () => {
+  const servers: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    for (const close of servers.splice(0)) {
+      await close()
+    }
+  })
+
+  it('resumes via 206 Partial Content with If-Range ETag, verifies SHA-256, and advances cumulative progress', async () => {
+    const tmpDir = makeTmpRoot()
+    const splitAt = Math.floor(PAYLOAD.byteLength * 0.4)
+    const etag = '"v0.2.0-etag"'
+
+    const srv = await startRangeServer((req, res, count) => {
+      if (count === 1) {
+        res.writeHead(200, {
+          'Content-Length': String(PAYLOAD.byteLength),
+          'Accept-Ranges': 'bytes',
+          ETag: etag,
+        })
+        sendPartialThenDrop(res, PAYLOAD.subarray(0, splitAt))
+        return
+      }
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      const start = match ? Number(match[1]) : 0
+      const slice = PAYLOAD.subarray(start)
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${PAYLOAD.byteLength - 1}/${PAYLOAD.byteLength}`,
+        'Content-Length': String(slice.byteLength),
+        ETag: etag,
+      })
+      res.end(slice)
+    })
+    servers.push(srv.close)
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [srv.baseUrl],
+        userAgent: 'test',
+        fetch: globalThis.fetch,
+        tmpDir,
+      }),
+    ).rejects.toThrow(PackageDownloadError)
+
+    const progresses: PackageDownloadProgress[] = []
+    const resumed = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+      onProgress: (p) => progresses.push(p),
+    })
+
+    expect(srv.requests).toHaveLength(2)
+    expect(srv.requests[0]!.range).toBeUndefined()
+    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+    expect(srv.requests[1]!.ifRange).toBe(etag)
+    expect(resumed.bytes).toBe(PAYLOAD.byteLength)
+    expect(resumed.sha256).toBe(PAYLOAD_SHA256)
+    expect(readFileSync(resumed.filePath).equals(PAYLOAD)).toBe(true)
+    expect(progresses[0]!.received).toBe(splitAt)
+    expect(progresses.at(-1)!.percent).toBe(100)
+  })
+
+  it('falls back cleanly to byte 0 when server ignores Range and answers 200 OK', async () => {
+    const tmpDir = makeTmpRoot()
+    const splitAt = 128
+
+    const srv = await startRangeServer((_req, res, count) => {
+      if (count === 1) {
+        res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+        sendPartialThenDrop(res, PAYLOAD.subarray(0, splitAt))
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+      res.end(PAYLOAD)
+    })
+    servers.push(srv.close)
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [srv.baseUrl],
+        userAgent: 'test',
+        fetch: globalThis.fetch,
+        tmpDir,
+      }),
+    ).rejects.toThrow(PackageDownloadError)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+    })
+
+    expect(srv.requests).toHaveLength(2)
+    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+  })
+
+  it('truncates and retries from byte 0 automatically on 416 Range Not Satisfiable', async () => {
+    const tmpDir = makeTmpRoot()
+    const splitAt = 256
+
+    const srv = await startRangeServer((req, res, count) => {
+      if (count === 1) {
+        res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+        sendPartialThenDrop(res, PAYLOAD.subarray(0, splitAt))
+        return
+      }
+      if (req.headers.range) {
+        res.writeHead(416, { 'Content-Range': `bytes */${PAYLOAD.byteLength}` })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+      res.end(PAYLOAD)
+    })
+    servers.push(srv.close)
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [srv.baseUrl],
+        userAgent: 'test',
+        fetch: globalThis.fetch,
+        tmpDir,
+      }),
+    ).rejects.toThrow(PackageDownloadError)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+    })
+
+    expect(srv.requests).toHaveLength(3)
+    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+    expect(srv.requests[2]!.range).toBeUndefined()
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+  })
+
+  it('guards against mismatched Content-Range offset or total length by restarting from byte 0', async () => {
+    const tmpDir = makeTmpRoot()
+    const splitAt = 300
+
+    const srv = await startRangeServer((req, res, count) => {
+      if (count === 1) {
+        res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+        sendPartialThenDrop(res, PAYLOAD.subarray(0, splitAt))
+        return
+      }
+      if (req.headers.range) {
+        // Deliberately send a wrong start offset (splitAt - 10) to verify mismatch protection.
+        const badSlice = PAYLOAD.subarray(splitAt - 10)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${splitAt - 10}-${PAYLOAD.byteLength - 1}/${PAYLOAD.byteLength}`,
+          'Content-Length': String(badSlice.byteLength),
+        })
+        res.end(badSlice)
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+      res.end(PAYLOAD)
+    })
+    servers.push(srv.close)
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [srv.baseUrl],
+        userAgent: 'test',
+        fetch: globalThis.fetch,
+        tmpDir,
+      }),
+    ).rejects.toThrow(PackageDownloadError)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+    })
+
+    expect(srv.requests).toHaveLength(3)
+    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+    expect(srv.requests[2]!.range).toBeUndefined()
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+  })
+
+  it('resumes seamlessly across sources without forwarding source A ETag in If-Range', async () => {
+    const tmpDir = makeTmpRoot()
+    const splitAt = 512
+
+    const sourceA = await startRangeServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Length': String(PAYLOAD.byteLength),
+        ETag: '"source-a-etag"',
+      })
+      sendPartialThenDrop(res, PAYLOAD.subarray(0, splitAt))
+    })
+    const sourceB = await startRangeServer((req, res) => {
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      if (!match) {
+        res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+        res.end(PAYLOAD)
+        return
+      }
+      const start = Number(match[1])
+      const slice = PAYLOAD.subarray(start)
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${PAYLOAD.byteLength - 1}/${PAYLOAD.byteLength}`,
+        'Content-Length': String(slice.byteLength),
+        ETag: '"source-b-etag"',
+      })
+      res.end(slice)
+    })
+    servers.push(sourceA.close, sourceB.close)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [sourceA.baseUrl, sourceB.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+    })
+
+    expect(result.source).toBe(sourceB.baseUrl)
+    expect(sourceB.requests).toHaveLength(1)
+    expect(sourceB.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+    expect(sourceB.requests[0]!.ifRange).toBeUndefined()
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+  })
+
+  it('deletes a corrupted .part and redownloads cleanly from byte 0 when resumed SHA-256 fails', async () => {
+    const tmpDir = makeTmpRoot()
+    const resumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+    const splitAt = 400
+    const { partPath, metaPath } = partFilePaths(resumeDir, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    // Seed a corrupted prefix whose byte length matches splitAt.
+    const corruptPrefix = Buffer.alloc(splitAt, 0x58)
+    await import('node:fs/promises').then((fs) => fs.mkdir(resumeDir, { recursive: true }))
+    writeFileSync(partPath, corruptPrefix)
+    await writePartMeta(metaPath, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: PAYLOAD.byteLength,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: Date.now(),
+    })
+
+    const srv = await startRangeServer((req, res) => {
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      if (match) {
+        const start = Number(match[1])
+        const slice = PAYLOAD.subarray(start)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${PAYLOAD.byteLength - 1}/${PAYLOAD.byteLength}`,
+          'Content-Length': String(slice.byteLength),
+        })
+        res.end(slice)
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+      res.end(PAYLOAD)
+    })
+    servers.push(srv.close)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+    })
+
+    // First attempt resumed at 400 and failed full SHA-256; second pass wiped .part and redownloaded.
+    expect(srv.requests).toHaveLength(2)
+    expect(srv.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+    expect(srv.requests[1]!.range).toBeUndefined()
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+    expect(existsSync(partPath)).toBe(false)
+    expect(existsSync(metaPath)).toBe(false)
+  })
+
+  it('cleans up stale cross-version and expired .part entries before starting a new download', async () => {
+    const tmpDir = makeTmpRoot()
+    const resumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+    const oldPaths = partFilePaths(resumeDir, {
+      version: '0.1.9',
+      fileName: FILE_NAME,
+      expectedHash: 'a'.repeat(64),
+    })
+    const expiredPaths = partFilePaths(resumeDir, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    await import('node:fs/promises').then((fs) => fs.mkdir(resumeDir, { recursive: true }))
+    writeFileSync(oldPaths.partPath, Buffer.from('old-version-bytes'))
+    await writePartMeta(oldPaths.metaPath, {
+      version: '0.1.9',
+      fileName: FILE_NAME,
+      expectedHash: 'a'.repeat(64),
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: 1000,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: 10_000,
+    })
+    writeFileSync(expiredPaths.partPath, PAYLOAD.subarray(0, 100))
+    await writePartMeta(expiredPaths.metaPath, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: PAYLOAD.byteLength,
+      etag: null,
+      sourceUrl: null,
+      updatedAt: 1_000,
+    })
+
+    const srv = await startRangeServer((_req, res) => {
+      res.writeHead(200, { 'Content-Length': String(PAYLOAD.byteLength) })
+      res.end(PAYLOAD)
+    })
+    servers.push(srv.close)
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [srv.baseUrl],
+      userAgent: 'test',
+      fetch: globalThis.fetch,
+      tmpDir,
+      partTtlMs: 5_000,
+      now: () => 20_000,
+    })
+
+    expect(srv.requests).toHaveLength(1)
+    expect(srv.requests[0]!.range).toBeUndefined()
+    expect(existsSync(oldPaths.partPath)).toBe(false)
+    expect(existsSync(oldPaths.metaPath)).toBe(false)
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
   })
 })

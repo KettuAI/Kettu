@@ -4,7 +4,7 @@
 // 3) 只读扫描既有配置文件中的第三方服务商或本机反代（绝不因环回地址丢弃令牌）。
 
 import { readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { applyEdits, modify, parse as parseJsonc, type ParseError } from 'jsonc-parser'
@@ -92,6 +92,9 @@ export interface SessionProviderLaunchInput {
   apiKey: string | null
 }
 
+export type PiThinkingLevelKey = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type PiThinkingLevelMap = Partial<Record<PiThinkingLevelKey, string | null>>
+
 export interface PiRegisteredProviderPayload {
   providerKey: string
   name: string
@@ -105,6 +108,7 @@ export interface PiRegisteredProviderPayload {
     id: string
     name: string
     reasoning: boolean
+    thinkingLevelMap?: PiThinkingLevelMap
     input: ('text' | 'image')[]
     cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
     contextWindow: number
@@ -288,6 +292,88 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
   return '@ai-sdk/openai-compatible'
 }
 
+const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
+  minimal: 2_000,
+  low: 4_000,
+  medium: 8_000,
+  high: 16_000,
+  xhigh: 24_000,
+  max: 31_999,
+}
+
+function buildOpenCodeModelVariants(
+  levels: readonly string[],
+  protocol: ProviderProtocol,
+): Record<string, Record<string, unknown>> | undefined {
+  if (levels.length === 0) return undefined
+  const variants: Record<string, Record<string, unknown>> = {}
+  for (const level of levels) {
+    if (protocol === 'anthropic') {
+      variants[level] =
+        level === 'none'
+          ? { thinking: { type: 'disabled' } }
+          : {
+              thinking: {
+                type: 'enabled',
+                budgetTokens: OPENCODE_ANTHROPIC_THINKING_BUDGETS[level] ?? 16_000,
+              },
+            }
+    } else {
+      variants[level] = { reasoningEffort: level }
+    }
+  }
+  return variants
+}
+
+const PI_THINKING_MAP_KEYS: readonly PiThinkingLevelKey[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+// Pi enables off..high by default when omitted and keeps xhigh/max opt-in unless mapped to a
+// string; setting a level to null hides it from Pi's available thinking levels.
+function buildPiThinkingLevelMap(levels: readonly string[]): PiThinkingLevelMap | undefined {
+  const allowed = new Set(levels)
+  const map: PiThinkingLevelMap = {}
+  for (const key of PI_THINKING_MAP_KEYS) {
+    if (key === 'xhigh' || key === 'max') {
+      if (allowed.has(key)) map[key] = key
+    } else if (!allowed.has(key)) {
+      map[key] = null
+    }
+  }
+  return Object.keys(map).length > 0 ? map : undefined
+}
+
+function buildPiModelEntry(
+  m: Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels'> & {
+    contextWindow?: number | null
+  },
+  selectedModel: string,
+  contextWindow: number | null,
+): PiRegisteredProviderPayload['models'][number] {
+  const ctx = (m.id === selectedModel ? contextWindow : null) ?? m.contextWindow ?? 128_000
+  const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
+  const piLevels =
+    m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
+  const thinkingLevelMap = piLevels.length > 0 ? buildPiThinkingLevelMap(piLevels) : undefined
+  return {
+    id: m.id,
+    name: m.name ?? m.id,
+    reasoning: m.reasoning === true || piLevels.length > 0,
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    input: ['text', 'image'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: ctx,
+    maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+  }
+}
+
 function findHeaderInsensitive(
   headers: Readonly<Record<string, string>>,
   target: string,
@@ -333,9 +419,12 @@ export function buildOpenCodeProviderEntry(params: {
         : m.contextWindow
           ? { context: m.contextWindow }
           : undefined
+    const levels = providerModelEffortLevels('opencode', m)
+    const variants = buildOpenCodeModelVariants(levels, params.protocol)
     modelsRecord[m.id] = {
       name: m.name ?? m.id,
       ...(limit ? { limit } : {}),
+      ...(variants ? { reasoning: true, variants } : {}),
     }
   }
   if (!modelsRecord[model]) {
@@ -502,6 +591,7 @@ export function buildSessionProviderLaunch(
       return {
         env: {},
         opencodeProviderEntry,
+        effortLevels,
       }
     }
 
@@ -517,29 +607,15 @@ export function buildSessionProviderLaunch(
                 reasoning: false,
               },
             ]
-      const piModels = listed.map((m) => {
-        const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
-        return {
-          id: m.id,
-          name: m.name ?? m.id,
-          reasoning: m.reasoning === true,
-          input: ['text', 'image'] as ('text' | 'image')[],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: ctx,
-          maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-        }
-      })
+      const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
       if (!piModels.some((m) => m.id === model)) {
-        const ctx = contextWindow ?? 128_000
-        piModels.unshift({
-          id: model,
-          name: model,
-          reasoning: false,
-          input: ['text', 'image'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: ctx,
-          maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-        })
+        piModels.unshift(
+          buildPiModelEntry(
+            { id: model, name: model, contextWindow, reasoning: false },
+            model,
+            contextWindow,
+          ),
+        )
       }
       const headers: Record<string, string> = { ...customHeaders }
       if (token && input.provider.authKind === 'bearer' && input.protocol === 'anthropic') {
@@ -568,6 +644,7 @@ export function buildSessionProviderLaunch(
       return {
         env: { [PI_PROVIDERS_ENV]: JSON.stringify([payload]) },
         piProvider: payload,
+        effortLevels,
       }
     }
 
@@ -741,6 +818,36 @@ export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeN
 }
 
 /**
+ * Synchronously inspects Codex `config.toml` and returns the active `kettu_*` `model_provider`
+ * key (checking the active profile first, then top-level `model_provider`), or null otherwise.
+ */
+export function inspectCodexManagedProvider(ctx: TerminalConfigContext): string | null {
+  if (ctx.harnessId !== 'codex') return null
+  const file = terminalConfigPath(ctx)
+  if (!file) return null
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  if (text.trim() === '') return null
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return null
+  }
+  if (!isObject(parsed)) return null
+  const profileName = nonEmpty(parsed.profile)
+  const profiles = isObject(parsed.profiles) ? parsed.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  const active = nonEmpty(activeProfile?.model_provider) ?? nonEmpty(parsed.model_provider)
+  return active && active.startsWith('kettu_') ? active : null
+}
+
+/**
  * 仅当用户显式从第三方服务商切回官方订阅时调用，用于屏蔽用户终端 `settings.json` 或 shell 中
  * 残留的第三方 `ANTHROPIC_*` 环境变量。未显式切换的默认会话严禁调用本函数。
  * 若用户配置依赖 `apiKeyHelper` 配合非官方端点，清空 `ANTHROPIC_BASE_URL` 会导致把第三方
@@ -828,7 +935,7 @@ function applyJsoncChanges(
  */
 export async function writeTerminalProviderConfig(
   params: TerminalWriteParams,
-): Promise<{ file: string; backupId: string | null }> {
+): Promise<{ file: string; backupId: string | null; written: boolean }> {
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
@@ -847,7 +954,7 @@ export async function writeTerminalProviderConfig(
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
 
-  const { backupId } = await params.backups.writeFile({
+  const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
     file,
     reason: 'write',
@@ -947,18 +1054,7 @@ export async function writeTerminalProviderConfig(
                     reasoning: false,
                   },
                 ]
-          const piModels = listed.map((m) => {
-            const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
-            return {
-              id: m.id,
-              name: m.name ?? m.id,
-              reasoning: m.reasoning === true,
-              input: ['text', 'image'],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: ctx,
-              maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-            }
-          })
+          const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
           const headers: Record<string, string> = { ...customHeaders }
           if (token && params.provider.authKind === 'bearer' && params.protocol === 'anthropic') {
             if (!findHeaderInsensitive(headers, 'authorization')) {
@@ -991,7 +1087,99 @@ export async function writeTerminalProviderConfig(
     },
   })
 
-  return { file, backupId }
+  return { file, backupId, written }
+}
+
+/**
+ * Whether an added Codex instance's isolated `configDir` can safely receive an auto-injected
+ * Kettu provider `config.toml` without overriding an explicit `codex login` (`auth.json`) or a
+ * user-authored non-Kettu `model_provider`.
+ */
+export async function canAutoInjectAddedCodexConfig(ctx: TerminalConfigContext): Promise<boolean> {
+  if (ctx.harnessId !== 'codex') return false
+  const file = terminalConfigPath(ctx)
+  if (!file) return false
+  const p = pathMod(ctx.platform)
+  const authExists = await stat(p.join(p.dirname(file), 'auth.json')).then(
+    (info) => info.isFile(),
+    () => false,
+  )
+  if (authExists) return false
+
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  if (text.trim() === '') return true
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return false
+  }
+  if (!isObject(parsed)) return false
+  const active = nonEmpty(parsed.model_provider)
+  if (active === null) return true
+  return active.startsWith('kettu_')
+}
+
+/**
+ * Removes Kettu-managed `kettu_*` provider entries from a Codex `config.toml`, keeping any
+ * provider ids listed in `keepProviderIds` and leaving all non-Kettu settings untouched.
+ */
+export async function clearManagedCodexProviderConfig(
+  params: TerminalConfigContext & {
+    backups: SealedConfigBackups
+    keepProviderIds?: readonly string[]
+  },
+): Promise<boolean> {
+  if (params.harnessId !== 'codex') return false
+  const file = terminalConfigPath(params)
+  if (!file) return false
+  const keepKeys = new Set((params.keepProviderIds ?? []).map((id) => managedProviderKey(id)))
+
+  const { written } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'clear',
+    nextText: (before) => {
+      if (!before || before.trim() === '') return null
+      let parsed: unknown
+      try {
+        parsed = parseToml(before)
+      } catch {
+        return null
+      }
+      if (!isObject(parsed)) return null
+      const nextObj: Record<string, unknown> = { ...parsed }
+      let changed = false
+      if (isObject(nextObj.model_providers)) {
+        const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
+        for (const key of Object.keys(providers)) {
+          if (key.startsWith('kettu_') && !keepKeys.has(key)) {
+            delete providers[key]
+            changed = true
+          }
+        }
+        if (Object.keys(providers).length === 0) delete nextObj.model_providers
+        else nextObj.model_providers = providers
+      }
+      const active = nonEmpty(nextObj.model_provider)
+      if (active && active.startsWith('kettu_') && !keepKeys.has(active)) {
+        delete nextObj.model_provider
+        delete nextObj.model
+        delete nextObj.model_context_window
+        changed = true
+      }
+      if (!changed) return null
+      const next = patchToml(before, nextObj)
+      return next.endsWith('\n') ? next : `${next}\n`
+    },
+  })
+
+  return written
 }
 
 /**

@@ -78,12 +78,47 @@
 }
 .k-toc-panel[data-docked] {
   position: relative;
+  z-index: 2;
   flex: none;
-  width: 248px;
+  width: var(--k-toc-width, 248px);
   margin: 12px 0 12px 12px;
 }
 [data-theme='dark'] .k-toc-panel {
   box-shadow: 0 0 0 0.5px var(--line-strong);
+}
+
+/* Low-profile col-resize separator between the docked TOC card and the reading pane. */
+.k-toc-resizer {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  width: 10px;
+  margin: 12px 0;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.k-toc-resizer::before {
+  content: '';
+  position: absolute;
+  top: var(--radius-card);
+  bottom: var(--radius-card);
+  left: 50%;
+  width: 2px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-toc-resizer:hover::before,
+.k-toc-resizer[data-separator='active']::before,
+.k-toc-resizer:focus-visible::before {
+  background: var(--focus);
+}
+[data-toc-resizing] {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .k-toc-panel__head {
@@ -340,6 +375,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .k-toc-trigger,
+  .k-toc-resizer::before,
   .k-toc-panel__icon-btn,
   .k-toc-panel__find,
   .k-toc__row,
@@ -352,6 +388,7 @@
 }
 :root[data-reduce-motion='always'] {
   & .k-toc-trigger,
+  & .k-toc-resizer::before,
   & .k-toc-panel__icon-btn,
   & .k-toc-panel__find,
   & .k-toc__row,

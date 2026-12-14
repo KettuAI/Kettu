@@ -196,13 +196,13 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
 2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
-3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
+3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, \`replaces\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`replaces\` (a session id or array of ids you started) to auto-archive idle superseded child sessions right after the new one starts (running or unrelated sessions are safely skipped). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
 ## Reusing vs archiving and starting fresh
 
 - **Prefer reusing with \`send_message\`**: when continuing iterative work on the same task with the same agent and configuration, and the child session's context is not too heavy. Reusing keeps accumulated context and avoids piling up idle sessions in the sidebar.
-- **Archive (\`archive_session\`) then start fresh (\`start_session\`)**: when switching to an independent task, needing a fresh review perspective, when the old child's context has grown heavy or drifted, or when changing the model, configuration, or git worktree.
+- **Archive (\`archive_session\`) or replace (\`start_session(replaces=...)\`)**: when switching to an independent task, needing a fresh review perspective, when the old child's context has grown heavy or drifted, or when changing the model, configuration, or git worktree. Use \`archive_completed_subsessions\` to tidy up all finished idle sub-sessions in one call.
 
 ## Collaborating with existing sessions
 
@@ -244,7 +244,7 @@ Use \`post_inbox\` when you want to surface a structured update in the user's In
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them). For ordinary delegated sub-sessions you started, archive them once you have their result (call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them). For ordinary delegated sub-sessions you started, archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -340,7 +340,7 @@ Use it without being asked when it fits: after you change a page or a component,
 Kettu's browser tools (\`browser_*\`) drive whichever browser engine the session uses:
 
 - **Kettu built-in browser** (default): runs inside the Kettu desktop app beside the conversation. When the desktop host runs in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns) or when a remote desktop client disconnects, the desktop host uses a hidden host window automatically. Only headless daemon sessions without a connected Kettu desktop client have no built-in browser and return \`unavailable\`.
-- **User's desktop browser** (Chrome, Edge, Brave, Arc, Vivaldi, Chromium): when the user selects **Desktop extension** (Kettu Browser Connector over Native Messaging) or **Chrome direct** (Chrome 144+ remote debugging) in Settings › Browser or in the Browser side panel, the exact same \`browser_*\` tools operate their real desktop browser directly (reusing their existing profiles and sign-ins). By default only Kettu's tabs and tabs the user explicitly shares are visible to you—private tabs stay hidden—and clicking or typing in the browser hands control back to the user automatically.
+- **User's desktop browser** (Chrome, Edge, Brave, Arc, Dia, Vivaldi, Chromium): when the user selects **Desktop extension** (Kettu Browser Connector over Native Messaging) or **Chrome direct** (Chrome 144+ remote debugging) in Settings › Browser or in the Browser side panel, the exact same \`browser_*\` tools operate their real desktop browser directly (reusing their existing profiles and sign-ins). By default only Kettu's tabs and tabs the user explicitly shares are visible to you—private tabs stay hidden—and clicking or typing in the browser hands control back to the user automatically.
 - **Bot sessions**: a **Bot main chat** inherits the global browser engine setting just like a regular session (so it uses the configured external browser target when Desktop extension or Chrome direct is active, and can inspect or switch connected targets). By contrast, an **isolated Bot work session** is always locked to Kettu's built-in browser (\`isolated: true\`) and cannot inspect or switch to external desktop browser profiles.
 
 ## Targets and profiles
@@ -368,6 +368,8 @@ A page you use lays out at desktop width (at least 1280 px wide, filling the use
 ## Tabs
 
 The browser has tabs, which the user shares. Your tools act on your current tab: \`browser_tabs\` lists, opens, selects and closes tabs, and a popup a page of yours opens becomes your current tab. A tab the user selects does not. A tab the user opened is theirs: \`browser_tabs\` marks it, and your first call on it asks them in the conversation, unless they referenced it in their message. \`browser_navigate\` without a tab of your own opens one rather than taking theirs.
+
+Prefer reusing your active tab with \`browser_navigate\` across checks rather than opening extra tabs with \`browser_tabs(action: "new")\`. Keep tabs the user should view or interact with (such as a running dev server preview, a page waiting for user sign-in or review, or a page the user asked you to open). Close temporary verification, self-check, or screenshot tabs with \`browser_tabs(action: "close")\` before finishing so tabs do not pile up, especially in the user's desktop browser \`Kettu\` tab group. Never close user-shared tabs unless disconnecting them is needed.
 
 ## Who is operating
 
@@ -420,15 +422,15 @@ The terminal tools run commands in a terminal tab of this session, which the use
 
 - A dev server, a watcher or a long build: run it in a terminal without being asked, so the user sees it and it keeps running.
 - A command that may ask for a password or other input, such as \`sudo\` or \`ssh\`: your own shell tool has no terminal, so run it with \`terminal_run\`.
-- A command that simply runs to its end: use your own shell tool instead.
+- A command that simply runs to its end: keep using your own shell tool instead for ordinary one-shot commands.
 - The user points you at a terminal they worked in, or asks you to carry on what they started there: \`terminal_list\` finds it, \`terminal_read\` reads what happened, \`terminal_input\` carries on.
 
 ## Steps
 
-1. \`terminal_run\` runs a one-line command in the user's shell beside the conversation. Give it a short \`name\` that says what it is for, such as "Dev server"; without one the tab shows the command. Pass \`terminalId\` to reuse an existing idle terminal instead of opening a new tab; otherwise Kettu reuses a matching idle agent terminal or opens one (capped per session). It returns the terminal's id.
+1. \`terminal_run\` runs a one-line command in the user's shell beside the conversation. Give it a short \`name\` that says what it is for, such as "Dev server"; without one the tab shows the command. When using visible terminals across consecutive commands, prefer reusing the previous idle terminal (pass \`terminalId\` or rely on automatic idle-terminal reuse) instead of opening a fresh terminal tab each time (capped per session). It returns the terminal's id.
 2. \`terminal_wait\` waits until the command ends, waits for a password, or has been quiet for ${TERMINAL_QUIET_MS / 1000} s, such as a server that is up, at most ${TERMINAL_WAIT_MS / 1000} s, and says why it returned; call it again to keep waiting. \`terminal_read\` gives the latest output at once.
 3. \`terminal_input\` types an answer to a prompt, and presses Enter unless \`enter\` is false.
-4. \`terminal_stop\` sends Ctrl+C; with \`close: true\` it also ends the shell and closes the tab. Always close temporary terminals once their command finishes so tabs and shell processes do not pile up.
+4. \`terminal_stop\` sends Ctrl+C; with \`close: true\` it also ends the shell and closes the tab. Keep terminals the user needs to watch or use (such as a running dev server, watcher, or output the user should inspect), and close temporary terminals with \`terminal_stop(close: true)\` once finished so tabs and shell processes do not pile up.
 
 ## Passwords
 
@@ -471,6 +473,12 @@ When computer use is off, or the system has not given it a permission it needs, 
 3. \`computer_get_window_state\` reads a window: its accessibility tree, each row addressed by an element token \`<snapshot_id>:N\`, and a screenshot. Read narrow first with \`query\`.
 4. Act by token with \`computer_click\`, \`computer_type_text\`, \`computer_scroll\` and \`computer_drag\`, or by the pixels of the latest screenshot for what the tree misses; \`computer_press_key\`, \`computer_hotkey\` and \`computer_invoke_menu\` press keys and choose menu items. Actions reach the window in the background; \`delivery_mode\` \`foreground\` brings it to the front for a click.
 5. After acting, read the window again with \`since\` to get only what changed.
+
+Every \`computer_*\` tool accepts an optional \`host\` parameter (computer id or display name from \`list_targets\`). Omit \`host\` to operate this computer, or pass a paired desktop computer to operate its apps directly over Kettu's encrypted host bridge once the user has enabled "Allow paired computers' Agents to automate this computer" locally on that computer.
+
+## Full-screen vision fallback
+
+When an app lacks an accessibility tree, or you need to interact with the menu bar, system tray, or multi-display desktop UI on a host with the Remote Desktop plugin enabled, use \`computer_screen_snapshot\` (captures an on-demand JPEG of the display) and \`computer_screen_act\` (sends normalized \`[0, 1]\` coordinates for \`move\`/\`click\`/\`double_click\`/\`drag\`/\`scroll\`, \`key\`, Unicode \`type\`, or \`action: "ask_user"\` to pause and ask the user to complete a sign-in, 2FA code, or approval step). Prefer the window-level tools above first whenever normal windows are available.
 
 Shortcuts and menu items that quit, log out, lock or shut down are refused.
 

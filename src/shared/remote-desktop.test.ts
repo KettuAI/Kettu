@@ -6,9 +6,11 @@ import {
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
+  fitRemoteDesktopViewport,
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
   isRemoteDesktopRemoteMethod,
+  normalizeRemoteDesktopCoords,
   planRemoteDesktopKeyEvent,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
@@ -506,5 +508,121 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(
       planRemoteDesktopKeyEvent('down', plainKey, { mode: 'view', captureShortcuts: true }),
     ).toEqual({ event: null, intercept: false })
+  })
+
+  it('scales viewport proportionally via contain for both upscaled smooth frames and downscaled native frames', () => {
+    // Low-resolution smooth frame (960x540) upscales to fill a larger 16:10 stage on the width axis.
+    const upscaledWidthConstrained = fitRemoteDesktopViewport(
+      { width: 1440, height: 900 },
+      { width: 960, height: 540 },
+    )
+    expect(upscaledWidthConstrained).not.toBeNull()
+    expect(upscaledWidthConstrained!.width).toBe(1440)
+    expect(upscaledWidthConstrained!.height).toBeCloseTo(810, 6)
+
+    // Low-resolution smooth frame upscales to fill a wide stage on the height axis.
+    const upscaledHeightConstrained = fitRemoteDesktopViewport(
+      { width: 1920, height: 720 },
+      { width: 960, height: 540 },
+    )
+    expect(upscaledHeightConstrained).not.toBeNull()
+    expect(upscaledHeightConstrained!.width).toBeCloseTo(1280, 6)
+    expect(upscaledHeightConstrained!.height).toBe(720)
+
+    // High-DPI native frame (3840x2160) downscales cleanly into a smaller stage without overflow.
+    const downscaled = fitRemoteDesktopViewport(
+      { width: 1200, height: 800 },
+      { width: 3840, height: 2160 },
+    )
+    expect(downscaled).not.toBeNull()
+    expect(downscaled!.width).toBe(1200)
+    expect(downscaled!.height).toBeCloseTo(675, 6)
+
+    // Portrait and ultrawide frames preserve exact aspect ratio inside landscape stages.
+    const portrait = fitRemoteDesktopViewport(
+      { width: 1200, height: 800 },
+      { width: 1080, height: 1920 },
+    )
+    expect(portrait).toEqual({ width: 450, height: 800 })
+
+    const ultrawide = fitRemoteDesktopViewport(
+      { width: 1200, height: 800 },
+      { width: 3440, height: 1440 },
+    )
+    expect(ultrawide).not.toBeNull()
+    expect(ultrawide!.width).toBe(1200)
+    expect(ultrawide!.height).toBeCloseTo((1200 * 1440) / 3440, 6)
+
+    // Exact aspect match fills both axes identically.
+    expect(
+      fitRemoteDesktopViewport({ width: 1600, height: 900 }, { width: 800, height: 450 }),
+    ).toEqual({ width: 1600, height: 900 })
+
+    // Invalid or zero-sized dimensions fail closed to null.
+    expect(fitRemoteDesktopViewport(null, { width: 1920, height: 1080 })).toBeNull()
+    expect(fitRemoteDesktopViewport({ width: 1200, height: 800 }, null)).toBeNull()
+    expect(
+      fitRemoteDesktopViewport({ width: 0, height: 800 }, { width: 960, height: 540 }),
+    ).toBeNull()
+    expect(
+      fitRemoteDesktopViewport({ width: 1200, height: -10 }, { width: 960, height: 540 }),
+    ).toBeNull()
+    expect(
+      fitRemoteDesktopViewport({ width: 1200, height: 800 }, { width: Number.NaN, height: 540 }),
+    ).toBeNull()
+    expect(
+      fitRemoteDesktopViewport(
+        { width: Number.POSITIVE_INFINITY, height: 800 },
+        { width: 960, height: 540 },
+      ),
+    ).toBeNull()
+  })
+
+  it('normalizes pointer coordinates with clamping and keeps local cursor aligned across quality switches', () => {
+    const stage = { width: 1440, height: 900 }
+    const stageOffset = { left: 260, top: 52 }
+
+    // Across native (3840x2160), auto (1920x1080), and smooth (960x540), the fitted viewport rect
+    // stays identical and maps pointer client coordinates with zero local cursor offset.
+    for (const frame of [
+      { width: 3840, height: 2160 },
+      { width: 1920, height: 1080 },
+      { width: 960, height: 540 },
+    ]) {
+      const fitted = fitRemoteDesktopViewport(stage, frame)!
+      const rect = {
+        left: stageOffset.left + (stage.width - fitted.width) / 2,
+        top: stageOffset.top + (stage.height - fitted.height) / 2,
+        width: fitted.width,
+        height: fitted.height,
+      }
+      const clientX = rect.left + fitted.width * 0.37
+      const clientY = rect.top + fitted.height * 0.64
+      const coords = normalizeRemoteDesktopCoords(rect, clientX, clientY)
+      expect(coords.x).toBeCloseTo(0.37, 8)
+      expect(coords.y).toBeCloseTo(0.64, 8)
+      // Local cursor overlay uses `left: ${x * 100}%`, `top: ${y * 100}%` relative to `.k-rd-viewport`.
+      expect(rect.left + coords.x * rect.width).toBeCloseTo(clientX, 8)
+      expect(rect.top + coords.y * rect.height).toBeCloseTo(clientY, 8)
+    }
+
+    // Boundary and out-of-bounds clamping.
+    const rect = { left: 100, top: 50, width: 800, height: 450 }
+    expect(normalizeRemoteDesktopCoords(rect, 100, 50)).toEqual({ x: 0, y: 0 })
+    expect(normalizeRemoteDesktopCoords(rect, 900, 500)).toEqual({ x: 1, y: 1 })
+    expect(normalizeRemoteDesktopCoords(rect, -50, 9999)).toEqual({ x: 0, y: 1 })
+    expect(normalizeRemoteDesktopCoords(rect, 9999, -10)).toEqual({ x: 1, y: 0 })
+
+    // Degenerate rects and non-finite coordinates fail closed to 0.
+    expect(
+      normalizeRemoteDesktopCoords({ left: 0, top: 0, width: 0, height: 450 }, 50, 50),
+    ).toEqual({ x: 0, y: 0 })
+    expect(
+      normalizeRemoteDesktopCoords({ left: 0, top: 0, width: 800, height: -1 }, 50, 50),
+    ).toEqual({ x: 0, y: 0 })
+    expect(normalizeRemoteDesktopCoords(rect, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+      x: 0,
+      y: 0,
+    })
   })
 })

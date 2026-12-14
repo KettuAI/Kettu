@@ -2,7 +2,8 @@
 // Displays target host OS icon, project, agent/model, branch, external source pill (TG/Feishu/GH/Routine),
 // external reply delivery status, live status, retry/cancel, open session, and detach-to-normal-session.
 
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
+import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import {
   ArrowRight01Icon,
   ComputerIcon,
@@ -26,8 +27,11 @@ import { botHost, errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -50,12 +54,27 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     (entry ? botHost(entry.botId) : null)
   const targetHostName = useResolvedHostLabel(entry?.targetHostId, entry?.targetHostName, botHome)
   const namesHosts = useNamesHosts()
+  const workSessionId = entry?.sessionId ?? null
+  const workHostId = entry ? (entry.targetHostId ?? botHome) : null
+  const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
+  const workConfig = useThreadsStore((s) =>
+    workSessionId ? s.replicas[workSessionId]?.state?.session.config : undefined,
+  )
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
+
+  useEffect(() => {
+    if (!workSessionId || workSummary) return
+    void hydrateSessionSummary(workSessionId, workHostId)
+  }, [workSessionId, workSummary, workHostId])
 
   if (!entry) return null
   const showHost = namesHosts || entry.targetHostId !== null
   const botName = bot?.name ?? t('work.botFallback')
+  const effectiveEffort = resolveSessionEffectiveEffortLabel({
+    summaryEffort: workSummary?.effort,
+    config: workConfig,
+  })
 
   const badgeTone =
     entry.status === 'waiting_user'
@@ -132,6 +151,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
               <span>
                 {agentName(entry.agentId, entry.targetHostId)}
                 {entry.model ? ` · ${entry.model}` : ''}
+                {effectiveEffort ? ` · ${effectiveEffort}` : ''}
               </span>
             </span>
             {entry.branch && (

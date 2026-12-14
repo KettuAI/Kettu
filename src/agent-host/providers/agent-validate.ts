@@ -202,6 +202,18 @@ export function validateAgentProviderSetDefault(params: unknown): {
   throw invalidParams('choice.kind must be official or provider')
 }
 
+export function validateAgentProviderSetOfficialDisabled(params: unknown): {
+  agentId: AgentId
+  disabled: boolean
+} {
+  const o = fields(params)
+  const agentId = validateAgentId(o.agentId)
+  if (typeof o.disabled !== 'boolean') {
+    throw invalidParams('disabled must be a boolean')
+  }
+  return { agentId, disabled: o.disabled }
+}
+
 export function validateProvidersDiscover(params: unknown): { agentId?: AgentId } | undefined {
   if (params === undefined || params === null) return undefined
   const o = fields(params)

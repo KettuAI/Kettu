@@ -19,6 +19,7 @@ import {
   type SFTPWrapper,
 } from 'ssh2'
 import {
+  classifySshProbeError,
   DEFAULT_SSH_EXEC_TIMEOUT_SEC,
   MAX_SSH_EXEC_OUTPUT_BYTES,
   MAX_SSH_EXEC_TIMEOUT_SEC,
@@ -26,6 +27,8 @@ import {
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
   normalizeSshAgentSocketPath,
+  normalizeSshKeyFilePath,
+  sanitizeSshRawError,
   serverSignInMode,
   type ManagedSshServer,
   type SshAgentProvider,
@@ -312,7 +315,23 @@ async function resolveAuth(
   if (!meta.keyFilePath) {
     throw new Error(`Key file path for credential "${meta.name}" is missing.`)
   }
-  const pem = await readFile(expandHome(meta.keyFilePath), 'utf8')
+  const keyPath = expandHome(normalizeSshKeyFilePath(meta.keyFilePath))
+  const keyStat = await stat(keyPath)
+  if (keyStat.isDirectory()) {
+    throw Object.assign(new Error(`Key file path is a directory: ${meta.keyFilePath}`), {
+      code: 'EISDIR',
+    })
+  }
+  if (!keyStat.isFile()) {
+    throw new Error(`Key file path is not a regular file: ${meta.keyFilePath}`)
+  }
+  if (keyStat.size === 0) {
+    throw new Error(`Key file is empty: ${meta.keyFilePath}`)
+  }
+  if (keyStat.size > 64 * 1024) {
+    throw new Error(`Key file exceeds 64 KB limit: ${meta.keyFilePath}`)
+  }
+  const pem = await readFile(keyPath, 'utf8')
   return {
     connectConfig: {
       privateKey: pem,
@@ -358,6 +377,7 @@ class SshProbeAuthError extends Error {
     message: string,
     readonly algorithm: string,
     readonly fingerprint: string,
+    readonly errnoCode?: string,
   ) {
     super(message)
     this.name = 'SshProbeAuthError'
@@ -420,6 +440,7 @@ function connectSingleHop(
               options.authError.message,
               capturedAlgorithm,
               capturedFingerprint,
+              (options.authError as NodeJS.ErrnoException).code,
             ),
           )
           return
@@ -438,7 +459,14 @@ function connectSingleHop(
               message = `SSH agent authentication failed for "${server.alias}". Check that your SSH agent is unlocked and approved the signing request: ${err.message}`
             }
           }
-          finish(new SshProbeAuthError(message, capturedAlgorithm, capturedFingerprint))
+          finish(
+            new SshProbeAuthError(
+              message,
+              capturedAlgorithm,
+              capturedFingerprint,
+              (err as NodeJS.ErrnoException).code,
+            ),
+          )
           return
         }
       }
@@ -649,7 +677,12 @@ export async function probeManagedSshServer(
 
     const latencyMs = Date.now() - startedAt
     if (!leafResult) {
-      return { ...base, status: 'error', error: 'Handshake did not complete.' }
+      return {
+        ...base,
+        status: 'error',
+        errorCode: 'unknown',
+        error: 'Handshake did not complete.',
+      }
     }
     const osProbe = await probeSsh2RemoteOs(leafResult.client)
     if (osProbe.gitOnly) {
@@ -690,7 +723,8 @@ export async function probeManagedSshServer(
         fingerprint: error.receivedFingerprint,
         expectedAlgorithm: error.expectedAlgorithm,
         expectedFingerprint: error.expectedFingerprint,
-        error: error.message,
+        errorCode: 'host_key_changed',
+        error: sanitizeSshRawError(error.message),
         latencyMs,
       }
     }
@@ -710,19 +744,29 @@ export async function probeManagedSshServer(
         algorithm: error.algorithm,
         fingerprint: error.fingerprint,
         trustSource: server.hostKey.trustSource ?? 'vault',
-        authReason: classifyAuthFailureReason(error.message),
-        error: error.message,
+        authReason: classifyAuthFailureReason(error.message, error.errnoCode),
+        errorCode: classifySshProbeError(error.message, {
+          errnoCode: error.errnoCode,
+          status: 'auth_failed',
+        }),
+        error: sanitizeSshRawError(error.message),
         latencyMs,
       }
     }
-    const errObj =
-      error instanceof Error ? (error as Error & { level?: string }) : new Error(String(error))
+    const errObj: Error & { level?: string; code?: string } =
+      error instanceof Error
+        ? (error as Error & { level?: string; code?: string })
+        : new Error(String(error))
     if (isSsh2AuthError(errObj)) {
       return {
         ...base,
         status: 'auth_failed',
-        authReason: classifyAuthFailureReason(errObj.message),
-        error: errObj.message,
+        authReason: classifyAuthFailureReason(errObj.message, errObj.code),
+        errorCode: classifySshProbeError(errObj.message, {
+          errnoCode: errObj.code,
+          status: 'auth_failed',
+        }),
+        error: sanitizeSshRawError(errObj.message),
         latencyMs,
       }
     }
@@ -730,7 +774,11 @@ export async function probeManagedSshServer(
       ...base,
       status: 'unreachable',
       unreachableCause: classifyUnreachableCause(errObj.message),
-      error: errObj.message,
+      errorCode: classifySshProbeError(errObj.message, {
+        errnoCode: errObj.code,
+        status: 'unreachable',
+      }),
+      error: sanitizeSshRawError(errObj.message),
       latencyMs,
     }
   } finally {

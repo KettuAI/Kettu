@@ -204,3 +204,166 @@ export function shouldShowBotsSectionRunningBadge(params: {
 }): boolean {
   return !params.open && Number.isFinite(params.runningCount) && params.runningCount > 0
 }
+
+export interface VisibleRunningBotChatsInput {
+  openChats: readonly BotChat[]
+  visibleChats: readonly BotChat[]
+  chatSummaries: Readonly<Record<string, SessionSummary | undefined>>
+  defaultChatId: string | null
+  pendingMain: boolean
+  pendingChatIds?: Readonly<Record<string, boolean | undefined>>
+  away: boolean
+}
+
+/**
+ * Counts how many active running chat entries are already visually represented by the expanded
+ * sub-chat rows (`visibleChats`), matching `resolveBotLiveSidebarState`'s running-chat and
+ * optimistic pending-send accounting so background `bot_work`, folded chats beyond the expand cap,
+ * and Bot-owned workflows are never subtracted from the parent row's fallback summary.
+ */
+export function countVisibleRunningBotChats(input: VisibleRunningBotChatsInput): number {
+  const {
+    openChats,
+    visibleChats,
+    chatSummaries,
+    defaultChatId,
+    pendingMain,
+    pendingChatIds,
+    away,
+  } = input
+  if (away) return 0
+
+  let totalRunningOpenChats = 0
+  for (const chat of openChats) {
+    if (chat.archived || !chat.sessionId) continue
+    if (isLiveChatRunning(chatSummaries[chat.sessionId])) totalRunningOpenChats++
+  }
+
+  let visibleRunning = 0
+  let hasPendingVisible = false
+  for (const chat of visibleChats) {
+    if (chat.archived) continue
+    const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
+    if (isLiveChatRunning(summary)) {
+      visibleRunning++
+    } else if ((chat.id === defaultChatId && pendingMain) || Boolean(pendingChatIds?.[chat.id])) {
+      hasPendingVisible = true
+    }
+  }
+
+  // Optimistic pending sends only add a synthetic running slot when no open chat is live-running yet.
+  if (totalRunningOpenChats === 0 && hasPendingVisible) return 1
+  return visibleRunning
+}
+
+export interface BotRowRunningHeaderInput {
+  away: boolean
+  showSubchats: boolean
+  waitingCount: number
+  failed: boolean
+  running: boolean
+  totalRunningCount: number
+  visibleRunningChatCount: number
+}
+
+export interface BotRowRunningHeaderState {
+  /** Running count to surface on the parent row (residual hidden runs while expanded). */
+  badgeCount: number
+  /** Whether to show the top-right running count pill on the parent Bot row. */
+  showRunningBadge: boolean
+  /** Whether the parent row's time slot should show the "Active" running label. */
+  showActiveNow: boolean
+  /** Whether to hide the parent row's time/running text because expanded sub-chats show all runs. */
+  hideTimeText: boolean
+  /** Whether the parent row's fallback indicator should suppress duplicate running dots. */
+  suppressRunningIndicator: boolean
+}
+
+/**
+ * Resolves the parent Bot row's top-right running summary:
+ * - Collapsed: preserves the full "Active" label and running-count pill.
+ * - Expanded: subtracts running chats already visible in the sub-chat list, hiding duplicate
+ *   "Active" / count cues when zero hidden runs remain, while preserving residual counts for
+ *   folded chats, background `bot_work`, or Bot workflows and never suppressing waiting/failed states.
+ */
+export function resolveBotRowRunningHeader(
+  input: BotRowRunningHeaderInput,
+): BotRowRunningHeaderState {
+  const {
+    away,
+    showSubchats,
+    waitingCount,
+    failed,
+    running,
+    totalRunningCount,
+    visibleRunningChatCount,
+  } = input
+
+  if (away) {
+    return {
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    }
+  }
+
+  const safeTotal = Number.isFinite(totalRunningCount)
+    ? Math.max(0, Math.floor(totalRunningCount))
+    : 0
+  const safeVisible = Number.isFinite(visibleRunningChatCount)
+    ? Math.max(0, Math.floor(visibleRunningChatCount))
+    : 0
+  const badgeCount = showSubchats ? Math.max(0, safeTotal - safeVisible) : safeTotal
+  const hasUnshownRunning = showSubchats ? badgeCount > 0 : running || safeTotal > 0
+  const suppressRunning = showSubchats && !hasUnshownRunning && (running || safeTotal > 0)
+
+  return {
+    badgeCount,
+    showRunningBadge: waitingCount === 0 && !failed && badgeCount > 0,
+    showActiveNow: running && !suppressRunning,
+    hideTimeText: suppressRunning,
+    suppressRunningIndicator: suppressRunning,
+  }
+}
+
+export type BotPanelHeaderStatus =
+  'offline' | 'paused' | 'working_on' | 'replying' | 'waiting' | 'idle'
+
+/**
+ * Resolves the Bot right-panel header status, distinguishing background work sessions
+ * (`workingTotal > 0`) from main/side chat replies (`workingTotal === 0 && status === 'running'`).
+ */
+export function resolveBotPanelStatus(params: {
+  offline: boolean
+  paused: boolean
+  status: BotStatus
+  workingTotal: number
+  totalWaiting: number
+}): BotPanelHeaderStatus {
+  if (params.offline) return 'offline'
+  if (params.paused) return 'paused'
+  if (params.workingTotal > 0) return 'working_on'
+  if (params.status === 'running') return 'replying'
+  if (params.totalWaiting > 0) return 'waiting'
+  return 'idle'
+}
+
+export type BotTasksEmptyState = 'none' | 'replying' | 'idle'
+
+/**
+ * Resolves the Tasks-tab empty card state so an active main/side chat reply (`status === 'running'`)
+ * never renders the contradictory idle checkmark ("Nothing waiting or running").
+ */
+export function resolveBotTasksEmptyState(params: {
+  isIdle: boolean
+  notDoneCount: number
+  offline: boolean
+  paused: boolean
+  status: BotStatus
+}): BotTasksEmptyState {
+  if (!params.isIdle || params.notDoneCount !== 0) return 'none'
+  if (!params.offline && !params.paused && params.status === 'running') return 'replying'
+  return 'idle'
+}

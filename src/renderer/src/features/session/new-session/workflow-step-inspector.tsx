@@ -8,6 +8,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentOptions } from '@shared/agent-host'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import {
   isWorkflowPermissionMode,
@@ -25,10 +27,11 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { AgentMenu } from './agent-menu'
-import { startValues } from './start-options'
+import { applyMenuModelChoice } from './start-options'
 import { setDraftStepPin } from './workflow-choice'
 import { pickNames, runsSteps } from './workflow-picks'
 
@@ -52,11 +55,17 @@ function pickFromOptions(
   permissionMode: WorkflowPermissionMode | null | undefined,
 ): StepPick {
   const model = modelOption(entry)
-  const chosen = model ? values[model.id] : undefined
+  const modelId = model?.id ?? 'model'
+  const chosen = values[modelId] ?? (modelId !== 'model' ? values.model : undefined)
   const modelValue =
     typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
-  const level = levelOption(entry, modelValue)
-  const effort = level ? values[level.id] : undefined
+  const isProviderModel = Boolean(modelValue && decodeProviderModelChoice(modelValue))
+  const level = isProviderModel ? undefined : levelOption(entry, modelValue)
+  const effortId =
+    (isProviderModel ? providerEffortOptionId(harnessOf(agentId)) : null) ??
+    level?.id ??
+    providerEffortOptionId(harnessOf(agentId))
+  const effort = effortId ? values[effortId] : undefined
   return {
     agentId,
     model: modelValue,
@@ -70,9 +79,14 @@ function pickFromOptions(
 function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
   const values: OptionValues = {}
   const model = modelOption(entry)
-  if (model && pick.model !== null) values[model.id] = pick.model
-  const level = levelOption(entry, pick.model)
-  if (level && pick.effort !== null) values[level.id] = pick.effort
+  const modelId = model?.id ?? 'model'
+  if (pick.model !== null) values[modelId] = pick.model
+  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
+  const effortId =
+    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
+    levelOption(entry, pick.model)?.id ??
+    providerEffortOptionId(harnessOf(pick.agentId))
+  if (effortId && pick.effort !== null) values[effortId] = pick.effort
   return values
 }
 
@@ -180,10 +194,11 @@ export function WorkflowStepInspector({
     setDraftStepPin(step.id, null)
   }
 
+  const { providers: hostProviders } = useHostModelProviders(hostId)
   const sessionEntry = sessionPick
     ? optionsOn(useAgentOptionsStore.getState(), hostId)[sessionPick.agentId]
     : undefined
-  const sessionNames = sessionPick ? pickNames(sessionEntry, sessionPick) : null
+  const sessionNames = sessionPick ? pickNames(sessionEntry, sessionPick, hostProviders) : null
   const sessionAgentLabel = sessionPick ? agentName(sessionPick.agentId, hostId) : null
 
   return (
@@ -289,15 +304,10 @@ export function WorkflowStepInspector({
                 onChoose={(id, model) => {
                   setAgentId(id)
                   const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
-                  const next = {
+                  const seed = {
                     ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
                   }
-                  const option = modelOption(entry)
-                  if (option) {
-                    if (model === null) delete next[option.id]
-                    else next[option.id] = model
-                  }
-                  const settled = entry ? startValues(entry, next) : next
+                  const settled = applyMenuModelChoice(entry, id, seed, model)
                   setValues(settled)
                   applyPin(id, settled, targetHost)
                 }}

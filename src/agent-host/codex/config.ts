@@ -2,6 +2,7 @@
 // codex-acp offered, so sessions, their stored choices and Routines' modes carry over. Codex has
 // no session settings of its own between turns: every turn sends them.
 
+import { hasUsableEffortLevels } from '@shared/agent-providers'
 import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
@@ -326,25 +327,41 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+function resolvedModelEfforts(
+  model: Model | undefined,
+  customEffortLevels?: readonly string[],
+): { source: 'model'; levels: string[] } | { source: 'custom'; levels: readonly string[] } | null {
+  const modelLevels = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  if (customEffortLevels !== undefined) {
+    if (customEffortLevels.length === 0) return null
+    if (model && hasUsableEffortLevels(modelLevels)) {
+      return { source: 'model', levels: modelLevels }
+    }
+    return { source: 'custom', levels: customEffortLevels }
+  }
+  return model && modelLevels.length > 0 ? { source: 'model', levels: modelLevels } : null
+}
+
 /**
  * The effort a model runs `wanted` at: the same when it supports it, else the nearest lower one it
- * supports, else its default. When `model` is not in Codex's catalog (e.g. a third-party provider
- * model), `customEffortLevels` provides the supported levels.
+ * supports, else its default. When `model` is absent from Codex's catalog or reports no tunable
+ * efforts on a custom provider, `customEffortLevels` provides the supported levels.
  */
 export function effortFor(
   model: Model | undefined,
   wanted: string | null,
   customEffortLevels?: readonly string[],
 ): string | null {
-  if (!model) {
-    if (customEffortLevels === undefined) return wanted
-    if (customEffortLevels.length === 0) return null
-    const carried = wanted ? carriedEffort(customEffortLevels, wanted) : null
-    return carried ?? (customEffortLevels.includes('medium') ? 'medium' : customEffortLevels[0]!)
+  const resolved = resolvedModelEfforts(model, customEffortLevels)
+  if (!resolved) {
+    if (!model && customEffortLevels === undefined) return wanted
+    return customEffortLevels !== undefined ? null : (model?.defaultReasoningEffort ?? null)
   }
-  const supported = model.supportedReasoningEfforts.map((e) => e.reasoningEffort)
-  const carried = wanted ? carriedEffort(supported, wanted) : null
-  return carried ?? model.defaultReasoningEffort ?? null
+  const carried = wanted ? carriedEffort(resolved.levels, wanted) : null
+  if (resolved.source === 'model') {
+    return carried ?? model?.defaultReasoningEffort ?? null
+  }
+  return carried ?? (resolved.levels.includes('medium') ? 'medium' : resolved.levels[0]!)
 }
 
 /**
@@ -599,14 +616,14 @@ export function buildConfig(
       choices: modelChoices,
     },
   ]
-  const efforts = current?.supportedReasoningEfforts ?? []
-  if (efforts.length > 0 && settings.effort) {
-    options.push(buildEffortOption(current!, settings.effort))
-  } else if (!current && customEffortLevels && customEffortLevels.length > 0) {
+  const resolvedEfforts = resolvedModelEfforts(current, customEffortLevels)
+  if (resolvedEfforts?.source === 'model' && current && settings.effort) {
+    options.push(buildEffortOption(current, settings.effort))
+  } else if (resolvedEfforts?.source === 'custom' && resolvedEfforts.levels.length > 0) {
     const resolvedEffort =
-      (settings.effort ? carriedEffort(customEffortLevels, settings.effort) : null) ??
-      (customEffortLevels.includes('medium') ? 'medium' : customEffortLevels[0]!)
-    options.push(buildCustomEffortOption(customEffortLevels, resolvedEffort))
+      (settings.effort ? carriedEffort(resolvedEfforts.levels, settings.effort) : null) ??
+      (resolvedEfforts.levels.includes('medium') ? 'medium' : resolvedEfforts.levels[0]!)
+    options.push(buildCustomEffortOption(resolvedEfforts.levels, resolvedEffort))
   }
   const speedOption = buildSpeedOption(current, settings.serviceTier)
   if (speedOption) options.push(speedOption)
@@ -647,11 +664,10 @@ export function applyOption(
     }
     case EFFORT_ID: {
       const model = findModel(models, settings.model)
+      const resolved = resolvedModelEfforts(model, customEffortLevels)
       const supported =
         typeof value === 'string' &&
-        (model
-          ? model.supportedReasoningEfforts.some((e) => e.reasoningEffort === value)
-          : !customEffortLevels || customEffortLevels.includes(value))
+        (resolved ? resolved.levels.includes(value) : !model && customEffortLevels === undefined)
       if (!supported) throw new ConfigValueError(optionId, value)
       return { ...settings, effort: value as string }
     }

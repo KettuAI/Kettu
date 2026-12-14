@@ -36,6 +36,7 @@ import {
   NEW_SESSION_WORKSPACES,
   REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
+  SIDEBAR_PINS_MODES,
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
@@ -78,6 +79,7 @@ export const SETTINGS_SECTIONS = [
   'usage',
   'storage',
   'advanced',
+  'updates',
   'about',
 ] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
@@ -1289,11 +1291,28 @@ const ENTRIES = {
       (file) => file.appearance.closeSidePanelWithLastTab,
     ),
   },
+  'appearance.sidebar-pins': {
+    section: 'appearance',
+    row: 'sidebar-pins',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarPins.name',
+    description: 'appearance.sidebarPins.description',
+    keywords: 'appearance.sidebarPins.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'appearance',
+      'sidebarPins',
+      (file) => file.appearance.sidebarPins,
+      choices(SIDEBAR_PINS_MODES, (mode) => `appearance.sidebarPins.${mode}`),
+    ),
+  },
   'appearance.sidebar-overview': sidebarPage('overview'),
   'appearance.sidebar-artifacts': sidebarPage('artifacts'),
   'appearance.sidebar-routines': sidebarPage('routines'),
   'appearance.sidebar-marketplace': sidebarPage('marketplace'),
   'appearance.sidebar-usage': sidebarPage('usage'),
+  'appearance.sidebar-remoteDesktop': sidebarPage('remoteDesktop'),
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
@@ -1375,6 +1394,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('notifications', 'error', (file) => file.notifications.error),
+  },
+  'notifications.bot-work': {
+    section: 'notifications',
+    row: 'bot-work',
+    group: 'notifications.groups.when',
+    name: 'notifications.botWork.name',
+    description: 'notifications.botWork.description',
+    keywords: 'notifications.botWork.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('notifications', 'botWork', (file) => file.notifications.botWork),
   },
   'notifications.updates': {
     section: 'notifications',
@@ -2160,6 +2190,17 @@ const ENTRIES = {
     warning: 'agentSettings.warning.computer',
     ...flag('computerUse', 'enabled', (file) => file.computerUse.enabled),
   },
+  'computer-use.allow-remote-agent-automation': {
+    section: 'computer-use',
+    row: 'allow-remote-agent-automation',
+    group: 'sections.computer-use',
+    name: 'computer.allowRemoteAgentAutomation.name',
+    description: 'computer.allowRemoteAgentAutomation.description',
+    keywords: 'computer.allowRemoteAgentAutomation.keywords',
+    part: 'desktop',
+    kind: 'info',
+    get: (file) => file.computerUse.allowRemoteAgentAutomation,
+  },
   'computer-use.pause-on-use': {
     section: 'computer-use',
     row: 'pause-on-use',
@@ -2939,6 +2980,16 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
+  'artifacts.builtin-mcp': {
+    section: 'artifacts',
+    row: 'builtin-mcp',
+    group: 'artifacts.builtinMcp.group',
+    name: 'artifacts.builtinMcp.name',
+    description: 'artifacts.builtinMcp.description',
+    keywords: 'artifacts.builtinMcp.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'artifacts.document-project-files': {
     section: 'artifacts',
     row: 'document-project-files',
@@ -3509,7 +3560,7 @@ const ENTRIES = {
     on: () => false,
   },
   'about.update': {
-    section: 'about',
+    section: 'updates',
     row: 'update',
     group: 'about.groups.updates',
     name: 'about.updates.name',
@@ -3518,7 +3569,7 @@ const ENTRIES = {
     kind: 'info',
   },
   'about.automatic': {
-    section: 'about',
+    section: 'updates',
     row: 'automatic',
     group: 'about.groups.updates',
     name: 'about.automatic.name',
@@ -3533,7 +3584,7 @@ const ENTRIES = {
     ),
   },
   'about.source': {
-    section: 'about',
+    section: 'updates',
     row: 'source',
     group: 'about.groups.updates',
     name: 'about.source.name',

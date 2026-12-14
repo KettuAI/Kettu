@@ -20,6 +20,8 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { signIn } from '@renderer/stores/account'
+import { relayOrigin } from '@shared/remote/relay'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
 import { Pill, SetButton } from './controls'
 import { Added } from './host-added'
@@ -39,6 +41,15 @@ import {
 /** One of the account's hosts in Settings › Computers, with one-click Connect at its end. */
 export function AccountHostRow({ host }: { host: DiscoveredHost }) {
   const { t } = useTranslation('settings')
+  const ownRelays = useSettingsStore((s) => s.settings.remote.ownRelays)
+  const ownLabel = (() => {
+    if (!host.ownRelay) return null
+    const origin = relayOrigin(host.ownRelay) ?? host.ownRelay
+    const matched = ownRelays.find((entry) => (relayOrigin(entry.url) ?? entry.url) === origin)
+    return matched?.name?.trim()
+      ? `${matched.name.trim()} (${relayHostName(host.ownRelay)})`
+      : relayHostName(host.ownRelay)
+  })()
   return (
     <div className="ui-sg-row">
       <Thing
@@ -47,14 +58,15 @@ export function AccountHostRow({ host }: { host: DiscoveredHost }) {
           <>
             <span className="k-name">{host.name}</span>
             <Pill tone="success">{t('hosts.account.available')}</Pill>
+            {host.ownRelay && <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>}
           </>
         }
       >
         <ItemLine>
           {[
             platformName(host.platform),
-            host.ownRelay
-              ? t('hosts.account.discoveredViaOwn', { relay: relayHostName(host.ownRelay) })
+            ownLabel
+              ? t('hosts.account.discoveredViaOwn', { relay: ownLabel })
               : t('hosts.account.discoveredViaOfficial'),
           ]
             .filter(Boolean)

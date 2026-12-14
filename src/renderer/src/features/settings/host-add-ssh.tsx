@@ -12,7 +12,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { SshAddFailure, SshConfigHost, SshConfigHosts, SshStep } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'

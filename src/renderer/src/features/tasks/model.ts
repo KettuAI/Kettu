@@ -2,6 +2,7 @@
 
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
+import type { ModelProvider } from '@shared/providers'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -21,12 +22,17 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import {
+  resolveProviderChoiceEffortLabel,
+  resolveProviderChoiceLabel,
+} from '@renderer/features/session/new-session/start-options'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useShallow } from 'zustand/react/shallow'
@@ -152,7 +158,8 @@ export function useModelText(
   hostId: string | null,
   pick: StepPick | null,
 ): { model: string | null; effort: string | null } {
-  return useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick)))
+  const { providers } = useHostModelProviders(hostId)
+  return useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
 }
 
 /** The names of a pick's model and effort in the host's cached options, as far as known. */
@@ -160,8 +167,23 @@ export function modelTextOf(
   s: Parameters<typeof optionsOn>[0],
   hostId: string | null,
   pick: StepPick | null,
+  providers?: readonly ModelProvider[],
 ): { model: string | null; effort: string | null } {
   if (!pick) return NO_MODEL
+  const resolvedProviders =
+    providers ?? useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? []
+  const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
+  if (providerModel) {
+    return {
+      model: providerModel.modelName,
+      effort: resolveProviderChoiceEffortLabel(
+        pick.agentId,
+        pick.model,
+        pick.effort,
+        resolvedProviders,
+      ),
+    }
+  }
   const entry = optionsOn(s, hostId)[pick.agentId]
   const option = entry?.config.find((o) => o.category === 'model')
   const model = pick.model
@@ -295,28 +317,37 @@ export function blockedText(
       return t('blocked.hostUnknown', { host: reason.host })
     case 'pool_unavailable': {
       if (reason.empty) return t('blocked.poolEmpty')
+      const providers =
+        useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? []
       const summary = reason.issues
         .slice(0, 3)
         .map((issue) => {
           const agent = agentName(issue.agentId, hostId)
           const detail = t(`blocked.poolIssue.${issue.why}`)
-          return `${agent} · ${issue.model} (${detail})`
+          const modelLabel =
+            resolveProviderChoiceLabel(issue.model, providers)?.fullName ?? issue.model
+          return `${agent} · ${modelLabel} (${detail})`
         })
         .join('; ')
       return t('blocked.poolUnavailable', { summary })
     }
     case 'pool_conflict': {
+      const providers =
+        useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? []
+      const modelLabel = reason.model
+        ? (resolveProviderChoiceLabel(reason.model, providers)?.fullName ?? reason.model)
+        : t('blocked.defaultModel')
       if (reason.conflict === 'pin') {
         const agent = reason.agentId ? agentName(reason.agentId, hostId) : ''
         return t('blocked.poolPinConflict', {
           agent,
-          model: reason.model ?? t('blocked.defaultModel'),
+          model: modelLabel,
         })
       }
       const agent = reason.agentId ? agentName(reason.agentId, hostId) : ''
       return t('blocked.poolReviewConflict', {
         agent,
-        model: reason.model ?? t('blocked.defaultModel'),
+        model: modelLabel,
       })
     }
   }

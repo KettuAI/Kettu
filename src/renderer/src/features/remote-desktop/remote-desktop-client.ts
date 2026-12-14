@@ -7,6 +7,8 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
   isRemoteDesktopLocalMethod,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopContract,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
@@ -32,6 +34,21 @@ function normalizeEvent(raw: unknown): RemoteDesktopEvent | null {
     }
   }
   return raw as RemoteDesktopEvent
+}
+
+/**
+ * Opens a zero-base64 binary Data Lane viewer session (`rd/control` + `rd/video`) when supported
+ * by the platform bridge (Desktop remote hosts and Web clients). Returns null for local desktop
+ * preview so the caller uses the local MessagePort RPC path directly.
+ */
+export function openRemoteDesktopBinaryViewer(
+  hostId: string | null,
+  params?: RemoteDesktopBinaryViewerOpenParams,
+): RemoteDesktopBinaryViewerHandle | null {
+  const opener = window.kettu.remoteDesktop.openBinaryViewer
+  if (!opener) return null
+  if (hostId === null && window.kettu.client === 'desktop') return null
+  return opener(hostId, params)
 }
 
 export async function requestRemoteDesktop<M extends RemoteDesktopMethod>(
@@ -86,10 +103,26 @@ const statusCache = new Map<string, RemoteDesktopHostStatus>()
 const statusRevisions = new Map<string, number>()
 const inFlightStatus = new Map<string, Promise<RemoteDesktopHostStatus>>()
 const statusListeners = new Map<string, Set<() => void>>()
+const allStatusListeners = new Set<() => void>()
 const liveSubscriptions = new Map<string, { count: number; unsub: () => void }>()
+let allStatusesSnapshot: Readonly<Record<string, RemoteDesktopHostStatus>> = {}
 
 function statusCacheKey(hostId: string | null): string {
   return hostId ?? 'self'
+}
+
+function rebuildAllStatusesSnapshot(): void {
+  const next: Record<string, RemoteDesktopHostStatus> = {}
+  for (const [key, value] of statusCache) next[key] = value
+  allStatusesSnapshot = next
+}
+
+function notifyAllStatusListeners(): void {
+  rebuildAllStatusesSnapshot()
+  if (allStatusListeners.size === 0) return
+  for (const listener of [...allStatusListeners]) {
+    listener()
+  }
 }
 
 function bumpStatusRevision(key: string): number {
@@ -99,6 +132,7 @@ function bumpStatusRevision(key: string): number {
 }
 
 function notifyStatusListeners(key: string): void {
+  notifyAllStatusListeners()
   const listeners = statusListeners.get(key)
   if (!listeners || listeners.size === 0) return
   for (const listener of [...listeners]) {
@@ -234,6 +268,34 @@ export function prefetchRemoteDesktopHostStatus(hostId: string | null): void {
   void fetchRemoteDesktopHostStatus(hostId)
 }
 
+/** Forces a fresh `remoteDesktop.status` fetch for `hostId` and updates the shared cache. */
+export function refreshRemoteDesktopHostStatus(
+  hostId: string | null,
+): Promise<RemoteDesktopHostStatus> {
+  return fetchRemoteDesktopHostStatus(hostId, true)
+}
+
+/** Keeps a ref-counted live `remoteDesktop.status` event subscription active for `hostId`. */
+export function retainRemoteDesktopStatusSubscription(hostId: string | null): () => void {
+  return retainLiveStatusSubscription(hostId)
+}
+
+/** Subscribes to the snapshot of all cached per-host Remote Desktop statuses (`key = hostId ?? 'self'`). */
+export function useCachedRemoteDesktopStatuses(): Readonly<
+  Record<string, RemoteDesktopHostStatus>
+> {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      allStatusListeners.add(onStoreChange)
+      return () => {
+        allStatusListeners.delete(onStoreChange)
+      }
+    },
+    () => allStatusesSnapshot,
+    () => allStatusesSnapshot,
+  )
+}
+
 /**
  * Clears cached `remoteDesktop.status` state for one host (or all hosts when omitted) and
  * invalidates any in-flight request so stale responses cannot repopulate the cache.
@@ -243,6 +305,7 @@ export function clearRemoteDesktopHostStatusCache(hostId?: string | null): void 
     for (const key of inFlightStatus.keys()) bumpStatusRevision(key)
     statusCache.clear()
     inFlightStatus.clear()
+    notifyAllStatusListeners()
     for (const key of statusListeners.keys()) notifyStatusListeners(key)
     return
   }

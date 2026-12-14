@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type NoProject,
   type PinnedSessionSortMode,
   type Project,
@@ -337,8 +337,7 @@ function isLiveActiveNode(summary: SessionSummary): boolean {
     summary.status === 'awaiting_permission' ||
     summary.interrupted != null ||
     isActivelyRunning(summary) ||
-    isWaitingBackground(summary) ||
-    Boolean(summary.stillRunning)
+    hasActiveBackgroundWork(summary)
   )
 }
 
@@ -383,8 +382,7 @@ function isRunningNowCandidate(summary: SessionSummary): boolean {
     summary.status === 'awaiting_permission' ||
     isActivelyRunning(summary) ||
     summary.status === 'starting' ||
-    isWaitingBackground(summary) ||
-    summary.stillRunning != null ||
+    hasActiveBackgroundWork(summary) ||
     Boolean(summary.interrupted)
   )
 }
@@ -2023,6 +2021,8 @@ export interface SidebarView {
   draftedIds?: ReadonlySet<string>
   /** Bot IDs whose project work sessions default to shown in the project sidebar. */
   shownBotIds?: ReadonlySet<string>
+  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
+  globalPins?: boolean
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -2038,6 +2038,10 @@ export function hostGroup(hostId: string | null): string {
 /** 仅在多机分组视图（展示 2 台及以上主机）时渲染可折叠的主机分组头。 */
 function hasHostHeadings(view: SidebarView): boolean {
   return (view.hosts?.length ?? 0) > 1
+}
+
+function pinsUnderHost(view: SidebarView): boolean {
+  return hasHostHeadings(view) && !view.globalPins
 }
 
 /** The list's one Tab stop: a row by its id, as `visibleOrder` names it, or a group's header. */
@@ -2231,9 +2235,10 @@ function isFastVisibleSession(
   for (const key in tasks) {
     if (tasks[key]?.from?.sessionId === sessionId) return false
   }
-  // With host headings, pins sit under their host's heading and there is no Pinned group.
+  // With host headings and per-host pins, pins sit under their host's heading; with globalPins on,
+  // pins collect into the top-level Pinned group above the hosts.
   const hostHidden = hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
-  const pinsHidden = hasHostHeadings(view) ? hostHidden : !!view.collapsedProjects[PINNED_GROUP]
+  const pinsHidden = pinsUnderHost(view) ? hostHidden : !!view.collapsedProjects[PINNED_GROUP]
   if (isGloballyPinned(s)) {
     return !isSessionInArchivedProject(s, projects) && !pinsHidden
   }
@@ -2310,11 +2315,14 @@ export function sidebarTabStop(
     ) ||
     pinnedTree(byId).some((node) => shown(node) && on.includes(hostOfSession(node.summary))) ||
     pinnedTasks(tasks).some((task) => shownTask(task) && on.includes(hostOfPath(task.projectPath)))
-  // With host headings a host's pins sit under its heading, which takes the stop for them.
-  if (!hasHostHeadings(view) && hasPins(hosts)) return { kind: 'group', key: PINNED_GROUP }
+  // With per-host pins under host headings, each host's heading takes the stop for its pins.
+  if (!pinsUnderHost(view) && hasPins(hosts)) return { kind: 'group', key: PINNED_GROUP }
   let firstStopKey: string | undefined
   for (const hostId of hosts) {
-    if (hasHostHeadings(view) && (view.collapsedProjects[hostGroup(hostId)] || hasPins([hostId]))) {
+    if (
+      hasHostHeadings(view) &&
+      (view.collapsedProjects[hostGroup(hostId)] || (pinsUnderHost(view) && hasPins([hostId])))
+    ) {
       return { kind: 'group', key: hostGroup(hostId) }
     }
     const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)

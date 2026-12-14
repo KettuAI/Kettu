@@ -3,6 +3,8 @@
 
 import type { KettuApi } from '@shared/ipc'
 import type { KeyPair } from '@shared/remote/noise'
+import type { P2pFailureReason, PeerSystem } from '@shared/remote/p2p'
+import { WebDataLane, type WebDataLaneOptions } from '@shared/remote/web-data-lane'
 import {
   BACKGROUND_PACE_MS,
   parseHostRenamed,
@@ -44,6 +46,14 @@ export interface LaunchOptions {
   settings: WebSettings
   /** Where this browser reaches the host directly; null through the relay. */
   address: DirectAddress | null
+  /** Browser-native WebRTC P2P backend (hosted web client). */
+  peers?: PeerSystem | null
+  /** Anonymous daily P2P punch reporting callback. */
+  punched?: (opened: boolean, reason?: P2pFailureReason) => void
+  /** Direct (non-official-relay) WebSocket dialer for binary Data Lanes. */
+  dataLaneDirect?: WebDataLaneOptions['direct']
+  /** True on hosted official-relay web pages where Remote Desktop must never use official relays. */
+  officialRelayOnly?: boolean
   storage: Pick<Storage, 'getItem' | 'setItem'> | null
   /** Clears what this browser keeps for the host, and goes back to pairing. */
   forget(link: HostLink): Promise<void>
@@ -79,7 +89,13 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     key: options.key,
     hello: withFeatures(hello(options.client, undefined, options.account), options.features ?? []),
     ...(options.paired ? { adopt: options.paired } : {}),
+    ...(options.peers ? { peers: options.peers } : {}),
+    ...(options.punched ? { punched: options.punched } : {}),
     visible: () => document.visibilityState === 'visible',
+  })
+  const dataLane = new WebDataLane({
+    link,
+    direct: options.dataLaneDirect ?? null,
   })
   options.settings.attach(link)
   const push = new WebPush({
@@ -102,11 +118,14 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     address: options.address,
     known,
     forget: async () => {
+      dataLane.close()
       await push.forget()
       await options.forget(link)
     },
     storage: options.storage,
     push,
+    dataLane,
+    officialRelayOnly: options.officialRelayOnly === true,
   })
   const mergedApi: KettuApi = virtualFrames
     ? {

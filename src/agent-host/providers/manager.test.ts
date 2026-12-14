@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentProvidersConfig } from '@shared/agent-providers'
+import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { AgentRequestError } from '../connection'
 import { AgentProviderManager } from './manager'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
 
@@ -681,5 +682,636 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: { name: 'gemini-4-hydrogen' },
       advanced: { ignoreLocalEnv: true },
     })
+  })
+
+  it('resolves providerLaunch for lightweight tasks across defaultSelection, preferredProvider, fastModel, and auth_required fallback (#5545)', async () => {
+    const root = await makeTempDir()
+    const codexProvider = makeProvider({
+      id: 'custom-codex',
+      name: 'Custom Codex',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://gateway.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.2-sol',
+          name: 'GPT-6.2 Sol',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gpt-6.2-mini',
+          name: 'GPT-6.2 Mini',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [
+          {
+            providerId: 'custom-codex',
+            mainModel: 'gpt-6.2-sol',
+            fastModel: 'gpt-6.2-mini',
+          },
+        ],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'custom-codex',
+          model: 'gpt-6.2-sol',
+        },
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [codexProvider],
+        getProvider: async (id) => (id === 'custom-codex' ? codexProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-codex-secret',
+        importProvider: async () => codexProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Small mode uses binding.fastModel when configured on defaultSelection provider.
+    const smallLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+    })
+    expect(smallLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'gpt-6.2-mini',
+    })
+
+    // Session mode follows preferredProvider.model rather than fastModel.
+    const sessionLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: false, model: 'gpt-6.2-sol' },
+      preferredProvider: { providerId: 'custom-codex', model: 'gpt-6.2-sol' },
+    })
+    expect(sessionLaunch?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    // Encoded pinned provider model choice launches directly against that provider/model.
+    const pinnedEncoded = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: {
+        small: false,
+        model: encodeProviderModelChoice('custom-codex', 'gpt-6.2-sol'),
+        pinned: true,
+      },
+    })
+    expect(pinnedEncoded?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    // Without defaultSelection: signed-in official stays undefined, while unsigned-in or cold-start
+    // auth_required falls back to the bound provider.
+    persisted.codex = {
+      bindings: [{ providerId: 'custom-codex', mainModel: 'gpt-6.2-sol' }],
+    }
+    expect(
+      await manager.prepareLightTaskLaunch({
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      }),
+    ).toBeUndefined()
+
+    const unsignedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+      missingOfficialSignIn: true,
+    })
+    expect(unsignedLaunch?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    const seenModels: (string | undefined)[] = []
+    const recovered = await manager.runLightTaskWithProvider(
+      {
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      },
+      async (launch) => {
+        seenModels.push(launch?.codexThreadConfig?.model)
+        if (!launch) {
+          throw new AgentRequestError('auth_required', 'codex login required')
+        }
+        return 'ok'
+      },
+    )
+    expect(recovered).toBe('ok')
+    expect(seenModels).toEqual([undefined, 'gpt-6.2-sol'])
+  })
+
+  it('auto-injects and maintains config.toml for added Codex agents while keeping default Codex untouched (#5779)', async () => {
+    const root = await makeTempDir()
+    const addedDir = path.join(root, 'agents', 'codex~acct1')
+    const loggedInDir = path.join(root, 'agents', 'codex~authed')
+    const customDir = path.join(root, 'agents', 'codex~manual')
+    await mkdir(addedDir, { recursive: true })
+    await mkdir(loggedInDir, { recursive: true })
+    await mkdir(customDir, { recursive: true })
+    await writeFile(path.join(loggedInDir, 'auth.json'), '{"tokens":{}}\n', 'utf8')
+    await writeFile(
+      path.join(customDir, 'config.toml'),
+      'model_provider = "corp_proxy"\n[model_providers.corp_proxy]\nbase_url = "https://corp.example/v1"\nrequires_openai_auth = false\n',
+      'utf8',
+    )
+
+    let keyA = 'sk-acct-a-1'
+    const providerA = makeProvider({
+      id: 'acct-a',
+      name: 'Account A',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5.4',
+          name: 'GPT-5.4',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'acct-b',
+      name: 'Account B',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const listeners = new Set<() => void>()
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const terminalEvents: { agentId: AgentId; cleared: boolean }[] = []
+    const key = randomBytes(32)
+    const dirByAgent: Partial<Record<AgentId, string>> = {
+      'codex~acct1': addedDir,
+      'codex~authed': loggedInDir,
+      'codex~manual': customDir,
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' || id.startsWith('codex~') ? 'codex' : null),
+        nameOf: (id) => id,
+        envOf: () => ({}),
+        configDirOf: (id) => dirByAgent[id] ?? null,
+        listAgentIds: () => ['codex', 'codex~acct1', 'codex~authed', 'codex~manual'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [providerA, providerB],
+        getProvider: async (id) =>
+          id === providerA.id ? providerA : id === providerB.id ? providerB : null,
+        listPresets: async () => [],
+        readProviderKey: async (id) => (id === providerA.id ? keyA : 'sk-acct-b-1'),
+        importProvider: async () => providerA,
+        onProvidersChanged: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onTerminalConfigChanged: (agentId, cleared) => {
+        terminalEvents.push({ agentId, cleared })
+      },
+    })
+
+    // 1. Binding a provider to an added Codex agent injects config.toml into its configDir.
+    await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-a' }])
+    const tomlA = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlA).toContain('model_provider = "kettu_acct-a"')
+    expect(tomlA).toContain('requires_openai_auth = false')
+    expect(tomlA).toContain('experimental_bearer_token = "sk-acct-a-1"')
+    expect(terminalEvents).toEqual([{ agentId: 'codex~acct1', cleared: false }])
+
+    // 2. Updating the provider key refreshes the added agent's config.toml automatically.
+    keyA = 'sk-acct-a-2'
+    for (const listener of listeners) listener()
+    await vi.waitFor(async () => {
+      const updated = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+      expect(updated).toContain('experimental_bearer_token = "sk-acct-a-2"')
+    })
+
+    // 3. Replacing the provider switches active model_provider and prunes the old kettu_* entry.
+    await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-b' }])
+    const tomlB = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlB).toContain('model_provider = "kettu_acct-b"')
+    expect(tomlB).toContain('model = "gpt-6.3-astra"')
+    expect(tomlB).not.toContain('kettu_acct-a')
+
+    // 4. Disconnecting the last provider clears Kettu-managed entries and signals cleared=true.
+    await manager.disconnectProvider('codex~acct1', 'acct-b')
+    const tomlCleared = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlCleared).not.toContain('kettu_acct-b')
+    expect(terminalEvents.at(-1)).toEqual({ agentId: 'codex~acct1', cleared: true })
+
+    // 5. Default codex, an added agent with auth.json, and one with manual config.toml are untouched.
+    await manager.setSelectedProviders('codex', [{ providerId: 'acct-a' }])
+    await expect(readFile(path.join(root, '.codex', 'config.toml'), 'utf8')).rejects.toThrow()
+
+    await manager.setSelectedProviders('codex~authed', [{ providerId: 'acct-a' }])
+    await expect(readFile(path.join(loggedInDir, 'config.toml'), 'utf8')).rejects.toThrow()
+
+    await manager.setSelectedProviders('codex~manual', [{ providerId: 'acct-a' }])
+    const manualToml = await readFile(path.join(customDir, 'config.toml'), 'utf8')
+    expect(manualToml).toContain('model_provider = "corp_proxy"')
+    expect(manualToml).not.toContain('kettu_acct-a')
+  })
+
+  it('finds Kettu providers by Codex model_provider key and detects managed kettu_* config.toml entries (#5518)', async () => {
+    const root = await makeTempDir()
+    const codexDir = path.join(root, '.codex')
+    await mkdir(codexDir, { recursive: true })
+    await writeFile(
+      path.join(codexDir, 'config.toml'),
+      'profile = "work"\n\n[profiles.work]\nmodel_provider = "kettu_844621257-qq-com"\n',
+      'utf8',
+    )
+
+    const boundProvider = makeProvider({
+      id: '844621257-qq-com',
+      name: 'Primary Codex Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://primary.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const unboundProvider = makeProvider({
+      id: 'op844',
+      name: 'Unbound Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://op844.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [{ providerId: boundProvider.id, mainModel: 'gpt-5' }],
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [boundProvider, unboundProvider],
+        getProvider: async (id) =>
+          [boundProvider, unboundProvider].find((p) => p.id === id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => boundProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    expect(manager.inspectCodexManagedProvider('codex')).toBe('kettu_844621257-qq-com')
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_844621257-qq-com')).toMatchObject({
+      provider: { id: '844621257-qq-com' },
+      binding: { providerId: '844621257-qq-com' },
+    })
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_op844')).toMatchObject({
+      provider: { id: 'op844' },
+      binding: null,
+    })
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_deleted')).toBeNull()
+    expect(await manager.findProviderByCodexKey('codex', 'openai')).toBeNull()
+
+    // External edit to a non-Kettu provider must return null from inspectCodexManagedProvider.
+    await writeFile(
+      path.join(codexDir, 'config.toml'),
+      'model_provider = "my_custom"\n[model_providers.my_custom]\nbase_url = "https://custom.example/v1"\n',
+      'utf8',
+    )
+    expect(manager.inspectCodexManagedProvider('codex')).toBeNull()
+  })
+
+  it('toggles officialDisabled, auto-selects usable provider default, and preserves flag across binding mutations', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { anthropic: 'https://a.example.com/anthropic' },
+      models: [
+        {
+          id: 'model-missing',
+          name: 'Missing',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          missingUpstream: true,
+          source: 'synced',
+        },
+        {
+          id: 'model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { anthropic: 'https://b.example.com/anthropic' },
+      models: [
+        {
+          id: 'model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providers = new Map<string, ModelProvider>([
+      [providerA.id, providerA],
+      [providerB.id, providerB],
+    ])
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [
+          { providerId: providerA.id },
+          { providerId: providerB.id, mainModel: 'model-b' },
+        ],
+        defaultSelection: { kind: 'official', model: 'claude-sonnet-4-6' },
+      },
+    }
+    const changes: AgentProvidersConfig[] = []
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...providers.values()],
+        getProvider: async (id) => providers.get(id) ?? null,
+        getProviderSync: (id) => providers.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onChange: (_id, cfg) => changes.push(cfg),
+    })
+
+    // Turning official off switches official defaultSelection to the first usable bound provider.
+    const disabledCfg = await manager.setOfficialDisabled('claude-code', true)
+    expect(disabledCfg.officialDisabled).toBe(true)
+    expect(disabledCfg.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'prov-a',
+      model: 'model-a',
+    })
+    expect(changes).toHaveLength(1)
+
+    // Updating a binding keeps officialDisabled intact.
+    const updated = await manager.updateBinding('claude-code', {
+      providerId: 'prov-a',
+      fastModel: 'model-a',
+    })
+    expect(updated.officialDisabled).toBe(true)
+
+    // Disconnecting the current default provider shifts defaultSelection to provider B without re-enabling official.
+    const afterDisconnectA = await manager.disconnectProvider('claude-code', 'prov-a')
+    expect(afterDisconnectA.officialDisabled).toBe(true)
+    expect(afterDisconnectA.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'prov-b',
+      model: 'model-b',
+    })
+
+    // Removing the last provider clears defaultSelection while keeping officialDisabled=true.
+    providers.delete('prov-b')
+    await manager.handleProviderRemoved('prov-b')
+    const afterLastRemoved = manager.getConfig('claude-code')
+    expect(afterLastRemoved.officialDisabled).toBe(true)
+    expect(afterLastRemoved.bindings).toEqual([])
+    expect(afterLastRemoved.defaultSelection).toBeUndefined()
+
+    // Re-enabling official clears officialDisabled cleanly.
+    const reenabled = await manager.setOfficialDisabled('claude-code', false)
+    expect(reenabled.officialDisabled).toBeUndefined()
+  })
+
+  it('prepareLightTaskLaunch never falls back to official when officialDisabled is true', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [
+          { providerId: 'prov-a', mainModel: 'model-a' },
+          { providerId: 'prov-b', mainModel: 'model-b' },
+        ],
+        officialDisabled: true,
+      },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [providerA, providerB],
+        getProvider: async (id) =>
+          id === 'prov-a' ? providerA : id === 'prov-b' ? providerB : null,
+        getProviderSync: (id) => (id === 'prov-a' ? providerA : id === 'prov-b' ? providerB : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // 1. Pinned encoded provider choice routes directly to provider B even when signed in officially.
+    const pinnedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: {
+        small: false,
+        model: encodeProviderModelChoice('prov-b', 'model-b'),
+        pinned: true,
+      },
+      missingOfficialSignIn: false,
+    })
+    expect(pinnedLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_prov-b',
+      model: 'model-b',
+    })
+
+    // 2. Unpinned light task with official sign-in still routes to first bound provider, never undefined.
+    const unpinnedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+      missingOfficialSignIn: false,
+    })
+    expect(unpinnedLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_prov-a',
+      model: 'model-a',
+    })
+
+    // 3. When officialDisabled is true and no usable binding exists, throws instead of falling back.
+    persisted.codex = { bindings: [], officialDisabled: true }
+    await expect(
+      manager.prepareLightTaskLaunch({
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      }),
+    ).rejects.toThrow(/Official source is disabled/)
   })
 })

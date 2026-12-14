@@ -28,6 +28,7 @@ import {
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
@@ -1167,391 +1168,393 @@ export function PromptBox({
       </div>
       <Popover.Root open={open} onOpenChange={openChange}>
         <Popover.Portal>
-          <Popover.Positioner
-            anchor={popoverAnchor}
-            side={popoverSide}
-            align="start"
-            sideOffset={POPOVER_SIDE_OFFSET}
-            collisionBoundary={VIEWPORT_BOUNDARY}
-            collisionPadding={menuCollisionPadding}
-            collisionAvoidance={POPOVER_COLLISION_AVOIDANCE}
-            className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-          >
-            <Popover.Popup
-              ref={popup}
-              data-kettu-slot="popover"
-              data-overlay-layer=""
-              initialFocus={false}
-              finalFocus={false}
-              className={cn(
-                'flex origin-(--transform-origin) flex-col overflow-hidden bg-popover text-popover-foreground shadow-menu [animation-duration:calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-                listing
-                  ? 'max-h-[min(var(--available-height),380px)]'
-                  : 'max-h-[min(var(--available-height),320px)]',
-                'rounded-xl p-1.25',
-                showing === 'slash'
-                  ? 'w-[min(var(--anchor-width),540px)]'
-                  : hashListing
-                    ? (hashListing.repos?.length ?? 0) > 1
-                      ? 'w-[440px] max-w-(--available-width)'
-                      : 'w-96 max-w-(--available-width)'
-                    : 'w-[540px] max-w-(--available-width)',
-              )}
+          <HostPopoverTopLayer>
+            <Popover.Positioner
+              anchor={popoverAnchor}
+              side={popoverSide}
+              align="start"
+              sideOffset={POPOVER_SIDE_OFFSET}
+              collisionBoundary={VIEWPORT_BOUNDARY}
+              collisionPadding={menuCollisionPadding}
+              collisionAvoidance={POPOVER_COLLISION_AVOIDANCE}
+              className="isolate z-(--layer-menu) outline-none app-region-no-drag"
             >
-              {hashListing ? (
-                <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
-              ) : listing && listing.fileBrowseMode ? (
-                <MentionHeading
-                  id={`${listId}-label`}
-                  list={listing}
-                  hasDuplicates={hasDuplicateMentions}
-                  browseMode
-                  browseFolder={listing.browseFolder}
-                  onBack={navigateUp}
-                  onNavigateFolder={navigateToFolder}
-                />
-              ) : (
-                showing === 'slash' &&
-                rows.length > 0 && (
-                  <div
-                    id={`${listId}-label`}
-                    className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
-                  >
-                    {multiAgentCount > 0 ? t('slash.multiAgentGroup') : t('slash.heading')}
-                  </div>
-                )
-              )}
-              <div
-                role="listbox"
-                id={listId}
-                aria-labelledby={
-                  showing === 'slash' || hashListing || Boolean(listing?.fileBrowseMode)
-                    ? `${listId}-label`
-                    : undefined
-                }
-                aria-label={
-                  showing !== 'slash' && !hashListing && !listing?.fileBrowseMode
-                    ? label
-                    : undefined
-                }
+              <Popover.Popup
+                ref={popup}
+                data-kettu-slot="popover"
+                data-overlay-layer=""
+                initialFocus={false}
+                finalFocus={false}
                 className={cn(
-                  'min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
-                  // The names share a column, so every description starts on one line.
-                  showing === 'slash' &&
-                    'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
-                  rows.length === 0 &&
-                    !listing?.showEmptySessionsNote &&
-                    !listing?.plugins.groups.some(shownNote) &&
-                    'hidden',
+                  'flex origin-(--transform-origin) flex-col overflow-hidden bg-popover text-popover-foreground shadow-menu [animation-duration:calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+                  listing
+                    ? 'max-h-[min(var(--available-height),380px)]'
+                    : 'max-h-[min(var(--available-height),320px)]',
+                  'rounded-xl p-1.25',
+                  showing === 'slash'
+                    ? 'w-[min(var(--anchor-width),540px)]'
+                    : hashListing
+                      ? (hashListing.repos?.length ?? 0) > 1
+                        ? 'w-[440px] max-w-(--available-width)'
+                        : 'w-96 max-w-(--available-width)'
+                      : 'w-[540px] max-w-(--available-width)',
                 )}
               >
-                {listing && mentionLayout && (
-                  <>
-                    {mentionLayout.showSessionsGroup && (
-                      <div
-                        role="group"
-                        aria-labelledby={`${listId}-sessions`}
-                        className={cn(mentionLayout.showBotsGroup && 'mb-1')}
-                      >
+                {hashListing ? (
+                  <GitHubRefHeading id={`${listId}-label`} picker={hashListing} />
+                ) : listing && listing.fileBrowseMode ? (
+                  <MentionHeading
+                    id={`${listId}-label`}
+                    list={listing}
+                    hasDuplicates={hasDuplicateMentions}
+                    browseMode
+                    browseFolder={listing.browseFolder}
+                    onBack={navigateUp}
+                    onNavigateFolder={navigateToFolder}
+                  />
+                ) : (
+                  showing === 'slash' &&
+                  rows.length > 0 && (
+                    <div
+                      id={`${listId}-label`}
+                      className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                    >
+                      {multiAgentCount > 0 ? t('slash.multiAgentGroup') : t('slash.heading')}
+                    </div>
+                  )
+                )}
+                <div
+                  role="listbox"
+                  id={listId}
+                  aria-labelledby={
+                    showing === 'slash' || hashListing || Boolean(listing?.fileBrowseMode)
+                      ? `${listId}-label`
+                      : undefined
+                  }
+                  aria-label={
+                    showing !== 'slash' && !hashListing && !listing?.fileBrowseMode
+                      ? label
+                      : undefined
+                  }
+                  className={cn(
+                    'min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
+                    // The names share a column, so every description starts on one line.
+                    showing === 'slash' &&
+                      'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
+                    rows.length === 0 &&
+                      !listing?.showEmptySessionsNote &&
+                      !listing?.plugins.groups.some(shownNote) &&
+                      'hidden',
+                  )}
+                >
+                  {listing && mentionLayout && (
+                    <>
+                      {mentionLayout.showSessionsGroup && (
                         <div
-                          id={`${listId}-sessions`}
-                          className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                          role="group"
+                          aria-labelledby={`${listId}-sessions`}
+                          className={cn(mentionLayout.showBotsGroup && 'mb-1')}
                         >
-                          <span className="shrink-0">{t('mentions.projectSessions')}</span>
-                          <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                            {t('mentions.projectSessionsHint')}
-                          </span>
-                        </div>
-                        {listing.projectSessions.length > 0 ? (
-                          listing.projectSessions.map((row, i) => {
-                            const index = mentionSessionsStart + i
-                            return (
-                              <ProjectSessionMentionItem
-                                key={row.session.sessionId}
-                                id={optionId(index)}
-                                row={row.session}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={() => chooseProjectSession(row)}
-                              />
-                            )
-                          })
-                        ) : (
-                          <p className="px-2 py-1 text-small text-tertiary">
-                            {listing.hasBotGrants
-                              ? t('mentions.projectSessionsEmpty')
-                              : t('mentions.projectSessionsNoGrants')}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    {mentionLayout.showBotsGroup && (
-                      <div
-                        role="group"
-                        aria-labelledby={`${listId}-bots`}
-                        className={cn(mentionLayout.showAgentsGroup && 'mb-1')}
-                      >
-                        <div
-                          id={`${listId}-bots`}
-                          className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                        >
-                          <span className="shrink-0">{t('mentions.bots')}</span>
-                          {showBotDirectHint && (
+                          <div
+                            id={`${listId}-sessions`}
+                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                          >
+                            <span className="shrink-0">{t('mentions.projectSessions')}</span>
                             <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                              {t('mentions.botsDirectHint')}
+                              {t('mentions.projectSessionsHint')}
                             </span>
+                          </div>
+                          {listing.projectSessions.length > 0 ? (
+                            listing.projectSessions.map((row, i) => {
+                              const index = mentionSessionsStart + i
+                              return (
+                                <ProjectSessionMentionItem
+                                  key={row.session.sessionId}
+                                  id={optionId(index)}
+                                  row={row.session}
+                                  highlighted={index === active}
+                                  onHighlight={() => highlightRow(index)}
+                                  onChoose={() => chooseProjectSession(row)}
+                                />
+                              )
+                            })
+                          ) : (
+                            <p className="px-2 py-1 text-small text-tertiary">
+                              {listing.hasBotGrants
+                                ? t('mentions.projectSessionsEmpty')
+                                : t('mentions.projectSessionsNoGrants')}
+                            </p>
                           )}
                         </div>
-                        {listing.bots.map((row, i) => {
-                          const index = mentionBotsStart + i
+                      )}
+                      {mentionLayout.showBotsGroup && (
+                        <div
+                          role="group"
+                          aria-labelledby={`${listId}-bots`}
+                          className={cn(mentionLayout.showAgentsGroup && 'mb-1')}
+                        >
+                          <div
+                            id={`${listId}-bots`}
+                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                          >
+                            <span className="shrink-0">{t('mentions.bots')}</span>
+                            {showBotDirectHint && (
+                              <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                {t('mentions.botsDirectHint')}
+                              </span>
+                            )}
+                          </div>
+                          {listing.bots.map((row, i) => {
+                            const index = mentionBotsStart + i
+                            return (
+                              <div
+                                key={row.bot.id}
+                                role="option"
+                                id={optionId(index)}
+                                aria-selected={index === active}
+                                data-highlighted={index === active ? '' : undefined}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onMouseMove={() => highlightRow(index)}
+                                onClick={() => chooseBot(row)}
+                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+                              >
+                                <BotAvatar
+                                  avatar={row.bot.avatar}
+                                  name={row.bot.name}
+                                  botId={row.bot.id}
+                                  size={20}
+                                  status={row.bot.status}
+                                />
+                                <span className="truncate font-medium text-primary">
+                                  {row.bot.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-hint text-tertiary">
+                                  @{row.bot.handle}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                      {mentionLayout.showAgentsGroup && (
+                        <div role="group" aria-labelledby={`${listId}-agents`}>
+                          <div
+                            id={`${listId}-agents`}
+                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                          >
+                            <span className="shrink-0">{t('mentions.delegateAgents')}</span>
+                            <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                              {t('mentions.delegateAgentsHint')}
+                            </span>
+                          </div>
+                          {listing.delegateAgents.map((row, i) => {
+                            const index = mentionAgentsStart + i
+                            return (
+                              <DelegateAgentMentionItem
+                                key={row.agent.id}
+                                id={optionId(index)}
+                                agent={row.agent}
+                                hostId={hostId}
+                                selected={currentDelegateTarget?.agentId === row.agent.id}
+                                highlighted={index === active}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={() => chooseDelegateAgent(row)}
+                              />
+                            )
+                          })}
+                        </div>
+                      )}
+                      {mentionLayout.showDivider && <MentionDivider />}
+                      {mentionLayout.showReferenceFilesHeading && (
+                        <div
+                          role="group"
+                          aria-labelledby={
+                            listing.fileBrowseMode ? `${listId}-label` : `${listId}-files`
+                          }
+                        >
+                          {!listing.fileBrowseMode && (
+                            <MentionHeading
+                              id={`${listId}-files`}
+                              list={listing}
+                              hasDuplicates={hasDuplicateMentions}
+                            />
+                          )}
+                          {listing.browseFiles && (
+                            <BrowseFilesMentionItem
+                              id={optionId(mentionBrowseIndex)}
+                              list={listing}
+                              highlighted={mentionBrowseIndex === active}
+                              onHighlight={() => highlightRow(mentionBrowseIndex)}
+                              onChoose={chooseBrowseFiles}
+                            />
+                          )}
+                          {listing.rows.map((row, i) => {
+                            const index = mentionFilesStart + i
+                            return (
+                              <MentionItem
+                                key={`${row.folder ? 'd' : 'f'}:${row.rootPath ?? ''}\0${row.path}`}
+                                id={optionId(index)}
+                                row={row}
+                                highlighted={index === active}
+                                disambiguation={mentionDisambiguations?.get(row)}
+                                browseBasePath={listing.browseFolder?.path ?? null}
+                                hideRootLabel={Boolean(listing.browseFolder?.rootPath)}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={choose}
+                                onOpenFolder={openFolder}
+                              />
+                            )
+                          })}
+                        </div>
+                      )}
+                      {!listing.fileBrowseMode && listing.browserTabs.length > 0 && (
+                        <div
+                          role="group"
+                          aria-labelledby={`${listId}-browser-tabs`}
+                          className={cn(
+                            (listing.browseFiles || listing.rows.length > 0) &&
+                              'mt-1 border-t border-subtle pt-1',
+                          )}
+                        >
+                          <div
+                            id={`${listId}-browser-tabs`}
+                            className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                          >
+                            {t('mentions.browserTabs')}
+                          </div>
+                          {listing.browserTabs.map((row, i) => {
+                            const index = mentionBrowserTabsStart + i
+                            return (
+                              <BrowserTabMentionItem
+                                key={row.id}
+                                id={optionId(index)}
+                                row={row}
+                                highlighted={index === active}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={chooseBrowserTab}
+                              />
+                            )
+                          })}
+                        </div>
+                      )}
+                      {!listing.fileBrowseMode &&
+                        listing.plugins.groups.map((group, g) => {
+                          const start = mentionPluginsBaseStart + listing.plugins.starts[g]!
+                          if (group.items.length === 0 && !shownNote(group)) return null
                           return (
                             <div
-                              key={row.bot.id}
-                              role="option"
-                              id={optionId(index)}
-                              aria-selected={index === active}
-                              data-highlighted={index === active ? '' : undefined}
-                              onMouseDown={(event) => event.preventDefault()}
-                              onMouseMove={() => highlightRow(index)}
-                              onClick={() => chooseBot(row)}
-                              className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+                              key={`${group.source.pluginId}:${group.decl.id}`}
+                              role="group"
+                              aria-labelledby={`${listId}-group-${g}`}
+                              className={cn(
+                                (listing.browseFiles ||
+                                  listing.rows.length > 0 ||
+                                  listing.browserTabs.length > 0 ||
+                                  g > 0) &&
+                                  'mt-1 border-t border-subtle pt-1',
+                              )}
                             >
-                              <BotAvatar
-                                avatar={row.bot.avatar}
-                                name={row.bot.name}
-                                botId={row.bot.id}
-                                size={20}
-                                status={row.bot.status}
-                              />
-                              <span className="truncate font-medium text-primary">
-                                {row.bot.name}
-                              </span>
-                              <span className="shrink-0 font-mono text-hint text-tertiary">
-                                @{row.bot.handle}
-                              </span>
+                              <PluginGroupHeading id={`${listId}-group-${g}`} group={group} />
+                              {group.items.length === 0 && <PluginGroupNote group={group} />}
+                              {listing.plugins.rows
+                                .slice(
+                                  listing.plugins.starts[g],
+                                  listing.plugins.starts[g]! + group.items.length,
+                                )
+                                .map((row, i) => (
+                                  <PluginItem
+                                    key={row.item.id}
+                                    id={optionId(start + i)}
+                                    row={row}
+                                    group={group}
+                                    highlighted={start + i === active}
+                                    onHighlight={() => highlightRow(start + i)}
+                                    onChoose={choosePlugin}
+                                  />
+                                ))}
                             </div>
                           )
                         })}
-                      </div>
-                    )}
-                    {mentionLayout.showAgentsGroup && (
-                      <div role="group" aria-labelledby={`${listId}-agents`}>
-                        <div
-                          id={`${listId}-agents`}
-                          className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                        >
-                          <span className="shrink-0">{t('mentions.delegateAgents')}</span>
-                          <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                            {t('mentions.delegateAgentsHint')}
-                          </span>
-                        </div>
-                        {listing.delegateAgents.map((row, i) => {
-                          const index = mentionAgentsStart + i
-                          return (
-                            <DelegateAgentMentionItem
-                              key={row.agent.id}
-                              id={optionId(index)}
-                              agent={row.agent}
-                              hostId={hostId}
-                              selected={currentDelegateTarget?.agentId === row.agent.id}
-                              highlighted={index === active}
-                              onHighlight={() => highlightRow(index)}
-                              onChoose={() => chooseDelegateAgent(row)}
-                            />
-                          )
-                        })}
-                      </div>
-                    )}
-                    {mentionLayout.showDivider && <MentionDivider />}
-                    {mentionLayout.showReferenceFilesHeading && (
-                      <div
-                        role="group"
-                        aria-labelledby={
-                          listing.fileBrowseMode ? `${listId}-label` : `${listId}-files`
-                        }
-                      >
-                        {!listing.fileBrowseMode && (
-                          <MentionHeading
-                            id={`${listId}-files`}
-                            list={listing}
-                            hasDuplicates={hasDuplicateMentions}
-                          />
-                        )}
-                        {listing.browseFiles && (
-                          <BrowseFilesMentionItem
-                            id={optionId(mentionBrowseIndex)}
-                            list={listing}
-                            highlighted={mentionBrowseIndex === active}
-                            onHighlight={() => highlightRow(mentionBrowseIndex)}
-                            onChoose={chooseBrowseFiles}
-                          />
-                        )}
-                        {listing.rows.map((row, i) => {
-                          const index = mentionFilesStart + i
-                          return (
-                            <MentionItem
-                              key={`${row.folder ? 'd' : 'f'}:${row.rootPath ?? ''}\0${row.path}`}
-                              id={optionId(index)}
-                              row={row}
-                              highlighted={index === active}
-                              disambiguation={mentionDisambiguations?.get(row)}
-                              browseBasePath={listing.browseFolder?.path ?? null}
-                              hideRootLabel={Boolean(listing.browseFolder?.rootPath)}
-                              onHighlight={() => highlightRow(index)}
-                              onChoose={choose}
-                              onOpenFolder={openFolder}
-                            />
-                          )
-                        })}
-                      </div>
-                    )}
-                    {!listing.fileBrowseMode && listing.browserTabs.length > 0 && (
-                      <div
-                        role="group"
-                        aria-labelledby={`${listId}-browser-tabs`}
-                        className={cn(
-                          (listing.browseFiles || listing.rows.length > 0) &&
-                            'mt-1 border-t border-subtle pt-1',
-                        )}
-                      >
-                        <div
-                          id={`${listId}-browser-tabs`}
-                          className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
-                        >
-                          {t('mentions.browserTabs')}
-                        </div>
-                        {listing.browserTabs.map((row, i) => {
-                          const index = mentionBrowserTabsStart + i
-                          return (
-                            <BrowserTabMentionItem
-                              key={row.id}
-                              id={optionId(index)}
-                              row={row}
-                              highlighted={index === active}
-                              onHighlight={() => highlightRow(index)}
-                              onChoose={chooseBrowserTab}
-                            />
-                          )
-                        })}
-                      </div>
-                    )}
-                    {!listing.fileBrowseMode &&
-                      listing.plugins.groups.map((group, g) => {
-                        const start = mentionPluginsBaseStart + listing.plugins.starts[g]!
-                        if (group.items.length === 0 && !shownNote(group)) return null
-                        return (
-                          <div
-                            key={`${group.source.pluginId}:${group.decl.id}`}
-                            role="group"
-                            aria-labelledby={`${listId}-group-${g}`}
-                            className={cn(
-                              (listing.browseFiles ||
-                                listing.rows.length > 0 ||
-                                listing.browserTabs.length > 0 ||
-                                g > 0) &&
-                                'mt-1 border-t border-subtle pt-1',
-                            )}
-                          >
-                            <PluginGroupHeading id={`${listId}-group-${g}`} group={group} />
-                            {group.items.length === 0 && <PluginGroupNote group={group} />}
-                            {listing.plugins.rows
-                              .slice(
-                                listing.plugins.starts[g],
-                                listing.plugins.starts[g]! + group.items.length,
-                              )
-                              .map((row, i) => (
-                                <PluginItem
-                                  key={row.item.id}
-                                  id={optionId(start + i)}
-                                  row={row}
-                                  group={group}
-                                  highlighted={start + i === active}
-                                  onHighlight={() => highlightRow(start + i)}
-                                  onChoose={choosePlugin}
-                                />
-                              ))}
-                          </div>
-                        )
-                      })}
-                  </>
-                )}
-                {!listing &&
-                  rows.map((item, index) =>
-                    isGitHubRefRow(item) ? (
-                      <GitHubRefItem
-                        key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
-                        id={optionId(index)}
-                        row={item}
-                        highlighted={index === active}
-                        repos={hashListing?.repos}
-                        currentRepo={hashListing?.currentRepo}
-                        onHighlight={() => highlightRow(index)}
-                        onChoose={chooseGitHubRef}
-                      />
-                    ) : !isBotRow(item) &&
-                      !isDelegateAgentRow(item) &&
-                      !isProjectSessionRow(item) &&
-                      !isBrowseFilesRow(item) &&
-                      !isMentionRow(item) &&
-                      !isBrowserTabRow(item) &&
-                      !isPluginRow(item) ? (
-                      <Fragment key={commandKeys.get(item)!}>
-                        {multiAgentCount > 0 && index === multiAgentCount && (
-                          <div
-                            role="presentation"
-                            className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
-                          >
-                            {t('slash.heading')}
-                          </div>
-                        )}
-                        <SlashItem
+                    </>
+                  )}
+                  {!listing &&
+                    rows.map((item, index) =>
+                      isGitHubRefRow(item) ? (
+                        <GitHubRefItem
+                          key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
                           id={optionId(index)}
-                          command={item}
-                          agentId={agentId}
-                          hostId={hostId}
+                          row={item}
                           highlighted={index === active}
+                          repos={hashListing?.repos}
+                          currentRepo={hashListing?.currentRepo}
                           onHighlight={() => highlightRow(index)}
-                          onChoose={() => chooseItem(item)}
+                          onChoose={chooseGitHubRef}
                         />
-                      </Fragment>
-                    ) : null,
-                  )}
-              </div>
-              {listing && (
-                <MentionFooter
-                  list={listing}
-                  browseMode={listing.fileBrowseMode}
-                  browseFolder={listing.browseFolder}
-                  query={listing.query}
-                  more={
-                    listing.fileBrowseMode
-                      ? 0
-                      : listing.projectSessions.length +
-                        listing.bots.length +
-                        listing.delegateAgents.length +
-                        (listing.browseFiles ? 1 : 0) +
-                        listing.browserTabs.length +
-                        listing.plugins.rows.length
-                  }
-                  activeRow={activeMentionRow}
-                  suppressNoProject={listing.inBotChat}
-                />
-              )}
-              {hashListing && <GitHubRefFooter picker={hashListing} />}
-              {showing === 'slash' && rows.length === 0 && noteShown && (
-                <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
-                  {noteShown === 'loading' ? (
-                    <span className="flex items-center gap-2">
-                      <Spinner className="size-3.5" />
-                      {t('slash.loading')}
-                    </span>
-                  ) : (
-                    t('slash.chooseProject')
-                  )}
-                </p>
-              )}
-            </Popover.Popup>
-          </Popover.Positioner>
+                      ) : !isBotRow(item) &&
+                        !isDelegateAgentRow(item) &&
+                        !isProjectSessionRow(item) &&
+                        !isBrowseFilesRow(item) &&
+                        !isMentionRow(item) &&
+                        !isBrowserTabRow(item) &&
+                        !isPluginRow(item) ? (
+                        <Fragment key={commandKeys.get(item)!}>
+                          {multiAgentCount > 0 && index === multiAgentCount && (
+                            <div
+                              role="presentation"
+                              className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
+                            >
+                              {t('slash.heading')}
+                            </div>
+                          )}
+                          <SlashItem
+                            id={optionId(index)}
+                            command={item}
+                            agentId={agentId}
+                            hostId={hostId}
+                            highlighted={index === active}
+                            onHighlight={() => highlightRow(index)}
+                            onChoose={() => chooseItem(item)}
+                          />
+                        </Fragment>
+                      ) : null,
+                    )}
+                </div>
+                {listing && (
+                  <MentionFooter
+                    list={listing}
+                    browseMode={listing.fileBrowseMode}
+                    browseFolder={listing.browseFolder}
+                    query={listing.query}
+                    more={
+                      listing.fileBrowseMode
+                        ? 0
+                        : listing.projectSessions.length +
+                          listing.bots.length +
+                          listing.delegateAgents.length +
+                          (listing.browseFiles ? 1 : 0) +
+                          listing.browserTabs.length +
+                          listing.plugins.rows.length
+                    }
+                    activeRow={activeMentionRow}
+                    suppressNoProject={listing.inBotChat}
+                  />
+                )}
+                {hashListing && <GitHubRefFooter picker={hashListing} />}
+                {showing === 'slash' && rows.length === 0 && noteShown && (
+                  <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
+                    {noteShown === 'loading' ? (
+                      <span className="flex items-center gap-2">
+                        <Spinner className="size-3.5" />
+                        {t('slash.loading')}
+                      </span>
+                    ) : (
+                      t('slash.chooseProject')
+                    )}
+                  </p>
+                )}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </HostPopoverTopLayer>
         </Popover.Portal>
       </Popover.Root>
       <ArtifactPickerPopover

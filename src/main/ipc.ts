@@ -40,8 +40,14 @@ import {
   revokeShortPairingCode,
   type ShortPairingFetch,
 } from '@shared/remote/short-pairing'
-import { isRelayHostId } from '@shared/remote/relay'
-import { parseOwnRelayInput } from './own-relay'
+import { isOwnRelayId, isRelayHostId } from '@shared/remote/relay'
+import {
+  parseAddOwnRelayInput,
+  parseOwnRelayInput,
+  parseRelayModeInput,
+  parseRelayOrderInput,
+  parseUpdateOwnRelayInput,
+} from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
@@ -143,6 +149,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
 import type {
@@ -1392,6 +1399,27 @@ export function registerIpcHandlers({
     const err = await shell.openPath(target)
     if (err) shell.showItemInFolder(target)
   })
+  handle('ssh-vault:choose-key-file', 1, async ({ window }, currentPath) => {
+    if (currentPath !== undefined && typeof currentPath !== 'string') {
+      throw new TypeError('defaultPath must be a string')
+    }
+    const defaultPath = await resolveSshKeyDialogDefaultPath(currentPath)
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseSshKey'),
+      defaultPath,
+      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  handle('ssh-vault:inspect-key-file', 1, (_, filePath) => {
+    if (typeof filePath !== 'string') {
+      throw new TypeError('filePath must be a string')
+    }
+    return inspectLocalSshKeyFile(filePath)
+  })
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
@@ -1492,6 +1520,31 @@ export function registerIpcHandlers({
     const parsed = parseOwnRelayInput(input)
     if (!parsed) throw new Error('"remote:use-own-relay" takes an address, a key and a pin')
     return remoteHost.useOwnRelay(parsed)
+  })
+  handle('remote:add-own-relay', 1, (_, input) => {
+    const parsed = parseAddOwnRelayInput(input)
+    if (!parsed)
+      throw new Error('"remote:add-own-relay" takes an address, a key, a pin and optional name')
+    return remoteHost.addOwnRelay(parsed)
+  })
+  handle('remote:update-own-relay', 1, (_, input) => {
+    const parsed = parseUpdateOwnRelayInput(input)
+    if (!parsed) throw new Error('"remote:update-own-relay" takes an own relay id and valid fields')
+    return remoteHost.updateOwnRelay(parsed)
+  })
+  handle('remote:remove-own-relay', 1, async (_, id) => {
+    if (!isOwnRelayId(id)) throw new Error('"remote:remove-own-relay" takes a valid own relay id')
+    await remoteHost.removeOwnRelay(id)
+  })
+  handle('remote:reorder-relays', 1, async (_, order) => {
+    const parsed = parseRelayOrderInput(order)
+    if (!parsed) throw new Error('"remote:reorder-relays" takes an array of relay slot identifiers')
+    await remoteHost.reorderRelays(parsed)
+  })
+  handle('remote:set-relay-mode', 1, async (_, mode) => {
+    const parsed = parseRelayModeInput(mode)
+    if (!parsed) throw new Error('"remote:set-relay-mode" takes "priority" or "auto"')
+    await remoteHost.setRelayMode(parsed)
   })
   handle('remote:user-forwards-status', 0, () => userForwardsStatus())
   handle('remote:user-forwards-disconnect-all', 0, () => disconnectAllUserForwards())
@@ -1932,7 +1985,18 @@ export function registerIpcHandlers({
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
       throw new Error('A session browser engine must be builtin, extension or autoconnect')
     }
-    return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    const state = externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    if (state.engine === 'builtin') {
+      browserViews.reattachVisibleWindow(page)
+    }
+    return state
+  })
+  handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) {
+      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+    }
+    return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
   })
   handle('browser:external-chrome-tabs', 1, (_, id) =>
     externalBrowser.listUserChromeTabs(sessionId(id)),
@@ -1967,6 +2031,22 @@ export function registerIpcHandlers({
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
   on('remote-desktop:connect', (event) => connectRemoteDesktop(event.sender))
+  on('remote-desktop:open-viewer', (event, sessionId, hostId, params) => {
+    if (
+      !Number.isSafeInteger(sessionId) ||
+      typeof hostId !== 'string' ||
+      hostId.trim().length === 0 ||
+      hostId.length > 128
+    ) {
+      return
+    }
+    remoteHost.openRemoteDesktopViewer(
+      event.sender,
+      sessionId as number,
+      hostId,
+      params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
+    )
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

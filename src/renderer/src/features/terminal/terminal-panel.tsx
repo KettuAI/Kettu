@@ -151,8 +151,8 @@ function TerminalSideView({
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? panelSession(panel)
   const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
   const strip = !readOnly && terminal.waiting === 'password' && !terminal.stale
-  // The box reaches the sheet's lower corners on its outer sides, unless the strip lies under it.
-  const lower = (outer: boolean) => (outer && !strip ? SHEET_INSIDE_RADIUS : '0')
+  // The password strip overlays the box bottom without resizing xterm, so outer corners stay rounded.
+  const lower = (outer: boolean) => (outer ? SHEET_INSIDE_RADIUS : '0')
   const radius = `0 0 ${lower(side !== 'left')} ${lower(side !== 'right')}`
   return (
     <div
@@ -163,13 +163,13 @@ function TerminalSideView({
       onFocusCapture={focus}
     >
       {terminal.owner && <OwnerBar terminal={terminal} owner={terminal.owner} />}
-      <div ref={box} className="kp-tbox">
+      <div ref={box} className="kp-tbox" data-password={strip || undefined}>
         <TerminalView key={terminal.id} terminal={terminal} focused={focused} />
         {terminal.owner && (
           <TerminalControl terminal={terminal} owner={terminal.owner} box={box} radius={radius} />
         )}
+        {strip && <PasswordStrip terminal={terminal} />}
       </div>
-      {strip && <PasswordStrip terminal={terminal} />}
     </div>
   )
 }

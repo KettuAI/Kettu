@@ -304,14 +304,16 @@ function matchesCommandGrant(
 function makeEvalContext(
   ctx: PiPolicyContext,
   details: Pick<PiPermissionRequestDetails, 'shell'>,
+  toolName?: string,
 ): AgyEvalContext {
+  const effectiveShell = details.shell ?? (toolName === 'bash' ? 'posix' : undefined)
   return {
     cwd: ctx.cwd,
     autoMode: ctx.mode === 'auto',
     allowed: undefined,
     ...(ctx.grants ? { sessionGrants: ctx.grants } : {}),
     ...(ctx.platform ? { platform: ctx.platform } : {}),
-    ...(details.shell ? { shell: details.shell } : {}),
+    ...(effectiveShell ? { shell: effectiveShell } : {}),
     ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
     ...(ctx.tempDirs ? { tempDirs: ctx.tempDirs } : {}),
   }
@@ -480,9 +482,11 @@ export function evaluatePiPermission(
   // 5. Shell execution tools (`bash`, `powershell`).
   if (details.toolKind === 'execute') {
     const command = details.rawInput?.trim() ?? ''
-    const evalCtx = makeEvalContext(ctx, details)
+    const evalCtx = makeEvalContext(ctx, details, payload.toolName)
     const verdict = evaluateAgyCommand(command, evalCtx)
-    const shell = details.shell ?? (platform === 'win32' ? 'powershell' : 'posix')
+    const shell =
+      details.shell ??
+      (payload.toolName === 'bash' ? 'posix' : platform === 'win32' ? 'powershell' : 'posix')
     if (ctx.mode === 'auto' && verdict.safe) {
       return { action: 'allow', source: 'auto' }
     }

@@ -459,3 +459,87 @@ export function classifyReplyProjectRef(
   }
   return null
 }
+
+function stripOptionalLineSuffix(value: string): string {
+  let out = value
+  const hashMatch = TRAILING_LINE_HASH.exec(out)
+  if (hashMatch && hashMatch.index > 0) {
+    out = out.slice(0, hashMatch.index)
+  }
+  const colonMatch = LINE_COLON.exec(out)
+  if (colonMatch && colonMatch.index > 0) {
+    const candidate = out.slice(0, colonMatch.index)
+    if (!/^[a-z]$/i.test(candidate)) {
+      out = candidate
+    }
+  }
+  return out
+}
+
+function normalizeComparableFileLabel(raw: string): string {
+  let value = raw.trim()
+  if (!value) return ''
+  if (FILE_URI.test(value)) {
+    const parts = fileUriParts(value)
+    if (parts === null) return ''
+    value = stripOptionalLineSuffix(parts.path)
+  } else {
+    value = stripOptionalLineSuffix(value)
+    value = safeDecodePercent(value)
+    if (ROOTED_DRIVE.test(value)) value = value.slice(1)
+  }
+  value = value
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/{2,}/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+$/, '')
+  return value
+}
+
+function sameComparablePath(a: string, b: string): boolean {
+  if (a === '' || b === '') return false
+  if (a === b) return true
+  if (DRIVE.test(a) && DRIVE.test(b)) return a.toLowerCase() === b.toLowerCase()
+  return false
+}
+
+export interface ReplyFileLinkLabelTarget {
+  /** Resolved project-relative or agent-absolute file/folder path. */
+  path: string
+  /** Original Markdown href target before local fragment encoding. */
+  rawHref?: string
+}
+
+/**
+ * Returns true when a Markdown local file link carries author-written custom display text (such as
+ * `#01` in `[#01](file:///path/to/long-example-filename.md#L10)`) that should be preserved instead
+ * of overwritten with the resolved filename and line suffix.
+ */
+export function shouldPreserveFileLinkLabel(
+  labelText: string,
+  target: ReplyFileLinkLabelTarget,
+): boolean {
+  const trimmed = labelText.trim()
+  if (trimmed === '') return false
+
+  const rawHref = target.rawHref?.trim() ?? ''
+  if (rawHref !== '' && trimmed === rawHref) return false
+
+  const normalizedLabel = normalizeComparableFileLabel(trimmed)
+  if (normalizedLabel === '') return false
+
+  if (rawHref !== '') {
+    const normalizedHref = normalizeComparableFileLabel(rawHref)
+    if (sameComparablePath(normalizedLabel, normalizedHref)) return false
+  }
+
+  const normalizedPath = normalizeComparableFileLabel(target.path)
+  if (sameComparablePath(normalizedLabel, normalizedPath)) return false
+
+  const slash = normalizedPath.lastIndexOf('/')
+  const baseName = slash >= 0 ? normalizedPath.slice(slash + 1) : normalizedPath
+  if (sameComparablePath(normalizedLabel, baseName)) return false
+
+  return true
+}

@@ -14,6 +14,8 @@ import {
   MAX_SSH_CREDENTIALS,
   normalizeSshAgentSocketPath,
   normalizeSshGroups,
+  normalizeSshKeyFilePath,
+  sanitizeSshRawError,
   serverSignInMode,
   sshAliasErrorMessage,
   validateJumpChain,
@@ -51,6 +53,7 @@ import {
   sshKnownHostsFile,
   upsertKettuKnownHost,
 } from './ssh-known-hosts'
+import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import {
   deriveSshKeyFingerprint,
   parseSshPublicKeyFilter,
@@ -643,13 +646,15 @@ export class SshVault {
                   ? 'git_only'
                   : 'unreachable'
 
+      const sanitizedError = result.error ? sanitizeSshRawError(result.error) : ''
       const nextCheck: SshServerCheckState = {
         status,
         checkedAt: now,
         ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
         ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
         ...(result.authReason ? { authReason: result.authReason } : {}),
-        ...(result.error ? { error: result.error } : {}),
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        ...(sanitizedError ? { error: sanitizedError } : {}),
         ...((status === 'new_host_key' || status === 'host_key_changed') &&
         result.algorithm &&
         result.fingerprint
@@ -765,10 +770,14 @@ export class SshVault {
       hasPassphrase = undefined
       keyFilePath = undefined
     } else if (input.authType === 'key_file') {
-      const path = input.keyFilePath?.trim()
-      if (!path) throw new Error('Key file path is required.')
-      keyFilePath = path
-      keyAlgorithm = undefined
+      const normalizedPath = input.keyFilePath ? normalizeSshKeyFilePath(input.keyFilePath) : ''
+      if (!normalizedPath) throw new Error('Key file path is required.')
+      const inspection = await inspectLocalSshKeyFile(normalizedPath)
+      if (inspection.status !== 'valid') {
+        throw new Error(sshKeyFileErrorMessage(inspection))
+      }
+      keyFilePath = normalizedPath
+      keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
       hasPassphrase = Boolean(input.passphrase)
       if (input.passphrase) {

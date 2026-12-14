@@ -12,7 +12,27 @@ import {
 } from '@shared/attention'
 import { resolveNotificationSound } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
-import { isRemoteDesktopLocalMethod, type RemoteDesktopEvent } from '@shared/remote-desktop'
+import {
+  encodeRemoteDesktopControlMessage,
+  isRemoteDesktopLocalMethod,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+  RemoteDesktopControlDecoder,
+  RemoteDesktopVideoStreamDecoder,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopEvent,
+  type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopRouteKind,
+  type RemoteDesktopViewerError,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
+import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import { PortRequestError } from '@shared/port-rpc'
+import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import type { WebDataLane } from '@shared/remote/web-data-lane'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
 import type { ArtifactContent } from '@shared/artifacts'
@@ -179,6 +199,10 @@ export interface WebHostContext {
   storage: Pick<Storage, 'getItem' | 'setItem'> | null
   /** The host's Web Push to this browser, absent in tests. */
   push?: WebPush
+  /** Optional browser Data Lane (direct WS, self-hosted relay WS, or WebRTC P2P). */
+  dataLane?: WebDataLane
+  /** True when the page reaches the host through an official relay (never fallback RD to RPC). */
+  officialRelayOnly?: boolean
 }
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
@@ -528,6 +552,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       queryAudit: (query) => admin('sshVault.queryAudit', { query }),
       exportAudit: () => admin('sshVault.exportAudit'),
       openConfig: () => Promise.resolve(),
+      chooseKeyFile: () => Promise.resolve(null),
+      inspectKeyFile: (filePath) => admin('sshVault.inspectKeyFile', { filePath }),
       onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
     remote: {
@@ -609,6 +635,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
+      addOwnRelay: (input) => admin('remote.addOwnRelay', input),
+      updateOwnRelay: (input) => admin('remote.updateOwnRelay', input),
+      removeOwnRelay: (id) => done(admin('remote.removeOwnRelay', { id })),
+      reorderRelays: (order) => done(admin('remote.reorderRelays', { order })),
+      setRelayMode: (mode) => done(admin('remote.setRelayMode', { mode })),
       userForwardsStatus: () =>
         admin('forwards.status').catch(() => ({
           enabled: settings.current().remote.allowUserForwards,
@@ -1038,6 +1069,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         error: null,
       }),
       setSessionEngine: () => unsupported('switch the browser engine'),
+      setSessionExtensionInstance: () => unsupported('select a browser extension profile'),
       externalChromeTabs: async () => [],
       externalShareTab: () => unsupported('share a Chrome tab'),
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),
@@ -1156,6 +1188,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
           KettuApi['agentProviders']['setDefault']
         >,
+      setOfficialDisabled: (agentId, disabled) =>
+        link.request('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
+          KettuApi['agentProviders']['setOfficialDisabled']
+        >,
       discover: (agentId) =>
         link.request('agentProviders.discover', { agentId }) as ReturnType<
           KettuApi['agentProviders']['discover']
@@ -1245,6 +1281,254 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           }
         }),
       onConnection: connectionListener,
+      ...(context.dataLane
+        ? {
+            openBinaryViewer: (_hostId, params) =>
+              openWebRemoteDesktopBinaryViewer(
+                link,
+                context.dataLane!,
+                context.officialRelayOnly === true,
+                params,
+              ),
+          }
+        : {}),
+    },
+  }
+}
+
+function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
+  if (error instanceof PortRequestError) {
+    const data =
+      error.data && typeof error.data === 'object' && !Array.isArray(error.data)
+        ? (error.data as Record<string, unknown>)
+        : null
+    return {
+      code: error.code,
+      message: error.message,
+      ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
+      ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
+      ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
+        ? { retryAfterMs: data.retryAfterMs }
+        : {}),
+    }
+  }
+  return {
+    code: 'unavailable',
+    message: error instanceof Error && error.message ? error.message : 'Remote Desktop failed',
+  }
+}
+
+function openWebRemoteDesktopBinaryViewer(
+  link: HostLink,
+  dataLane: WebDataLane,
+  officialRelayOnly: boolean,
+  params?: RemoteDesktopBinaryViewerOpenParams,
+): RemoteDesktopBinaryViewerHandle {
+  const aborting = new AbortController()
+  const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
+  const queuedInbound: RemoteDesktopViewerInbound[] = []
+  const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
+  let controlStream: MuxStream | null = null
+  let videoStream: MuxStream | null = null
+  let activeRoute: RemoteDesktopRouteKind | undefined
+  let receivedServerClose = false
+  let closed = false
+
+  const emit = (message: RemoteDesktopViewerInbound): void => {
+    if (closed) return
+    if (listeners.size === 0) {
+      if (queuedInbound.length < 256) queuedInbound.push(message)
+      return
+    }
+    for (const listener of [...listeners]) listener(message)
+  }
+
+  const cleanup = (): void => {
+    if (closed) return
+    closed = true
+    aborting.abort(new Error('Viewer closed'))
+    queuedInbound.length = 0
+    queuedOutbound.length = 0
+    const ctrl = controlStream
+    const vid = videoStream
+    controlStream = null
+    videoStream = null
+    if (vid && !vid.closed) void vid.cancel().catch(() => {})
+    if (ctrl && !ctrl.closed) void ctrl.cancel().catch(() => {})
+  }
+
+  const writeControl = (message: RemoteDesktopViewerToHostControl): void => {
+    if (closed) return
+    if (!controlStream || controlStream.closed) {
+      if (queuedOutbound.length < 128) queuedOutbound.push(message)
+      return
+    }
+    try {
+      void controlStream.write(encodeRemoteDesktopControlMessage(message)).catch(() => {})
+    } catch {
+      // Ignore malformed outbound control frames.
+    }
+  }
+
+  void (async () => {
+    const features = link.welcomeFeatures
+    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+      emit({
+        type: 'fallback-rpc',
+        routeKind: dataLane.routeKind ?? 'direct',
+      })
+      cleanup()
+      return
+    }
+
+    emit({
+      type: 'phase',
+      phase: officialRelayOnly ? 'p2p' : 'connecting',
+    })
+
+    const viewerId = `rd_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`
+    const controlMeta: Record<string, unknown> = {
+      viewerId,
+      mode: params?.mode ?? 'control',
+      ...(params?.takeOver === true ? { takeOver: true } : {}),
+      ...(params?.quality ? { quality: params.quality } : {}),
+      ...(params?.codec ? { codec: params.codec } : {}),
+      ...(typeof params?.displayIndex === 'number' ? { displayIndex: params.displayIndex } : {}),
+      ...(typeof params?.mapPrimaryModifier === 'boolean'
+        ? { mapPrimaryModifier: params.mapPrimaryModifier }
+        : {}),
+      ...(typeof params?.localCursor === 'boolean' ? { localCursor: params.localCursor } : {}),
+    }
+
+    let openedControl: Awaited<ReturnType<WebDataLane['openStream']>>
+    try {
+      openedControl = await dataLane.openStream(
+        {
+          kind: 'plugin',
+          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+        },
+        {
+          meta: controlMeta,
+          initWindow: 262_144,
+          signal: aborting.signal,
+          ...(params?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
+        },
+      )
+    } catch (error) {
+      if (closed || aborting.signal.aborted) return
+      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
+        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+        cleanup()
+        return
+      }
+      emit({ type: 'error', error: webViewerErrorOf(error) })
+      cleanup()
+      return
+    }
+
+    if (closed) {
+      void openedControl.stream.cancel().catch(() => {})
+      return
+    }
+
+    controlStream = openedControl.stream
+    activeRoute = openedControl.routeKind
+
+    const controlDecoder = new RemoteDesktopControlDecoder()
+    controlStream.onData((chunk) => {
+      controlStream?.consume(chunk.byteLength)
+      const decoded = controlDecoder.push(chunk)
+      if (!decoded.ok) return
+      for (const raw of decoded.messages) {
+        if (!raw || typeof raw !== 'object') continue
+        const msg = raw as RemoteDesktopHostToViewerControl
+        if (msg.type === 'session.closed') receivedServerClose = true
+        emit({ type: 'control', message: msg })
+      }
+    })
+    controlStream.onClose(() => {
+      if (closed) return
+      if (!receivedServerClose) {
+        emit({
+          type: 'closed',
+          transportDropped: true,
+          ...(activeRoute ? { routeKind: activeRoute } : {}),
+        })
+      }
+      cleanup()
+    })
+
+    for (const queued of queuedOutbound.splice(0)) writeControl(queued)
+
+    try {
+      const openedVideo = await dataLane.openStream(
+        {
+          kind: 'plugin',
+          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+        },
+        {
+          meta: { viewerId },
+          initWindow: 1_048_576,
+          signal: aborting.signal,
+        },
+      )
+      videoStream = openedVideo.stream
+    } catch (error) {
+      if (closed || aborting.signal.aborted) return
+      emit({ type: 'error', error: webViewerErrorOf(error) })
+      cleanup()
+      return
+    }
+
+    if (closed) {
+      void videoStream.cancel().catch(() => {})
+      return
+    }
+
+    const videoDecoder = new RemoteDesktopVideoStreamDecoder()
+    videoStream.onData((chunk) => {
+      videoStream?.consume(chunk.byteLength)
+      const decoded = videoDecoder.push(chunk)
+      if (!decoded.ok) return
+      for (const packet of decoded.packets) {
+        emit({ type: 'video', packet })
+      }
+    })
+    videoStream.onClose(() => {
+      if (closed) return
+      if (!receivedServerClose) {
+        emit({
+          type: 'closed',
+          transportDropped: true,
+          ...(activeRoute ? { routeKind: activeRoute } : {}),
+        })
+      }
+      cleanup()
+    })
+
+    emit({ type: 'phase', phase: 'live', routeKind: activeRoute })
+  })()
+
+  return {
+    send(message) {
+      writeControl(message)
+    },
+    onMessage(listener) {
+      listeners.add(listener)
+      if (queuedInbound.length > 0) {
+        for (const msg of queuedInbound.splice(0)) {
+          if (closed || !listeners.has(listener)) break
+          listener(msg)
+        }
+      }
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    close() {
+      cleanup()
     },
   }
 }

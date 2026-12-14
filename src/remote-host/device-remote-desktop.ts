@@ -33,8 +33,8 @@ const forbiddenLocalOnly = (method: string): PortError => ({
   message: `Method "${method}" is only allowed locally on the host computer`,
 })
 
-const mainRelayRestricted = (): PortError =>
-  portError('restricted', 'remoteDesktop.mainRelayRestricted')
+const officialRelayRestricted = (): PortError =>
+  portError('restricted', 'remoteDesktop.officialRelayRestricted')
 
 function isRemoteDesktopFrameEvent(data: unknown): boolean {
   if (typeof data !== 'object' || data === null) return false
@@ -75,11 +75,19 @@ export function forRemoteDesktopChannel(data: unknown): unknown {
 
 export interface DeviceRemoteDesktopOptions {
   device: PortDevice
-  /** Current network path of the paired device's session (`direct` or `relay`). */
-  via(): 'direct' | 'relay'
-  /** True when the paired device's active connection runs over the official primary fallback relay. */
+  /** Current network path of the paired device's session (`direct`, `p2p`, or `relay`). */
+  via(): 'direct' | 'p2p' | 'relay'
+  /**
+   * Authoritative 7-way Remote Desktop gate: true when the active connection runs over a blocked
+   * relay tier (`community-relay` or `main-relay`). Paid `official-relay`, `own-relay`, `p2p`,
+   * `ssh`, `direct`, and `lan-direct` are permitted.
+   */
+  viaBlockedRelay?: () => boolean
+  /** Legacy fallback used only when `viaBlockedRelay` is omitted. */
+  viaOfficialRelay?: () => boolean
+  /** Legacy alias for `viaBlockedRelay`; kept for callers that only report the primary relay. */
   viaMainRelay?: () => boolean
-  open(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  open(device: PortDevice, via: 'direct' | 'p2p' | 'relay'): Promise<PortChannel | null>
   send(value: unknown): void
   log: LogFn
 }
@@ -93,14 +101,19 @@ export class DeviceRemoteDesktop {
 
   constructor(private readonly options: DeviceRemoteDesktopOptions) {}
 
+  private isBlockedRelay(): boolean {
+    if (this.options.viaBlockedRelay) return this.options.viaBlockedRelay() === true
+    return this.options.viaOfficialRelay?.() === true || this.options.viaMainRelay?.() === true
+  }
+
   request(request: Request): void {
     if (this.state === 'ended') return
     if (isRemoteDesktopLocalMethod(request.method)) {
       this.refuse(request.id, forbiddenLocalOnly(request.method))
       return
     }
-    if (request.method === 'remoteDesktop.open' && this.options.viaMainRelay?.() === true) {
-      this.refuse(request.id, mainRelayRestricted())
+    if (request.method === 'remoteDesktop.open' && this.isBlockedRelay()) {
+      this.refuse(request.id, officialRelayRestricted())
       return
     }
     if (this.queued.length + this.waiting.size >= MAX_WAITING) {
@@ -117,12 +130,22 @@ export class DeviceRemoteDesktop {
 
   /**
    * Stops any active or opening Remote Desktop session immediately when the paired device
-   * falls back onto the official primary fallback relay.
+   * moves onto a blocked relay tier (`community-relay` or `main-relay`).
    */
-  movedToMainRelay(): void {
+  movedToBlockedRelay(): void {
     if (this.state === 'open' || this.state === 'opening') {
-      this.close(mainRelayRestricted())
+      this.close(officialRelayRestricted())
     }
+  }
+
+  /** Legacy alias for `movedToBlockedRelay()`. */
+  movedToOfficialRelay(): void {
+    this.movedToBlockedRelay()
+  }
+
+  /** Legacy alias for `movedToBlockedRelay()`. */
+  movedToMainRelay(): void {
+    this.movedToBlockedRelay()
   }
 
   close(error: PortError | null): void {
@@ -157,7 +180,7 @@ export class DeviceRemoteDesktop {
       if ((type === 'response' || type === 'error') && typeof id === 'number') {
         this.waiting.delete(id)
       }
-      if (this.options.viaMainRelay?.() === true && isRemoteDesktopFrameEvent(data)) {
+      if (this.isBlockedRelay() && isRemoteDesktopFrameEvent(data)) {
         return
       }
       this.options.send(forRemoteDesktopChannel(data))
@@ -199,10 +222,26 @@ export class DeviceRemoteDesktop {
 
 export type OpenRemoteDesktopLanePort = (params: {
   device: PortDevice
-  via: 'direct' | 'relay'
+  via: 'direct' | 'p2p' | 'relay'
   channel: string
   meta?: Record<string, unknown>
 }) => Promise<PortChannel<RemoteDesktopLanePortMessage> | null>
+
+/**
+ * Authoritative 7-way Data Lane gate for Remote Desktop streams:
+ * blocks `community-relay` and `main-relay`, allows `official-relay`, `own-relay`, `p2p`,
+ * `ssh`, `direct`, and `lan-direct`.
+ */
+export function isBlockedRemoteDesktopLane(request: IncomingLaneRequest): boolean {
+  if (request.acceptVia !== undefined) {
+    return request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+  }
+  return (
+    request.viaCommunityRelay === true ||
+    request.viaMainRelay === true ||
+    request.viaOfficialRelay === true
+  )
+}
 
 /**
  * Registers `sh.kettu.remote-desktop` (`rd/control` and `rd/video`) on `DataLaneRouter`,
@@ -214,13 +253,13 @@ export function bridgeRemoteDesktopDataLane(
   log: LogFn,
 ): () => void {
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
-    if (request.viaMainRelay === true) {
-      request.reject(mainRelayRestricted())
+    if (isBlockedRemoteDesktopLane(request)) {
+      request.reject(officialRelayRestricted())
       return
     }
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
-      via: request.via,
+      via: request.acceptVia === 'p2p' ? 'p2p' : request.via,
       channel,
       ...(request.meta !== undefined ? { meta: request.meta } : {}),
     }).catch(() => null)
@@ -234,6 +273,16 @@ export function bridgeRemoteDesktopDataLane(
       let settled = false
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       const pendingFromMain: Uint8Array[] = []
+      let lastReportedBucket = 0
+      const reportBackpressure = (): void => {
+        if (!request.bufferedBytes) return
+        const bufferedBytes = request.bufferedBytes()
+        const bucket = bufferedBytes === 0 ? 0 : Math.floor(bufferedBytes / 65_536) + 1
+        if (bucket !== lastReportedBucket) {
+          lastReportedBucket = bucket
+          port.send({ type: 'lane.backpressure', bufferedBytes })
+        }
+      }
 
       const done = (): void => {
         if (settled) return
@@ -275,7 +324,11 @@ export function bridgeRemoteDesktopDataLane(
 
         if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
           if (stream) {
-            void stream.write(msg.data).catch(() => {})
+            reportBackpressure()
+            void stream
+              .write(msg.data)
+              .then(() => reportBackpressure())
+              .catch(() => {})
           } else {
             pendingFromMain.push(msg.data)
           }

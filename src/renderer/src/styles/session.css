@@ -28,28 +28,50 @@
   padding-left: max(2rem, 26px);
 }
 
-/* The handles on the column's side edges, in the room the column's padding leaves: a small pill
-   that rises into view only while one is pointed at, focused or dragged. */
+/* The handles on the column's side edges, in the room the column's padding leaves: a full-height
+   hairline guide and a pointer-tracking grip pill that rise into view while hovered, focused, or
+   dragged. */
 .ks-width-grip {
   position: absolute;
   top: 0;
   bottom: 0;
-  display: flex;
-  width: 14px;
-  align-items: center;
-  justify-content: center;
+  width: 10px;
   cursor: col-resize;
   pointer-events: auto;
   touch-action: none;
   user-select: none;
   outline: none;
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    width: var(--hairline);
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      var(--border-strong) 20px,
+      var(--border-strong) calc(100% - 20px),
+      transparent
+    );
+    opacity: 0;
+    translate: -50% 0;
+    transition: opacity var(--duration-frame-rise) var(--ease-standard);
+  }
   &::before {
     content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
     width: 3px;
     height: 40px;
     border-radius: var(--radius-xs);
     background: var(--thread-faint);
     opacity: 0;
+    pointer-events: none;
+    translate: -50% calc(-50% + var(--ks-grip-offset, 0px));
     transform: scaleY(0.6);
     transition:
       opacity var(--duration-frame-rise) var(--ease-standard),
@@ -57,14 +79,27 @@
       background-color var(--duration-fast) var(--ease-standard);
   }
   /* A short wait before it shows, so a pointer only crossing the margin leaves no flicker. */
+  &:hover::after {
+    opacity: 0.65;
+    transition-delay: calc(90ms * var(--motion-scale));
+  }
   &:hover::before {
-    opacity: 0.5;
+    opacity: 0.55;
     transform: none;
     transition-delay: calc(90ms * var(--motion-scale));
   }
+  &:focus-visible::after {
+    opacity: 0.65;
+    transition-delay: 0ms;
+  }
   &:focus-visible::before {
-    opacity: 0.5;
+    opacity: 0.55;
     transform: none;
+    transition-delay: 0ms;
+  }
+  &[data-dragging]::after {
+    opacity: 1;
+    transition-delay: 0ms;
   }
   &[data-dragging]::before {
     background: var(--thread-muted);
@@ -74,19 +109,20 @@
   }
 }
 .ks-width-grip[data-side='left'] {
-  left: 16px;
+  left: 20px;
   translate: -50% 0;
 }
 .ks-width-grip[data-side='right'] {
-  right: 16px;
+  right: 20px;
   translate: 50% 0;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ks-width-grip::before {
+  .ks-width-grip::before,
+  .ks-width-grip::after {
     transition: none;
   }
 }
-:root[data-reduce-motion='always'] .ks-width-grip::before {
+:root[data-reduce-motion='always'] :is(.ks-width-grip::before, .ks-width-grip::after) {
   transition: none;
 }
 
@@ -557,11 +593,11 @@
 /* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
 .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(ul, ol):last-child
   > li:last-child::after {
   content: '';
@@ -582,11 +618,11 @@
 @media (prefers-reduced-motion: reduce) {
   .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
   .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(ul, ol):last-child
     > li:last-child::after {
     animation: none;
@@ -595,12 +631,12 @@
 :root[data-reduce-motion='always']
   .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 :root[data-reduce-motion='always']
   .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(ul, ol):last-child
   > li:last-child::after {
   animation: none;
@@ -1859,10 +1895,10 @@
     animation: none;
   }
 }
-::highlight(find-match) {
+:root::highlight(find-match) {
   background-color: var(--mark);
 }
-::highlight(find-current) {
+:root::highlight(find-current) {
   background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
 }
 @keyframes ks-step-draw {
@@ -5863,6 +5899,171 @@
   border-radius: calc(var(--radius) * 5 / 3);
   font-size: var(--ui-size);
   line-height: 20px;
+}
+
+/* Auto-collapsed neutral summary bar for recovered turn_failed notices. */
+.ks-recovered-notice {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--bg-code-block);
+  color: var(--text-secondary);
+}
+
+.ks-recovered-notice__row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.ks-recovered-notice__toggle-btn {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 7px 10px 7px 11px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 18px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.ks-recovered-notice__toggle-btn:hover {
+  background: var(--bg-hover);
+}
+
+.ks-recovered-notice__toggle-btn:focus-visible,
+.ks-recovered-notice__dismiss:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.ks-recovered-notice__icon {
+  flex: none;
+  color: var(--danger);
+}
+
+.ks-recovered-notice__summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ks-recovered-notice__sep {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.ks-recovered-notice__preview {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 380px) {
+  .ks-recovered-notice__sep,
+  .ks-recovered-notice__preview {
+    display: none;
+  }
+}
+
+.ks-recovered-notice__toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.ks-recovered-notice__toggle-btn:hover .ks-recovered-notice__toggle {
+  color: var(--text-secondary);
+}
+
+.ks-recovered-notice__caret {
+  flex: none;
+  transition: transform var(--duration-fast) ease;
+}
+
+.ks-recovered-notice[data-expanded] .ks-recovered-notice__caret {
+  transform: rotate(90deg);
+}
+
+.ks-recovered-notice__dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  border: none;
+  border-left: var(--hairline) solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.ks-recovered-notice__dismiss:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ks-recovered-notice__dismiss:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ks-recovered-notice__detail {
+  padding: 9px 11px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-app);
+}
+
+.ks-recovered-notice__detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ks-recovered-notice__detail-title {
+  min-width: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ks-recovered-notice__detail-body {
+  margin: 6px 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Thread-end plan limit reached notice card, aligned with mobile LimitReachedNotice. */

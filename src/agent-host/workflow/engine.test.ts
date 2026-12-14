@@ -19,6 +19,7 @@ import { createWorktreeGit } from '../worktrees/git'
 import {
   ReportAbortError,
   TaskEngine,
+  type PendingSessionRequest,
   type StepSendOptions,
   type TaskEngineDeps,
   type TaskSessions,
@@ -265,6 +266,7 @@ async function harness(
     /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
     useRealDefault?: boolean
     hasPending?: (sessionId: string) => boolean
+    pendingRequests?: (sessionId: string) => readonly PendingSessionRequest[]
     /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
     usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
@@ -367,6 +369,7 @@ async function harness(
         withdrawn.push(sessionId)
       },
       ...(options.hasPending ? { hasPending: options.hasPending } : {}),
+      ...(options.pendingRequests ? { pendingRequests: options.pendingRequests } : {}),
       delete: async (sessionId) => {
         sessions.delete(sessionId)
       },
@@ -3636,6 +3639,47 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
     expect(cleared.rounds.find((r) => r.id === frontRound.id)?.asking).toBe(false)
     expect(h.withdrawn).toContain(frontSid)
     expect(roundId).toBeTruthy()
+  })
+
+  it('reconciles empty-answer settled questions in report_step and reports live blocking request diagnostics', async () => {
+    let liveRequests: PendingSessionRequest[] = [
+      { id: 'p7', entryId: 't:ask-empty', summary: 'Which deployment target should be used?' },
+    ]
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      pendingRequests: () => liveRequests,
+    })
+    const task = await h.start('parallel', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'split')
+    h.engine.waiting(sid, true)
+    await h.settle()
+
+    // While a genuine live pending question exists, report_step fails with actionable context.
+    const blocked = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'premature report',
+      artifactId: null,
+    })
+    expect(blocked.accepted).toBe(false)
+    const answeredCheck = blocked.checks.find((c) => c.check === 'answered')
+    expect(answeredCheck).toMatchObject({ ok: false })
+    expect(answeredCheck?.detail).toContain('p7')
+    expect(answeredCheck?.detail).toContain('t:ask-empty')
+    expect(answeredCheck?.detail).toContain('Which deployment target should be used?')
+    expect(answeredCheck?.detail).toContain('report_step')
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(true)
+
+    // Once the empty-answer request_user_input settles (no live pending requests remain),
+    // report_step reconciles stale asking automatically and accepts the report.
+    liveRequests = []
+    const accepted = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'settled after empty answers',
+      artifactId: null,
+    })
+    expect(accepted.accepted).toBe(true)
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(false)
   })
 
   it('KR-N4KHC3 回归：已结束轮次调用 report_step 返回 stop 阻止死循环，且支持 isActiveStepSession 与 reopenRound', async () => {

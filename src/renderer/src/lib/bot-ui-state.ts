@@ -1,17 +1,23 @@
 // Pure and store-level helpers shared by Bot creation, Bot settings, AgentModelPicker, and
 // BotWorkBar so core state transitions stay testable without DOM/platform imports.
 
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { SessionSummary } from '@shared/agent-host'
 import { grantLevelOfScope } from '@shared/bot-grants'
 import type { BotAvatar, BotGrantLevel, BotRequest } from '@shared/bots'
 import { modelHasNoLevels } from '@shared/effort'
 import { isRankedHarness, permissionModeRank } from '@shared/permission-modes'
+import type { ModelProvider } from '@shared/providers'
 import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
-import { defaultUses, type ModelRead } from '@renderer/features/session/composer/model-list'
+import {
+  defaultUses,
+  resolveProviderModelName,
+  type ModelRead,
+} from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
-import { botHost, errorMessage, learnBotHost } from '@renderer/lib/host'
+import { botHost, errorMessage, hasBotOnHost, learnBotHost } from '@renderer/lib/host'
 import {
   agentKey,
   optionsLoaded,
@@ -97,6 +103,7 @@ export function resolveSavedModel(
 ): string | undefined {
   const option = opts?.config?.find(isModelOption)
   if (!saved) return typeof option?.value === 'string' ? option.value : undefined
+  if (decodeProviderModelChoice(saved)) return saved
   const choices = option?.choices ?? []
   if (choices.some((c) => c.value === saved)) return saved
   const concreteById = choices.filter(
@@ -139,7 +146,14 @@ export function resolveTriggerModelName(
   savedModel: string | null,
   agentDisplayName: string | undefined,
   agentId: AgentId,
+  providers?: readonly ModelProvider[],
 ): string {
+  const decoded = savedModel ? decodeProviderModelChoice(savedModel) : null
+  if (decoded) {
+    const provider = providers?.find((p) => p.id === decoded.providerId)
+    const entry = provider?.models.find((m) => m.id === decoded.modelId)
+    return resolveProviderModelName(decoded.modelId, entry?.name, allModels)
+  }
   return (
     (ownRead?.isDefault ? defaultUses(ownRead, allModels) : null) ??
     ownRead?.name ??
@@ -147,6 +161,21 @@ export function resolveTriggerModelName(
     agentDisplayName ??
     agentId
   )
+}
+
+/** Formats a Bot model string (official or encoded provider choice) into a user-facing label. */
+export function formatBotModelDisplay(
+  model: string | null | undefined,
+  providers: readonly ModelProvider[] = [],
+): string | null {
+  const raw = model?.trim()
+  if (!raw) return null
+  const decoded = decodeProviderModelChoice(raw)
+  if (!decoded) return raw
+  const provider = providers.find((p) => p.id === decoded.providerId)
+  const entry = provider?.models.find((m) => m.id === decoded.modelId)
+  const modelName = resolveProviderModelName(decoded.modelId, entry?.name)
+  return provider ? `${provider.name} · ${modelName}` : modelName
 }
 
 export interface PickerHostHydrationDeps {
@@ -221,8 +250,8 @@ export async function ensurePickerHostOptions(
  * settings page remained open.
  */
 export function ensureBotHostRoute(botId: string): string | null {
-  const home = useBotsStore.getState().homes[botId] ?? null
-  if (home !== null && botHost(botId) !== home) {
+  const home = useBotsStore.getState().homes[botId] ?? botHost(botId)
+  if (home !== null && !hasBotOnHost(botId, home)) {
     learnBotHost(botId, home)
   }
   return home

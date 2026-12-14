@@ -26,7 +26,7 @@ export function ComputerSwitch({
   setting = 'enabled',
 }: {
   label: string
-  setting?: 'enabled' | 'pauseOnUse'
+  setting?: 'enabled' | 'pauseOnUse' | 'allowRemoteAgentAutomation'
 }) {
   const { useSettingsStore: useScopedSettings } = useHostScope()
   const checked = useScopedSettings((s) => s.settings.computerUse[setting])
@@ -47,6 +47,20 @@ export function ComputerSwitch({
       />
     </>
   )
+}
+
+/** Local-only switch for allowing paired computers' Agents to automate this host; read-only remotely. */
+export function RemoteAgentAutomationControl({
+  label,
+  remote,
+}: {
+  label: string
+  remote: boolean
+}) {
+  const { useSettingsStore: useScopedSettings } = useHostScope()
+  const checked = useScopedSettings((s) => s.settings.computerUse.allowRemoteAgentAutomation)
+  if (remote) return <ComputerBooleanPill value={checked} />
+  return <ComputerSwitch label={label} setting="allowRemoteAgentAutomation" />
 }
 
 /** Read-only on/off state of a host computer use boolean setting. */

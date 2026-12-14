@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
+  botGrantRowDisplay,
+  botTargetAccessMigrationLevel,
   botTurnLevel,
   botWorktreeForLevel,
   callerLevelOfRank,
+  deduplicateBotGrants,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfWorkflowPermission,
@@ -205,6 +208,90 @@ describe('Bot grant levels', () => {
     expect(botWorktreeForLevel('commands', { workspace: true })).toBe(false)
     expect(botWorktreeForLevel('full', { extraFolder: true })).toBe(false)
     expect(botWorktreeForLevel('write', { workspace: false, extraFolder: false })).toBe(true)
+  })
+
+  it('deduplicates same-path project and folder grants across host platforms without downgrading (#5513)', () => {
+    const platformOf = (hostId: string | null) =>
+      hostId === 'win-box' ? ('win32' as const) : ('linux' as const)
+    expect(
+      deduplicateBotGrants(
+        [
+          { kind: 'folder', hostId: 'win-box', path: 'C:\\Work\\Demo', level: 'commands' },
+          { kind: 'project', hostId: 'win-box', path: 'c:/work/demo/', level: 'read' },
+          { kind: 'folder', hostId: 'win-box', path: 'C:\\Work', level: 'write' },
+          { kind: 'project', hostId: 'linux-box', path: '/srv/app', level: 'write' },
+          { kind: 'folder', hostId: 'linux-box', path: '/srv/app/', level: 'full' },
+          { kind: 'folder', hostId: 'other-box', path: 'C:\\Work\\Demo', level: 'read' },
+        ],
+        platformOf,
+      ),
+    ).toEqual([
+      { kind: 'project', hostId: 'win-box', path: 'c:/work/demo/', level: 'commands' },
+      { kind: 'folder', hostId: 'win-box', path: 'C:\\Work', level: 'write' },
+      { kind: 'project', hostId: 'linux-box', path: '/srv/app', level: 'full' },
+      { kind: 'folder', hostId: 'other-box', path: 'C:\\Work\\Demo', level: 'read' },
+    ])
+  })
+
+  it('distinguishes project vs folder grants in detail row display and resolves migration levels (#5513)', () => {
+    const projectGrant: BotGrant = {
+      kind: 'project',
+      hostId: null,
+      path: '/workspace/demo',
+      level: 'commands',
+    }
+    const folderGrant: BotGrant = {
+      kind: 'folder',
+      hostId: null,
+      path: '/workspace/demo',
+      level: 'commands',
+    }
+    const computerGrant: BotGrant = { kind: 'computer', hostId: null, level: 'full' }
+    const sshGrant: BotGrant = { kind: 'ssh', serverId: 'srv-1', level: 'read' }
+
+    expect(botGrantRowDisplay(projectGrant, { detail: true })).toEqual({
+      iconKind: 'project',
+      badgeKind: 'project',
+    })
+    expect(botGrantRowDisplay(folderGrant, { detail: true })).toEqual({
+      iconKind: 'folder',
+      badgeKind: 'folder',
+    })
+    expect(botGrantRowDisplay(computerGrant, { detail: true })).toEqual({
+      iconKind: 'computer',
+      badgeKind: null,
+    })
+    expect(botGrantRowDisplay(sshGrant, { detail: true })).toEqual({
+      iconKind: 'ssh',
+      badgeKind: null,
+    })
+    // Non-detail compact mode still distinguishes project vs folder icon without a detail pill.
+    expect(botGrantRowDisplay(projectGrant, { detail: false })).toEqual({
+      iconKind: 'project',
+      badgeKind: null,
+    })
+    expect(botGrantRowDisplay(folderGrant, { detail: false })).toEqual({
+      iconKind: 'folder',
+      badgeKind: null,
+    })
+
+    // Migration level preserves existing higher folder grant (no downgrade) and flags explicit raise.
+    expect(botTargetAccessMigrationLevel('read', 'commands')).toEqual({
+      targetLevel: 'commands',
+      raisesLevel: false,
+    })
+    expect(botTargetAccessMigrationLevel('commands', 'commands')).toEqual({
+      targetLevel: 'commands',
+      raisesLevel: false,
+    })
+    expect(botTargetAccessMigrationLevel('full', 'write')).toEqual({
+      targetLevel: 'full',
+      raisesLevel: true,
+    })
+    expect(botTargetAccessMigrationLevel('write', undefined)).toEqual({
+      targetLevel: 'write',
+      raisesLevel: false,
+    })
   })
 })
 

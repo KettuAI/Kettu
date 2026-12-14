@@ -6,6 +6,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
   Add01Icon,
+  Alert02Icon,
   ArrowDown01Icon,
   Key01Icon,
   ServerStack02Icon,
@@ -14,12 +15,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  formatSshDialogError,
   isConfigSshServer,
-  MAX_SSH_ALIAS_CHARS,
   serverSignInMode,
-  validateSshAlias,
+  validateManualSshServerInput,
   type ManagedSshServer,
   type SshCredentialMeta,
+  type SshManualServerField,
   type SshServerUpsertInput,
   type SshSignInMode,
 } from '@shared/ssh-vault'
@@ -39,7 +41,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { toast } from '@renderer/components/ui/toast'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CopyAction, SetButton } from '../controls'
@@ -49,6 +50,7 @@ import {
   formatCheckedAgo,
   formatCredentialType,
   formatHostKeyTrustHint,
+  formatManualSshValidationError,
   formatServerAddress,
   shortHostKeyAlgo,
 } from './ssh-format'
@@ -131,6 +133,10 @@ function SshEditDialogBody({
   const [note, setNote] = useState(server.note)
   const [isProduction, setIsProduction] = useState(server.tier === 'production')
   const [saving, setSaving] = useState(false)
+  const [submitError, setSubmitError] = useState<{
+    field?: SshManualServerField
+    message: string
+  } | null>(null)
 
   const [renderedAt] = useState(() => Date.now())
 
@@ -169,34 +175,45 @@ function SshEditDialogBody({
   ].filter(Boolean)
 
   const handleOpenConfig = async (): Promise<void> => {
+    setSubmitError(null)
     try {
       await api.sshVault.openConfig(server.id)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setSubmitError({ message: formatSshDialogError(error) })
     }
   }
 
   const handleSubmit = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault()
     if (saving) return
+    setSubmitError(null)
 
-    const finalAlias = fromConfig ? server.alias : alias.trim()
+    let finalAlias = server.alias
+    let nextHost = server.host
+    let nextUser = server.username
+    let nextPort = server.port
+    let nextJumpServerId = server.jumpServerId ?? null
+
     if (!fromConfig) {
-      const aliasError = validateSshAlias(finalAlias)
-      if (aliasError) {
-        toast(t(`sshServers.aliasError.${aliasError}`, { max: MAX_SSH_ALIAS_CHARS }))
-        return
-      }
-      const duplicate = servers.some(
-        (s) => s.id !== server.id && s.alias.toLowerCase() === finalAlias.toLowerCase(),
+      const checked = validateManualSshServerInput(
+        { alias, host, username, port, jumpServerId },
+        servers,
+        { editingServerId: server.id },
       )
-      if (duplicate) {
-        toast(t('sshServers.aliasError.duplicate', { alias: finalAlias }))
+      if (!checked.ok) {
+        setSubmitError({
+          field: checked.error.field,
+          message: formatManualSshValidationError(checked.error, alias, t),
+        })
         return
       }
+      finalAlias = checked.alias
+      nextHost = checked.host
+      nextUser = checked.username
+      nextPort = checked.port
+      nextJumpServerId = checked.jumpServerId
     }
 
-    const parsedPort = Number(port)
     const nextGroups = (() => {
       const trimmed = group.trim()
       if (!trimmed) return []
@@ -205,9 +222,6 @@ function SshEditDialogBody({
       return [trimmed, ...rest]
     })()
 
-    const nextPort = fromConfig ? server.port : Number.isInteger(parsedPort) ? parsedPort : 22
-    const nextHost = fromConfig ? server.host : host.trim()
-    const nextUser = fromConfig ? server.username : username.trim()
     const nextCredId = signIn === 'ssh_config' ? null : credentialId || null
 
     const connectionChanged =
@@ -216,7 +230,7 @@ function SshEditDialogBody({
       nextHost !== server.host ||
       nextPort !== server.port ||
       nextUser !== server.username ||
-      (!fromConfig && (jumpServerId || null) !== server.jumpServerId)
+      (!fromConfig && nextJumpServerId !== (server.jumpServerId ?? null))
 
     setSaving(true)
     try {
@@ -228,7 +242,7 @@ function SshEditDialogBody({
         username: nextUser,
         groups: nextGroups,
         tier: isProduction ? 'production' : 'standard',
-        jumpServerId: fromConfig ? server.jumpServerId : jumpServerId || null,
+        jumpServerId: nextJumpServerId,
         proxyJump: server.proxyJump,
         configFile: server.configFile,
         source: server.source,
@@ -240,7 +254,7 @@ function SshEditDialogBody({
       onOpenChange(false)
       onSaved(saved, connectionChanged)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setSubmitError({ message: formatSshDialogError(error) })
     } finally {
       setSaving(false)
     }
@@ -252,9 +266,9 @@ function SshEditDialogBody({
       (alias.trim().length > 0 && host.trim().length > 0 && username.trim().length > 0))
 
   const inputClass =
-    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]'
+    'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red) aria-invalid:focus:border-(--tone-red)'
   const selectClass =
-    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)]'
+    'ss-select h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus-visible:border-(--control-on) focus-visible:shadow-[0_0_0_3px_var(--control-on-tint)] aria-invalid:border-(--tone-red)'
 
   const configPathDisplay = displayConfigPath(server.configFile)
   const failedOnConfig =
@@ -262,7 +276,7 @@ function SshEditDialogBody({
 
   return (
     <DialogContent className="sm:max-w-[500px]">
-      <form onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
+      <form noValidate onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>{t('sshServers.edit.title', { alias: server.alias })}</DialogTitle>
           <DialogDescription>{subtitleParts.join(' · ')}</DialogDescription>
@@ -377,7 +391,11 @@ function SshEditDialogBody({
                 <input
                   type="text"
                   value={alias}
-                  onChange={(e) => setAlias(e.target.value)}
+                  aria-invalid={submitError?.field === 'alias' || undefined}
+                  onChange={(e) => {
+                    setAlias(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
                   className={`${inputClass} font-mono`}
                   disabled={saving}
                 />
@@ -387,7 +405,11 @@ function SshEditDialogBody({
                 <input
                   type="text"
                   value={host}
-                  onChange={(e) => setHost(e.target.value)}
+                  aria-invalid={submitError?.field === 'host' || undefined}
+                  onChange={(e) => {
+                    setHost(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
                   className={`${inputClass} font-mono`}
                   disabled={saving}
                 />
@@ -397,7 +419,11 @@ function SshEditDialogBody({
                 <input
                   type="text"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  aria-invalid={submitError?.field === 'username' || undefined}
+                  onChange={(e) => {
+                    setUsername(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
                   className={`${inputClass} font-mono`}
                   disabled={saving}
                 />
@@ -405,11 +431,15 @@ function SshEditDialogBody({
               <label className="ss-field">
                 <span>{t('sshServers.fields.port')}</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={65535}
+                  type="text"
+                  inputMode="numeric"
                   value={port}
-                  onChange={(e) => setPort(e.target.value)}
+                  aria-invalid={submitError?.field === 'port' || undefined}
+                  onChange={(e) => {
+                    setPort(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  placeholder="22"
                   className={`${inputClass} font-mono tabular-nums`}
                   disabled={saving}
                 />
@@ -420,7 +450,12 @@ function SshEditDialogBody({
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
-                        <button type="button" className={selectClass} disabled={saving}>
+                        <button
+                          type="button"
+                          className={selectClass}
+                          aria-invalid={submitError?.field === 'jump' || undefined}
+                          disabled={saving}
+                        >
                           <span className="truncate">
                             {jumpServerId
                               ? (serverById.get(jumpServerId)?.alias ?? jumpServerId)
@@ -431,14 +466,25 @@ function SshEditDialogBody({
                       }
                     />
                     <DropdownMenuContent align="start" className="w-[260px]">
-                      <DropdownMenuItem onClick={() => setJumpServerId('')}>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setJumpServerId('')
+                          if (submitError) setSubmitError(null)
+                        }}
+                      >
                         <span className="ss-mi-text">
                           <b>{t('sshServers.fields.noJumpHost')}</b>
                         </span>
                         {!jumpServerId && <Icon icon={Tick02Icon} size={14} />}
                       </DropdownMenuItem>
                       {jumpOptions.map((opt) => (
-                        <DropdownMenuItem key={opt.id} onClick={() => setJumpServerId(opt.id)}>
+                        <DropdownMenuItem
+                          key={opt.id}
+                          onClick={() => {
+                            setJumpServerId(opt.id)
+                            if (submitError) setSubmitError(null)
+                          }}
+                        >
                           <span className="ss-mi-text">
                             <b>{opt.alias}</b>
                             <small>{formatServerAddress(opt)}</small>
@@ -556,6 +602,15 @@ function SshEditDialogBody({
             <small className="ss-field__hint">{formatHostKeyTrustHint(server, t)}</small>
           </div>
         </div>
+
+        {submitError && (
+          <div className="k-alert ss-form-error" data-tone="red" role="alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <span className="k-alert__body">
+              <small>{submitError.message}</small>
+            </span>
+          </div>
+        )}
 
         <div className="ss-dialog-footer">
           <div className="ss-dialog-btns">

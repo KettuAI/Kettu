@@ -7,6 +7,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import {
   isProviderUnreachable,
+  providerEffortOptionId,
+  resolveProviderEffortOption,
   resolveProviderRoute,
   routeUpstreamProtocol,
   type PendingProviderSwitch,
@@ -229,6 +231,7 @@ export function Composer({
     isSwarmWorker ? (s.byId[sessionId]?.agentWorktree ?? null) : null,
   )
   const botsById = useBotsStore((s) => s.byId)
+  const botHomes = useBotsStore((s) => s.homes)
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
@@ -510,8 +513,11 @@ export function Composer({
     isBotMain || isSwarmWorker ? null : (parseLeadingBotMention(text)?.handle ?? null),
   )
   const mentionedBot = useMemo(
-    () => (!activeDelegate && leadingBotHandle ? botByHandle(botsById, leadingBotHandle) : null),
-    [activeDelegate, leadingBotHandle, botsById],
+    () =>
+      !activeDelegate && leadingBotHandle
+        ? botByHandle(botsById, leadingBotHandle, { homes: botHomes, preferredHostId: hostId })
+        : null,
+    [activeDelegate, leadingBotHandle, botsById, botHomes, hostId],
   )
   const { canDelegateSend, canSend, canQueue } = can(holdsMessage, blocked)
   // Starting a message, not opening the session with a draft in it, attaches a closed session.
@@ -640,7 +646,41 @@ export function Composer({
   const config = pendingConfig ?? (mustSwitch ? [] : session.config)
   const mode = config.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
+  const rawEffort = config.find(
+    (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+  )
+  const activeEffortAgentId = pending?.agentId ?? (mustSwitch ? null : session.agentId)
+  const activeEffortProvider = pending ? (pending.provider ?? null) : effectiveProvider
+  const activeEffortOptions = useAgentOptionsStore((s) =>
+    activeEffortAgentId ? optionsOn(s, hostId)[activeEffortAgentId] : undefined,
+  )
+  const effort = useMemo<SelectOption | undefined>(() => {
+    if (!activeEffortAgentId) return rawEffort
+    const harnessId = harnessOf(activeEffortAgentId)
+    const providerRecord = activeEffortProvider
+      ? hostProviders.find((p) => p.id === activeEffortProvider.providerId)
+      : undefined
+    const effortOptId = providerEffortOptionId(harnessId)
+    const pendingPicked =
+      pending && effortOptId && typeof pending.values[effortOptId] === 'string'
+        ? (pending.values[effortOptId] as string)
+        : undefined
+    return resolveProviderEffortOption({
+      harnessId,
+      providerView: activeEffortProvider,
+      providerRecord,
+      knownLevels: activeEffortOptions?.levels,
+      fallbackOption: rawEffort,
+      pickedValue: pendingPicked,
+    })
+  }, [
+    activeEffortAgentId,
+    activeEffortProvider,
+    hostProviders,
+    activeEffortOptions?.levels,
+    rawEffort,
+    pending,
+  ])
   const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
   const limitModel =
     model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel))
@@ -657,7 +697,7 @@ export function Composer({
   })
   const others = config.filter(
     (o): o is SelectOption =>
-      isSelect(o) && o !== mode && o !== model && o !== effort && o.category !== 'model_config',
+      isSelect(o) && o !== mode && o !== model && o !== rawEffort && o.category !== 'model_config',
   )
   const leftOthers = others.filter((o) => o.category === 'other')
   const rightOthers = others.filter((o) => o.category !== 'other')
@@ -804,7 +844,11 @@ export function Composer({
     const raw = box.editor.current?.text() ?? box.source.text
     const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (!parsed) return false
-    const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
+    const botsState = useBotsStore.getState()
+    const target = botByHandle(botsState.byId, parsed.handle, {
+      homes: botsState.homes,
+      preferredHostId: hostId,
+    })
     if (!target) return false
     const hasResources =
       attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
@@ -1454,13 +1498,13 @@ export function Composer({
       if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
-    const option = config.find((o) => o.category === category && o.type === 'select')
+    const option = effort
     if (!option?.choices?.length) return false
     const reported =
       option.pending?.value ?? (option.value === undefined ? undefined : String(option.value))
     const asked = stepped.current[option.id]
     const current = asked && asked.from === reported ? asked.to : reported
-    const levels = dialStops(option as SelectOption, current)
+    const levels = dialStops(option, current)
     const next = nextChoice(levels.stops, levels.shown)
     if (next === undefined || next === current) return true
     stepped.current[option.id] = { from: reported, to: next }

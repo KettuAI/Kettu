@@ -11,6 +11,7 @@ import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import { findSpeedOption } from '@shared/speed-option'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
@@ -88,10 +89,12 @@ export const isValueOf = isConfigValue
 
 /**
  * Resolves a requested model string against a select model option's choices:
- * - exact `choice.value` match wins immediately;
+ * - exact (or case-insensitive) `choice.value` match wins immediately;
  * - otherwise falls back to a unique `choice.modelId` match (disambiguating `shownAs` aliases
  *   such as Claude Code's `default` -> `opus`, while returning `null` when multiple distinct
- *   routes/providers expose the same bare `modelId`).
+ *   routes/providers expose the same bare `modelId`);
+ * - finally resolves Claude model aliases <-> canonical model ids (e.g. `fable` <->
+ *   `claude-fable-5-2`) when unambiguously matched.
  */
 export function resolveModelChoiceValue(
   option: Pick<ConfigOption, 'type' | 'choices'>,
@@ -99,13 +102,16 @@ export function resolveModelChoiceValue(
 ): string | null {
   if (option.type !== 'select' || !option.choices?.length) return null
   if (option.choices.some((choice) => choice.value === wanted)) return wanted
+  const lower = wanted.toLowerCase()
+  const byCase = option.choices.filter((choice) => choice.value.toLowerCase() === lower)
+  if (byCase.length === 1) return byCase[0]!.value
   const byModelId = option.choices.filter((choice) => choice.modelId === wanted)
   if (byModelId.length === 1) return byModelId[0]!.value
   if (byModelId.length > 1) {
     const canonical = byModelId.filter((choice) => !choice.shownAs)
     if (canonical.length === 1) return canonical[0]!.value
   }
-  return null
+  return resolveClaudeModelChoiceValue(option.choices, wanted)
 }
 
 export interface ResolvedStartOption {
@@ -622,7 +628,12 @@ export class AgentOptionsStore {
   private put(next: AgentOptions): void {
     const before = this.byAgent.get(next.agentId)
     this.byAgent.set(next.agentId, next)
-    if (before && contentOf(before) === contentOf(next)) return
+    if (before && contentOf(before) === contentOf(next)) {
+      if (next.observedAt - before.observedAt >= OBSERVED_AT_PERSIST_MS) {
+        this.saveFile()
+      }
+      return
+    }
     this.saveFile()
     this.deps.changed(next)
   }
@@ -642,6 +653,8 @@ export class AgentOptionsStore {
   }
 }
 
+// Persist an unchanged entry's refreshed observedAt once it ages past an hour so restarts do not re-probe.
+const OBSERVED_AT_PERSIST_MS = 60 * 60_000
 // Everything but the time it was seen, which alone is no reason to write or send.
 const contentOf = (o: AgentOptions): string =>
   JSON.stringify([
@@ -656,6 +669,14 @@ const contentOf = (o: AgentOptions): string =>
     o.pinned ?? [],
     o.recent ?? [],
   ])
+
+/** Whether `config` lists at least one selectable model choice. */
+export function hasModelOption(config: readonly ConfigOption[]): boolean {
+  return config.some(
+    (option) =>
+      option.category === 'model' && option.type === 'select' && (option.choices?.length ?? 0) > 0,
+  )
+}
 
 /**
  * The model a session's options are on, as its model menu lists it: a choice shown as another
@@ -703,12 +724,18 @@ function withModels(
   cached: readonly ConfigOption[],
   seen: readonly ConfigOption[],
 ): ConfigOption[] {
-  return cached.map((option) => {
+  const updated = cached.map((option) => {
     if (option.category !== 'model') return option
     const fresh = seen.find((o) => o.id === option.id && o.type === option.type)
     if (!fresh) return option
     return { ...fresh, value: isValueOf(fresh, option.value) ? option.value : fresh.value }
   })
+  const added = seen.filter(
+    (option) =>
+      option.category === 'model' &&
+      !cached.some((existing) => existing.id === option.id && existing.type === option.type),
+  )
+  return added.length > 0 ? [...updated, ...added] : updated
 }
 
 /**
@@ -725,15 +752,35 @@ export function withFreshModels(
     if (option.category !== 'model' || option.type !== 'select' || !option.choices) return option
     const seen = fresh.find((o) => o.id === option.id && o.type === 'select')
     if (!seen?.choices || seen.choices.length === 0) return option
-    const kept = seen.choices.some((c) => c.value === option.value)
-      ? []
-      : option.choices.filter((c) => c.value === option.value)
+    let value = option.value
+    let kept: NonNullable<ConfigOption['choices']> = []
+    if (!seen.choices.some((c) => c.value === option.value)) {
+      const currentChoice =
+        typeof option.value === 'string'
+          ? option.choices.find((c) => c.value === option.value)
+          : undefined
+      const mapped =
+        typeof option.value === 'string' && option.value.toLowerCase() !== 'default'
+          ? (resolveModelChoiceValue(seen, option.value) ??
+            (currentChoice?.shownAs && currentChoice.shownAs.toLowerCase() !== 'default'
+              ? resolveModelChoiceValue(seen, currentChoice.shownAs)
+              : null) ??
+            (currentChoice?.modelId ? resolveModelChoiceValue(seen, currentChoice.modelId) : null))
+          : null
+      if (mapped !== null) {
+        value = mapped
+      } else {
+        kept = option.choices.filter((c) => c.value === option.value)
+      }
+    }
     const choices = [...seen.choices, ...kept]
-    if (JSON.stringify(choices) === JSON.stringify(option.choices)) return option
+    if (value === option.value && JSON.stringify(choices) === JSON.stringify(option.choices)) {
+      return option
+    }
     const before = new Set(option.choices.map((c) => c.value))
     added.push(...choices.filter((c) => !before.has(c.value)).map((c) => c.value))
     changed = true
-    return { ...option, choices }
+    return { ...option, value, choices }
   })
   return changed ? { config, added } : null
 }

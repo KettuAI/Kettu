@@ -14,7 +14,13 @@ import {
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { isMultiVendorAgent, type AgentId, type ConfigOption } from '@shared/thread'
-import { splitChoiceName, splitQualifier } from '@renderer/features/session/composer/model-list'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import {
+  resolveProviderModelName,
+  splitChoiceName,
+  splitQualifier,
+} from '@renderer/features/session/composer/model-list'
 import { folderStatusCounts } from './folder-status'
 import type { RowStatus } from './row-status'
 
@@ -313,9 +319,17 @@ export function formatBotModelShort(
   model: string | null,
   agentDisplayName: string,
   choices: NonNullable<ConfigOption['choices']> = [],
+  providers: readonly ModelProvider[] = [],
 ): string {
   const raw = model?.trim()
   if (!raw) return agentDisplayName
+  const decoded = decodeProviderModelChoice(raw)
+  if (decoded) {
+    const provider = providers.find((p) => p.id === decoded.providerId)
+    const entry = provider?.models.find((m) => m.id === decoded.modelId)
+    const resolved = resolveProviderModelName(decoded.modelId, entry?.name)
+    return splitQualifier(resolved)[0].trim() || resolved || agentDisplayName
+  }
   const matched = choices.find((c) => c.value === raw || c.modelId === raw)
   const withoutProvider = matched
     ? splitQualifier(splitChoiceName(matched)[1])[0].trim()

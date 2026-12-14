@@ -147,7 +147,7 @@ export function installMenu(deps: MenuDeps): void {
         {
           label: t('menu.checkForUpdates'),
           click: () => {
-            sendCommand({ kind: 'open-settings', section: 'about' })
+            sendCommand({ kind: 'open-settings', section: 'updates' })
             deps.checkForUpdates()
           },
         },

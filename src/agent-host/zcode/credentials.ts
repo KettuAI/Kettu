@@ -89,6 +89,14 @@ export interface ZCodeModelCatalog {
   models: { id: string; name: string }[]
 }
 
+/** Lightweight file metadata snapshot for ZCode's `provider_config.json`. */
+export interface ZCodeProviderConfigSnapshot {
+  file: string
+  exists: boolean
+  mtimeMs: number
+  fingerprint: string
+}
+
 const DEFAULT_ZCODE_MODELS: readonly { id: string; name: string }[] = [
   { id: 'GLM-5.4', name: 'GLM-5.4' },
   { id: 'GLM-5.3', name: 'GLM-5.3' },
@@ -159,6 +167,62 @@ export function zcodeProviderConfigFile(env: Env, home: string, platform: Platfo
   const explicit = nonEmpty(getEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, platform))
   if (explicit) return p.resolve(home, explicit)
   return p.join(zcodeDataBaseDir(env, home, platform), '.zcode', 'v2', 'provider_config.json')
+}
+
+/**
+ * Merges launch spec env and instance env while preventing isolated `ZCODE_DATA_BASE_DIR`
+ * instances from inheriting the default home's personal `provider_config.json`.
+ */
+export function resolveZCodeConfigEnv(input: {
+  env: Env
+  specEnv?: Env
+  home: string
+  platform: Platform
+}): Env {
+  const specEnv = input.specEnv ?? {}
+  const merged: Env = { ...specEnv, ...input.env }
+  const explicitPersonal = nonEmpty(
+    getEnv(input.env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, input.platform),
+  )
+  const specPersonal = nonEmpty(getEnv(specEnv, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, input.platform))
+  if (
+    !explicitPersonal &&
+    specPersonal &&
+    isZCodeIsolatedDir(input.env, input.home, input.platform)
+  ) {
+    deleteEnv(merged, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, input.platform)
+    merged[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+      input.env,
+      input.home,
+      input.platform,
+    )
+  }
+  return merged
+}
+
+/** Lightweight stat fingerprint for ZCode's `provider_config.json` stale-cache detection. */
+export async function fingerprintZCodeProviderConfig(input: {
+  env: Env
+  home: string
+  platform: Platform
+}): Promise<ZCodeProviderConfigSnapshot> {
+  const file = zcodeProviderConfigFile(input.env, input.home, input.platform)
+  try {
+    const info = await stat(file, { bigint: true })
+    if (!info.isFile()) {
+      return { file, exists: false, mtimeMs: 0, fingerprint: `zcode:missing:${file}` }
+    }
+    const mtimeMs =
+      Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000
+    return {
+      file,
+      exists: true,
+      mtimeMs,
+      fingerprint: `zcode:${file}:${info.ino}:${info.size}:${info.mtimeNs}`,
+    }
+  } catch {
+    return { file, exists: false, mtimeMs: 0, fingerprint: `zcode:missing:${file}` }
+  }
 }
 
 /** 解析 Kettu 侧保存的 ZCode 账号元数据缓存路径（按凭据文件路径哈希隔离，不写入 ~/.zcode）。 */

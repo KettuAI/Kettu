@@ -11,6 +11,7 @@ import type {
   SignInFailure,
 } from '@shared/account'
 import type { Locale } from '@shared/locale'
+import { relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
@@ -184,6 +185,8 @@ export class Account {
   /** From the last read of the account; not written down, since it changes on the service. */
   private limits: { plan: AccountPlan | null; usage: AccountUsage | null; points: number | null } =
     { plan: null, usage: null, points: null }
+  /** Entitled cloud relay pools learned from `/api/v1/me` or `/api/v1/relay/token`. */
+  private relayGroupsCache: RelayGroup[] | null = null
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
   private stopped = false
@@ -244,8 +247,15 @@ export class Account {
       manageUrl: this.page('/account/'),
       pointsUrl: this.page('/account/points/'),
       plainText: stored.plainText,
+      relayGroups: this.relayGroupsCache ? [...this.relayGroupsCache] : ['community'],
       ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
     }
+  }
+
+  /** Effective cloud relay groups for the signed-in account, or empty when signed out. */
+  relayGroups(): RelayGroup[] {
+    if (!this.stored || !this.options.cloud()) return []
+    return this.relayGroupsCache ? [...this.relayGroupsCache] : ['community']
   }
 
   /** The signed-in account's id and email, for what it publishes; null when signed out. */
@@ -494,11 +504,19 @@ export class Account {
    * A relay token of the signed-in account, which only the relays take, for about an hour.
    * Rejects when none can be had now; throws `NotSignedIn` when signed out.
    */
-  relayToken(): Promise<{ token: string; expiresAt: number }> {
-    return this.withAccessToken(
+  async relayToken(): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
+    const generation = this.generation
+    const result = await this.withAccessToken(
       (token) => this.options.api.relayToken(token),
       (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
     )
+    if (generation === this.generation && this.stored) {
+      const nextGroups = result.relayGroups ?? relayTokenGroups(result.token)
+      if (nextGroups && this.setRelayGroups(nextGroups)) {
+        this.emit()
+      }
+    }
+    return result
   }
 
   /** The clients signed in to the account; throws `NotSignedIn` when signed out. */
@@ -610,6 +628,7 @@ export class Account {
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.refreshProblem = null
+    this.relayGroupsCache = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
@@ -723,12 +742,14 @@ export class Account {
     this.generation++
     this.stored = stored
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
+    this.relayGroupsCache = me.relayGroups ? [...me.relayGroups] : null
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.refreshProblem = null
+    this.relayGroupsCache = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
   }
@@ -741,6 +762,7 @@ export class Account {
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
+    const groupsChanged = me.relayGroups !== undefined && this.setRelayGroups(me.relayGroups)
     const problemCleared = this.refreshProblem !== null
     this.limits = limits
     this.refreshProblem = null
@@ -751,7 +773,7 @@ export class Account {
       profile.avatarUrl === me.account.avatarUrl &&
       subscription === me.subscription
     ) {
-      if (limitsChanged || problemCleared) this.emit()
+      if (limitsChanged || groupsChanged || problemCleared) this.emit()
       return
     }
     if (profile.avatarUrl !== me.account.avatarUrl) {
@@ -944,6 +966,15 @@ export class Account {
     if (this.stored && !this.signingIn) this.emit()
   }
 
+  private setRelayGroups(next: readonly RelayGroup[]): boolean {
+    const prev = this.relayGroupsCache
+    if (prev && prev.length === next.length && prev.every((g, i) => g === next[i])) {
+      return false
+    }
+    this.relayGroupsCache = [...next]
+    return true
+  }
+
   private async forget(reason: SignedOutReason | null): Promise<void> {
     this.refreshBackoffAbort?.abort()
     this.refreshProblem = null
@@ -958,6 +989,7 @@ export class Account {
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.limits = { plan: null, usage: null, points: null }
+    this.relayGroupsCache = null
     this.signedOut = { reason, failure: null }
     this.emit()
     await this.enqueuePersist(() =>

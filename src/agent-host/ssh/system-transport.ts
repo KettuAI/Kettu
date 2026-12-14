@@ -13,11 +13,14 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
 import {
+  classifySshProbeError,
   DEFAULT_SSH_EXEC_TIMEOUT_SEC,
+  isSshCredentialErrorCode,
   MAX_SSH_EXEC_OUTPUT_BYTES,
   MAX_SSH_EXEC_TIMEOUT_SEC,
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
+  sanitizeSshRawError,
   type ManagedSshServer,
   type SshTestResult,
 } from '@shared/ssh-vault'
@@ -771,6 +774,7 @@ export class SystemSshTransport implements SshTransport {
       return {
         ...base,
         status: 'error',
+        errorCode: 'ssh_client_missing',
         error: 'OpenSSH client (ssh) is not installed on this host.',
       }
     }
@@ -779,6 +783,7 @@ export class SystemSshTransport implements SshTransport {
         ...base,
         status: 'unreachable',
         unreachableCause: 'not in SSH config',
+        errorCode: 'ssh_config_missing',
         error: `Could not resolve "${server.alias}" from ~/.ssh/config.`,
       }
     }
@@ -831,17 +836,26 @@ export class SystemSshTransport implements SshTransport {
         return {
           ...base,
           status: 'error',
+          errorCode: 'ssh_client_missing',
           error: 'OpenSSH client (ssh) is not installed on this host.',
         }
       }
       if (run.spawnError) {
-        return { ...base, status: 'error', error: run.spawnError.message }
+        return {
+          ...base,
+          status: 'error',
+          errorCode: classifySshProbeError(run.spawnError.message, {
+            errnoCode: run.spawnError.code,
+          }),
+          error: sanitizeSshRawError(run.spawnError.message),
+        }
       }
       if (run.timedOut) {
         return {
           ...base,
           status: 'unreachable',
           unreachableCause: 'timed out',
+          errorCode: 'timeout',
           error: 'Connection timed out.',
         }
       }
@@ -887,10 +901,12 @@ export class SystemSshTransport implements SshTransport {
       const problem = sshProblem(run.stderr)
       if (problem === 'host_unknown') {
         const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
+        const rawErr = sanitizeSshRawError(lastLines(run.stderr, 4))
         return {
           ...base,
           status: 'new_fingerprint',
           latencyMs,
+          errorCode: 'host_key_untrusted',
           ...(fetched
             ? {
                 algorithm: fetched.algorithm,
@@ -899,7 +915,7 @@ export class SystemSshTransport implements SshTransport {
                 hostPattern: fetched.hostPattern,
               }
             : {}),
-          ...(fetched ? {} : { error: lastLines(run.stderr, 4) }),
+          ...(fetched ? {} : rawErr ? { error: rawErr } : {}),
         }
       }
 
@@ -916,6 +932,7 @@ export class SystemSshTransport implements SshTransport {
           ...base,
           status: 'mismatch',
           latencyMs,
+          errorCode: 'host_key_changed',
           ...(fetched
             ? {
                 algorithm: fetched.algorithm,
@@ -941,7 +958,9 @@ export class SystemSshTransport implements SshTransport {
                     : {}),
                 }
               : {}),
-          error: lastLines(run.stderr, 4) || 'Host key changed, connection stopped.',
+          error: sanitizeSshRawError(
+            lastLines(run.stderr, 4) || 'Host key changed, connection stopped.',
+          ),
         }
       }
 
@@ -957,7 +976,8 @@ export class SystemSshTransport implements SshTransport {
           status: 'auth_failed',
           latencyMs,
           authReason: classifyAuthFailureReason(run.stderr),
-          error: lastLines(run.stderr, 4) || 'Permission denied.',
+          errorCode: classifySshProbeError(run.stderr, { status: 'auth_failed' }),
+          error: sanitizeSshRawError(lastLines(run.stderr, 4) || 'Permission denied.'),
           ...(khDecision.status === 'trusted'
             ? {
                 algorithm: khDecision.algorithm,
@@ -970,12 +990,25 @@ export class SystemSshTransport implements SshTransport {
         }
       }
 
+      const classified = classifySshProbeError(run.stderr, { status: 'unreachable' })
+      if (isSshCredentialErrorCode(classified)) {
+        return {
+          ...base,
+          status: 'auth_failed',
+          latencyMs,
+          authReason: classifyAuthFailureReason(run.stderr),
+          errorCode: classified,
+          error: sanitizeSshRawError(lastLines(run.stderr, 4) || 'Permission denied.'),
+        }
+      }
+
       return {
         ...base,
         status: 'unreachable',
         latencyMs,
         unreachableCause: classifyUnreachableCause(run.stderr),
-        error: lastLines(run.stderr, 4) || 'Could not reach server.',
+        errorCode: classified,
+        error: sanitizeSshRawError(lastLines(run.stderr, 4) || 'Could not reach server.'),
       }
     } finally {
       await kh.cleanup?.()

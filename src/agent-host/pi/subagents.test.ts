@@ -1,7 +1,7 @@
 // Unit tests for `pi-subagents` public RPC protocol parsing, node projection/collapsing,
 // local `.jsonl` resolution & security containment, fork prefix deduplication, and inspect mapping.
 
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +13,8 @@ import {
   buildInspectRpcCommand,
   classifySubagentWidget,
   filterForkedSubagentEntries,
+  formatInspectFinalOutput,
+  isMachineSubagentTitle,
   mapInspectReplyToOutput,
   parseAsyncStatusSnapshot,
   parseInspectReply,
@@ -27,6 +29,7 @@ import {
   SUBAGENT_ASYNC_WIDGET_KEY,
   SUBAGENT_INSPECT_PREFIX,
   SUBAGENT_INSPECT_WIDGET_KEY,
+  subagentTitleRepairPatch,
 } from './subagents'
 
 const tempDirs: string[] = []
@@ -467,6 +470,80 @@ describe('local .jsonl resolution, security containment, and fork prefix dedupli
     expect(listed.map((s) => s.sessionId)).toEqual([parentId])
   })
 
+  it('prioritizes nested child paths and never falls back to the outer task file when childId is set (#5742)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-pi-nested-subagent-'))
+    tempDirs.push(root)
+    const sessionsDir = path.join(root, 'sessions')
+    const cwd = path.join(root, 'repo')
+    const cwdDir = path.join(sessionsDir, folderName(cwd))
+    await mkdir(cwdDir, { recursive: true })
+
+    const parentId = 'parent-nested-1'
+    const parentFile = path.join(cwdDir, `2026-12-14T09-00-00-000Z_${parentId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: parentId, cwd })}\n`,
+    )
+
+    const outerFile = path.join(parentBase, 'outer', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(outerFile), { recursive: true })
+    await writeFile(
+      outerFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'outer-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const innerFile = path.join(parentBase, 'outer', 'inner', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(innerFile), { recursive: true })
+    await writeFile(
+      innerFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'inner-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const childOwnRunFile = path.join(parentBase, 'child-run-99', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(childOwnRunFile), { recursive: true })
+    await writeFile(
+      childOwnRunFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'child-own-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+
+    // Both outer and nested child files exist: nested child resolves to its own file, not outer.
+    const nested = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'inner',
+      segments: ['outer', 'inner'],
+    })
+    expect(nested?.realFile).toBe(await realpath(innerFile))
+
+    // Missing nested child file must return null rather than hijacking the outer task's file.
+    const missingChild = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'other-missing',
+      segments: ['outer', 'other-missing'],
+    })
+    expect(missingChild).toBeNull()
+
+    // Child with its own run ID under parentBase resolves to childRunId, never outer.
+    const byChildRunId = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'step-a',
+      childRunId: 'child-run-99',
+      segments: ['outer', 'step-a'],
+    })
+    expect(byChildRunId?.realFile).toBe(await realpath(childOwnRunFile))
+  })
+
   it('deduplicates inherited parent entries on fork subagents by shared entry ID and marker fallback', () => {
     const entries: PiEntry[] = [
       { type: 'model_change', id: 'm1', parentId: null },
@@ -519,6 +596,117 @@ describe('local .jsonl resolution, security containment, and fork prefix dedupli
     const byMarker = filterForkedSubagentEntries(entries, new Set(), true)
     expect(byMarker.skippedParentCount).toBe(3)
     expect(byMarker.entries.map((e) => e.id)).toEqual(['c_u1', 'c_a1'])
+  })
+
+  it('strips internal session_info entries from subagent branches without breaking parent chains (#5856)', () => {
+    const entries: PiEntry[] = [
+      { type: 'model_change', id: 'm1', parentId: null },
+      {
+        type: 'message',
+        id: 'p_u1',
+        parentId: 'm1',
+        message: { role: 'user', content: 'Parent prompt' },
+      },
+      {
+        type: 'session_info',
+        id: 'c_info',
+        parentId: 'p_u1',
+        name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+      },
+      {
+        type: 'message',
+        id: 'c_u1',
+        parentId: 'c_info',
+        message: { role: 'user', content: 'Run check' },
+      },
+      {
+        type: 'message',
+        id: 'c_a1',
+        parentId: 'c_u1',
+        message: {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          content: [{ type: 'text', text: 'Done.' }],
+        },
+      },
+      {
+        type: 'session_info',
+        id: 'c_info_2',
+        parentId: 'c_a1',
+        name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+      },
+    ]
+
+    // Forked branch: parent prefix skipped, session_info stripped, branch chain intact via c_info_2 leaf.
+    const forked = prepareSubagentBranchEntries(entries, 'c_info_2', new Set(['m1', 'p_u1']), true)
+    expect(forked.skippedParentCount).toBe(2)
+    expect(forked.entries.map((e) => e.id)).toEqual(['c_u1', 'c_a1'])
+    expect(forked.model).toBe('anthropic/claude-sonnet-4')
+
+    // Standalone (fresh) subagent entries: session_info stripped even with empty parentEntryIds.
+    const freshEntries: PiEntry[] = [
+      {
+        type: 'session_info',
+        id: 'f_info',
+        parentId: null,
+        name: 'subagent-scout-1234abcd-5678-4abc-9def-0123456789ab',
+      },
+      {
+        type: 'message',
+        id: 'f_u1',
+        parentId: 'f_info',
+        message: { role: 'user', content: 'Inspect repo' },
+      },
+    ]
+    const fresh = prepareSubagentBranchEntries(freshEntries, 'f_u1', new Set(), false)
+    expect(fresh.skippedParentCount).toBe(0)
+    expect(fresh.entries.map((e) => e.id)).toEqual(['f_u1'])
+  })
+
+  it('ignores machine-generated subagent-<agent>-<uuid> titles and repairs leaked titles (#5856)', () => {
+    expect(isMachineSubagentTitle('subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001')).toBe(
+      true,
+    )
+    expect(isMachineSubagentTitle('subagent-code_reviewer.v2-01a2b3c4-9999-4000')).toBe(true)
+    expect(isMachineSubagentTitle('delegate')).toBe(false)
+    expect(isMachineSubagentTitle('subagent-review')).toBe(false)
+    expect(isMachineSubagentTitle(null)).toBe(false)
+
+    // Snapshot with machine-generated label falls back to clean agent name without duplicating description.
+    const snapshot = parseAsyncStatusSnapshot([
+      `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+        kind: 'pi-subagents.async-status-snapshot',
+        version: 1,
+        runs: [
+          {
+            id: 'run-clean-1',
+            kind: 'subagent',
+            label: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+            agent: 'delegate',
+            state: 'running',
+            children: [],
+          },
+        ],
+      })}`,
+    ])!
+    const projected = projectAsyncSnapshot('parent-1', snapshot)
+    expect(projected[0]!.title).toBe('delegate')
+    expect(projected[0]!.description).toBeNull()
+
+    // Repair helper replaces a previously leaked title and ignores clean titles.
+    const leaked = makeCtx()
+    const pollutedThread = applyPatches(leaked.thread, [
+      {
+        op: 'session.update',
+        changes: { title: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001' },
+      },
+    ])
+    const repairOut = subagentTitleRepairPatch(makeCtx(pollutedThread).ctx(), 'delegate')
+    expect(repairOut.patches).toEqual([{ op: 'session.update', changes: { title: 'delegate' } }])
+
+    const cleanOut = subagentTitleRepairPatch(makeCtx().ctx(), 'delegate')
+    expect(cleanOut.patches).toEqual([])
   })
 })
 
@@ -602,5 +790,135 @@ describe('/subagents-inspect-rpc command validation and reply mapping', () => {
       severity: 'warning',
       description: "Async run 'run-expired01' artifacts are no longer available.",
     })
+  })
+
+  it('formats standalone JSON and workflow Return JSON in inspect finalOutput while preserving fallback and Markdown (#5856)', () => {
+    // 1. Standalone JSON object and array.
+    expect(formatInspectFinalOutput('{"ok":true,"count":2}')).toBe(
+      ['```json', '{', '  "ok": true,', '  "count": 2', '}', '```'].join('\n'),
+    )
+    expect(formatInspectFinalOutput('[{"key":"delegate"},{"key":"scout"}]')).toBe(
+      [
+        '```json',
+        '[',
+        '  {',
+        '    "key": "delegate"',
+        '  },',
+        '  {',
+        '    "key": "scout"',
+        '  }',
+        ']',
+        '```',
+      ].join('\n'),
+    )
+
+    // 2. Workflow summary with Return: <JSON> on same line.
+    const wfSimple =
+      'Workflow completed with 2 child run(s). Return: {"ok":true,"children":[{"key":"delegate"},{"key":"scout"}]}'
+    expect(formatInspectFinalOutput(wfSimple)).toBe(
+      [
+        'Workflow completed with 2 child run(s).',
+        '',
+        'Return:',
+        '',
+        '```json',
+        '{',
+        '  "ok": true,',
+        '  "children": [',
+        '    {',
+        '      "key": "delegate"',
+        '    },',
+        '    {',
+        '      "key": "scout"',
+        '    }',
+        '  ]',
+        '}',
+        '```',
+      ].join('\n'),
+    )
+
+    // 3. Workflow summary with multi-line Return JSON and trailing Emitted:/Trace: sections.
+    const wfWithTrailing = [
+      'Workflow completed with 2 child run(s).',
+      'Return: {',
+      '  "ok": true,',
+      '  "note": "contains } brace and Emitted: text"',
+      '}',
+      'Emitted: 2 event(s)',
+      'Trace: delegate -> scout',
+    ].join('\n')
+    expect(formatInspectFinalOutput(wfWithTrailing)).toBe(
+      [
+        'Workflow completed with 2 child run(s).',
+        '',
+        'Return:',
+        '',
+        '```json',
+        '{',
+        '  "ok": true,',
+        '  "note": "contains } brace and Emitted: text"',
+        '}',
+        '```',
+        '',
+        'Emitted: 2 event(s)',
+        'Trace: delegate -> scout',
+      ].join('\n'),
+    )
+
+    // 4. Malformed JSON falls back completely untouched.
+    const malformedStandalone = '{"ok": true, broken}'
+    expect(formatInspectFinalOutput(malformedStandalone)).toBe(malformedStandalone)
+
+    const malformedWorkflow = 'Workflow completed with 2 child run(s). Return: {"ok": true, broken}'
+    expect(formatInspectFinalOutput(malformedWorkflow)).toBe(malformedWorkflow)
+
+    const trailingCommaJson =
+      'Workflow completed with 2 child run(s). Return: {"ok": true}, {"extra": 2}'
+    expect(formatInspectFinalOutput(trailingCommaJson)).toBe(trailingCommaJson)
+
+    // 5. Ordinary Markdown, already-fenced JSON, and JSON scalars pass through untouched.
+    const markdown = '## Findings\n\n- No blockers found\n- See `src/cache.ts`'
+    expect(formatInspectFinalOutput(markdown)).toBe(markdown)
+
+    const alreadyFenced = [
+      'Workflow completed with 2 child run(s).',
+      '',
+      'Return:',
+      '',
+      '```json',
+      '{"ok": true}',
+      '```',
+    ].join('\n')
+    expect(formatInspectFinalOutput(alreadyFenced)).toBe(alreadyFenced)
+
+    expect(formatInspectFinalOutput('42')).toBe('42')
+    expect(formatInspectFinalOutput('"done"')).toBe('"done"')
+
+    // 6. End-to-end mapInspectReplyToOutput emits formatted finalOutput idempotently.
+    const wfReply = parseInspectReply([
+      `${SUBAGENT_INSPECT_PREFIX}${JSON.stringify({
+        kind: 'pi-subagents.inspect-reply',
+        version: 1,
+        requestId: 'req_wf_5856',
+        asyncId: 'wf-5856',
+        status: 'completed',
+        label: 'delegate, scout',
+        messages: [],
+        finalOutput: wfWithTrailing,
+      })}`,
+    ])!
+    const h1 = makeCtx()
+    const mapped1 = mapInspectReplyToOutput(h1.ctx(), 'sub-wf-5856', wfReply)
+    const t1 = applyPatches(h1.thread, mapped1.output.patches)
+    expect(t1.order).toEqual(['pi-inspect-final:sub-wf-5856'])
+    const entry = t1.byId['pi-inspect-final:sub-wf-5856']
+    expect(entry).toMatchObject({
+      kind: 'agent',
+      markdown: formatInspectFinalOutput(wfWithTrailing),
+    })
+
+    // Re-applying identical inspect reply produces zero patches.
+    const mapped2 = mapInspectReplyToOutput(makeCtx(t1).ctx(), 'sub-wf-5856', wfReply)
+    expect(mapped2.output.patches).toEqual([])
   })
 })

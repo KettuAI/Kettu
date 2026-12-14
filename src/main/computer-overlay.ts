@@ -39,8 +39,8 @@ export const FOLLOW_MS = 300
 export const FOLLOW_MAX_BACKOFF_MS = 2_000
 /** Room around the real window for the light, which reaches past its edges. */
 const LIGHT_PAD = 96
-/** The label's distance from the top of the screen's work area. */
-const LABEL_TOP = 6
+/** The label's distance from the top of the screen's work area when expanded. */
+export const LABEL_TOP = 6
 /** A window this close to its screen's work area fills it, and takes the light inside. */
 const FILL_SLACK = 2
 const MAX_LABEL = { width: 960, height: 120 }
@@ -86,6 +86,8 @@ export class ComputerOverlay {
   private label: Page | null = null
   private light: Page | null = null
   private labelSize: { width: number; height: number } | null = null
+  private labelTucked = false
+  private labelOffsetX = 0
   private follow: ReturnType<typeof setTimeout> | null = null
   private reading = false
   private frameRead = false
@@ -98,9 +100,11 @@ export class ComputerOverlay {
 
   constructor(private readonly deps: ComputerOverlayDeps) {
     ipcMain.on(CHANNELS.action, (event, action: unknown) => this.onAction(event, action))
-    ipcMain.on(CHANNELS.resize, (event, width: unknown, height: unknown) =>
-      this.onResize(event, width, height),
+    ipcMain.on(CHANNELS.resize, (event, width: unknown, height: unknown, tucked?: unknown) =>
+      this.onResize(event, width, height, tucked),
     )
+    ipcMain.on(CHANNELS.dragX, (event, deltaX: unknown) => this.onDragX(event, deltaX))
+    ipcMain.on(CHANNELS.resetPosition, (event) => this.onResetPosition(event))
     ipcMain.handle(CHANNELS.settings, (event) => {
       if (!this.ownFrame(event)) throw new Error('Not an overlay page')
       return this.deps.settings()
@@ -169,9 +173,12 @@ export class ComputerOverlay {
   /** Updates the non-dismissible top-of-screen indicator pill for active Remote Desktop viewers. */
   setRemoteDesktop(indicator: RemoteDesktopIndicatorState | null): void {
     this.remoteDesktop = indicator
-    if (!indicator && !this.hold) {
-      this.end()
-      return
+    if (!indicator) {
+      this.labelTucked = false
+      if (!this.hold) {
+        this.end()
+        return
+      }
     }
     this.syncShortcut()
     this.sync()
@@ -202,18 +209,21 @@ export class ComputerOverlay {
     }, 0)
   }
 
-  /** Shows what Kettu in the background shows, and keeps Remote Desktop's indicator always visible. */
+  /** Shows what Kettu in the background shows, and keeps Remote Desktop & remote-Agent pills always visible. */
   private sync(): void {
     const hold = this.hold
     const showRemoteDesktop = this.remoteDesktop !== null
-    const showHold = hold !== null && !appFocused()
+    const isRemoteHold = Boolean(hold?.sourceHostName)
+    const showHold = hold !== null && (!appFocused() || isRemoteHold)
     if (!showRemoteDesktop && !showHold) {
+      this.syncContentProtection(this.label, false)
       this.hide(this.label)
       this.hide(this.light)
       this.stopFollowing()
       return
     }
     this.label ??= this.create('label')
+    this.syncContentProtection(this.label, showRemoteDesktop || isRemoteHold)
     this.placeLabel()
     if (showHold && hold.window) {
       this.startFollowing()
@@ -223,6 +233,13 @@ export class ComputerOverlay {
       this.hide(this.light)
     }
     this.send()
+  }
+
+  private syncContentProtection(page: Page | null, enabled: boolean): void {
+    if (!page || page.window.isDestroyed()) return
+    if (typeof page.window.setContentProtection === 'function') {
+      page.window.setContentProtection(enabled)
+    }
   }
 
   private hide(page: Page | null): void {
@@ -237,9 +254,11 @@ export class ComputerOverlay {
     this.frameRead = false
     this.followMisses = 0
     this.labelSize = null
+    this.labelTucked = false
     if (this.syncing) clearTimeout(this.syncing)
     this.syncing = null
     this.stopFollowing()
+    this.syncContentProtection(this.label, false)
     for (const page of [this.label, this.light]) {
       if (page && !page.window.isDestroyed()) page.window.destroy()
     }
@@ -280,13 +299,15 @@ export class ComputerOverlay {
     }
     // A frame read for an earlier window says nothing of this one.
     if (this.hold?.window?.id !== hold.window.id || this.hold?.window?.pid !== hold.window.pid) {
-      if (this.hold?.window && !appFocused()) this.startFollowing()
+      if (this.hold?.window && (!appFocused() || Boolean(this.hold.sourceHostName))) {
+        this.startFollowing()
+      }
       return
     }
     this.frameRead = true
     this.frame = frame
     this.followMisses = frame ? 0 : this.followMisses + 1
-    if (this.hold && !appFocused()) {
+    if (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName))) {
       this.placeLight()
       this.send()
       this.startFollowing()
@@ -338,8 +359,9 @@ export class ComputerOverlay {
     const size = this.labelSize
     if (!page || !page.loaded || !size || page.window.isDestroyed()) return
     try {
+      const isRemoteDesktop = this.remoteDesktop !== null
       let display: Electron.Display
-      if (this.remoteDesktop) {
+      if (isRemoteDesktop) {
         display = screen.getPrimaryDisplay()
       } else {
         const bounds = this.frame ? toDip(this.frame.bounds) : null
@@ -348,9 +370,15 @@ export class ComputerOverlay {
           : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       }
       const area = display.workArea
+      const baseX = area.x + (area.width - size.width) / 2
+      const minX = area.x
+      const maxX = Math.max(area.x, area.x + area.width - size.width)
+      const offsetX = isRemoteDesktop ? this.labelOffsetX : 0
+      const x = Math.round(Math.min(Math.max(baseX + offsetX, minX), maxX))
+      const y = isRemoteDesktop && this.labelTucked ? area.y : area.y + LABEL_TOP
       page.window.setBounds({
-        x: Math.round(area.x + (area.width - size.width) / 2),
-        y: area.y + LABEL_TOP,
+        x,
+        y,
         width: size.width,
         height: size.height,
       })
@@ -389,6 +417,8 @@ export class ComputerOverlay {
     return {
       agentId: hold.agentId,
       agentName: hold.agentName,
+      sourceHostName: hold.sourceHostName ?? null,
+      targetHostName: hold.targetHostName ?? null,
       app: hold.app,
       appIcon: hold.appPath ? (this.icons.get(hold.appPath) ?? null) : null,
       control: hold.control,
@@ -439,7 +469,10 @@ export class ComputerOverlay {
     })
     const page: Page = { window, part, loaded: false }
     if (part === 'light') window.setIgnoreMouseEvents(true)
-    else window.setAlwaysOnTop(true, 'floating')
+    else {
+      window.setAlwaysOnTop(true, 'floating')
+      this.syncContentProtection(page, this.remoteDesktop !== null)
+    }
     window.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true,
       skipTransformProcessType: true,
@@ -459,6 +492,7 @@ export class ComputerOverlay {
       if (this.label === page) {
         this.label = null
         this.labelSize = null
+        this.labelTucked = false
       }
       if (this.light === page) this.light = null
     })
@@ -496,7 +530,7 @@ export class ComputerOverlay {
     this.deps.control(hold.sessionId, action)
   }
 
-  private onResize(event: IpcMainEvent, width: unknown, height: unknown): void {
+  private onResize(event: IpcMainEvent, width: unknown, height: unknown, tucked?: unknown): void {
     const page = this.sender(event)
     if (page?.part !== 'label' || typeof width !== 'number' || typeof height !== 'number') return
     if (!Number.isFinite(width) || !Number.isFinite(height)) return
@@ -504,7 +538,44 @@ export class ComputerOverlay {
       width: Math.ceil(Math.min(Math.max(width, 1), MAX_LABEL.width)),
       height: Math.ceil(Math.min(Math.max(height, 1), MAX_LABEL.height)),
     }
-    if (this.remoteDesktop || (this.hold && !appFocused())) this.placeLabel()
+    this.labelTucked = this.remoteDesktop !== null && tucked === true
+    if (this.remoteDesktop || (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName)))) {
+      this.placeLabel()
+    }
+  }
+
+  private onDragX(event: IpcMainEvent, deltaX: unknown): void {
+    const page = this.sender(event)
+    if (
+      page?.part !== 'label' ||
+      !this.remoteDesktop ||
+      !this.labelSize ||
+      typeof deltaX !== 'number' ||
+      !Number.isFinite(deltaX) ||
+      deltaX === 0
+    ) {
+      return
+    }
+    try {
+      const area = screen.getPrimaryDisplay().workArea
+      const baseX = area.x + (area.width - this.labelSize.width) / 2
+      const minOffset = area.x - baseX
+      const maxOffset = Math.max(area.x, area.x + area.width - this.labelSize.width) - baseX
+      const current = Math.min(Math.max(this.labelOffsetX, minOffset), maxOffset)
+      this.labelOffsetX = Math.min(Math.max(current + deltaX, minOffset), maxOffset)
+      this.placeLabel()
+    } catch (error) {
+      log.debug(`Could not drag the floating label: ${String(error)}`)
+    }
+  }
+
+  private onResetPosition(event: IpcMainEvent): void {
+    const page = this.sender(event)
+    if (page?.part !== 'label') return
+    this.labelOffsetX = 0
+    if (this.remoteDesktop || (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName)))) {
+      this.placeLabel()
+    }
   }
 
   /** The stop shortcut, registered while a session holds the computer or a Remote Desktop viewer is connected. */

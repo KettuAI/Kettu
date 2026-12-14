@@ -198,6 +198,8 @@
     "computer_scroll": "Scroll in app",
     "computer_drag": "Drag in app",
     "computer_invoke_menu": "Choose menu item",
+    "computer_screen_snapshot": "Capture full screen",
+    "computer_screen_act": "Act on full screen",
     "list_memories": "List memories",
     "read_memory": "Read memory",
     "remember": "Remember",
@@ -584,7 +586,8 @@
   "computerBar": {
     "waiting": "Waiting for you to allow <app>{{app}}</app>",
     "stopping": "Taking back the computer…",
-    "stopLabel": "Stop using the computer for this turn; the turn goes on"
+    "stopLabel": "Stop using the computer for this turn; the turn goes on",
+    "viewRemoteScreen": "View screen"
   },
   "computerPane": {
     "title": "Computer",
@@ -604,7 +607,15 @@
     "noPermissionHint": "Allow it in System Settings, then quit and reopen Kettu.",
     "allow": "Open System Settings",
     "retry": "Try again",
-    "elsewhere": "The window shows only on the computer whose apps the agent uses."
+    "elsewhere": "The window shows only on the computer whose apps the agent uses.",
+    "remoteTitle": "{{agent}} is controlling {{host}}",
+    "remoteHint": "Open Remote Desktop to watch or take over {{host}}’s screen directly.",
+    "openRemoteDesktop": "Open Remote Desktop",
+    "remoteConnecting": "Connecting live view of {{host}}…",
+    "remoteRelayBlocked": "Live video cannot stream over official community relays. Connect over LAN/VPN, P2P, or your own relay to watch {{host}} live.",
+    "remoteWatchNote": "Watching {{host}} live. Click Take over to interact directly.",
+    "remoteInteractiveNote": "You are controlling {{host}} directly. Click Hand back when finished.",
+    "remoteDisplayLabel": "Display {{index}}"
   },
   "computerSetup": {
     "label": "Computer use setup",
@@ -1450,6 +1461,7 @@
       "notSignedIn": "Not signed in",
       "signedOut": "Signed out · sign in to use",
       "noProvider": "No model provider · add one to use",
+      "noModelSources": "No model sources enabled · enable one in Agent Settings",
       "failed": "Failed to start",
       "needsUpdate": "{{problem}} · click to update",
       "needsFix": "{{problem}} · click to fix",
@@ -1474,8 +1486,7 @@
         "failed": "Failed",
         "signIn": "Sign in",
         "addProvider": "Add provider",
-        "signInEnding": "Sign-in ending",
-        "signInEnded": "Sign-in may have ended",
+        "noModelSources": "No sources",
         "installing": "Installing…",
         "setsUp": "Sets up",
         "noBalance": "No balance",
@@ -1775,6 +1786,14 @@
     "outOfCredit": {
       "details": "Details",
       "copy": "Copy the message"
+    },
+    "turnFailedRecovered": {
+      "summary": "Previous turn failed, recovered",
+      "expand": "Details",
+      "collapse": "Hide details",
+      "dismiss": "Dismiss error notice",
+      "dismissFailed": "Couldn't dismiss error notice",
+      "copy": "Copy error details"
     },
     "configWarning": {
       "title": "Codex configuration warning",
@@ -2191,6 +2210,11 @@
     "current": "current",
     "branchesFailed": "Couldn't list the branches: {{message}}",
     "branchName": "Branch name",
+    "branchPrefix": "Branch prefix",
+    "prefixPlaceholder": "prefix",
+    "prefixHint": "Click to edit the branch prefix",
+    "prefixSaveFailed": "Couldn't save the branch prefix: {{message}}",
+    "prefixForbidden": "Only the owner of this computer can change the branch prefix unless paired devices are allowed to use the terminal.",
     "namedForYou": "named for you",
     "nameHelp": "Optional. Leave it empty and Kettu names the branch from your first message, in English, such as <code>{{example}}</code>.",
     "branchInvalid": "Git can't take this as a branch name: no spaces, no .., none of ~ ^ : ? * [ \\, and no - at the start.",
@@ -3331,6 +3355,10 @@
       "branch": "Isolated clone"
     },
     "lanes": {
+      "collapse": "Collapse member lanes",
+      "expand": "Expand member lanes",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
       "running": "{{count}} running",
       "needsYou_one": "{{count}} needs you",
       "needsYou_other": "{{count}} need you",

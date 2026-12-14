@@ -1,12 +1,14 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { ArrowUp02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuShortcut,
 } from '@renderer/components/ui/dropdown-menu'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -205,28 +207,30 @@ export function QueueButton({
         </TooltipContent>
       </Tooltip>
       <MenuPrimitive.Portal>
-        <MenuPrimitive.Positioner
-          anchor={anchor}
-          side="top"
-          align="end"
-          sideOffset={8}
-          className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-        >
-          <MenuPrimitive.Popup
-            data-slot="dropdown-menu-content"
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            className="z-50 w-78 origin-(--transform-origin) rounded-xl bg-popover p-1 text-popover-foreground shadow-menu duration-[calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+        <HostPopoverTopLayer>
+          <MenuPrimitive.Positioner
+            anchor={anchor}
+            side="top"
+            align="end"
+            sideOffset={8}
+            className="isolate z-(--layer-menu) outline-none app-region-no-drag"
           >
-            {items.map((item) => (
-              <DropdownMenuItem key={item.key} className={DESCRIBED_ROW} onClick={item.onClick}>
-                <Glyph icon={item.icon} />
-                <ItemText name={item.name} description={item.description} />
-                <DropdownMenuShortcut>{formatShortcut(item.shortcut)}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ))}
-          </MenuPrimitive.Popup>
-        </MenuPrimitive.Positioner>
+            <MenuPrimitive.Popup
+              data-slot="dropdown-menu-content"
+              data-kettu-slot="popover"
+              data-overlay-layer=""
+              className="z-50 w-78 origin-(--transform-origin) rounded-xl bg-popover p-1 text-popover-foreground shadow-menu duration-[calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+            >
+              {items.map((item) => (
+                <DropdownMenuItem key={item.key} className={DESCRIBED_ROW} onClick={item.onClick}>
+                  <Glyph icon={item.icon} />
+                  <ItemText name={item.name} description={item.description} />
+                  <DropdownMenuShortcut>{formatShortcut(item.shortcut)}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              ))}
+            </MenuPrimitive.Popup>
+          </MenuPrimitive.Positioner>
+        </HostPopoverTopLayer>
       </MenuPrimitive.Portal>
     </DropdownMenu>
   )

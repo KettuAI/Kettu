@@ -1,21 +1,20 @@
 import { useMemo } from 'react'
-import { PlusSignIcon } from '@hugeicons/core-free-icons'
+import { PlusSignIcon, StackStarIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { buildArtifactSwitcherEntries, SWITCHER_MAX_SHOWN } from '@shared/artifact-switcher'
 import type { ArtifactSummary } from '@shared/artifacts'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { openArtifact } from '@renderer/stores/view'
+import { openArtifact, openArtifacts } from '@renderer/stores/view'
 import { askForArtifact } from './ask'
 import { KIND_ICON } from './kinds'
 import { artifactKind, latestArtifacts } from './model'
 
-/** How many of the project's artifacts the title's menu lists. */
-const SHOWN = 8
-
 /**
- * The menu under the main area's title: the latest artifacts of the shown one's project, then
- * asking an agent for a new one of its kind. Null until the artifact is known.
+ * The menu under the main area's title: the latest artifacts of the shown one's project, asking
+ * an agent for a new one of its kind, and returning to the full Artifacts list. Null until the
+ * artifact is known.
  */
 export function useSwitcher(summary: ArtifactSummary | null, enabled: boolean): MenuItem[] | null {
   const { t } = useTranslation('artifacts')
@@ -30,12 +29,18 @@ export function useSwitcher(summary: ArtifactSummary | null, enabled: boolean): 
   const kind = summary ? artifactKind(summary) : null
   return useMemo(() => {
     if (project === null || id === null || kind === null) return null
-    const latest = latestArtifacts(list, openedAt, SHOWN)
-    // The shown one stays listed, checked, even when it is not among the latest.
+    const latest = latestArtifacts(list, openedAt, SWITCHER_MAX_SHOWN)
     const own = list.find((a) => a.id === id)
-    const rows = own && !latest.includes(own) ? [own, ...latest.slice(0, SHOWN - 1)] : latest
-    return [
-      ...rows.map((a) => {
+    const entries = buildArtifactSwitcherEntries({
+      currentId: id,
+      currentKind: kind,
+      latest,
+      own,
+      limit: SWITCHER_MAX_SHOWN,
+    })
+    return entries.map((entry): MenuItem => {
+      if (entry.kind === 'artifact') {
+        const a = entry.artifact
         const aKind = artifactKind(a)
         return {
           label: a.title,
@@ -45,16 +50,24 @@ export function useSwitcher(summary: ArtifactSummary | null, enabled: boolean): 
             </span>
           ),
           shortcut: t('viewer.version', { version: a.version }),
-          checked: a.id === id,
-          onSelect: a.id === id ? undefined : () => openArtifact(a.id),
+          checked: entry.current,
+          onSelect: entry.current ? undefined : () => openArtifact(a.id),
         }
-      }),
-      {
-        label: t(`viewer.switcher.ask.${kind}`),
-        icon: PlusSignIcon,
-        divider: rows.length > 0,
-        onSelect: () => askForArtifact(kind),
-      },
-    ]
+      }
+      if (entry.kind === 'ask') {
+        return {
+          label: t(`viewer.switcher.ask.${entry.artifactKind}`),
+          icon: PlusSignIcon,
+          divider: entry.divider,
+          onSelect: () => askForArtifact(entry.artifactKind),
+        }
+      }
+      return {
+        label: t('viewer.switcher.allArtifacts'),
+        icon: StackStarIcon,
+        divider: entry.divider,
+        onSelect: () => openArtifacts({ reset: true }),
+      }
+    })
   }, [project, id, kind, list, openedAt, t])
 }

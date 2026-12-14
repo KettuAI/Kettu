@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import enSsh from './locales/en/ssh.json'
+import zhSsh from './locales/zh-CN/ssh.json'
 import {
+  classifySshProbeError,
   detectHighRiskSshCommand,
+  formatSshDialogError,
   isLikelySecretFile,
+  isSshCredentialErrorCode,
   isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshUsername,
@@ -9,15 +14,19 @@ import {
   MIN_SSH_LOCAL_FORWARD_PORT,
   normalizeSshAgentSocketPath,
   normalizeSshForwardRemoteHost,
+  normalizeSshKeyFilePath,
   parseSshCsvBatch,
   resolveSshTargets,
+  sanitizeSshRawError,
   sshAliasErrorMessage,
   validateJumpChain,
+  validateManualSshServerInput,
   validateSshAlias,
   validateSshCommand,
   validateSshForwardLocalPort,
   type ManagedSshServer,
   type SshAliasError,
+  type SshProbeErrorCode,
 } from './ssh-vault'
 
 function server(
@@ -318,5 +327,258 @@ describe('ssh-vault shared helpers', () => {
     expect(validateSshForwardLocalPort(-1)).toMatch(/1024/)
     expect(validateSshForwardLocalPort(65536)).toMatch(/65535/)
     expect(validateSshForwardLocalPort(3000.5)).toMatch(/integer/i)
+  })
+
+  it('validates manual SSH server form drafts with field-level errors before IPC submission', () => {
+    const existing = [
+      server({ id: 'srv-1', alias: 'prod-web-01' }),
+      server({ id: 'srv-2', alias: 'bastion', jumpServerId: 'srv-1' }),
+      server({ id: 'srv-deleted', alias: 'old-box', deletedAt: 100 }),
+    ]
+
+    expect(
+      validateManualSshServerInput(
+        { alias: '  edge-01 ', host: ' 10.0.1.9 ', username: ' deploy ', port: '' },
+        existing,
+      ),
+    ).toEqual({
+      ok: true,
+      alias: 'edge-01',
+      host: '10.0.1.9',
+      username: 'deploy',
+      port: 22,
+      jumpServerId: null,
+    })
+
+    // Allows reusing an alias owned by a soft-deleted record or the server currently being edited.
+    expect(
+      validateManualSshServerInput(
+        { alias: 'old-box', host: '10.0.1.9', username: 'deploy', port: '2222' },
+        existing,
+      ),
+    ).toMatchObject({ ok: true, alias: 'old-box', port: 2222 })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'prod-web-01', host: '10.0.1.9', username: 'deploy', port: '22' },
+        existing,
+        { editingServerId: 'srv-1' },
+      ),
+    ).toMatchObject({ ok: true, alias: 'prod-web-01' })
+
+    // Alias errors (non-ASCII, duplicate case-insensitive).
+    expect(
+      validateManualSshServerInput(
+        { alias: '生产主机', host: '10.0.1.9', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'alias', code: 'nonAscii' } })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'PROD-WEB-01', host: '10.0.1.9', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'alias', code: 'duplicate' } })
+
+    // Host, username, and strict port validation.
+    expect(
+      validateManualSshServerInput(
+        { alias: 'app-1', host: '-bad.host', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'host', code: 'invalidHost' } })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'app-1', host: '10.0.1.9', username: 'user@host', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'username', code: 'invalidUsername' } })
+    for (const badPort of ['0', '65536', '-22', '22.5', 'abc', '22px']) {
+      expect(
+        validateManualSshServerInput(
+          { alias: 'app-1', host: '10.0.1.9', username: 'root', port: badPort },
+          existing,
+        ),
+        `port: ${badPort}`,
+      ).toEqual({ ok: false, error: { field: 'port', code: 'invalidPort' } })
+    }
+
+    // Jump host validation (self-reference or cycle when editing).
+    expect(
+      validateManualSshServerInput(
+        {
+          alias: 'prod-web-01',
+          host: '10.0.1.9',
+          username: 'root',
+          port: '22',
+          jumpServerId: 'srv-2',
+        },
+        existing,
+        { editingServerId: 'srv-1' },
+      ),
+    ).toMatchObject({ ok: false, error: { field: 'jump', code: 'invalidJump' } })
+  })
+
+  it('strips Electron IPC wrapper prefixes when formatting SSH dialog errors', () => {
+    expect(
+      formatSshDialogError(
+        new Error("Error invoking remote method 'ssh-vault:upsert-server': Error: Invalid port"),
+      ),
+    ).toBe('Invalid port')
+    expect(
+      formatSshDialogError(
+        'Error invoking remote method "ssh-vault:upsert-credential": TypeError: Private key is empty',
+      ),
+    ).toBe('Private key is empty')
+    expect(formatSshDialogError(new Error('Host already exists'))).toBe('Host already exists')
+  })
+
+  it('classifies SSH probe errors across key format, key files, passphrases, auth, host keys, and network failures', () => {
+    const cases: Array<
+      [string, SshProbeErrorCode, { errnoCode?: string; status?: 'auth_failed' | 'unreachable' }?]
+    > = [
+      ['Cannot parse privateKey: Unsupported key format', 'unsupported_key_format'],
+      ['PuTTY-User-Key-File-3 format is not supported', 'unsupported_key_format'],
+      ['privateKey value does not contain a (valid) private key', 'unsupported_key_format'],
+      ['Load key "/Users/me/.ssh/id.ppk": invalid format', 'unsupported_key_format'],
+      ['Load key "/Users/me/.ssh/bad": error in libcrypto', 'unsupported_key_format'],
+      [
+        "ENOENT: no such file or directory, open '/Users/me/.ssh/missing_key'",
+        'key_file_missing',
+        { errnoCode: 'ENOENT' },
+      ],
+      [
+        'no such identity: /Users/me/.ssh/missing_key: No such file or directory',
+        'key_file_missing',
+      ],
+      [
+        "EACCES: permission denied, open '/Users/me/.ssh/id_ed25519'",
+        'key_file_unreadable',
+        { errnoCode: 'EACCES' },
+      ],
+      [
+        'Key file path is a directory: /Users/me/.ssh',
+        'key_file_unreadable',
+        { errnoCode: 'EISDIR' },
+      ],
+      [
+        'WARNING: UNPROTECTED PRIVATE KEY FILE!\nPermissions 0644 for key are too open.',
+        'key_file_unreadable',
+      ],
+      [
+        'Cannot parse privateKey: Encrypted private OpenSSH key detected, but no passphrase given',
+        'passphrase_required',
+      ],
+      [
+        'Cannot parse privateKey: Encrypted OpenSSH private key detected, but no passphrase given',
+        'passphrase_required',
+      ],
+      [
+        'Cannot parse privateKey: OpenSSH key integrity check failed -- bad passphrase?',
+        'passphrase_invalid',
+      ],
+      [
+        'Cannot parse privateKey: Malformed OpenSSH private key. Bad passphrase?',
+        'passphrase_invalid',
+      ],
+      ['Load key "/Users/me/.ssh/id_rsa": incorrect passphrase supplied', 'passphrase_invalid'],
+      [
+        'error:06065064:digital envelope routines:EVP_DecryptFinal_ex:bad decrypt',
+        'passphrase_invalid',
+      ],
+      ['All configured authentication methods failed', 'auth_failed'],
+      ['admin@nas.local: Permission denied (publickey,password).', 'password_required'],
+      ['deploy@prod: Permission denied (publickey).', 'publickey_rejected'],
+      ['Received disconnect from 10.0.0.1: Too many authentication failures', 'too_many_failures'],
+      ['No credential bound to server "prod-01".', 'no_credential'],
+      ['SSH_AUTH_SOCK is not set on this host.', 'agent_unavailable'],
+      [
+        'Pinned public key (SHA256:abc) was not found in the SSH agent (2 key(s) available).',
+        'agent_unavailable',
+      ],
+      [
+        'No ED25519 host key is known for 10.0.0.1.\nHost key verification failed.',
+        'host_key_untrusted',
+      ],
+      ['WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!', 'host_key_changed'],
+      ['connect ETIMEDOUT 198.51.100.10:22', 'timeout'],
+      ['ssh: connect to host 198.51.100.10 port 22: Operation timed out', 'timeout'],
+      ['getaddrinfo ENOTFOUND bad.example.invalid', 'dns_failed'],
+      [
+        'ssh: Could not resolve hostname bad.example.invalid: nodename nor servname provided',
+        'dns_failed',
+      ],
+      ['connect ECONNREFUSED 127.0.0.1:2222', 'connection_refused'],
+      ['ssh: connect to host 10.0.0.5 port 22: No route to host', 'no_route'],
+      ['connect ENETUNREACH 203.0.113.1:22', 'network_unreachable'],
+      ['kex_exchange_identification: Connection closed by remote host', 'connection_closed'],
+      ['stdio forwarding failed', 'jump_host_failed'],
+      ['Could not resolve "old-box" from ~/.ssh/config.', 'ssh_config_missing'],
+      ['OpenSSH client (ssh) is not installed on this host.', 'ssh_client_missing'],
+      ['Something completely unexpected happened', 'unknown'],
+    ]
+
+    for (const [message, expected, opts] of cases) {
+      expect(classifySshProbeError(message, opts), message).toBe(expected)
+    }
+
+    expect(isSshCredentialErrorCode('unsupported_key_format')).toBe(true)
+    expect(isSshCredentialErrorCode('key_file_missing')).toBe(true)
+    expect(isSshCredentialErrorCode('passphrase_required')).toBe(true)
+    expect(isSshCredentialErrorCode('timeout')).toBe(false)
+    expect(isSshCredentialErrorCode('connection_refused')).toBe(false)
+    expect(normalizeSshKeyFilePath('  "~/.ssh/id_ed25519"  ')).toBe('~/.ssh/id_ed25519')
+  })
+
+  it('redacts private keys, PuTTY key material, and passwords when sanitizing raw SSH errors', () => {
+    const leakedPem = [
+      'Cannot parse privateKey:',
+      '-----BEGIN OPENSSH PRIVATE KEY-----',
+      'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=',
+      '-----END OPENSSH PRIVATE KEY-----',
+      'passphrase=super-secret-value password="my-password"',
+    ].join('\n')
+    const sanitized = sanitizeSshRawError(leakedPem)
+    expect(sanitized).toContain('[REDACTED PRIVATE KEY]')
+    expect(sanitized).toContain('passphrase=[REDACTED]')
+    expect(sanitized).toContain('password=[REDACTED]')
+    expect(sanitized).not.toContain('b3BlbnNzaC1rZXktdjE')
+    expect(sanitized).not.toContain('super-secret-value')
+    expect(sanitized).not.toContain('my-password')
+
+    const leakedPpk = [
+      'PuTTY-User-Key-File-3: ssh-ed25519',
+      'Public-Lines: 1',
+      'AAAAC3NzaC1lZDI1NTE5',
+      'Private-Lines: 1',
+      'SECRETBASE64BODY',
+      'Private-MAC: deadbeef',
+    ].join('\n')
+    const sanitizedPpk = sanitizeSshRawError(leakedPpk)
+    expect(sanitizedPpk).toContain('[REDACTED KEY MATERIAL]')
+    expect(sanitizedPpk).not.toContain('SECRETBASE64BODY')
+    expect(sanitizedPpk).not.toContain('deadbeef')
+
+    // Preserves concise diagnostic messages without mangling them.
+    expect(sanitizeSshRawError('Cannot parse privateKey: Unsupported key format')).toBe(
+      'Cannot parse privateKey: Unsupported key format',
+    )
+  })
+
+  it('keeps ssh locale keys in sync between en and zh-CN', () => {
+    const collectKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+      const out: string[] = []
+      for (const [k, v] of Object.entries(obj)) {
+        const key = prefix ? `${prefix}.${k}` : k
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          out.push(...collectKeys(v as Record<string, unknown>, key))
+        } else {
+          out.push(key)
+        }
+      }
+      return out.sort()
+    }
+    expect(collectKeys(enSsh)).toEqual(collectKeys(zhSsh))
+    expect(enSsh.keyFile.browse).toBeTruthy()
+    expect(zhSsh.keyFile.browse).toBeTruthy()
   })
 })

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { cn } from 'cn'
 import { ArrowDown01Icon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -134,27 +135,29 @@ function ComboboxContent({
   const protectedContainer = useProtectedContainer()
   return (
     <ComboboxPrimitive.Portal container={protectedContainer ?? undefined}>
-      <ComboboxPrimitive.Positioner
-        side={side}
-        sideOffset={sideOffset}
-        align={align}
-        alignOffset={alignOffset}
-        anchor={anchor}
-        collisionPadding={menuCollisionPadding}
-        className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-      >
-        <ComboboxPrimitive.Popup
-          data-slot="combobox-content"
-          data-kettu-slot="popover"
-          data-overlay-layer=""
-          data-chips={!!anchor}
-          className={cn(
-            'group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-40 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-menu duration-(--duration-fast) ease-standard outline-none data-[chips=true]:min-w-(--anchor-width) *:data-[slot=input-group]:h-(--control-height-lg) *:data-[slot=input-group]:rounded-none *:data-[slot=input-group]:border-0 *:data-[slot=input-group]:bg-transparent *:data-[slot=input-group]:px-1.5 *:data-[slot=input-group]:shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-soft)]! *:data-[slot=input-group]:outline-none *:data-[slot=input-group]:**:data-[slot=input-group-control]:px-2 *:data-[slot=input-group]:**:data-[slot=input-group-control]:text-ui data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-            className,
-          )}
-          {...props}
-        />
-      </ComboboxPrimitive.Positioner>
+      <HostPopoverTopLayer>
+        <ComboboxPrimitive.Positioner
+          side={side}
+          sideOffset={sideOffset}
+          align={align}
+          alignOffset={alignOffset}
+          anchor={anchor}
+          collisionPadding={menuCollisionPadding}
+          className="isolate z-(--layer-menu) outline-none app-region-no-drag"
+        >
+          <ComboboxPrimitive.Popup
+            data-slot="combobox-content"
+            data-kettu-slot="popover"
+            data-overlay-layer=""
+            data-chips={!!anchor}
+            className={cn(
+              'group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-40 origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-menu duration-(--duration-fast) ease-standard outline-none data-[chips=true]:min-w-(--anchor-width) *:data-[slot=input-group]:h-(--control-height-lg) *:data-[slot=input-group]:rounded-none *:data-[slot=input-group]:border-0 *:data-[slot=input-group]:bg-transparent *:data-[slot=input-group]:px-1.5 *:data-[slot=input-group]:shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-soft)]! *:data-[slot=input-group]:outline-none *:data-[slot=input-group]:**:data-[slot=input-group-control]:px-2 *:data-[slot=input-group]:**:data-[slot=input-group-control]:text-ui data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              className,
+            )}
+            {...props}
+          />
+        </ComboboxPrimitive.Positioner>
+      </HostPopoverTopLayer>
     </ComboboxPrimitive.Portal>
   )
 }

@@ -780,4 +780,80 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     // 绝没有用旧模型 Opus 静默发出排队消息
     expect(h.promptCalls).toHaveLength(1)
   })
+
+  it('switches same-provider model when idle without stale restore reverting to the first model (#5532)', async () => {
+    // 1) Target model is absent from initial choices (forces letGo + resumeSession).
+    // Even if the resumed session still lists the first model in choices, restoreAttachedConfig
+    // must not call setConfigOption with the stale first model.
+    const h = await createHarness({
+      modelChoices: [
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+      ],
+    })
+    const sessionId = await h.startSession({
+      providerId: 'provider-a',
+      protocol: 'anthropic',
+      model: 'claude-opus-5-5',
+    })
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+    expect(h.promptCalls[0]!.providerModelAtLaunch).toBe('claude-opus-5-5')
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.open(sessionId)
+      expect(snap.session.status).toBe('ready')
+    })
+
+    await h.sessions.setProvider(
+      sessionId,
+      {
+        providerId: 'provider-a',
+        protocol: 'anthropic',
+        model: 'deepseek-v4.1-flash-1017',
+      },
+      false,
+    )
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-2' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+    expect(h.promptCalls[1]!.providerModelAtLaunch).toBe('deepseek-v4.1-flash-1017')
+    // Must never revert back to claude-opus-5-5 during restoreAttachedConfig.
+    expect(
+      h.setConfigCalls.some((c) => c.optionId === 'model' && c.value === 'claude-opus-5-5'),
+    ).toBe(false)
+    h.finishPrompt(1, 'end_turn')
+  })
+
+  it('still pushes same-provider in-place model switch even if local config already shows the target model (#5532)', async () => {
+    const h = await createHarness({
+      initialModel: 'claude-sonnet-5-5',
+      modelChoices: [
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+      ],
+    })
+    const sessionId = await h.startSession({
+      providerId: 'provider-a',
+      protocol: 'anthropic',
+      model: 'claude-opus-5-5',
+    })
+
+    await h.sessions.setProvider(
+      sessionId,
+      {
+        providerId: 'provider-a',
+        protocol: 'anthropic',
+        model: 'claude-sonnet-5-5',
+      },
+      false,
+    )
+
+    expect(h.setConfigCalls).toContainEqual({ optionId: 'model', value: 'claude-sonnet-5-5' })
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'after-switch' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+    expect(h.promptCalls[0]!.modelAtCall).toBe('claude-sonnet-5-5')
+    h.finishPrompt(0, 'end_turn')
+  })
 })

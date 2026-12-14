@@ -34,9 +34,12 @@ import {
   type HostScope,
 } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { prefersReducedMotion } from '@renderer/stores/settings'
+import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import {
   closeSettings,
   openSettings,
+  openSettingsRow,
   settingsBack,
   useViewStore,
   type SettingsPart,
@@ -169,6 +172,9 @@ function SettingsLayout({
   // A phone shows one screen at a time: the list, the search over it with its results, or a page.
   const phoneView = searching ? 'results' : shown ? 'page' : 'list'
   const page = sections.find((s) => s.id === active) ?? sections[0]!
+  const hostPage = HOST_SECTIONS.has(page.id)
+  // Another host's values show once it sent them, never the defaults in their place.
+  const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
@@ -189,6 +195,7 @@ function SettingsLayout({
 
   const choose = (id: SettingsPart) => {
     setQuery('')
+    setJump(null)
     openSettings(id)
   }
 
@@ -210,8 +217,14 @@ function SettingsLayout({
     }
   }
   useEffect(() => {
-    if (asked) useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))
-  }, [asked])
+    if (!asked) return
+    // Redirect legacy `fleet-update` jumps that previously targeted Settings › Remote access.
+    if (asked === FLEET_UPDATE_ROW && active === 'remote') {
+      openSettingsRow('updates', null, FLEET_UPDATE_ROW)
+      return
+    }
+    useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))
+  }, [asked, active])
 
   // Every page, and the results, start at the top; a search result starts at its row, and the
   // list, back from an item's page, at that item, which takes the focus.
@@ -229,22 +242,31 @@ function SettingsLayout({
         ? view.querySelector<HTMLElement>(`[data-item-row="${left}"]`)
         : null
     if (row) {
-      row.scrollIntoView({ block: 'center' })
+      row.scrollIntoView({
+        block: 'center',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
       setFlash(jump)
       setJump(null)
     } else if (found) {
       found.scrollIntoView({ block: 'center' })
       found.focus({ preventScroll: true })
-    } else if (moved) {
+    } else if (moved && !jump) {
       view.scrollTop = 0
     }
-  }, [active, item, searching, jump])
+  }, [active, item, searching, jump, scope.hostId, waiting, page])
 
   useEffect(() => {
     if (!flash) return
     const timer = setTimeout(() => setFlash(null), FLASH_MS)
     return () => clearTimeout(timer)
   }, [flash])
+
+  useEffect(() => {
+    if (searching) return
+    const activeNav = navList.current?.querySelector<HTMLElement>('[aria-current="page"]')
+    activeNav?.scrollIntoView({ block: 'nearest' })
+  }, [page.id, searching])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -261,9 +283,6 @@ function SettingsLayout({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const hostPage = HOST_SECTIONS.has(page.id)
-  // Another host's values show once it sent them, never the defaults in their place.
-  const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
   return (
     <>
       <nav
@@ -481,13 +500,25 @@ function NavRow({
     >
       <Icon icon={section.icon} size={15} />
       <span className="ui-as-side__text">{section.title}</span>
-      {section.mark && count === null && (
+      {count === null && section.badge && section.badge > 0 ? (
         <span
-          role="img"
-          aria-label={section.mark}
+          className="kettu-settings__badge"
+          data-tone={section.badgeTone ?? 'info'}
+          aria-label={section.mark ?? String(section.badge)}
           title={section.mark}
-          className="kettu-settings__dot"
-        />
+        >
+          {section.badge}
+        </span>
+      ) : (
+        section.mark &&
+        count === null && (
+          <span
+            role="img"
+            aria-label={section.mark}
+            title={section.mark}
+            className="kettu-settings__dot"
+          />
+        )
       )}
       {count !== null && (
         <span key={count} className="ui-as-side__count">

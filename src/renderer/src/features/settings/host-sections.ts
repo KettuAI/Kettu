@@ -1,3 +1,8 @@
+import {
+  FLEET_UPDATE_ROW,
+  fleetNodeRowId,
+  resolveFleetUpdatesNavigation,
+} from '@shared/fleet-harness-updates'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import {
   openSettings,
@@ -70,3 +75,17 @@ export function openHostSettingsRow(
 
 /** The row of an agent's page that holds its favorite models. */
 export const FAVORITE_MODELS_ROW = 'favorite-models'
+
+export { FLEET_UPDATE_ROW }
+
+/** Opens the global Settings › Updates section and focuses the target task, computer, or header. */
+export function openFleetUpdatesSettings(options?: {
+  focusRow?: string
+  hostId?: string | null
+}): void {
+  const focusRow =
+    options?.focusRow ??
+    (options?.hostId !== undefined ? fleetNodeRowId(options.hostId) : FLEET_UPDATE_ROW)
+  const target = resolveFleetUpdatesNavigation(useSettingsHostStore.getState().hostId, focusRow)
+  openHostSettingsRow(target.hostId, target.section, target.item, target.row)
+}

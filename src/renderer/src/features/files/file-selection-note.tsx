@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObjec
 import { EditorView } from '@codemirror/view'
 import { Cancel01Icon, Comment01Icon, MessageAdd01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
@@ -161,8 +162,11 @@ function readSelectionSnapshot(
   const text = selection.toString().trim()
   if (!text) return null
   const copy = range.cloneRange()
-  const rect = copy.getBoundingClientRect()
-  if (rect.width === 0 && rect.height === 0) return null
+  const bodyBounds = body.getBoundingClientRect()
+  const rect = firstLineSelectionRect(copy.getClientRects(), copy.getBoundingClientRect(), {
+    bounds: bodyBounds,
+  })
+  if (!rect || (rect.width === 0 && rect.height === 0)) return null
   const node = range.commonAncestorContainer
   const contextElement = (node instanceof HTMLElement ? node : node.parentElement) ?? body
   return {
@@ -170,7 +174,7 @@ function readSelectionSnapshot(
     passage: { lines: null, text },
     cmRange: null,
     domRange: copy,
-    rect: clampRectToBounds(rect, body.getBoundingClientRect()),
+    rect,
     rootElement: root,
     contextElement,
   }
@@ -194,9 +198,13 @@ function liveRectOf(snapshot: FileSelectionSnapshot): AnchorRect {
   }
 
   if (snapshot.domRange && !snapshot.domRange.collapsed) {
-    const rect = snapshot.domRange.getBoundingClientRect()
-    if (rect.width > 0 || rect.height > 0) {
-      snapshot.rect = bodyBounds ? clampRectToBounds(rect, bodyBounds) : rect
+    const rect = firstLineSelectionRect(
+      snapshot.domRange.getClientRects(),
+      snapshot.domRange.getBoundingClientRect(),
+      { bounds: bodyBounds },
+    )
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      snapshot.rect = rect
     }
   }
   return snapshot.rect

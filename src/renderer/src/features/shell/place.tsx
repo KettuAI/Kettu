@@ -75,6 +75,7 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={Store01Icon} size={15} />
     case 'workflow-editor':
       return <Glyph icon={FlowIcon} size={15} />
+    case 'remote-desktop-hub':
     case 'remote-desktop':
       return <Glyph icon={ComputerIcon} size={15} />
     default:

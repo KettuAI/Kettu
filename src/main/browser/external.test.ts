@@ -32,6 +32,8 @@ class MockChromeCdpServer {
   readonly targets = new Map<string, MockTarget>()
   readonly sessions = new Map<string, string>() // sessionId -> targetId
   readonly commands: { sessionId?: string; method: string; params: Record<string, unknown> }[] = []
+  failNextAttachError: string | null = null
+  readonly failNavigateUrls = new Map<string, string>()
   private nextTarget = 1
   private nextSession = 1
   port = 0
@@ -77,6 +79,11 @@ class MockChromeCdpServer {
               return reply({ targetId })
             }
             case 'Target.attachToTarget': {
+              if (this.failNextAttachError) {
+                const message = this.failNextAttachError
+                this.failNextAttachError = null
+                return socket.send(JSON.stringify({ id: msg.id, error: { code: -32000, message } }))
+              }
               const targetId = String(params.targetId)
               const sessionId = `cdp-s-${this.nextSession++}`
               this.sessions.set(sessionId, targetId)
@@ -110,6 +117,10 @@ class MockChromeCdpServer {
         switch (msg.method) {
           case 'Page.navigate': {
             const url = String(params.url ?? 'about:blank')
+            const errorText = this.failNavigateUrls.get(url)
+            if (errorText) {
+              return reply({ frameId: 'f1', loaderId: 'l1', errorText })
+            }
             if (target) {
               target.url = url
               target.title = `Title of ${new URL(url).hostname}`
@@ -740,5 +751,119 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect(ready.connected).toBe(false)
     expect(ready.port).toBe(9222)
     expect(ready.error).toBeNull()
+  })
+
+  it('closes unreferenced owned tabs on endSessions() while preserving shared tabs, live-referenced tabs, and setSessions() detach-only behavior (#5907)', async () => {
+    const { server, external, tools } = await setup()
+
+    // s1 owns two tabs (ownedOnly and ownedSharedWithS2) and shares two user tabs (priv-1, priv-2).
+    const firstNav = await tools.call(1, 's1', 'browser_navigate', {
+      url: 'http://localhost:5173/s1-only',
+    })
+    expect('result' in firstNav).toBe(true)
+    const ownedOnly = external.agentTab('s1')!
+
+    const secondTab = await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    expect('result' in secondTab).toBe(true)
+    const ownedSharedWithS2 = external.agentTab('s1')!
+
+    await external.shareTab('s1', 'priv-1')
+    await external.shareTab('s1', 'priv-2')
+
+    // Live session s2 also references ownedSharedWithS2 and priv-2, and owns its own tab.
+    await external.shareTab('s2', ownedSharedWithS2)
+    await external.shareTab('s2', 'priv-2')
+    const s2Nav = await tools.call(3, 's2', 'browser_navigate', {
+      url: 'http://localhost:5173/s2-only',
+    })
+    expect('result' in s2Nav).toBe(true)
+    const s2Owned = external.agentTab('s2')!
+
+    // setSessions() reconciliation must stay detach-only and never close browser tabs.
+    const thirdNav = await tools.call(4, 's-reconcile', 'browser_navigate', {
+      url: 'http://localhost:5173/reconcile',
+    })
+    expect('result' in thirdNav).toBe(true)
+    const reconciledOwned = external.agentTab('s-reconcile')!
+    external.setSessions(['s1', 's2'])
+    await vi.waitFor(() => {
+      expect(external.tabTarget(reconciledOwned)).toBeNull()
+    })
+    expect(server.targets.has(reconciledOwned)).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === reconciledOwned,
+      ),
+    ).toBe(false)
+
+    // Ending s1 closes its unreferenced owned tab, preserves ownedSharedWithS2 for live s2,
+    // detaches priv-1 without closing it, and leaves priv-2 untouched for live s2.
+    external.endSessions(['s1'])
+    await vi.waitFor(() => {
+      expect(server.targets.has(ownedOnly)).toBe(false)
+      expect(external.tabTarget('priv-1')).toBeNull()
+    })
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === ownedOnly,
+      ),
+    ).toBe(true)
+    expect(server.targets.has(ownedSharedWithS2)).toBe(true)
+    expect(external.tabTarget(ownedSharedWithS2)).not.toBeNull()
+    expect(server.targets.has('priv-1')).toBe(true)
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === 'priv-1',
+      ),
+    ).toBe(false)
+    expect(server.targets.has('priv-2')).toBe(true)
+    expect(external.tabTarget('priv-2')).not.toBeNull()
+    expect(server.targets.has(s2Owned)).toBe(true)
+    expect(external.sessionState('s1').tabs).toEqual([])
+  })
+
+  it('rolls back newly created about:blank tabs in load() on attach or navigate failure, without closing reused tabs (#5907)', async () => {
+    const { server, external } = await setup()
+
+    // 1. Attach failure on a brand-new about:blank tab rolls it back and closes the target.
+    server.failNextAttachError = 'Attach refused'
+    const targetsBeforeAttachFail = new Set(server.targets.keys())
+    await expect(external.load('s-attach-fail', 'http://localhost:5173/a')).rejects.toThrow(
+      /Attach refused/,
+    )
+    expect(external.agentTab('s-attach-fail')).toBeNull()
+    expect(external.sessionState('s-attach-fail').tabs).toEqual([])
+    expect(new Set(server.targets.keys())).toEqual(targetsBeforeAttachFail)
+    expect(server.commands.some((c) => c.method === 'Target.closeTarget')).toBe(true)
+
+    // 2. Navigate failure on a brand-new about:blank tab rolls it back and closes the target.
+    server.failNavigateUrls.set('http://localhost:5173/broken', 'net::ERR_CONNECTION_REFUSED')
+    const closeCountBeforeNavFail = server.commands.filter(
+      (c) => c.method === 'Target.closeTarget',
+    ).length
+    await expect(external.load('s-nav-fail', 'http://localhost:5173/broken')).rejects.toThrow(
+      /ERR_CONNECTION_REFUSED/,
+    )
+    expect(external.agentTab('s-nav-fail')).toBeNull()
+    expect(external.sessionState('s-nav-fail').tabs).toEqual([])
+    expect(server.commands.filter((c) => c.method === 'Target.closeTarget').length).toBeGreaterThan(
+      closeCountBeforeNavFail,
+    )
+
+    // 3. Navigate failure on an existing reused tab keeps the tab open and assigned to the session.
+    await external.load('s-reuse', 'http://localhost:5173/ok')
+    const existingTabId = external.agentTab('s-reuse')!
+    expect(server.targets.has(existingTabId)).toBe(true)
+    await expect(external.load('s-reuse', 'http://localhost:5173/broken')).rejects.toThrow(
+      /ERR_CONNECTION_REFUSED/,
+    )
+    expect(external.agentTab('s-reuse')).toBe(existingTabId)
+    expect(server.targets.has(existingTabId)).toBe(true)
+    expect(external.sessionState('s-reuse').tabs.map((t) => t.id)).toEqual([existingTabId])
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.closeTarget' && c.params.targetId === existingTabId,
+      ),
+    ).toBe(false)
   })
 })

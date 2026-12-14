@@ -25,6 +25,7 @@ import tools from './fixtures/tools.json'
 import {
   activeBranch,
   forkEntry,
+  isMachineSubagentTitle,
   mcpTool,
   piLastRequest,
   rewindEntry,
@@ -1182,5 +1183,96 @@ describe('pi-subagents tool semantics and subagent-notify custom messages (#5556
       },
     })
     expect(thread.order).toEqual([])
+  })
+
+  it('skips session_info title updates for subagent sessions and machine-generated subagent names (#5856)', () => {
+    const makeState = (origin: 'user' | 'subagent', title: string | null) =>
+      threadFromSnapshot({
+        session: {
+          id: 's-title',
+          agentId: 'pi',
+          projectPath: CWD,
+          acpSessionId: 'pi-s-title',
+          title,
+          status: 'ready',
+          createdAt: 0,
+          updatedAt: 0,
+          config: [],
+          commands: [],
+          usage: null,
+          error: null,
+          turnStartedAt: null,
+          turnStartUsed: null,
+          parentId: origin === 'subagent' ? 'parent-1' : null,
+          origin,
+          subagent:
+            origin === 'subagent'
+              ? { description: null, canCancel: false, stateKnown: true, stopReason: null }
+              : null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries: [],
+        seq: 0,
+      })
+
+    const ctxFor = (thread: ReturnType<typeof makeState>): MapperContext => ({
+      thread,
+      replaying: true,
+      cancelling: false,
+      scope: newTurnScope(),
+      now: 1000,
+      nextId: () => 'e:1',
+      sessionIdFor: () => null,
+    })
+
+    const machineName = 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001'
+    expect(isMachineSubagentTitle(machineName)).toBe(true)
+
+    // 1. Subagent origin ignores both session_info and session_info_changed (even with non-machine names).
+    const defaultMapper = new SessionMapper(CWD)
+    const subCtx = ctxFor(makeState('subagent', 'delegate'))
+    expect(
+      defaultMapper.entry(
+        { type: 'session_info', id: 'si-1', parentId: null, name: 'Other' },
+        subCtx,
+      ),
+    ).toBeNull()
+    expect(defaultMapper.event({ type: 'session_info_changed', name: 'Other' }, subCtx)).toBeNull()
+
+    // 2. Explicit ignoreSessionInfo option also suppresses session_info regardless of origin.
+    const subagentMapper = new SessionMapper(CWD, undefined, { ignoreSessionInfo: true })
+    const userCtx = ctxFor(makeState('user', 'delegate'))
+    expect(
+      subagentMapper.entry(
+        { type: 'session_info', id: 'si-2', parentId: null, name: 'Internal' },
+        userCtx,
+      ),
+    ).toBeNull()
+
+    // 3. Machine-generated subagent-<agent>-<uuid> names are rejected even on a default mapper.
+    expect(
+      defaultMapper.entry(
+        { type: 'session_info', id: 'si-3', parentId: null, name: machineName },
+        userCtx,
+      ),
+    ).toBeNull()
+    expect(
+      defaultMapper.event({ type: 'session_info_changed', name: machineName }, userCtx),
+    ).toBeNull()
+
+    // 4. Normal user sessions still apply regular session_info titles and title clears.
+    const normalOut = defaultMapper.entry(
+      { type: 'session_info', id: 'si-4', parentId: null, name: 'Refactor cache' },
+      userCtx,
+    )
+    expect(normalOut?.effects).toEqual([{ kind: 'title', title: 'Refactor cache' }])
+
+    const clearedOut = defaultMapper.entry(
+      { type: 'session_info', id: 'si-5', parentId: null, name: '' },
+      userCtx,
+    )
+    expect(clearedOut?.effects).toEqual([{ kind: 'title', title: null }])
   })
 })

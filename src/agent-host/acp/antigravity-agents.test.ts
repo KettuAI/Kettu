@@ -287,8 +287,8 @@ describe('an added Google Antigravity agent', () => {
       expect(status.capabilities.rewind).toBeUndefined()
     }
 
-    // agy 1.5.28+: pre-init status enables native turn-level forkAtMessage while retaining
-    // fallback for legacy cached replies without messageIds.
+    // agy 1.5.28+: pre-init status enables native turn-level forkAtMessage and rewind while
+    // retaining fallback for legacy cached replies without messageIds.
     const v28Run = await manager(program, folder, { version: '1.5.28' })
     await v28Run.agents.detectAll()
     for (const id of ['antigravity', 'antigravity~work'] as const) {
@@ -296,7 +296,7 @@ describe('an added Google Antigravity agent', () => {
       expect(status.capabilities.forkSession).toBe(true)
       expect(status.capabilities.forkAtMessage).toBe(true)
       expect(status.capabilities.forkAtMessageFallback).toBe(true)
-      expect(status.capabilities.rewind).toBeUndefined()
+      expect(status.capabilities.rewind).toBe(true)
     }
   })
 

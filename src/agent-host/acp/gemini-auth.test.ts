@@ -78,7 +78,6 @@ function baseHooks(env: Record<string, string>): AcpHooks {
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
     traffic: () => {},
     account: () => {},
-    signInEnds: () => {},
     ignored: () => {},
     log: () => {},
   }

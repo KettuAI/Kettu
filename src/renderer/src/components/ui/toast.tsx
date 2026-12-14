@@ -3,9 +3,11 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type RefObject,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -16,7 +18,30 @@ import {
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { isComposerMenuOpen, subscribeComposerMenuOpen } from '@renderer/lib/composer-menu-state'
+import {
+  attachProtectedShadowMirror,
+  createProtectedRootElement,
+  hideTopLayer,
+  registerOverlayShadowRoot,
+} from '@renderer/lib/protected-surface'
+import {
+  createToastFloorStore,
+  PROTECTED_TOP_LAYER_CLASS,
+  resolveToastAnchorLayout,
+  resolveToastFloorTop,
+  type ToastAnchorLayout,
+  type ToastFloorCandidate,
+} from '@renderer/lib/protected-surface-core'
+import {
+  activateTopLayer,
+  deactivateTopLayer,
+  getActivePageElevatedRects,
+  nextTopLayerId,
+  subscribeTopLayerChange,
+} from '@renderer/lib/top-layer'
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 
 /** What a toast reports, which picks its icon and its color. */
 export type ToastTone = 'success' | 'warning' | 'info'
@@ -279,26 +304,18 @@ export function useToastArea(
   }, [slot, element, enabled])
 }
 
-// What toasts sit above at the bottom of the area, such as the active composer and its open tray,
-// so bottom toasts never cover the composer input focus area.
-type ToastFloorSlot = 'composer' | 'tray'
-const floors: Record<ToastFloorSlot, HTMLElement | null> = { composer: null, tray: null }
-let floorSnapshot: readonly HTMLElement[] = []
-const floorListeners = new Set<() => void>()
-const subscribeFloor = (listener: () => void) => {
-  floorListeners.add(listener)
-  return () => floorListeners.delete(listener)
-}
-const currentFloors = () => floorSnapshot
+// What toasts sit above at the bottom of the area, such as the active composer, its open tray,
+// and the visible scroll-to-bottom pill, so bottom toasts never cover interactive bottom controls.
+export type ToastFloorSlot = 'composer' | 'tray' | 'scroll-bottom'
+const floorStore = createToastFloorStore<ToastFloorSlot, HTMLElement>([
+  'composer',
+  'tray',
+  'scroll-bottom',
+])
+const subscribeFloor = (listener: () => void) => floorStore.subscribe(listener)
+const currentFloors = () => floorStore.snapshot()
 
-function setFloor(slot: ToastFloorSlot, element: HTMLElement | null) {
-  if (floors[slot] === element) return
-  floors[slot] = element
-  floorSnapshot = Object.values(floors).filter((el): el is HTMLElement => el !== null)
-  floorListeners.forEach((listener) => listener())
-}
-
-/** Keeps bottom toasts above `element` while `enabled`, clear of the composer and open tray. */
+/** Keeps bottom toasts above `element` while `enabled`, clear of composer, tray, and jump pill. */
 export function useToastFloor(
   slot: ToastFloorSlot,
   element: RefObject<HTMLElement | null>,
@@ -307,11 +324,64 @@ export function useToastFloor(
   useLayoutEffect(() => {
     if (!enabled) return
     const target = element.current
-    setFloor(slot, target)
+    floorStore.set(slot, target)
     return () => {
-      if (floors[slot] === target) setFloor(slot, null)
+      floorStore.release(slot, target)
     }
   }, [slot, element, enabled])
+}
+
+function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null {
+  if (!el.isConnected) return null
+  const floorRect = el.getBoundingClientRect()
+  const height = Math.max(floorRect.height, el.offsetHeight)
+  if (!(height > 0)) return null
+  let restingTop: number | null = null
+  const parent = el.offsetParent
+  if (parent instanceof HTMLElement && typeof window !== 'undefined') {
+    const style = window.getComputedStyle(el)
+    const hasOwnTransform =
+      (style.transform !== '' && style.transform !== 'none') ||
+      (style.translate !== '' && style.translate !== 'none') ||
+      (style.scale !== '' && style.scale !== 'none')
+    if (hasOwnTransform) {
+      const parentRect = parent.getBoundingClientRect()
+      restingTop = parentRect.top + parent.clientTop + el.offsetTop - parent.scrollTop
+    }
+  }
+  return {
+    top: floorRect.top,
+    height,
+    restingTop,
+  }
+}
+
+interface ToastHostRecord {
+  layerId: string
+  host: HTMLDivElement
+  topLayer: HTMLDivElement
+  rootEl: HTMLDivElement
+  cleanupMirror: () => void
+  cleanupOverlayRegistry: () => void
+}
+
+function createToastHostRecord(): ToastHostRecord {
+  const layerId = nextTopLayerId('host-toast')
+  const host = document.createElement('div')
+  host.setAttribute('data-kettu-top-layer', 'toast')
+  const shadowRoot = host.attachShadow({ mode: 'open' })
+  const topLayer = document.createElement('div')
+  topLayer.setAttribute('popover', 'manual')
+  topLayer.className = PROTECTED_TOP_LAYER_CLASS
+  const rootEl = createProtectedRootElement()
+  topLayer.appendChild(rootEl)
+  shadowRoot.appendChild(topLayer)
+  // Mount as a sibling of <body> inside a shadow root so third-party theme CSS cannot stretch the
+  // toast layer across the viewport to cover elevated inline trust cards.
+  document.documentElement.appendChild(host)
+  const cleanupMirror = attachProtectedShadowMirror(shadowRoot, 'overlay', rootEl)
+  const cleanupOverlayRegistry = registerOverlayShadowRoot(shadowRoot)
+  return { layerId, host, topLayer, rootEl, cleanupMirror, cleanupOverlayRegistry }
 }
 
 /** The toasts' layer, mounted once at the app's root. */
@@ -321,75 +391,199 @@ export function Toaster() {
   const shown = useSyncExternalStore(subscribe, anyOpen)
   const area = useSyncExternalStore(subscribeArea, currentArea)
   const floorElements = useSyncExternalStore(subscribeFloor, currentFloors)
+  const composerMenuOpen = useSyncExternalStore(subscribeComposerMenuOpen, isComposerMenuOpen)
+  const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom')
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
+  const hostRef = useRef<ToastHostRecord | null>(null)
   const frame = useRef<HTMLDivElement>(null)
+  const prevLayoutRef = useRef<ToastAnchorLayout | null>(null)
+  const floorAnimRef = useRef<Animation | null>(null)
+
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    const record = createToastHostRecord()
+    hostRef.current = record
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync shadow portal container lifecycle
+    setPortalRoot(record.rootEl)
+    return () => {
+      floorAnimRef.current?.cancel()
+      floorAnimRef.current = null
+      prevLayoutRef.current = null
+      deactivateTopLayer(record.layerId)
+      hideTopLayer(record.topLayer)
+      record.cleanupOverlayRegistry()
+      record.cleanupMirror()
+      record.host.remove()
+      hostRef.current = null
+      setPortalRoot(null)
+    }
+  }, [])
+
+  // Enter the controlled Top Layer only while at least one toast is active so closed toast hosts
+  // keep zero idle Top Layer footprint.
+  useLayoutEffect(() => {
+    const record = hostRef.current
+    if (!record) return
+    if (shown) {
+      activateTopLayer({ id: record.layerId, element: record.topLayer, tier: 'toast' })
+    } else {
+      deactivateTopLayer(record.layerId)
+      hideTopLayer(record.topLayer)
+    }
+  }, [shown, portalRoot])
+
   // A toast can cover the browser pane's native view when it overlaps it, without holding a
   // hover-peeking sidebar open.
   useEffect(() => {
     useOverlayStore.getState().set(id, shown, { passive: true })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown])
-  // The frame stays above dialogs and below open menus as a zero-height bottom anchor strip over
-  // the area so it never covers the viewport while still centring the inline toast stack.
+
+  // Position the zero-height anchor strip over the active area, shifting to top-center whenever an
+  // elevated inline approval card occupies the bottom toast zone.
   useLayoutEffect(() => {
     const box = frame.current
     if (!box) return
-    if (!area) {
-      box.style.inset = 'auto 0 0 0'
-      box.style.width = ''
-      box.style.height = '0px'
-      return
-    }
     const fit = () => {
-      const { left, top, width, height, bottom } = area.getBoundingClientRect()
-      let floorTop = bottom
-      for (const el of floorElements) {
-        if (!el.isConnected) continue
-        const rect = el.getBoundingClientRect()
-        if (rect.height > 0 && rect.top < floorTop) floorTop = rect.top
+      const elevatedRects = getActivePageElevatedRects()
+      if (!area) {
+        const viewportRect = {
+          left: 0,
+          top: 0,
+          right: window.innerWidth,
+          bottom: window.innerHeight,
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }
+        const resolved = resolveToastAnchorLayout({
+          area: viewportRect,
+          floorTop: viewportRect.bottom,
+          elevatedRects,
+        })
+        prevLayoutRef.current = null
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = null
+        setPlacement((prev) => (prev === resolved.placement ? prev : resolved.placement))
+        box.style.inset =
+          resolved.placement === 'top' ? `${resolved.anchorTop}px 0 auto 0` : 'auto 0 0 0'
+        box.style.width = ''
+        box.style.height = '0px'
+        return
       }
-      const clearance = Math.max(0, bottom - floorTop)
-      // Leave enough vertical room so toasts never crowd the top header or top overlays.
-      const minHeight = Math.min(height, 160)
-      const boxHeight = Math.max(minHeight, height - clearance)
-      box.style.inset = `${top + boxHeight}px auto auto ${left}px`
-      box.style.width = `${width}px`
+      const rect = area.getBoundingClientRect()
+      const candidates: ToastFloorCandidate[] = []
+      for (const el of floorElements) {
+        const measured = measureToastFloorCandidate(el)
+        if (measured) candidates.push(measured)
+      }
+      const floorTop = resolveToastFloorTop(rect.bottom, candidates)
+      const resolved = resolveToastAnchorLayout({
+        area: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+        floorTop,
+        elevatedRects,
+      })
+      const prevLayout = prevLayoutRef.current
+      prevLayoutRef.current = resolved
+      setPlacement((prev) => (prev === resolved.placement ? prev : resolved.placement))
+      box.style.inset = `${resolved.anchorTop}px auto auto ${resolved.left}px`
+      box.style.width = `${resolved.width}px`
       box.style.height = '0px'
+      const shouldGlide =
+        shown &&
+        prevLayout !== null &&
+        prevLayout.placement === 'bottom' &&
+        resolved.placement === 'bottom' &&
+        prevLayout.left === resolved.left &&
+        prevLayout.width === resolved.width &&
+        Math.abs(prevLayout.anchorTop - resolved.anchorTop) > 0.5 &&
+        typeof box.animate === 'function' &&
+        !prefersReducedMotion()
+      if (shouldGlide) {
+        const deltaY = prevLayout.anchorTop - resolved.anchorTop
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = box.animate(
+          [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+          { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        )
+      } else if (
+        prevLayout !== null &&
+        (prevLayout.placement !== resolved.placement ||
+          prevLayout.left !== resolved.left ||
+          prevLayout.width !== resolved.width)
+      ) {
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = null
+      }
     }
     fit()
-    const resizeDefer = createShellResizeDeferrer(area, fit)
+    const resizeDefer = area ? createShellResizeDeferrer(area, fit) : null
     const observer = new ResizeObserver(() => {
-      if (resizeDefer.defer()) return
+      if (resizeDefer?.defer()) return
       fit()
     })
-    observer.observe(area)
-    for (const el of floorElements) observer.observe(el)
-    const shell = area.closest<HTMLElement>('.ui-as-app')
+    if (area) observer.observe(area)
+    const observedParents = new Set<HTMLElement>()
+    const onFloorTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === event.currentTarget) fit()
+    }
+    for (const el of floorElements) {
+      observer.observe(el)
+      el.addEventListener('transitionend', onFloorTransitionEnd)
+      const parent = el.offsetParent
+      if (parent instanceof HTMLElement && parent !== area && !observedParents.has(parent)) {
+        observedParents.add(parent)
+        observer.observe(parent)
+      }
+    }
+    const shell = area?.closest<HTMLElement>('.ui-as-app')
     const onShellTransitionEnd = (event: TransitionEvent) => {
       if (event.target === shell && event.propertyName === 'grid-template-columns') fit()
     }
     shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
+    const unsubscribeTopLayer = subscribeTopLayerChange(fit)
     return () => {
-      resizeDefer.dispose()
+      resizeDefer?.dispose()
       observer.disconnect()
+      for (const el of floorElements) {
+        el.removeEventListener('transitionend', onFloorTransitionEnd)
+      }
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)
+      unsubscribeTopLayer()
     }
-  }, [area, floorElements, shown])
-  return (
+  }, [area, floorElements, shown, portalRoot])
+
+  const hideForComposerMenu = placement === 'bottom' && composerMenuOpen
+
+  if (!portalRoot) return null
+  return createPortal(
     <div
       ref={frame}
       data-kettu-slot="toast"
-      className="kettu-toasts pointer-events-none fixed z-(--layer-toast)"
+      data-toast-placement={placement}
+      className="kettu-toasts fixed z-(--layer-toast)"
+      style={{
+        pointerEvents: 'none',
+        ...(hideForComposerMenu ? { opacity: 0, visibility: 'hidden' } : undefined),
+      }}
     >
       <AffectToaster
         inline
-        position="bottom-center"
+        position={placement === 'top' ? 'top-center' : 'bottom-center'}
         label={t('toasts.region')}
         closeLabel={t('actions.dismiss')}
         overlayLayer={shown}
         className="pointer-events-auto app-region-no-drag"
       />
-    </div>
+    </div>,
+    portalRoot,
   )
 }

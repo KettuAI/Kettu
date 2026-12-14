@@ -26,6 +26,7 @@ import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publi
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
+import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
@@ -69,6 +70,7 @@ import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
+import type { RelayGroup, RelayRoutingMode } from './remote/relay'
 import type {
   DirectSettings,
   HostSettings,
@@ -1093,12 +1095,17 @@ export type MainToRemoteHost =
       /** The Ed25519 seed to sign in to the relay with, in base64. Never logged. */
       relayKey?: string
     }
-  // Use the Kettu relay turned on or off, explicit official regions changed, or the owner's own
-  // relay chosen, changed or left.
+  // Cloud relay groups, routing mode/order, or self-hosted relays changed.
   | {
       type: 'remote-host:relay'
       enabled: boolean
+      officialEnabled?: boolean
+      communityEnabled?: boolean
+      relayGroups?: RelayGroup[]
+      mode?: RelayRoutingMode
+      order?: string[]
       own?: OwnRelayInit | null
+      owns?: OwnRelayInit[]
       regions?: string[] | null
     }
   // Whether devices of the account find this host on the relay; off ends the open request.
@@ -1251,6 +1258,12 @@ export type MainToRemoteHost =
   | { type: 'remote-host:client-pace'; ms: number }
   // 将一个桌面窗口的直连事件 MessagePort 移交给 remote-host，高频事件直发窗口。
   | { type: 'remote-host:connect-window'; windowId: number }
+  // 将一个桌面窗口的远程桌面二进制 Data Lane 观看端口移交给 remote-host。
+  | {
+      type: 'remote-host:open-rd-viewer'
+      hostId: string
+      params?: RemoteDesktopBinaryViewerOpenParams
+    }
   // 按桌面窗口独立设置远端补丁节拍（0ms 立即冲刷积压补丁）。
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
@@ -1311,8 +1324,10 @@ export type MainToRemoteHost =
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
-/** A relay the owner runs, which the host signs in to alone, with its access key. */
+/** A self-hosted relay entry handed to remote-host with its isolated access key. */
 export interface OwnRelayInit {
+  id?: string
+  name?: string | null
   url: string
   pin: string | null
   /** The relay's access key. Never logged. */
@@ -1323,8 +1338,18 @@ export interface OwnRelayInit {
 export interface RelayInit {
   /** The main relay's origin, which lists the regions. */
   url: string
-  /** Use the Kettu relay, as the setting is. */
+  /** Whether any cloud relay pool (official or community) is enabled. */
   enabled: boolean
+  /** Whether the paid official relay pool is enabled on this host. */
+  officialEnabled?: boolean
+  /** Whether the community relay pool is enabled on this host. */
+  communityEnabled?: boolean
+  /** Cloud relay groups entitled by the signed-in account. */
+  relayGroups?: RelayGroup[]
+  /** Host routing mode (`'priority'` or `'auto'`). */
+  mode?: RelayRoutingMode
+  /** Host routing slot priority order (`'official'`, `'community'`, `'own:<id>'`). */
+  order?: string[]
   /**
    * The 32-byte Ed25519 seed the host signs in with, in base64; absent while remote access is
    * off. Never logged.
@@ -1337,8 +1362,10 @@ export interface RelayInit {
    * null or absent before. Never logged.
    */
   relayToken?: string | null
-  /** The owner's own relay, used in place of the Kettu relay; null or absent for none. */
+  /** Legacy primary self-hosted relay; null or absent for none. */
   own?: OwnRelayInit | null
+  /** All enabled self-hosted relays in host priority order, each with its own access key. */
+  owns?: OwnRelayInit[]
   /** Explicit host-selected official relay region ids, or null/absent for automatic selection. */
   regions?: string[] | null
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
@@ -1364,16 +1391,26 @@ export interface RemoteHostStatus {
    * in the desktop app.
    */
   sshPort?: number | null
-  /** Each relay the host signs in to and how it is doing; none while it signs in to none. */
+  /** Combined cloud relays the host signs in to and how each is doing. */
   relays: RelayStatus[]
-  /** Every usable official region from the signed list with connection state and measured RTT. */
+  /** Paid official-tier relay connections when enabled and entitled. */
+  officialRelays?: RelayStatus[]
+  /** Community-tier and fallback main relay connections when enabled. */
+  communityRelays?: RelayStatus[]
+  /** Every usable cloud region from the signed list with connection state and measured RTT. */
   availableRelays?: RelayRegionStatus[]
-  /** The owner's own relay while it is the one in use, as its `GET /v1` and pings say. */
+  /** Legacy primary self-hosted relay status, kept for backward compatibility. */
   ownRelay?: OwnRelayStatus
+  /** All enabled self-hosted relays with their live status, version, RTT, and features. */
+  ownRelays?: OwnRelayStatus[]
 }
 
-/** What Settings shows of the owner's own relay beside its connection. */
+/** Live status of one self-hosted relay reported by the remote host. */
 export interface OwnRelayStatus {
+  id?: string
+  name?: string | null
+  url?: string
+  pinned?: boolean
   /** The relay program's version, null until it says. */
   version: string | null
   /** The host's round trip to it in milliseconds, null before the first. */
@@ -1382,6 +1419,8 @@ export interface OwnRelayStatus {
   web: boolean
   /** Independent connection state of the own relay socket. */
   connection?: RelayConnection
+  /** Discovered features from `GET /v1`, when known. */
+  features?: string[]
 }
 
 /** Direct connections, as the remote host runs them. */
@@ -1447,14 +1486,14 @@ export type RemoteHostToMain =
       type: 'remote-host:open-remote-desktop-port'
       requestId: number
       device: PortDevice
-      via?: 'direct' | 'relay'
+      via?: 'direct' | 'p2p' | 'relay'
     }
   // A binary Data Lane bridge port (`rd/control` or `rd/video`) to main; answered by remote-host:port.
   | {
       type: 'remote-host:open-remote-desktop-lane-port'
       requestId: number
       device: PortDevice
-      via: 'direct' | 'relay'
+      via: 'direct' | 'p2p' | 'relay'
       channel: string
       meta?: Record<string, unknown>
     }

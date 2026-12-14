@@ -3,6 +3,7 @@ import { useSortable } from '@dnd-kit/react/sortable'
 import { ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit } from '@shared/agent-host'
+import { resolvePlanCardFaceLayout } from '@shared/plan-limits'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
 import { PlanRings } from '@renderer/components/plan-rings'
@@ -147,9 +148,13 @@ function CardFace({ card }: { card: PlanCard }) {
     const amount = planAmount(window.amount.used, window.amount.total, window.amount.unit, unit)
     return [{ id: window.id, amount }]
   })
+  const { hasFooterRows, centerBody } = resolvePlanCardFaceLayout({
+    amountCount: amounts.length,
+    balanceCount: card.balances.length,
+  })
   return (
     <>
-      <span className="flex h-4 min-w-0 items-center gap-1.25">
+      <span className="flex h-4 min-w-0 shrink-0 items-center gap-1.25">
         <AgentMark agent={card.agentId} hostId={card.hostId} size={14} />
         <span className="min-w-0 truncate text-small font-medium text-primary">{card.name}</span>
         {card.tier && (
@@ -159,12 +164,12 @@ function CardFace({ card }: { card: PlanCard }) {
         )}
       </span>
       {scopedHost && (
-        <span className="mt-0.5 flex min-w-0 items-center gap-1 text-badge leading-3.5 text-tertiary">
+        <span className="mt-0.5 flex min-w-0 shrink-0 items-center gap-1 text-badge leading-3.5 text-tertiary">
           <HostIcon platform={hostInfo.platform} className="size-2.75 shrink-0" />
           <span className="min-w-0 truncate">{scopedHost}</span>
         </span>
       )}
-      <span className="mt-1.75 flex min-w-0 items-center gap-2.25">
+      <span className={cn('mt-1.75 flex min-w-0 items-center gap-2.25', centerBody && 'flex-1')}>
         <span className="relative flex shrink-0">
           {count > 0 ? (
             <PlanRings
@@ -184,7 +189,7 @@ function CardFace({ card }: { card: PlanCard }) {
             <span aria-hidden className="size-9 shrink-0 rounded-full border border-border-soft" />
           )}
           {card.resets && (
-            <span className="absolute -right-1.5 -bottom-1 flex h-3.5 items-center justify-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--shell-accent)_14%,var(--bg-surface))] px-1.25 text-badge leading-3.5 font-medium text-(--primary-foreground) tabular shadow-[0_0_0_1.5px_var(--bg-surface)]">
+            <span className="absolute -right-1.5 -bottom-px flex h-3.5 items-center justify-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--shell-accent)_14%,var(--bg-surface))] px-1.25 text-badge leading-3.5 font-medium text-(--primary-foreground) tabular shadow-[0_0_0_1.5px_var(--bg-surface)]">
               <Icon icon={ArrowReloadHorizontalIcon} size={10} />
               <span aria-hidden>{card.resets.count}</span>
               <span className="sr-only">
@@ -230,34 +235,38 @@ function CardFace({ card }: { card: PlanCard }) {
           })}
         </span>
       </span>
-      {amounts.map(({ id, amount }) => (
-        <span
-          key={id}
-          className="-mt-px min-w-0 truncate text-badge leading-3.25 text-tertiary tabular whitespace-nowrap"
-          title={amount}
-        >
-          {amount}
+      {hasFooterRows && (
+        <span className="mt-1 flex min-w-0 flex-col gap-0.5">
+          {amounts.map(({ id, amount }) => (
+            <span
+              key={id}
+              className="min-w-0 truncate text-badge leading-3.25 text-tertiary tabular whitespace-nowrap"
+              title={amount}
+            >
+              {amount}
+            </span>
+          ))}
+          {card.balances.map((balance) => (
+            <span
+              key={`${balance.label}/${balance.currency}`}
+              className="flex min-w-0 justify-between gap-0 text-badge leading-3.25 tracking-tight whitespace-nowrap"
+            >
+              <span className="min-w-0 truncate text-tertiary">{balanceLabel(balance.label)}</span>
+              <span className="shrink-0 text-primary tabular">
+                {planBalance(
+                  balance.amount,
+                  balance.currency,
+                  balance.currency === 'credits'
+                    ? t('usage:limits.units.credits')
+                    : balance.currency === 'requests'
+                      ? t('usage:limits.units.premiumRequests')
+                      : balance.currency,
+                )}
+              </span>
+            </span>
+          ))}
         </span>
-      ))}
-      {card.balances.map((balance) => (
-        <span
-          key={`${balance.label}/${balance.currency}`}
-          className="-mt-px flex min-w-0 justify-between gap-0 text-badge leading-3.25 tracking-tight whitespace-nowrap"
-        >
-          <span className="min-w-0 truncate text-tertiary">{balanceLabel(balance.label)}</span>
-          <span className="shrink-0 text-primary tabular">
-            {planBalance(
-              balance.amount,
-              balance.currency,
-              balance.currency === 'credits'
-                ? t('usage:limits.units.credits')
-                : balance.currency === 'requests'
-                  ? t('usage:limits.units.premiumRequests')
-                  : balance.currency,
-            )}
-          </span>
-        </span>
-      ))}
+      )}
     </>
   )
 }

@@ -45,6 +45,7 @@
     "sentTitle": "Sent – it'll take it from here",
     "sentKeptDefault": "Kept the default",
     "sentArchived": "Archived",
+    "sentDeclined": "Declined",
     "replySentToast": "Sent follow-up note to session",
     "movedToEnd": "Moved to the end of the list",
     "nudgeWriteAnswer": "Write an answer first",

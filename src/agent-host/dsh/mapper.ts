@@ -12,6 +12,7 @@ import type {
   ToolKind,
 } from '@shared/thread'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { patchFiles } from '../cline/mapper'
 import { fenced } from '../codex/mapper'
 import { t } from '../i18n'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
@@ -67,6 +68,28 @@ function str(value: unknown): string | null {
 
 function absolute(cwd: string, file: string): string {
   return path.isAbsolute(file) ? file : path.resolve(cwd, file)
+}
+
+/** A file as a title names it: within the session's folder, by its path from there. */
+function shown(cwd: string, file: string): string {
+  const inside = path.relative(cwd, absolute(cwd, file))
+  return inside === '' || inside.startsWith('..') || path.isAbsolute(inside) ? file : inside
+}
+
+/** Every file an `apply_patch` payload touches, in order without duplicates. */
+function patchPaths(patch: string, cwd: string): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  for (const line of toLf(patch).split('\n')) {
+    const match = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line)
+    if (!match) continue
+    const file = absolute(cwd, match[1]!.trim())
+    if (!seen.has(file)) {
+      seen.add(file)
+      paths.push(file)
+    }
+  }
+  return paths
 }
 
 /** The text of a message's blocks of `type`, joined. */
@@ -129,6 +152,21 @@ export function toolFacts(name: string, args: Record<string, unknown>, cwd: stri
         facts.content = [{ type: 'diff', path: absolute(cwd, file), oldText, newText }]
       }
       return facts
+    }
+    case 'apply_patch': {
+      const input = str(args.input) ?? ''
+      const files = patchFiles(input, cwd)
+      const paths = patchPaths(input, cwd)
+      const title =
+        paths.length === 1
+          ? t('dsh.tool.editFile', { path: shown(cwd, paths[0]!) })
+          : t('codex.tool.editFiles')
+      return {
+        title,
+        toolKind: 'edit',
+        locations: paths.map((entry) => ({ path: entry })),
+        content: files.map((entry) => ({ type: 'diff', ...entry })),
+      }
     }
     case 'glob': {
       const pattern = str(args.pattern) ?? ''
@@ -223,7 +261,10 @@ export function toolFacts(name: string, args: Record<string, unknown>, cwd: stri
 function isFileChange(meta: unknown): meta is FileChangeMeta {
   if (typeof meta !== 'object' || meta === null) return false
   const value = meta as Record<string, unknown>
-  return typeof value.path === 'string' && Array.isArray(value.diffs)
+  return (
+    Array.isArray(value.diffs) &&
+    (typeof value.path === 'string' || typeof value.stopped === 'boolean')
+  )
 }
 
 /** A result's text as the tool's output: a shell's printed text fenced, others as written. */
@@ -529,13 +570,19 @@ export class SessionMapper {
       for (const diff of diffs) {
         content.push({
           type: 'diff',
-          path: diff.path,
+          path: absolute(this.cwd, diff.path),
           oldText: diff.oldText,
           newText: diff.newText,
         })
       }
+      if (change?.stopped === true) content.push(...resultContent(call.name, text))
     } else if (call.name === 'write' || call.name === 'edit') {
       content.push(...existing.content)
+    } else if (call.name === 'apply_patch') {
+      if (existing.content.length > 0) content.push(...existing.content)
+      if (existing.content.length === 0 || change?.stopped === true) {
+        content.push(...resultContent(call.name, text))
+      }
     } else {
       content.push(...resultContent(call.name, text))
     }

@@ -29,10 +29,16 @@ export function SidebarCard({ rows }: { rows: RowDef[] }) {
     return page ? [{ row, page }] : []
   })
   const move = (from: number, to: number) => {
+    const moving = pages[from]?.page
+    const target = pages[to]?.page
+    if (!moving || !target || moving === target) return
     const next = [...order]
-    const [page] = next.splice(from, 1)
-    if (!page) return
-    next.splice(to, 0, page)
+    const fromIdx = next.indexOf(moving)
+    if (fromIdx < 0) return
+    next.splice(fromIdx, 1)
+    const toIdx = next.indexOf(target)
+    if (toIdx < 0) return
+    next.splice(from < to ? toIdx + 1 : toIdx, 0, moving)
     apply({ appearance: { sidebarOrder: next } })
   }
   return (

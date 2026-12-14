@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -32,6 +40,7 @@ import {
 import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isGloballyPinned, isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
+import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
@@ -167,14 +176,15 @@ import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInLabel, useNotices } from './notices'
-import { SignInEndCard } from './sign-in-end-card'
 import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
 import {
   NoProjectMenuItems,
   PinnedSortMenuItems,
   ProjectMenuItems,
   ProjectSortMenuItems,
+  SidebarPinsMenuItems,
 } from './project-menu'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { CreateProjectGroupDialog, DissolveProjectGroupDialog } from './project-group-dialog'
 import { ActivityGroupedProjectList, GroupedProjectList } from './project-group-list'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
@@ -221,6 +231,13 @@ export function SidebarList() {
   const expandedParents = useViewStore((s) => s.expandedParents)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
+  const prevHostFilterRef = useRef(hostFilter)
+  useLayoutEffect(() => {
+    const previous = prevHostFilterRef.current
+    prevHostFilterRef.current = hostFilter
+    const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
+    resetSidebarScrollForHostFilter(previous, hostFilter, scroller)
+  }, [hostFilter])
   const hostOrder = useViewStore((s) => s.hostOrder)
   // With other hosts, the list groups by host; with none, it is as it always was.
   const hosts = useMemo(
@@ -233,11 +250,21 @@ export function SidebarList() {
   )
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
+  const globalPins = useSettingsStore((s) => s.settings.appearance.sidebarPins === 'global')
   // The list has one Tab stop, chosen from the store so a hidden shown row leaves it to a header.
   const stopKey = useSessionsStore((s) =>
     tabStopKey(
       sidebarTabStop(
-        { main, collapsedProjects, expandedParents, hosts, away, projectSort, shownBotIds },
+        {
+          main,
+          collapsedProjects,
+          expandedParents,
+          hosts,
+          away,
+          projectSort,
+          shownBotIds,
+          globalPins,
+        },
         s.byId,
         projects,
         tasks,
@@ -341,28 +368,45 @@ export function SidebarList() {
                 />
               </>
             ) : (
-              <SortableList
-                className="kettu-side-hosts"
-                onMove={(from, to) => moveHost(hosts, from, to)}
-                onPress={toggleGroup}
-              >
-                {hosts.map((hostId, index) => (
-                  <HostSection
-                    key={hostId ?? THIS_COMPUTER}
-                    hostId={hostId}
-                    index={index}
+              <>
+                {globalPins && (
+                  <PinnedGroup
                     projects={visibleProjects}
                     allProjects={projects}
                     stop={stop}
+                    hosts={hosts}
+                    away={away}
                     onEdit={editProject}
                     onImport={importSessions}
                     onArchive={archiveProject}
                     onRemove={removeProject}
                     onCreateGroup={createGroup}
-                    onDissolveGroup={dissolveGroup}
                   />
-                ))}
-              </SortableList>
+                )}
+                <SortableList
+                  className="kettu-side-hosts"
+                  onMove={(from, to) => moveHost(hosts, from, to)}
+                  onPress={toggleGroup}
+                >
+                  {hosts.map((hostId, index) => (
+                    <HostSection
+                      key={hostId ?? THIS_COMPUTER}
+                      hostId={hostId}
+                      index={index}
+                      projects={visibleProjects}
+                      allProjects={projects}
+                      stop={stop}
+                      includePins={!globalPins}
+                      onEdit={editProject}
+                      onImport={importSessions}
+                      onArchive={archiveProject}
+                      onRemove={removeProject}
+                      onCreateGroup={createGroup}
+                      onDissolveGroup={dissolveGroup}
+                    />
+                  ))}
+                </SortableList>
+              </>
             )}
           </>
         ) : (
@@ -896,6 +940,7 @@ function HostSection({
   projects,
   allProjects,
   stop,
+  includePins = true,
   onEdit,
   onImport,
   onArchive,
@@ -908,6 +953,7 @@ function HostSection({
   projects: readonly Project[]
   allProjects: readonly Project[]
   stop: SidebarTabStop | null
+  includePins?: boolean
   onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
@@ -947,6 +993,7 @@ function HostSection({
   const hasPinnedRows = pinnedRows || pinnedTaskRows
   const hasPins =
     own.some((project) => project.pinnedAt != null) || (scratch && pinned) || hasPinnedRows
+  const hasShownPins = includePins && hasPins
   const hasProjects =
     own.some((project) => project.pinnedAt == null) || groups.length > 0 || (scratch && !pinned)
   const foldAll = () => {
@@ -968,12 +1015,14 @@ function HostSection({
       <LocateSessionMenuItem />
       <DropdownMenuSeparator />
       <ProjectSortMenuItems value={projectSort} onChange={setProjectSort} />
-      {canSortPinned && hasPinnedRows && (
+      {includePins && canSortPinned && hasPinnedRows && (
         <>
           <DropdownMenuSeparator />
           <HostPinnedSortMenuItems />
         </>
       )}
+      <DropdownMenuSeparator />
+      <SidebarPinsMenu />
       <DropdownMenuSeparator />
       {canCreateGroup && (
         <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
@@ -1032,25 +1081,36 @@ function HostSection({
             stop={stop}
             onToggle={() => toggleGroup(key)}
             handleRef={handleRef}
-            status={!open && <FoldedHostStatus hostId={hostId} projects={own} away={away} />}
+            status={
+              !open && (
+                <FoldedHostStatus
+                  hostId={hostId}
+                  projects={own}
+                  away={away}
+                  includePins={includePins}
+                />
+              )
+            }
             menu={menu}
             addMenu={away ? undefined : addMenu}
           />
-          {open && (
+          {open && (botCount > 0 || hasShownPins || hasProjects || !hasPins) && (
             <div className="kettu-host-body">
               <HostBots hostId={hostId} away={away} />
-              <PinnedGroup
-                projects={own}
-                allProjects={allProjects}
-                stop={stop}
-                hostId={hostId}
-                away={hostId !== null && away ? [hostId] : undefined}
-                onEdit={onEdit}
-                onImport={onImport}
-                onArchive={onArchive}
-                onRemove={onRemove}
-                onCreateGroup={onCreateGroup}
-              />
+              {includePins && (
+                <PinnedGroup
+                  projects={own}
+                  allProjects={allProjects}
+                  stop={stop}
+                  hostId={hostId}
+                  away={hostId !== null && away ? [hostId] : undefined}
+                  onEdit={onEdit}
+                  onImport={onImport}
+                  onArchive={onArchive}
+                  onRemove={onRemove}
+                  onCreateGroup={onCreateGroup}
+                />
+              )}
               {hasProjects && (
                 <div className="kettu-host-projects" role="group" aria-label={t('nav.projects')}>
                   <ProjectList
@@ -1111,37 +1171,64 @@ function HostPinnedSortMenuItems() {
   )
 }
 
+/** Where multi-computer pinned items appear, from the Pinned or host menu. */
+function SidebarPinsMenu() {
+  const value = useSettingsStore((s) => s.settings.appearance.sidebarPins)
+  return (
+    <SidebarPinsMenuItems
+      value={value}
+      onChange={(next) => {
+        useSettingsStore
+          .getState()
+          .update({ appearance: { sidebarPins: next } })
+          .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      }}
+    />
+  )
+}
+
 /** A folded host's most urgent status across its sessions and tasks, as a folded project shows. */
 function FoldedHostStatus({
   hostId,
   projects,
   away,
+  includePins = true,
 }: {
   hostId: string | null
   projects: readonly Project[]
   away: boolean
+  includePins?: boolean
 }) {
   const { t } = useTranslation('sidebar')
   const allProjects = useProjectsStore((s) => s.projects)
+  const noProjPinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const byId = useSessionsStore((s) => s.byId)
-  const folders = useMemo(() => projects.flatMap(projectFolders), [projects])
+  const scopedProjects = useMemo(
+    () => (includePins ? projects : projects.filter((project) => project.pinnedAt == null)),
+    [includePins, projects],
+  )
+  const folders = useMemo(() => scopedProjects.flatMap(projectFolders), [scopedProjects])
   const tasks = useTasksStore(
     useShallow((s) => [
       ...listedTasks(s.summaries, folders),
-      ...pinnedTasks(s.summaries).filter((task) => hostOfPath(task.projectPath) === hostId),
+      ...(includePins
+        ? pinnedTasks(s.summaries).filter((task) => hostOfPath(task.projectPath) === hostId)
+        : []),
     ]),
   )
   const status = useMemo(
     () =>
       collapsedFolderStatus(
         [
-          ...pinnedTree(byId).filter((node) => hostOfSession(node.summary) === hostId),
-          ...sessionTree(byId, null, hostId),
-          ...projects.flatMap((project) => projectSessionTree(byId, project, allProjects)),
+          ...(includePins
+            ? pinnedTree(byId).filter((node) => hostOfSession(node.summary) === hostId)
+            : []),
+          ...(includePins || !noProjPinned ? sessionTree(byId, null, hostId) : []),
+          ...scopedProjects.flatMap((project) => projectSessionTree(byId, project, allProjects)),
         ],
         { collapsed: true, away, tasks },
       ),
-    [byId, hostId, projects, allProjects, away, tasks],
+    [byId, hostId, scopedProjects, allProjects, away, tasks, includePins, noProjPinned],
   )
   if (!status) return null
   return <CollapsedFolderIndicator folder={status} label={folderStatusText(t, status.counts)} />
@@ -1924,10 +2011,19 @@ function PinnedGroup({
   const toggle = () => toggleGroup(PINNED_GROUP)
   const tabStopId = stop?.kind === 'session' ? stop.id : null
   const showSortControl = canSort && rows.length > 0
-  const sortMenuItems =
+  const showPlacementControl = !underHost && showHost
+  const showHeaderMenu = showSortControl || showPlacementControl
+  const headerMenuItems =
     sortMounted || ctxMounted ? (
-      <PinnedSortMenuItems value={sortMode} onChange={handlePinnedSortChange} />
+      <>
+        {showSortControl && (
+          <PinnedSortMenuItems value={sortMode} onChange={handlePinnedSortChange} />
+        )}
+        {showSortControl && showPlacementControl && <DropdownMenuSeparator />}
+        {showPlacementControl && <SidebarPinsMenu />}
+      </>
     ) : null
+  const headerToolLabel = showSortControl ? t('pinned.sortLabel') : t('pinned.placementLabel')
   const headerButton = (
     <button
       type="button"
@@ -2007,7 +2103,7 @@ function PinnedGroup({
       aria-label={t('pinned.label')}
     >
       <div className="kettu-pinned-head" data-menu={sortOpen || ctxOpen || undefined}>
-        {showSortControl ? (
+        {showHeaderMenu ? (
           <ContextMenu
             onOpenChange={setCtxOpen}
             onOpenChangeComplete={(next) => {
@@ -2015,12 +2111,12 @@ function PinnedGroup({
             }}
           >
             <ContextMenuTrigger render={headerButton} />
-            {ctxMounted && <ContextMenuContent>{sortMenuItems}</ContextMenuContent>}
+            {ctxMounted && <ContextMenuContent>{headerMenuItems}</ContextMenuContent>}
           </ContextMenu>
         ) : (
           headerButton
         )}
-        {showSortControl && (
+        {showHeaderMenu && (
           <DropdownMenu
             open={sortOpen}
             onOpenChange={setSortOpen}
@@ -2033,16 +2129,16 @@ function PinnedGroup({
                 <button
                   type="button"
                   tabIndex={-1}
-                  aria-label={t('pinned.sortLabel')}
-                  title={t('pinned.sortLabel')}
+                  aria-label={headerToolLabel}
+                  title={headerToolLabel}
                   className="ui-as-chat-row__tool kettu-pinned-sort"
                 />
               }
             >
-              <Glyph icon={ArrowUpDownIcon} size={13.5} />
+              <Glyph icon={showSortControl ? ArrowUpDownIcon : MoreHorizontalIcon} size={13.5} />
             </DropdownMenuTrigger>
             {sortMounted && (
-              <DropdownMenuContent align="start">{sortMenuItems}</DropdownMenuContent>
+              <DropdownMenuContent align="start">{headerMenuItems}</DropdownMenuContent>
             )}
           </DropdownMenu>
         )}
@@ -2077,12 +2173,11 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
 }
 
 /**
- * The cards over the account row: the web client's insecure page, agents that need sign-in, a
- * sign-in that ends soon, the offer to turn remote access on and one update card for Kettu and the
- * harnesses, never stacked.
+ * The cards over the account row: the web client's insecure page, agents that need sign-in, the
+ * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
  */
 export function SidebarNotices() {
-  const { signIn, signInEnd } = useNotices()
+  const { signIn } = useNotices()
   const { card, items, batch } = useUpdates()
   const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
@@ -2093,7 +2188,6 @@ export function SidebarNotices() {
     <>
       {insecure && <InsecureCard />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
-      {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {fleet ? (
@@ -2102,14 +2196,7 @@ export function SidebarNotices() {
         card && <UpdateCardView card={card} items={items} batch={batch} />
       )}
       <StarCard
-        blocked={
-          insecure ||
-          signIn.length > 0 ||
-          !!signInEnd ||
-          !!offer ||
-          idleBots.length > 0 ||
-          hasUpdateCard
-        }
+        blocked={insecure || signIn.length > 0 || !!offer || idleBots.length > 0 || hasUpdateCard}
       />
     </>
   )

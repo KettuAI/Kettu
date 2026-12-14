@@ -35,9 +35,12 @@ import {
   blockingTagToneOf,
   buildRunningNowTasks,
   countUnreadOpenMessages,
+  homeMessageViewModeOf,
   messageTagToneOf,
   orderBlockingItems,
   resolveHomeKeyAction,
+  resolveHomeMessagePrimary,
+  resolveHomeMessageSentFeedback,
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   type HomeTab,
@@ -762,7 +765,7 @@ export default function OverviewPage() {
   )
 
   const finishMessageAction = useCallback(
-    async (item: AgentInboxItem, answer: AgentInboxAnswer, customTitle?: string) => {
+    async (item: AgentInboxItem, answer: AgentInboxAnswer) => {
       if (msgBusyId) return
       const key = messageKey(item.id)
       const nextKey = nextOpenKeyAfter(key)
@@ -773,8 +776,15 @@ export default function OverviewPage() {
             ? await useAgentInboxStore.getState().archive(item.id)
             : await useAgentInboxStore.getState().answer(item.id, answer)
         const label = updated.done?.label || defaultAgentInboxAnswerLabel(item, answer)
+        const feedback = resolveHomeMessageSentFeedback(item, answer)
         const sentTitle =
-          customTitle ?? (answer === 'archive' ? t('home.sentArchived') : t('home.sentTitle'))
+          feedback === 'archived'
+            ? t('home.sentArchived')
+            : feedback === 'declined'
+              ? t('home.sentDeclined')
+              : feedback === 'kept_default'
+                ? t('home.sentKeptDefault')
+                : t('home.sentTitle')
         setMessageSentHold({
           key,
           item,
@@ -800,40 +810,20 @@ export default function OverviewPage() {
   const sendMessageAnswer = useCallback(
     (item: AgentInboxItem, overrideOption?: string) => {
       const d = draftFor(item)
-      const option = overrideOption ?? d.option
-      const text = d.text.trim()
-      const isQuestion =
-        item.renderKind === 'question' || (item.kind === 'hand_off' && !item.options?.length)
-      const isApproval = item.renderKind === 'approval' && !item.options?.length
-
-      if (isApproval) {
-        void finishMessageAction(item, text ? { text } : 'approve')
-        return
-      }
-      if (isQuestion) {
-        if (!text) {
+      const resolved = resolveHomeMessagePrimary(item, {
+        option: overrideOption ?? d.option,
+        text: d.text,
+      })
+      if (!resolved.answer) {
+        if (resolved.nudge === 'write_answer') {
           toast(t('home.nudgeWriteAnswer'))
           replyRef.current?.focus()
-          return
+        } else {
+          toast(t('home.nudgePickOption'))
         }
-        void finishMessageAction(item, { text })
         return
       }
-      if (!option && !text) {
-        toast(t('home.nudgePickOption'))
-        return
-      }
-      const recommendedOpt = item.options?.find((o) => o.recommended)
-      const silentDefault =
-        item.kind === 'default_chosen' &&
-        Boolean(recommendedOpt) &&
-        option === recommendedOpt?.id &&
-        !text
-      void finishMessageAction(
-        item,
-        { ...(option ? { option } : {}), ...(text ? { text } : {}) },
-        silentDefault ? t('home.sentKeptDefault') : undefined,
-      )
+      void finishMessageAction(item, resolved.answer)
     },
     [draftFor, finishMessageAction, t],
   )
@@ -1250,9 +1240,7 @@ export default function OverviewPage() {
         }
         case 'decline': {
           if (selectedOpen?.kind === 'message') {
-            const isApproval =
-              selectedOpen.item.renderKind === 'approval' && !selectedOpen.item.options?.length
-            if (isApproval) {
+            if (homeMessageViewModeOf(selectedOpen.item) === 'approval') {
               event.preventDefault()
               void finishMessageAction(selectedOpen.item, 'decline')
             }

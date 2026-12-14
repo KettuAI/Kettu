@@ -4,7 +4,6 @@
 import { isAbsolute, relative, sep } from 'node:path'
 import type { AgentAccount, ContextBreakdown, ContextList, PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import { instantOf } from '@shared/sign-in-end'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { WINDOW_LABELS } from '../session-updates'
@@ -206,12 +205,10 @@ export const OAUTH_ACCOUNT_LABEL = 'Claude'
 
 /**
  * The account `claude auth status --json` names, which also tells when Claude Code is signed out:
- * no login, no key and no other provider. A login that names no plan still counts. A stored
- * subscription sign-in carries when it ends, `loginExpiresAt` since Claude Code 2.1.318; without
- * it the sign-in has no known end. Because `claude auth status --json` reports `ANTHROPIC_AUTH_TOKEN`
- * as `authMethod: "oauth_token"` without `tokenSource`, callers pass `authToken: true` when the
- * effective environment configures `ANTHROPIC_AUTH_TOKEN` so gateways are not mistaken for OAuth
- * subscriptions.
+ * no login, no key and no other provider. A login that names no plan still counts. Because
+ * `claude auth status --json` reports `ANTHROPIC_AUTH_TOKEN` as `authMethod: "oauth_token"`
+ * without `tokenSource`, callers pass `authToken: true` when the effective environment configures
+ * `ANTHROPIC_AUTH_TOKEN` so gateways are not mistaken for OAuth subscriptions.
  */
 export function mapAuthStatus(
   stdout: string,
@@ -225,11 +222,7 @@ export function mapAuthStatus(
     return null
   }
   if (typeof status !== 'object' || status === null || Array.isArray(status)) return null
-  const fields = status as Record<string, unknown>
-  const account = statusAccount(fields, options)
-  if (account?.kind !== 'account') return account
-  const ends = instantOf(fields.loginExpiresAt)
-  return ends === null ? account : { ...account, signInEnds: ends }
+  return statusAccount(status as Record<string, unknown>, options)
 }
 
 function statusAccount(

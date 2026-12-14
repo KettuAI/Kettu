@@ -15,11 +15,31 @@ describe('sidebar hidden pages temporary access (#4730)', () => {
   })
 
   it('partitions visible and hidden pages in user-configured sidebarOrder without duplicates', () => {
-    const order: SidebarPage[] = ['marketplace', 'overview', 'usage', 'artifacts', 'routines']
+    const order: SidebarPage[] = [
+      'marketplace',
+      'overview',
+      'usage',
+      'artifacts',
+      'routines',
+      'remoteDesktop',
+    ]
     const hidden: SidebarPage[] = ['routines', 'marketplace', 'routines']
     const result = partitionSidebarPages(order, hidden)
-    expect(result.visible).toEqual(['overview', 'usage', 'artifacts'])
+    expect(result.visible).toEqual(['overview', 'usage', 'artifacts', 'remoteDesktop'])
     expect(result.hidden).toEqual(['marketplace', 'routines'])
+  })
+
+  it('omits conditionally unavailable pages from both visible and hidden lists', () => {
+    const result = partitionSidebarPages(SIDEBAR_PAGES, ['remoteDesktop'], ['remoteDesktop'])
+    expect(result.visible).toEqual(['overview', 'artifacts', 'routines', 'marketplace', 'usage'])
+    expect(result.hidden).toEqual([])
+    expect(partitionSidebarPages(SIDEBAR_PAGES, [], ['remoteDesktop']).visible).toEqual([
+      'overview',
+      'artifacts',
+      'routines',
+      'marketplace',
+      'usage',
+    ])
   })
 
   it('marks the More entry active only when the currently open page is hidden', () => {
@@ -36,6 +56,7 @@ describe('sidebar hidden pages temporary access (#4730)', () => {
     expect(sidebarPageForSearchAction('openArtifacts')).toBe('artifacts')
     expect(sidebarPageForSearchAction('openRoutines')).toBe('routines')
     expect(sidebarPageForSearchAction('openMarketplace')).toBe('marketplace')
+    expect(sidebarPageForSearchAction('openRemoteDesktop')).toBe('remoteDesktop')
     expect(sidebarPageForSearchAction('newSession')).toBeNull()
     expect(sidebarPageForSearchAction('openSettings')).toBeNull()
   })

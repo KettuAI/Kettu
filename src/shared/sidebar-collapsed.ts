@@ -1,8 +1,8 @@
 // Pure sidebar collapsed-folder status aggregation and visible-order helpers.
 
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
@@ -102,11 +102,7 @@ function isBackgroundRunningSummary(
   >,
 ): boolean {
   if (summary.archivedAt != null || isFailedSummary(summary)) return false
-  return (
-    isWaitingBackground(summary) ||
-    summary.workPending === true ||
-    hasActiveStillRunning(summary.stillRunning)
-  )
+  return summary.workPending === true || hasActiveBackgroundWork(summary)
 }
 
 function isRunningSubagentWithoutWait(
@@ -270,7 +266,7 @@ export function collectCollapsedFolderStatus(
       if (!isFailedSummary(summary)) {
         if (hasActiveStillRunning(summary.stillRunning)) {
           backgroundItems.push(summary.stillRunning)
-        } else if (isWaitingBackground(summary) || summary.workPending === true) {
+        } else if (hasActiveBackgroundWork(summary) || summary.workPending === true) {
           hasUnnamedBackground = true
         }
       }
@@ -278,7 +274,7 @@ export function collectCollapsedFolderStatus(
         if (agent.archivedAt != null || isFailedSummary(agent)) continue
         if (hasActiveStillRunning(agent.stillRunning)) {
           backgroundItems.push(agent.stillRunning)
-        } else if (isWaitingBackground(agent) || agent.workPending === true) {
+        } else if (hasActiveBackgroundWork(agent) || agent.workPending === true) {
           hasUnnamedBackground = true
         }
       }
@@ -337,6 +333,8 @@ export interface VisibleOrderView {
   expandedParents: Readonly<Record<string, boolean>>
   hosts?: readonly (string | null)[] | null
   away?: readonly string[]
+  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
+  globalPins?: boolean
 }
 
 /** Pinned project or No-project folder entry in Pinned order. */
@@ -378,10 +376,11 @@ export interface VisibleOrderSources<
 
 /**
  * Computes the deduplicated visible sidebar row ID order across Needs you, Pinned, and each host's
- * No project, named project groups, and projects. With host headings, each host lists its own pins
- * under its heading and there is no Pinned group. Any collapsed container (Pinned, host, named
- * project group, project folder, No-project folder, parent session, or workflow task) hides all of
- * its contents.
+ * No project, named project groups, and projects. With host headings and `globalPins` off, each
+ * host lists its own pins under its heading and there is no top-level Pinned group; with
+ * `globalPins` on, all shown hosts' pins appear in the top-level Pinned group above the hosts. Any
+ * collapsed container (Pinned, host, named project group, project folder, No-project folder,
+ * parent session, or workflow task) hides all of its contents.
  */
 export function collectVisibleSidebarOrder<
   TProject extends { path: string },
@@ -391,6 +390,7 @@ export function collectVisibleSidebarOrder<
   const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
   const hasHostHeadings = (view.hosts?.length ?? 0) > 1
+  const pinsUnderHost = hasHostHeadings && !view.globalPins
   const pinnedGroup = sources.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey
@@ -429,13 +429,13 @@ export function collectVisibleSidebarOrder<
 
   const order = [
     ...(view.hosts ? flatten(sources.needsYouRows(), false) : []),
-    ...(hasHostHeadings || view.collapsedProjects[pinnedGroup]
+    ...(pinsUnderHost || view.collapsedProjects[pinnedGroup]
       ? []
       : [...sources.pinnedFolders().flatMap(folderRows), ...flatten(sources.pinnedRows())]),
     ...hosts.flatMap((hostId) => {
       if (hasHostHeadings && view.collapsedProjects[getHostGroup(hostId)]) return []
       return [
-        ...(hasHostHeadings ? hostPins(hostId) : []),
+        ...(pinsUnderHost ? hostPins(hostId) : []),
         ...sources.hostEntries(hostId).flatMap((entry) => {
           if (entry.kind === 'no-project') return noProjectRows(hostId)
           if (entry.kind === 'project') return projectRows(entry.project)

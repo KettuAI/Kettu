@@ -85,6 +85,8 @@ export interface SidebarRevealInput {
    * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
    */
   hosts?: readonly (string | null)[] | null
+  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
+  globalPins?: boolean
   /**
    * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
    * sort below project-pinned rows in non-`custom` modes.
@@ -678,6 +680,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
   const hasHostHeadings = (input.hosts?.length ?? 0) > 1
+  const pinsUnderHost = hasHostHeadings && !input.globalPins
 
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []
@@ -686,9 +689,9 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const openHost = (hostId: string | null) => {
     if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
   }
-  // With host headings each host lists its own pins, so there is no Pinned group to open.
+  // With host headings and per-host pins, pins live under their host heading; otherwise under Pinned.
   const openPins = (hostId: string | null) => {
-    pushUnique(expandCollapsedKeys, hasHostHeadings ? getHostGroup(hostId) : pinnedGroup)
+    pushUnique(expandCollapsedKeys, pinsUnderHost ? getHostGroup(hostId) : pinnedGroup)
   }
 
   const expandProjectFolder = (project: Project, hostId: string | null) => {

@@ -371,3 +371,23 @@ export function releaseApiUrl(version: string): string {
 export function releaseIssueUrl(number: number | string): string {
   return `https://github.com/KettuAI/Kettu/issues/${number}`
 }
+
+/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
+export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+
+/**
+ * Returns whether closing the in-app release notes modal should mark the post-update sidebar
+ * notice as read and dismiss it. Only `'updated'` sessions for the currently running updated
+ * version auto-dismiss the notice; Settings > About and pending-update previews stay untouched.
+ */
+export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
+  target: { version: string; context: ReleaseNotesContext } | null,
+  status: Pick<UpdateStatus, 'current' | 'updatedFrom'> | null,
+): boolean {
+  if (!target || target.context !== 'updated') return false
+  if (!status?.updatedFrom) return false
+  const targetVersion = normalizeReleaseVersion(target.version) ?? target.version.replace(/^v/i, '')
+  const currentVersion =
+    normalizeReleaseVersion(status.current) ?? status.current.replace(/^v/i, '')
+  return targetVersion === currentVersion
+}

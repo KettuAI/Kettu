@@ -25,6 +25,7 @@ import {
   relayList,
   relayRefusal,
   relayTokenFamily,
+  relayTokenGroups,
   signInMessage,
   signInText,
   trustedRelay,
@@ -240,5 +241,26 @@ describe('relayTokenFamily', () => {
     ]) {
       expect(relayTokenFamily(token)).toBeNull()
     }
+  })
+})
+
+describe('relayTokenGroups', () => {
+  const encodePayload = (value: unknown): string =>
+    encodeRelayBytes(new TextEncoder().encode(JSON.stringify(value)))
+
+  it('extracts valid relay groups from kr1 payload without verifying signature', () => {
+    const both = `kr1.${encodePayload({ k: 'k1', a: 'acc-1', g: ['official', 'community'] })}.sig`
+    expect(relayTokenGroups(both)).toEqual(['official', 'community'])
+
+    const dedup = `kr1.${encodePayload({ g: ['community', 'unknown', 'official', 'community'] })}.sig`
+    expect(relayTokenGroups(dedup)).toEqual(['community', 'official'])
+  })
+
+  it('returns null when g is absent, empty, or token is malformed', () => {
+    expect(relayTokenGroups(null)).toBeNull()
+    expect(relayTokenGroups('not-a-relay-token')).toBeNull()
+    expect(relayTokenGroups(`kr1.${encodePayload({ a: 'acc-1' })}.sig`)).toBeNull()
+    expect(relayTokenGroups(`kr1.${encodePayload({ g: [] })}.sig`)).toBeNull()
+    expect(relayTokenGroups(`kr1.${encodePayload({ g: ['bogus'] })}.sig`)).toBeNull()
   })
 })

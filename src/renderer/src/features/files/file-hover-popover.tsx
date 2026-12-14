@@ -1,4 +1,5 @@
 import { Popover } from '@base-ui/react/popover'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import {
   HOVER_COLLISION_AVOIDANCE,
   hoverCollisionPadding,
@@ -36,38 +37,40 @@ export function AnchoredFileHoverPopover({
   return (
     <Popover.Root open={!!target}>
       <Popover.Portal>
-        <Popover.Positioner
-          anchor={target?.element}
-          side={side}
-          align={align}
-          sideOffset={8}
-          collisionPadding={hoverCollisionPadding()}
-          collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-          className="isolate z-(--layer-menu) outline-none"
-        >
-          <Popover.Popup
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            initialFocus={false}
-            finalFocus={false}
-            onPointerEnter={popupHandlers.onPointerEnter}
-            onPointerLeave={popupHandlers.onPointerLeave}
-            className={cn(
-              'flex origin-(--transform-origin) flex-col overflow-hidden rounded-xl bg-popover p-0 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none',
-              FILE_HOVER_POPUP_SIZE,
-            )}
+        <HostPopoverTopLayer>
+          <Popover.Positioner
+            anchor={target?.element}
+            side={side}
+            align={align}
+            sideOffset={8}
+            collisionPadding={hoverCollisionPadding()}
+            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
+            className="isolate z-(--layer-menu) outline-none"
           >
-            {target && (
-              <FileHoverPreviewCard
-                source={target.source}
-                path={target.path}
-                kind={target.kind}
-                range={target.range}
-                onOpen={handleOpen}
-              />
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
+            <Popover.Popup
+              data-kettu-slot="popover"
+              data-overlay-layer=""
+              initialFocus={false}
+              finalFocus={false}
+              onPointerEnter={popupHandlers.onPointerEnter}
+              onPointerLeave={popupHandlers.onPointerLeave}
+              className={cn(
+                'flex origin-(--transform-origin) flex-col overflow-hidden rounded-xl bg-popover p-0 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none',
+                FILE_HOVER_POPUP_SIZE,
+              )}
+            >
+              {target && (
+                <FileHoverPreviewCard
+                  source={target.source}
+                  path={target.path}
+                  kind={target.kind}
+                  range={target.range}
+                  onOpen={handleOpen}
+                />
+              )}
+            </Popover.Popup>
+          </Popover.Positioner>
+        </HostPopoverTopLayer>
       </Popover.Portal>
     </Popover.Root>
   )

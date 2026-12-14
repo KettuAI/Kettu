@@ -52,6 +52,12 @@ html[data-overlay] body {
   box-shadow: var(--computer-float-you-shadow);
   color: var(--text-secondary);
 }
+.kco-float[data-draggable='true'] {
+  cursor: grab;
+}
+.kco-float[data-dragging='true'] {
+  cursor: grabbing;
+}
 .kco-float__in {
   display: flex;
   align-items: center;
@@ -92,6 +98,7 @@ html[data-overlay] body {
   font-size: calc(12.5px * var(--type-scale-small));
   font-weight: var(--weight-medium);
   color: var(--on-fill);
+  cursor: pointer;
   outline: none;
   transition:
     background-color var(--duration-xs) ease,
@@ -130,10 +137,91 @@ html[data-overlay] body {
 .kco-float__btn--danger:hover {
   background: color-mix(in srgb, var(--danger) 18%, transparent);
 }
+.kco-float__btn--icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  background: transparent;
+  color: color-mix(in srgb, var(--on-fill) 82%, transparent);
+}
+.kco-float__btn--icon:hover {
+  background: color-mix(in srgb, var(--on-fill) 16%, transparent);
+  color: var(--on-fill);
+}
+.kco-float[data-control='you'] .kco-float__btn--icon {
+  color: var(--text-secondary);
+}
+.kco-float[data-control='you'] .kco-float__btn--icon:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* ---------- Tucked top-edge Remote Desktop tongue ---------- */
+.kco-tuck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 76px;
+  height: 12px;
+  border-radius: 0 0 8px 8px;
+  background: var(--computer-label);
+  box-shadow: var(--elevation-control);
+  cursor: grab;
+  animation: kco-tuck-in calc(200ms * var(--motion-scale)) var(--ease-out-quint) both;
+}
+.kco-tuck[data-control='you'] {
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  border: 0.5px solid var(--border-default);
+  border-top: none;
+  box-shadow: var(--elevation-control);
+  backdrop-filter: blur(12px);
+}
+.kco-tuck[data-dragging='true'] {
+  cursor: grabbing;
+}
+.kco-tuck__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--on-fill);
+  animation: kco-tuck-breathe 2.2s ease-in-out infinite;
+}
+.kco-tuck[data-control='you'] .kco-tuck__dot {
+  background: var(--attention-dot);
+}
+.kco-tuck__bar {
+  width: 24px;
+  height: 3px;
+  border-radius: 9999px;
+  flex: none;
+  background: color-mix(in srgb, var(--on-fill) 55%, transparent);
+}
+.kco-tuck[data-control='you'] .kco-tuck__bar {
+  background: var(--border-strong);
+}
+
 @keyframes kco-float-in {
   from {
     transform: translateY(-14px);
     opacity: 0;
+  }
+}
+@keyframes kco-tuck-in {
+  from {
+    transform: translateY(-6px);
+    opacity: 0;
+  }
+}
+@keyframes kco-tuck-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
   }
 }
 @keyframes kco-blur-rise {
@@ -144,13 +232,15 @@ html[data-overlay] body {
   }
 }
 
-:root[data-reduce-motion='always'] :is(.kco-float, .kco-float__in) {
+:root[data-reduce-motion='always'] :is(.kco-float, .kco-float__in, .kco-tuck, .kco-tuck__dot) {
   animation: none !important;
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   .kco-float,
-  .kco-float__in {
+  .kco-float__in,
+  .kco-tuck,
+  .kco-tuck__dot {
     animation: none !important;
     transition: none !important;
   }

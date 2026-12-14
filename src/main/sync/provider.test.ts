@@ -134,7 +134,14 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
-        sidebarOrder: ['overview', 'marketplace', 'artifacts', 'routines', 'usage'],
+        sidebarOrder: [
+          'overview',
+          'marketplace',
+          'artifacts',
+          'routines',
+          'usage',
+          'remoteDesktop',
+        ],
         sidebarHidden: ['usage'],
       },
       thread: {

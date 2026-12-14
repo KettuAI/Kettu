@@ -424,9 +424,17 @@ function imageGenerationContent(
 }
 
 /** The thread ids of the subagents an item names. */
-export function childThreads(item: ThreadItem): string[] {
-  if (item.type === 'collabAgentToolCall') return item.receiverThreadIds
-  if (item.type === 'subAgentActivity') return [item.agentThreadId]
+export function childThreads(item: ThreadItem, ownerThreadId?: string): string[] {
+  if (item.type === 'collabAgentToolCall') {
+    return ownerThreadId
+      ? item.receiverThreadIds.filter((id) => id !== ownerThreadId)
+      : item.receiverThreadIds
+  }
+  if (item.type === 'subAgentActivity') {
+    if (isReservedCodexTitle(item.agentPath)) return []
+    if (ownerThreadId && item.agentThreadId === ownerThreadId) return []
+    return [item.agentThreadId]
+  }
   return []
 }
 
@@ -515,13 +523,14 @@ export class ThreadMapper {
   notification(method: string, params: unknown, ctx: MapperContext): MapperOutput | null {
     const out = output()
     const p = params as Record<string, unknown>
+    const threadId = typeof p.threadId === 'string' ? p.threadId : undefined
     if (!ctx.replaying) this.timeOutput(ctx, out, method, p)
     switch (method) {
       case 'item/started':
-        this.item(ctx, out, p.item as ThreadItem, false)
+        this.item(ctx, out, p.item as ThreadItem, false, threadId)
         break
       case 'item/completed':
-        this.item(ctx, out, p.item as ThreadItem, true)
+        this.item(ctx, out, p.item as ThreadItem, true, threadId)
         break
       case 'item/agentMessage/delta':
         this.appendMessage(ctx, out, p.itemId as string, p.delta as string)
@@ -598,9 +607,9 @@ export class ThreadMapper {
   }
 
   /** One item of the thread's history, as `session/load` replays one. */
-  replay(item: ThreadItem, ctx: MapperContext): MapperOutput {
+  replay(item: ThreadItem, ctx: MapperContext, threadId?: string): MapperOutput {
     const out = output()
-    this.item(ctx, out, item, true)
+    this.item(ctx, out, item, true, threadId)
     return out
   }
 
@@ -618,7 +627,13 @@ export class ThreadMapper {
     return out
   }
 
-  private item(ctx: MapperContext, out: MapperOutput, item: ThreadItem, done: boolean): void {
+  private item(
+    ctx: MapperContext,
+    out: MapperOutput,
+    item: ThreadItem,
+    done: boolean,
+    threadId?: string,
+  ): void {
     switch (item.type) {
       case 'userMessage':
         // In a live turn the host already added the user entry, steered ones too.
@@ -701,6 +716,7 @@ export class ThreadMapper {
           ...(description ? { description } : {}),
         })
         for (const sessionId of item.receiverThreadIds) {
+          if (threadId !== undefined && sessionId === threadId) continue
           const title = this.claimSubagentFallbackTitle(sessionId, fallbackTitle)
           out.effects.push({
             kind: 'subagent',
@@ -713,6 +729,12 @@ export class ThreadMapper {
         break
       }
       case 'subAgentActivity': {
+        if (
+          isReservedCodexTitle(item.agentPath) ||
+          (threadId !== undefined && item.agentThreadId === threadId)
+        ) {
+          break
+        }
         const title = this.claimSubagentFallbackTitle(
           item.agentThreadId,
           subagentPathTitle(item.agentPath),
@@ -1233,6 +1255,8 @@ export class ThreadMapper {
   private title(ctx: MapperContext, out: MapperOutput, title: string | null): void {
     const cleaned = title === null ? null : titleWithoutAhead(unwrapSubagentNotification(title))
     if (cleaned === '') return
+    // Ignore Codex internal multi-agent root node names so they never overwrite session titles.
+    if (cleaned !== null && isReservedCodexTitle(cleaned)) return
     // A repeat of the first message is no title: the cut first line stays until a real one comes.
     if (cleaned !== null && repeatsFirstMessage(cleaned, firstUserMessage(ctx.thread))) return
     out.patches.push({ op: 'session.update', changes: { title: cleaned, updatedAt: ctx.now } })
@@ -1241,6 +1265,14 @@ export class ThreadMapper {
 }
 
 const SUBAGENT_TITLE_LIMIT = 80
+const CODEX_RESERVED_ROOT_TITLE = /^[/\\]*root[/\\]*$/i
+
+/** Whether a raw Codex title or agent path names only its internal `/root` multi-agent node. */
+export function isReservedCodexTitle(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  return trimmed !== '' && CODEX_RESERVED_ROOT_TITLE.test(trimmed)
+}
 
 /** Collapses a raw subagent label or prompt snippet into a concise single-line title. */
 export function normalizeSubagentTitle(raw: string | null | undefined): string | null {
@@ -1250,7 +1282,7 @@ export function normalizeSubagentTitle(raw: string | null | undefined): string |
   )
     .replace(/\s+/g, ' ')
     .trim()
-  if (cleaned === '') return null
+  if (cleaned === '' || isReservedCodexTitle(cleaned)) return null
   const chars = [...cleaned]
   return chars.length > SUBAGENT_TITLE_LIMIT
     ? `${chars.slice(0, SUBAGENT_TITLE_LIMIT).join('').trimEnd()}…`

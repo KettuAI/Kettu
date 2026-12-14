@@ -405,8 +405,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       roleMarkdown: '# V2 Bot 提议的新职责',
     })
 
-    await new Promise((r) => setTimeout(r, 10))
-    expect(asks).toHaveLength(1)
+    await expect.poll(() => asks).toHaveLength(1)
     // 附带 expectedRoleHash 后仍应识别为纯角色修改卡片（role_edit）
     expect(asks[0]?.action).toBe('role_edit')
 

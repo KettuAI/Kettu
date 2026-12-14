@@ -5,6 +5,7 @@
 import { REPORT_DRAFT_MAX, REPORT_ERROR_MAX, type ReportOrigin } from '@shared/report'
 import type { AgentEvent, LogEntry } from './diagnostics'
 import { askSmallModel, type ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 
 /** Records older than this say nothing about what the user reports now. */
@@ -139,6 +140,7 @@ export interface ReportDraftRequest {
   model: ModelPick
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /**
@@ -157,6 +159,7 @@ export async function writeReportDraft(
     name: 'the problem report draft',
     log: request.log,
     timeoutMs: request.timeoutMs ?? DRAFT_TIMEOUT_MS,
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   // Without a fenced block the last message is the answer, the ones before it being asides.
   const joined = reply.join('\n')

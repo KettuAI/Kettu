@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Add01Icon, Edit02Icon, QrCodeIcon, UserSwitchIcon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Edit02Icon,
+  QrCodeIcon,
+  UserSwitchIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { openFleetUpdatesSettings } from './host-sections'
 import { useApply } from './use-apply'
 import { AddHostDialog } from './host-add'
 import {
@@ -31,6 +41,7 @@ import {
 import { LoadColumns } from './host-load'
 import { closeRequest } from './pair-close'
 import { relayLatencyTier } from './relay-latency'
+import { buildHostRelayChain } from './relay-ui-model'
 import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { ControlError, IconAction, Pill, Segmented, SetButton, SettingSwitch } from './controls'
@@ -336,14 +347,14 @@ export function AddHostButton() {
   )
 }
 
-/** Compact live route pill for an online host, plus a Dual relay badge when both relays exist. */
+/** Compact live route pill for an online host, plus a multi-relay count badge when >= 2 relays exist. */
 export function HostRoutePill({ host, showDual = true }: { host: HostStatus; showDual?: boolean }) {
   const { t } = useTranslation('settings')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const badge = hostRouteBadge(t, host, relayNodes)
-  const dual = showDual && hostHasDualRelay(host, mainRelayUrl)
-  if (!badge && !dual) return null
+  const chainCount = showDual ? buildHostRelayChain(host, relayNodes, mainRelayUrl).length : 0
+  if (!badge && chainCount < 2) return null
   const tier = badge ? relayLatencyTier(badge.rtt) : null
   const ms = tier !== null && badge?.rtt != null ? Math.round(badge.rtt) || 0 : null
   return (
@@ -366,7 +377,8 @@ export function HostRoutePill({ host, showDual = true }: { host: HostStatus; sho
           </span>
         </Pill>
       )}
-      {dual && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
+      {chainCount === 2 && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
+      {chainCount > 2 && <Pill>{t('hosts.via.multiRelayBadge', { count: chainCount })}</Pill>}
     </>
   )
 }
@@ -406,6 +418,44 @@ export function HostState({
   )
 }
 
+/** Quiet inline jump link to Settings › Updates when a computer has an available or blocked update. */
+function HostUpdateLink({ hostId }: { hostId: string | null }) {
+  const { t } = useTranslation('settings')
+  const fleet = useFleetCombinedView()
+  if (isWeb) return null
+  const node = fleet.summary.nodes.find((n) => n.id === hostId)
+  if (!node) return null
+  const hasAttention =
+    node.phase === 'failed' ||
+    node.phase === 'awaiting_confirmation' ||
+    node.phase === 'awaiting_host' ||
+    (node.phase === 'restarting' && node.restartTimedOut) ||
+    ((node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      Boolean(node.targetVersion))
+  const hasUpdate =
+    hasAttention ||
+    node.phase === 'available' ||
+    node.phase === 'ready' ||
+    node.phase === 'ready_self_hold' ||
+    node.phase === 'downloading' ||
+    node.phase === 'waiting_idle'
+  if (!hasUpdate) return null
+  return (
+    <button
+      type="button"
+      data-tone={hasAttention ? 'attention' : undefined}
+      className="k-host-update-link"
+      onClick={(event) => {
+        event.stopPropagation()
+        openFleetUpdatesSettings({ hostId })
+      }}
+    >
+      <span>{t('hosts.goToUpdates')}</span>
+      <Icon icon={ArrowRight01Icon} size={12} />
+    </button>
+  )
+}
+
 /**
  * A host's state at the end of its row: CPU and memory while it is online and reports them,
  * read every 2 s while the list shows, else whether it is online.
@@ -414,7 +464,12 @@ function HostEnd({ host }: { host: HostStatus }) {
   const online = host.connection.state === 'online'
   useLoadWatch(host.id, online)
   const live = useLiveLoad(host.id)
-  return online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />
+  return (
+    <span className="k-end">
+      <HostUpdateLink hostId={host.id} />
+      {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
+    </span>
+  )
 }
 
 /** This computer, first in the list; supports inline renaming synced with `remote.name`. */
@@ -464,11 +519,10 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
             .join(' \u00b7 ')}
         </ItemLine>
       </Thing>
-      {live && (
-        <span className="ui-sg-control k-load-self">
-          <LoadColumns load={live.load} />
-        </span>
-      )}
+      <span className="ui-sg-control k-load-self">
+        <HostUpdateLink hostId={null} />
+        {live && <LoadColumns load={live.load} />}
+      </span>
     </div>
   )
 }
@@ -477,15 +531,16 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
 export function HostRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const selfVersion = useHostsStore((s) => s.status?.self.version ?? null)
-  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
   const displayName = hostDisplayName(host)
   const online = host.connection.state === 'online'
-  const dual = hostHasDualRelay(host, mainRelayUrl)
+  const multi = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const routePrefNote =
-    dual && host.relayRoute && host.relayRoute !== 'auto'
-      ? hostRelayRouteLabel(t, host.relayRoute)
+    multi && host.relayRoute && host.relayRoute !== 'follow'
+      ? hostRelayRouteLabel(t, host.relayRoute, host, relayNodes)
       : null
-  const baseLine = hostRowLine(t, host, selfVersion, mainRelayUrl)
+  const baseLine = hostRowLine(t, host, selfVersion, mainRelayUrl, relayNodes)
   const line = [baseLine, routePrefNote].filter((part): part is string => !!part).join(' \u00b7 ')
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (

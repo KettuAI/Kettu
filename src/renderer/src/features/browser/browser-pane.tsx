@@ -53,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { toast } from '@renderer/components/ui/toast'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -201,13 +202,33 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       void window.kettu.browser
         .setSessionEngine(sessionId, next)
         .then((updated) => {
-          useBrowserStore.getState().receiveExternal(updated)
+          const store = useBrowserStore.getState()
+          store.receiveExternal(updated)
+          store.setExternalTabOpen(sessionId, updated.engine !== 'builtin')
           if (next !== 'builtin') void window.kettu.browser.hide(sessionId)
           else void window.kettu.browser.show(sessionId, agent, readOnly)
         })
         .catch(() => {})
     },
     [sessionId, readOnly, agent],
+  )
+
+  const selectExtensionProfile = useCallback(
+    (instanceId: string) => {
+      if (!sessionId || readOnly) return
+      void window.kettu.browser
+        .setSessionExtensionInstance(sessionId, instanceId)
+        .then((updated) => {
+          const store = useBrowserStore.getState()
+          store.receiveExternal(updated)
+          store.setExternalTabOpen(sessionId, true)
+          void window.kettu.browser.hide(sessionId)
+        })
+        .catch(() => {
+          toast(t('external.profileOffline'), undefined, { tone: 'warning' })
+        })
+    },
+    [sessionId, readOnly, t],
   )
 
   const newTab = useCallback(() => {
@@ -431,9 +452,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   useEffect(() => {
     if (!sessionId) return
     if (externalMode) {
+      lastReportedBounds.current = null
+      lastReportedDevToolsBounds.current = null
       void window.kettu.browser.hide(sessionId)
       return
     }
+    lastReportedBounds.current = null
+    lastReportedDevToolsBounds.current = null
     const controller = attachBrowserGlideController({
       element: body.current,
       reportBounds: onReportBounds,
@@ -666,6 +691,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             agentName={name}
             state={externalState}
             onSwitchEngine={switchEngine}
+            onSelectProfile={selectExtensionProfile}
           />
         ) : state && (url || state.page) ? (
           <>
@@ -675,7 +701,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   engine="builtin"
                   connected={externalState?.connected ?? false}
                   browserName={externalState?.browserName ?? null}
+                  instanceId={externalState?.instanceId ?? null}
                   onSwitch={switchEngine}
+                  onSelectProfile={selectExtensionProfile}
                 />
               )}
               {!readOnly && (
@@ -919,7 +947,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     engine="builtin"
                     connected={externalState?.connected ?? false}
                     browserName={externalState?.browserName ?? null}
+                    instanceId={externalState?.instanceId ?? null}
                     onSwitch={switchEngine}
+                    onSelectProfile={selectExtensionProfile}
                   />
                 </div>
               )}

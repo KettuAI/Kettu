@@ -2,8 +2,8 @@
 // in one of five states, with its steps as every view draws them.
 
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type SessionOutputs,
   type SessionSummary,
 } from '@shared/agent-host'
@@ -100,12 +100,7 @@ function activeSubagentCount(node: SessionNode): number {
   let count = 0
   for (const agent of node.subagents) {
     if (agent.archivedAt) continue
-    if (
-      isActivelyRunning(agent) ||
-      agent.status === 'starting' ||
-      isWaitingBackground(agent) ||
-      Boolean(agent.stillRunning)
-    ) {
+    if (isActivelyRunning(agent) || agent.status === 'starting' || hasActiveBackgroundWork(agent)) {
       count++
     }
   }
@@ -132,7 +127,8 @@ export function sessionBackground(node: SessionNode): Background | null {
       ...(scheduled > 0 ? { scheduled } : {}),
     }
   }
-  const waitingBg = joined?.unnamed === true || members.some((m) => isWaitingBackground(m.summary))
+  const waitingBg =
+    joined?.unnamed === true || members.some((m) => hasActiveBackgroundWork(m.summary))
   return waitingBg ? { commands: 0, subagents: 0, unnamed: true } : null
 }
 

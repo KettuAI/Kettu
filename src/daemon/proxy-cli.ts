@@ -12,7 +12,7 @@ import { parseSettingsFile } from '../main/settings-schema'
 import type { Command } from './args'
 import { callControl, NotRunning, type ProxyReport } from './control'
 import { prepareDataFolder } from './key'
-import { ownRelayBypassUrl } from './proxy'
+import { ownRelayBypassUrls, type OwnRelayBypassInput } from './proxy'
 
 export type ProxyCliCommand = Extract<
   Command,
@@ -31,15 +31,23 @@ function toPlatform(platform: NodeJS.Platform): Platform {
 export function buildProxyReport(
   proxy: ProxySettings,
   env: NodeJS.ProcessEnv,
-  ownRelayUrl: string | null,
+  ownRelayUrl: OwnRelayBypassInput,
   live: boolean,
   platform: NodeJS.Platform = process.platform,
 ): ProxyReport {
+  const urls =
+    typeof ownRelayUrl === 'string'
+      ? ownRelayUrl.trim()
+        ? [ownRelayUrl.trim()]
+        : []
+      : Array.isArray(ownRelayUrl)
+        ? ownRelayUrl.map((u) => u.trim()).filter(Boolean)
+        : []
   const effectiveEnv = applyProxy(
     env,
     proxy,
     toPlatform(platform),
-    ownRelayUrl ? { ownRelayUrl } : undefined,
+    urls.length > 0 ? { ownRelayUrl: urls[0], ownRelayUrls: urls } : undefined,
   )
   const rawEffectiveUrl =
     effectiveEnv.HTTPS_PROXY?.trim() ||
@@ -50,6 +58,9 @@ export function buildProxyReport(
     effectiveEnv.all_proxy?.trim() ||
     null
   const effectiveNoProxy = effectiveEnv.NO_PROXY?.trim() || effectiveEnv.no_proxy?.trim() || null
+  const ownRelayHosts = [
+    ...new Set(urls.map((u) => extractNoProxyHost(u)).filter((h): h is string => h !== null)),
+  ]
 
   return {
     mode: proxy.mode,
@@ -57,7 +68,8 @@ export function buildProxyReport(
     noProxy: proxy.mode === 'custom' ? proxy.noProxy : '',
     effectiveUrl: rawEffectiveUrl ? redactProxyCredentials(rawEffectiveUrl) : null,
     effectiveNoProxy,
-    ownRelayHost: extractNoProxyHost(ownRelayUrl),
+    ownRelayHost: ownRelayHosts[0] ?? null,
+    ...(ownRelayHosts.length > 0 ? { ownRelayHosts } : {}),
     live,
   }
 }
@@ -98,11 +110,18 @@ export function formatProxyReport(
   } else {
     lines.push('Effective NO_PROXY: (none)')
   }
-  if (report.ownRelayHost) {
+  const bypassHosts =
+    report.ownRelayHosts && report.ownRelayHosts.length > 0
+      ? report.ownRelayHosts
+      : report.ownRelayHost
+        ? [report.ownRelayHost]
+        : []
+  if (bypassHosts.length > 0) {
+    const joined = bypassHosts.join(', ')
     lines.push(
       report.effectiveUrl
-        ? `Own relay bypass: ${report.ownRelayHost} (auto-added to NO_PROXY)`
-        : `Own relay bypass: ${report.ownRelayHost} (auto-bypassed when proxy is active)`,
+        ? `Own relay bypass: ${joined} (auto-added to NO_PROXY)`
+        : `Own relay bypass: ${joined} (auto-bypassed when proxy is active)`,
     )
   }
   return `${lines.join('\n')}\n`
@@ -144,7 +163,7 @@ export async function runProxyCommand(
       const report = buildProxyReport(
         settings.proxy,
         env,
-        ownRelayBypassUrl(settings),
+        ownRelayBypassUrls(settings),
         false,
         platform,
       )
@@ -171,7 +190,13 @@ export async function runProxyCommand(
     store.update({ proxy: nextProxy })
     await store.flush()
     const current = store.get()
-    const report = buildProxyReport(current.proxy, env, ownRelayBypassUrl(current), false, platform)
+    const report = buildProxyReport(
+      current.proxy,
+      env,
+      ownRelayBypassUrls(current),
+      false,
+      platform,
+    )
     return { report, text: formatProxyReport(report, action) }
   }
 }

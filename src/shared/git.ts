@@ -574,6 +574,68 @@ export function classifyReferenceErrorMessage(text: string): ReferenceErrorKind 
   return 'unreadable'
 }
 
+/** Short cooldown before hovering or re-opening a transient network error card triggers reload. */
+export const REFERENCE_NETWORK_ERROR_RETRY_MS = 5_000
+
+export interface ReferenceCacheStalenessInput {
+  now: number
+  staleMs: number
+  errorCooldownMs?: number
+  inFlight: boolean
+  ghReady: boolean
+  loadedAt: number | undefined
+  failedAt: number | undefined
+  pullRequestState: PullRequestState | undefined
+  issueState: IssueState | undefined
+  stackState: PullRequestStackState | undefined
+  stackUnavailable: StackUnavailableReason | undefined
+  errorKind: ReferenceErrorKind | undefined
+}
+
+/**
+ * Decides whether a cached or failed GitHub reference should be re-read on a fresh check (such as
+ * opening a hover card). Merged/closed entities and permanent errors stay cached, while transient
+ * network failures reload after a short cooldown.
+ */
+export function isReferenceCacheStale(input: ReferenceCacheStalenessInput): boolean {
+  if (input.inFlight) return false
+  if (
+    (input.stackUnavailable === 'gh-missing' || input.stackUnavailable === 'gh-signed-out') &&
+    input.ghReady
+  ) {
+    return true
+  }
+  if ((input.errorKind === 'gh-missing' || input.errorKind === 'gh-signed-out') && input.ghReady) {
+    return true
+  }
+  const cooldown = Math.min(
+    input.staleMs,
+    input.errorCooldownMs ?? REFERENCE_NETWORK_ERROR_RETRY_MS,
+  )
+  if (input.pullRequestState !== undefined) {
+    if (input.pullRequestState !== 'open' && input.pullRequestState !== 'draft') return false
+    if (
+      input.errorKind === 'network' &&
+      input.failedAt !== undefined &&
+      input.now - input.failedAt < cooldown
+    ) {
+      return false
+    }
+    return input.loadedAt === undefined || input.now - input.loadedAt >= input.staleMs
+  }
+  if (input.issueState !== undefined && input.issueState !== 'open') return false
+  if (input.stackState !== undefined && input.stackState !== 'open') return false
+  if (input.errorKind === 'network') {
+    return input.failedAt === undefined || input.now - input.failedAt >= cooldown
+  }
+  if (input.loadedAt === undefined || input.now - input.loadedAt < input.staleMs) return false
+  if (input.stackState !== undefined) return true
+  if (input.stackUnavailable !== undefined) {
+    return input.stackUnavailable === 'timeout' || input.stackUnavailable === 'unavailable'
+  }
+  return input.issueState === 'open'
+}
+
 /** A GitHub repository identified by its owner and repository name. */
 export interface GitHubRepository {
   owner: string
@@ -966,4 +1028,236 @@ export interface RepositorySummary {
   unborn?: true
   /** Set when git could not read it, such as when it stopped being a repository. */
   failed?: true
+}
+
+export const MAX_BRANCH_NAME_LENGTH = 250
+
+/**
+ * Validates a git branch name against `git check-ref-format --branch` rules and rejects a leading
+ * `-` so a branch name can never be parsed as a CLI option.
+ */
+export function isValidBranchName(name: string): boolean {
+  if (name === '' || name.length > MAX_BRANCH_NAME_LENGTH || name === '@' || name === 'HEAD') {
+    return false
+  }
+  if (name.startsWith('-') || name.startsWith('/')) return false
+  if (name.endsWith('/') || name.endsWith('.')) return false
+  if (name.includes('..') || name.includes('@{') || name.includes('//')) return false
+  if ([...name].some((char) => char <= ' ' || char === '\u007f')) return false
+  if (/[~^:?*[\\]/.test(name)) return false
+  return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+function isCrossRepoForkPush(status: Pick<GitStatus, 'remote' | 'push'>): boolean {
+  const target = status.push?.kind === 'remote' ? status.push : null
+  if (!target) return false
+  if (status.remote?.github && target.github) {
+    return (
+      target.github.owner !== status.remote.github.owner ||
+      target.github.repo !== status.remote.github.repo
+    )
+  }
+  if (status.remote?.gitlab && target.gitlab) {
+    return (
+      target.gitlab.host !== status.remote.gitlab.host ||
+      target.gitlab.projectPath !== status.remote.gitlab.projectPath
+    )
+  }
+  return false
+}
+
+/**
+ * True when HEAD is on the repository's default branch and pushing targets the same repository
+ * (not a cross-repository fork PR where `fork:main -> upstream:main` is valid).
+ */
+export function isSameRepoDefaultBranch(
+  status: Pick<GitStatus, 'head' | 'defaultBranch' | 'remote' | 'push'>,
+): boolean {
+  if (status.head.detached || status.head.branch === null || status.defaultBranch === null) {
+    return false
+  }
+  if (isCrossRepoForkPush(status)) return false
+  const targetBranch = status.push?.kind === 'remote' ? status.push.branch : status.head.branch
+  return targetBranch === status.defaultBranch
+}
+
+/**
+ * True when `base` and `headBranch` identify the exact same branch in the same repository, making
+ * a pull request invalid until either the base or the head branch changes.
+ */
+export function isSamePullRequestBranch(
+  status: Pick<GitStatus, 'remote' | 'push'>,
+  base: string,
+  headBranch: string,
+): boolean {
+  const trimmedBase = base.trim()
+  const trimmedHead = headBranch.trim()
+  if (trimmedBase === '' || trimmedHead === '') return false
+  if (isCrossRepoForkPush(status)) return false
+  return trimmedBase === trimmedHead
+}
+
+export interface DefaultBranchPendingWork {
+  dirtyCount: number
+  committableCount: number
+  aheadCount: number
+  hasConflicts: boolean
+  hasOperation: boolean
+}
+
+/** Summarizes uncommitted edits, unpushed ahead commits, and blocking operations on a branch. */
+export function defaultBranchPendingWork(
+  status: Pick<GitStatus, 'changes' | 'upstream' | 'base' | 'operation'>,
+): DefaultBranchPendingWork {
+  const { staged, unstaged, untracked, conflicted } = status.changes
+  const committableCount = staged + unstaged + untracked
+  const dirtyCount = committableCount + conflicted
+  const aheadCount = status.upstream?.ahead ?? status.base?.ahead ?? 0
+  return {
+    dirtyCount,
+    committableCount,
+    aheadCount,
+    hasConflicts: conflicted > 0,
+    hasOperation: status.operation !== null,
+  }
+}
+
+export type BoardPrDisabledReason =
+  'busy' | 'noBranch' | 'noRemote' | 'operation' | 'defaultBranchClean' | 'defaultBranch'
+
+export type BoardPrAction =
+  | { kind: 'open-existing'; enabled: true; prNumber: number }
+  | { kind: 'open-create'; enabled: true; unpublished: boolean }
+  | {
+      kind: 'default-branch-guide'
+      enabled: true
+      defaultBranch: string
+      dirtyCount: number
+      aheadCount: number
+    }
+  | { kind: 'disabled'; enabled: false; reason: BoardPrDisabledReason }
+
+/**
+ * Resolves what the Board Git card's Pull Request button should do:
+ * - Existing PR: always open it.
+ * - Clean same-repo default branch: disable with a clear reason.
+ * - Same-repo default branch with local edits or unpushed commits (GitHub): allow one-step guide.
+ * - Feature branch (including unpublished branches without an upstream) or fork: allow direct PR form.
+ */
+export function evaluateBoardPrAction(
+  status: GitStatus,
+  branchPr: Pick<PullRequest, 'number'> | null,
+  busy: boolean,
+): BoardPrAction {
+  if (branchPr) {
+    return { kind: 'open-existing', enabled: true, prNumber: branchPr.number }
+  }
+  if (busy) {
+    return { kind: 'disabled', enabled: false, reason: 'busy' }
+  }
+  if (status.head.detached || !status.head.oid || !status.head.branch) {
+    return { kind: 'disabled', enabled: false, reason: 'noBranch' }
+  }
+  if (!status.remote) {
+    return { kind: 'disabled', enabled: false, reason: 'noRemote' }
+  }
+  if (isSameRepoDefaultBranch(status)) {
+    const pending = defaultBranchPendingWork(status)
+    if (pending.hasConflicts || pending.hasOperation) {
+      return { kind: 'disabled', enabled: false, reason: 'operation' }
+    }
+    if (pending.dirtyCount === 0 && pending.aheadCount === 0) {
+      return { kind: 'disabled', enabled: false, reason: 'defaultBranchClean' }
+    }
+    if (!status.remote.github) {
+      return { kind: 'disabled', enabled: false, reason: 'defaultBranch' }
+    }
+    return {
+      kind: 'default-branch-guide',
+      enabled: true,
+      defaultBranch: status.defaultBranch!,
+      dirtyCount: pending.committableCount,
+      aheadCount: pending.aheadCount,
+    }
+  }
+  const unpublished = !status.upstream && !status.head.detached && !!status.head.oid
+  return { kind: 'open-create', enabled: true, unpublished }
+}
+
+export type BranchNameValidation = 'ok' | 'empty' | 'invalid' | 'exists' | 'sameAsBase'
+
+/** Validates a candidate feature branch name before running `git switch --create`. */
+export function validatePrBranchName(
+  rawName: string,
+  existingBranches: readonly string[],
+  baseBranch: string | null,
+): BranchNameValidation {
+  const name = rawName.trim()
+  if (name === '') return 'empty'
+  if (!isValidBranchName(name)) return 'invalid'
+  if (baseBranch !== null && name === baseBranch) return 'sameAsBase'
+  if (existingBranches.includes(name)) return 'exists'
+  return 'ok'
+}
+
+const CONVENTIONAL_PREFIX_RE =
+  /^(feat|fix|docs|refactor|chore|test|perf|style|build|ci)(?:\([^)]*\))?!?:\s*/i
+
+/** Suggests a clean, unique feature branch name for moving work off the default branch. */
+export function suggestPrBranchName(
+  status: Pick<GitStatus, 'defaultBranch' | 'commits'>,
+  existingBranches: readonly string[],
+): string {
+  const taken = new Set(existingBranches)
+  if (status.defaultBranch) taken.add(status.defaultBranch)
+
+  let prefix = 'feat'
+  let slug = ''
+  const subject = status.commits[0]?.subject?.trim() ?? ''
+  if (subject !== '') {
+    const match = CONVENTIONAL_PREFIX_RE.exec(subject)
+    let rest = subject
+    if (match) {
+      prefix = match[1]!.toLowerCase()
+      rest = subject.slice(match[0].length)
+    }
+    slug = rest
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36)
+      .replace(/-+$/g, '')
+  }
+
+  const baseCandidate = slug.length >= 3 ? `${prefix}/${slug}` : 'feat/changes'
+  const safeBase = isValidBranchName(baseCandidate) ? baseCandidate : 'feat/changes'
+  if (!taken.has(safeBase)) return safeBase
+  for (let suffix = 2; suffix < 1000; suffix++) {
+    const candidate = `${safeBase}-${suffix}`
+    if (!taken.has(candidate) && isValidBranchName(candidate)) return candidate
+  }
+  return `${safeBase}-pr`
+}
+
+export type DefaultBranchPrStep = 'createBranch' | 'commit' | 'push'
+
+/** Computes the remaining ordered steps needed to move default-branch work onto a pushed PR branch. */
+export function planDefaultBranchPrSteps(
+  status: Pick<
+    GitStatus,
+    'head' | 'defaultBranch' | 'remote' | 'push' | 'changes' | 'upstream' | 'base' | 'operation'
+  >,
+): DefaultBranchPrStep[] {
+  const steps: DefaultBranchPrStep[] = []
+  const onDefault = isSameRepoDefaultBranch(status)
+  const pending = defaultBranchPendingWork(status)
+  if (onDefault) steps.push('createBranch')
+  if (pending.committableCount > 0) steps.push('commit')
+  const needsPush =
+    onDefault ||
+    pending.committableCount > 0 ||
+    (status.push?.kind === 'remote' &&
+      (status.push.setUpstream || (status.upstream?.ahead ?? 0) > 0))
+  if (needsPush) steps.push('push')
+  return steps
 }

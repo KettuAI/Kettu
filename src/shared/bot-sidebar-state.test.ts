@@ -4,10 +4,16 @@ import type { BotChat, BotRequest, BotView } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
 import {
   collectBotWorkflowTasks,
+  countVisibleRunningBotChats,
   resolveBotLiveSidebarState,
+  resolveBotPanelStatus,
+  resolveBotRowRunningHeader,
+  resolveBotTasksEmptyState,
   resolveTaskBotOwner,
   shouldShowBotsSectionRunningBadge,
 } from './bot-sidebar-state'
+import enBotsLocale from './locales/en/bots.json'
+import zhBotsLocale from './locales/zh-CN/bots.json'
 
 function makeBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -227,5 +233,416 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
     expect(
       shouldShowBotsSectionRunningBadge({ open: false, runningCount: Number.POSITIVE_INFINITY }),
     ).toBe(false)
+  })
+})
+
+describe('bot parent row running summary while sub-chats expand (#5507)', () => {
+  const makeChat = (id: string, sessionId: string | null, archived = false): BotChat => ({
+    id,
+    kind: id === 'c1' ? 'main' : 'user',
+    title: id,
+    sessionId,
+    createdAt: 100,
+    updatedAt: 200,
+    archived,
+  })
+
+  it('keeps the full running label and count badge while sub-chats are collapsed', () => {
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: false,
+        waitingCount: 0,
+        failed: false,
+        running: true,
+        totalRunningCount: 2,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      badgeCount: 2,
+      showRunningBadge: true,
+      showActiveNow: true,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+  })
+
+  it('hides duplicate running text, pill, and indicator when expanded sub-chats cover all runs', () => {
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: true,
+        totalRunningCount: 2,
+        visibleRunningChatCount: 2,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: true,
+      suppressRunningIndicator: true,
+    })
+  })
+
+  it('preserves residual running badge and label for folded chats, background bot_work, or workflows', () => {
+    // 2 visible running chats + 1 folded running chat beyond MAX_EXPANDED_CHATS (or background bot_work / workflow)
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: true,
+        totalRunningCount: 3,
+        visibleRunningChatCount: 2,
+      }),
+    ).toEqual({
+      badgeCount: 1,
+      showRunningBadge: true,
+      showActiveNow: true,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Background bot_work running while all visible sub-chats are idle
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: true,
+        totalRunningCount: 2,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      badgeCount: 2,
+      showRunningBadge: true,
+      showActiveNow: true,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+  })
+
+  it('never hides high-priority waiting or failed states and keeps idle relative timestamps', () => {
+    // Waiting + visible running chat: suppresses duplicate Active label while keeping badge off so waiting dot wins
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 1,
+        failed: false,
+        running: true,
+        totalRunningCount: 1,
+        visibleRunningChatCount: 1,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: true,
+      suppressRunningIndicator: true,
+    })
+
+    // Waiting without running: keeps lastActivityAt time text visible
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 1,
+        failed: false,
+        running: false,
+        totalRunningCount: 0,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Failed + hidden running: keeps badge off so error icon renders
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: true,
+        running: true,
+        totalRunningCount: 2,
+        visibleRunningChatCount: 1,
+      }),
+    ).toEqual({
+      badgeCount: 1,
+      showRunningBadge: false,
+      showActiveNow: true,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Idle expanded bot: keeps lastActivityAt time text visible
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: false,
+        totalRunningCount: 0,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Offline host or invalid numeric inputs
+    expect(
+      resolveBotRowRunningHeader({
+        away: true,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: true,
+        totalRunningCount: 2,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        waitingCount: 0,
+        failed: false,
+        running: false,
+        totalRunningCount: Number.NaN,
+        visibleRunningChatCount: -1,
+      }),
+    ).toEqual({
+      badgeCount: 0,
+      showRunningBadge: false,
+      showActiveNow: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+  })
+
+  it('counts visible running sub-chats accurately including folded chats and optimistic sends', () => {
+    const c1 = makeChat('c1', 's1')
+    const c2 = makeChat('c2', 's2')
+    const c3 = makeChat('c3', 's3')
+    const openChats = [c1, c2, c3]
+    const visibleChats = [c1, c2]
+
+    // c1 running (visible), c2 awaiting permission (not counted as running), c3 running (folded)
+    expect(
+      countVisibleRunningBotChats({
+        openChats,
+        visibleChats,
+        chatSummaries: {
+          s1: makeSummary('s1', { status: 'running' }),
+          s2: makeSummary('s2', { status: 'awaiting_permission', permissionCount: 1 }),
+          s3: makeSummary('s3', { status: 'running' }),
+        },
+        defaultChatId: 'c1',
+        pendingMain: false,
+        away: false,
+      }),
+    ).toBe(1)
+
+    // Optimistic pending send on a visible chat counts only when no open chat is live-running yet
+    expect(
+      countVisibleRunningBotChats({
+        openChats,
+        visibleChats,
+        chatSummaries: {
+          s1: makeSummary('s1', { status: 'ready' }),
+          s2: makeSummary('s2', { status: 'ready' }),
+        },
+        defaultChatId: 'c1',
+        pendingMain: true,
+        away: false,
+      }),
+    ).toBe(1)
+
+    // If a folded chat is live-running, pending send on a visible chat does not subtract the folded run
+    expect(
+      countVisibleRunningBotChats({
+        openChats,
+        visibleChats,
+        chatSummaries: {
+          s1: makeSummary('s1', { status: 'ready' }),
+          s3: makeSummary('s3', { status: 'running' }),
+        },
+        defaultChatId: 'c1',
+        pendingMain: true,
+        away: false,
+      }),
+    ).toBe(0)
+
+    // Away host always reports 0
+    expect(
+      countVisibleRunningBotChats({
+        openChats,
+        visibleChats,
+        chatSummaries: {
+          s1: makeSummary('s1', { status: 'running' }),
+        },
+        defaultChatId: 'c1',
+        pendingMain: true,
+        away: true,
+      }),
+    ).toBe(0)
+  })
+})
+
+describe('bot right-panel status & empty-card consistency (#5879)', () => {
+  it('distinguishes chat-only replies from active background work sessions in the header', () => {
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('replying')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'running',
+        workingTotal: 2,
+        totalWaiting: 0,
+      }),
+    ).toBe('working_on')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'idle',
+        workingTotal: 0,
+        totalWaiting: 1,
+      }),
+    ).toBe('waiting')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'idle',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: true,
+        paused: false,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('offline')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: true,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('paused')
+  })
+
+  it('switches the Tasks empty card to a replying state when chat is running with no work sessions', () => {
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('replying')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'idle',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: true,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: true,
+        status: 'running',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 2,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('none')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: false,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('none')
+  })
+
+  it('defines matching replying header and empty-card copy across locales', () => {
+    for (const locale of [enBotsLocale, zhBotsLocale]) {
+      expect(locale.profile.replying.trim().length).toBeGreaterThan(0)
+      expect(locale.profile.replyingEmptyTitle.trim().length).toBeGreaterThan(0)
+      expect(locale.profile.replyingEmptyHint).toContain('{{name}}')
+    }
+    expect(zhBotsLocale.profile.replying).not.toBe(zhBotsLocale.profile.working)
+    expect(enBotsLocale.profile.replying).not.toBe(enBotsLocale.profile.working)
   })
 })

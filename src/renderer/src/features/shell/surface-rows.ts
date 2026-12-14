@@ -22,6 +22,7 @@ import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { effectiveBrowserPanelEngine } from '@shared/browser'
 import { countSwarmActivity } from '@shared/swarm'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
@@ -32,6 +33,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
@@ -343,6 +345,13 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
   } else if (id === 'browser') {
     const browserSessionId = panelBrowserSession(panel)
     if (!browserSessionId || botWork) return
+    const browserStore = useBrowserStore.getState()
+    const external = browserStore.externalBySession[browserSessionId]
+    if (effectiveBrowserPanelEngine(external, botWork) !== 'builtin') {
+      browserStore.setExternalTabOpen(browserSessionId, true)
+      toggleSidePane(panel, 'browser', true)
+      return
+    }
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
       .newTab(browserSessionId)

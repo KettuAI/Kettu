@@ -22,7 +22,8 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
 import { stopShortcutText } from '@shared/computer-use'
@@ -48,7 +49,16 @@ import {
   useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { focusPane, isBotBoardPanel, toggleBoard, useViewStore } from '@renderer/stores/view'
+import {
+  addSideTab,
+  focusPane,
+  isBotBoardPanel,
+  openRemoteDesktop,
+  shownPanel,
+  toggleBoard,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
 import {
   buildDockEntries,
@@ -206,6 +216,7 @@ interface DockHandlers {
   onComputerTakeOver: () => void
   onComputerHandBack: () => void
   onComputerStop: () => void
+  onOpenRemoteScreen: (remoteHost: { hostId: string; hostName: string }) => void
   onBrowserTakeOver: () => void
   onBrowserHandBack: () => void
   onBrowserDone: () => void
@@ -482,6 +493,43 @@ function DockEntryRow({
       )
       break
 
+    case 'computer-asks': {
+      const target = entry.ask.target ?? entry.app ?? tControl('target.computer')
+      const remoteHost = entry.remoteHost
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = (
+        <AskText
+          ask={entry.ask}
+          agentName={agentName}
+          fallback={remoteHost ? `${remoteHost.hostName} · ${target}` : target}
+        />
+      )
+      actions = (
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--asks"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            {tControl('actions.done')}
+          </button>
+        </>
+      )
+      break
+    }
+
     case 'computer-stopping':
       mark = <Spinner className="size-3.5" />
       title = tSession('computerBar.stopping')
@@ -490,18 +538,52 @@ function DockEntryRow({
 
     case 'computer-agent': {
       const target = entry.app ?? tControl('target.computer')
-      mark = <AppMark icon={handlers.computerIcon} app={entry.app} />
-      title = target
-      text = (
+      const remoteHost = entry.remoteHost
+      mark = <AppMark icon={remoteHost ? null : handlers.computerIcon} app={entry.app} />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = remoteHost ? (
+        entry.looking ? (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostLooking"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        ) : (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostAgent"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        )
+      ) : entry.looking ? (
         <Trans
           t={tControl}
-          i18nKey={entry.looking ? 'label.computer.looking' : 'label.computer.agent'}
+          i18nKey="label.computer.looking"
+          values={{ agent: agentName, target }}
+          components={{ b }}
+        />
+      ) : (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.agent"
           values={{ agent: agentName, target }}
           components={{ b }}
         />
       )
       actions = (
         <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--on-fox"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
           <button
             type="button"
             className="ks-tray-btn ks-tray-btn--on-fox"
@@ -533,9 +615,17 @@ function DockEntryRow({
 
     case 'computer-you': {
       const held = entry.app ?? tControl('held.computer')
+      const remoteHost = entry.remoteHost
       mark = <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" />
-      title = held
-      text = (
+      title = remoteHost ? `${remoteHost.hostName} · ${held}` : held
+      text = remoteHost ? (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.remoteHostYou"
+          values={{ agent: agentName, held, host: remoteHost.hostName }}
+          components={{ b, i: <i aria-hidden /> }}
+        />
+      ) : (
         <Trans
           t={tControl}
           i18nKey="label.computer.you"
@@ -544,20 +634,32 @@ function DockEntryRow({
         />
       )
       actions = (
-        <button
-          type="button"
-          className="ks-tray-btn ks-tray-btn--ink"
-          aria-describedby={textId}
-          onClick={handlers.onComputerHandBack}
-        >
-          <HugeiconsIcon
-            icon={ArrowTurnBackwardIcon}
-            strokeWidth={1.9}
-            className="size-3.5"
-            aria-hidden
-          />
-          {tControl('actions.handBack')}
-        </button>
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--ink"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            <HugeiconsIcon
+              icon={ArrowTurnBackwardIcon}
+              strokeWidth={1.9}
+              className="size-3.5"
+              aria-hidden
+            />
+            {tControl('actions.handBack')}
+          </button>
+        </>
       )
       break
     }
@@ -950,6 +1052,23 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [onError, sessionId],
   )
 
+  const onOpenRemoteScreen = useCallback(
+    (remoteHost: { hostId: string; hostName: string }) => {
+      close()
+      const state = useViewStore.getState()
+      const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+      const computerPaneOpen =
+        shownPanel(state) === sessionId && state.sidePane[sessionId] === 'computer'
+      if (!isWeb && sidePanelAvailable && hostId === null && !isBotMain && !computerPaneOpen) {
+        addSideTab(sessionId, 'computer')
+        toggleSidePane(sessionId, 'computer', true)
+        return
+      }
+      openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)
+    },
+    [close, hostId, sessionId, sidePanelAvailable],
+  )
+
   const handlers: DockHandlers = useMemo(
     () => ({
       agent,
@@ -959,6 +1078,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerTakeOver: () => onComputerControl('computer.takeOver'),
       onComputerHandBack: () => onComputerControl('computer.handBack'),
       onComputerStop: () => void onComputerStop(),
+      onOpenRemoteScreen,
       onBrowserTakeOver: () => {
         onError(null)
         if (!isWeb && !sidePanelAvailable) openBotBrowser(sessionId)
@@ -999,6 +1119,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerControl,
       onComputerStop,
       onError,
+      onOpenRemoteScreen,
       openBoard,
       scheduleHint,
       sessionId,

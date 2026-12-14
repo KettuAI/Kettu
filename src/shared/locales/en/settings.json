@@ -12,6 +12,7 @@
     "sync": "Cloud sync",
     "advanced": "Advanced",
     "about": "About",
+    "updates": "Updates",
     "archived": "Archived sessions",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
@@ -109,7 +110,7 @@
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
-      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache.",
+      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. The agent guesses from the conversation, mostly from its prompt cache. Agents that need an extra request skip suggestions at 80k tokens or near a plan limit.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
     "strictPermissions": {
@@ -167,10 +168,10 @@
     },
     "openAtLogin": {
       "name": "Open at login",
-      "description": "Routines run only while Kettu is open.",
+      "description": "Start Kettu automatically when you log in, so routines and background services stay ready.",
       "approval": "Allow Kettu in System Settings › General › Login Items.",
       "unavailable": "Available in the installed app.",
-      "keywords": "login startup launch start routine"
+      "keywords": "login startup launch start autostart auto-start auto boot routine"
     },
     "trayIcon": {
       "nameMac": "Show menu bar icon",
@@ -623,12 +624,20 @@
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
+    "sidebarPins": {
+      "name": "Pinned items across computers",
+      "description": "When viewing all computers, keep pinned projects and sessions under each computer or collect them into one Pinned group at the top.",
+      "keywords": "sidebar pinned global host computer group top placement multi-host",
+      "byHost": "By computer",
+      "global": "Global top"
+    },
     "sidebarPages": {
       "overview": "Overview",
       "artifacts": "Artifacts",
       "routines": "Routines",
       "marketplace": "Marketplace",
       "usage": "Usage",
+      "remoteDesktop": "Remote Desktop",
       "description": "Listed in the sidebar. Hidden, it still opens from Search.",
       "keywords": "sidebar page show hide order reorder customize",
       "move": "Move {{name}}",
@@ -827,6 +836,11 @@
     "error": {
       "name": "Errors",
       "description": "A session failed or an agent stopped."
+    },
+    "botWork": {
+      "name": "Bot work sessions",
+      "description": "A Bot’s background work session finished a turn or failed. Off by default; Bot chats still notify as usual.",
+      "keywords": "bot work background session silent mute subtask"
     },
     "updates": {
       "name": "Kettu updates",
@@ -1071,7 +1085,7 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chrome, Edge, Brave and Arc (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
+      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1280,6 +1294,13 @@
       "description": "Agents read the windows of your apps and click and type in them, in the background, for turns you send from this computer. Each app asks you before its first use in a session.",
       "description_web": "Agents read the windows of apps on {{host}} and click and type in them, in the background, for turns sent from {{host}}. Each app asks before its first use in a session.",
       "keywords": "computer use desktop apps screen mouse keyboard accessibility automation"
+    },
+    "allowRemoteAgentAutomation": {
+      "name": "Allow paired computers’ Agents to automate this computer",
+      "description": "Off by default and changeable only on this computer. When on, local Agents on your paired computers can call Computer use here over the encrypted channel, subject to blocked apps, shortcut guards, and the top-of-screen indicator.",
+      "keywords": "remote agent automation paired computer cross-host computer use",
+      "localOnlyNote": "Can only be turned on or off locally on {{host}}.",
+      "localOnlyNoteGeneric": "Can only be turned on or off locally on that computer."
     },
     "pauseOnUse": {
       "name": "Pause when you use the same app",
@@ -1849,14 +1870,6 @@
         "footerDefault": "Updates your default Antigravity sign-in"
       }
     },
-    "signInEnds": {
-      "name": "Sign-in ends",
-      "days": "By {{latest}} (as early as {{earliest}}) · {{from}}–{{to}} days left",
-      "atMost_one": "By {{latest}} (as early as {{earliest}}) · at most {{count}} day left",
-      "atMost_other": "By {{latest}} (as early as {{earliest}}) · at most {{count}} days left",
-      "today": "By {{latest}} (as early as {{earliest}}) · today at the latest",
-      "ended": "Probably ended"
-    },
     "empty": {
       "title": "No agents yet",
       "description": "Add your first agent to get started. If its harness is not installed, Kettu helps you install it first.",
@@ -1923,6 +1936,17 @@
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
       "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
+      "modelSources": {
+        "label": "Model sources",
+        "officialEnabledHint": "Use this agent’s official account and native models",
+        "nativeEnabledHint": "Use the CLI’s built-in providers and models",
+        "emptyProvidersHint": "No Model APIs configured yet. You can add one on the agent detail page after adding.",
+        "effectProviderOnly_one": "Ready via {{count}} selected Model API — no official sign-in prompt and official models stay hidden.",
+        "effectProviderOnly_other": "Ready via {{count}} selected Model APIs — no official sign-in prompt and official models stay hidden.",
+        "effectNone": "Official source is off and no Model API is selected. Add and turn on a Model API on the agent detail page after adding.",
+        "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
+        "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
+      },
       "submit": "Add agent"
     },
     "key": {
@@ -2281,7 +2305,29 @@
       "factProtocol": "Protocol",
       "importLocalNoKey": "Local proxy (no key needed)",
       "importMatchedTitle": "Matches “{{name}}” already in Kettu",
-      "importMatchedHint": "Importing binds directly to this provider without creating a duplicate."
+      "importMatchedHint": "Importing binds directly to this provider without creating a duplicate.",
+      "officialRow": {
+        "officialTitle": "Official account",
+        "nativeTitle": "CLI native models",
+        "officialBadge": "Official",
+        "nativeBadge": "Native",
+        "signedInSubtitle": "Enabled · Shows official native models",
+        "signedOutSubtitle": "Not signed in · Still shows native models",
+        "nativeActiveSubtitle": "Enabled · Shows CLI native models",
+        "disabledSubtitle": "Disabled · Hides all official native models",
+        "disabledNativeSubtitle": "Disabled · Hides all CLI native models",
+        "notSignedInPill": "Not signed in",
+        "officialExplain": "When turned off, all official native models are hidden and Kettu stops checking official sign-in or polling plan limits. Your terminal login files stay untouched, and you can turn it back on anytime.",
+        "nativeExplain": "When turned off, all CLI native models are hidden so only the Model APIs enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
+      },
+      "onlyApiLine": "Model API only · {{names}}",
+      "noSourcesLine": "No model sources enabled",
+      "noSourcesPill": "No sources",
+      "expandAccount": "Manage",
+      "collapseAccount": "Collapse",
+      "accountBypassedTitle": "Official source disabled · Runs only via Model APIs below",
+      "accountBypassedDesc": "Skips official sign-in checks and plan limit polls; existing terminal login files stay untouched.",
+      "officialDisabledPill": "Disabled"
     },
     "capabilities": {
       "title": "Integration capabilities",
@@ -2316,6 +2362,8 @@
         "acpStdioOnlyNoHttp": "Stdio only; adapter does not advertise HTTP MCP",
         "agyForkHistoryFallback": "Native fork at session end (agy 1.5.23+); earlier-message fork carries truncated context",
         "agyForkMinVersion": "Requires Antigravity CLI 1.5.23 or later",
+        "agyRewindMinVersion": "Requires Antigravity CLI 1.5.28 or later (native per-turn forking)",
+        "agyRewindViaFork": "Uses native per-turn session forking (requires agy 1.5.28+); file edits still use Kettu's turn undo",
         "clineModelRequestsOnly": "Session model requests are tracked; Usage page history is not wired yet",
         "clineSdkOnly": "Available in Cline SDK mode only (not on ACP fallback or compacted sessions)",
         "codexEstimatesOnly": "Skills and MCP definition estimates only; no full category breakdown",
@@ -2355,7 +2403,13 @@
     },
     "updates": {
       "name": "Updates",
-      "keywords": "update check download restart version",
+      "keywords": "update check download restart version fleet remote daemon harness",
+      "viewUpdates": "View updates",
+      "summaryVersion": "Version {{version}}",
+      "summaryAttention_one": "1 update needs attention",
+      "summaryAttention_other": "{{count}} updates need attention",
+      "summaryAvailable_one": "1 update available",
+      "summaryAvailable_other": "{{count}} updates available",
       "upToDate": "You’re up to date",
       "notChecked": "Not checked yet",
       "checkedAgo": "Checked {{ago}}",
@@ -2442,6 +2496,7 @@
     "groups": {
       "web": "Web client",
       "updates": "Updates",
+      "preferences": "Preferences",
       "contact": "Contact us"
     }
   },
@@ -2460,7 +2515,9 @@
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
-    "about": "Kettu’s version, updates and how to reach us.",
+    "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
+    "updates_web": "View Kettu version and update status on {{host}}.",
+    "about": "Kettu’s version, repository and how to reach us.",
     "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
@@ -2602,6 +2659,15 @@
     "retry": "Try again",
     "emptyTitle": "No page permissions",
     "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here.",
+    "builtinMcp": {
+      "group": "Built-in capabilities",
+      "name": "Enable Artifacts for agents",
+      "description": "Manage the Artifacts MCP tools in Kettu built-in capabilities. Turning off the Artifacts group also disables the built-in kettu-artifacts skill and instructions for new sessions.",
+      "keywords": "disable artifacts enable turn off mcp tools skill kettu-artifacts built-in capabilities coding preset",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "manage": "Manage"
+    },
     "documents": {
       "group": "Documents",
       "projectFiles": {
@@ -2710,6 +2776,7 @@
     }
   },
   "hosts": {
+    "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
     "connectPhone": {
@@ -2742,6 +2809,7 @@
       "directAt": "Direct · {{address}}",
       "lan": "Local network",
       "lanDirect": "LAN direct",
+      "p2p": "P2P direct",
       "lanAt": "Local network · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
@@ -2755,7 +2823,13 @@
       "bothRelays": "Kettu relay & own relay",
       "bothRelaysAt": "Kettu relay & {{host}}",
       "dualRelayBadge": "Dual relay",
-      "noRelay": "No relay · direct only"
+      "noRelay": "No relay · direct only",
+      "communityRelay": "Community Sponsored Pool",
+      "communityAt": "Community Sponsored Pool · {{region}}",
+      "communityShort": "Community · {{region}}",
+      "ownRelayShort": "Self-hosted · {{name}}",
+      "multiRelayBadge": "{{count}} relays",
+      "multiRelayCount": "{{count}} relays configured"
     },
     "relayNodes": {
       "group": "Official relay routing",
@@ -2781,7 +2855,9 @@
       "state": {
         "inUse": "In use",
         "standby": "Standing by"
-      }
+      },
+      "officialGroupLabel": "Official Relay",
+      "communityGroupLabel": "Community Sponsored Pool"
     },
     "naming": {
       "group": "Name",
@@ -2956,7 +3032,14 @@
         "official": "Official only",
         "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between official and own relays with automatic failover.",
         "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the official relay if unreachable (direct LAN always comes first).",
-        "noteOfficial": "Route through the official Kettu relay instead of its own relay (follows your region preference under Computers › Official relay routing)."
+        "noteOfficial": "Route through the official Kettu relay instead of its own relay (follows your region preference under Computers › Official relay routing).",
+        "descriptionMulti": "This computer advertises multiple relays. Choose whether to follow its host priority, pick the fastest path, or prefer a specific relay.",
+        "follow": "Follow host",
+        "prefer": "Prefer",
+        "preferList": "Preferred relay for this computer",
+        "preferTarget": "Prefer {{target}}",
+        "noteFollow": "Follows {{name}}’s configured relay priority and failover order (Direct LAN always comes first).",
+        "notePrefer": "Prioritizes {{target}} when relaying to {{name}}, automatically failing over to other configured relays if unavailable (Direct LAN always comes first)."
       },
       "dualRelayNote": "Even if the official relay is turned off globally, this computer’s own relay stays connected independently.",
       "addresses": "LAN direct address",
@@ -3077,6 +3160,20 @@
         "foreign": "{{path}} on {{name}} was not installed by Kettu’s install script, so Kettu there was left as it is.",
         "running": "A Kettu daemon still runs on {{name}} outside its service, as kettu run does. Its service was removed; stop that daemon there and try again.",
         "failed": "Could not uninstall Kettu from {{name}}."
+      },
+      "channelOfficialPro": "Official Relay (Pro)",
+      "channelCommunity": "Community Sponsored Pool",
+      "failoverBadge": "Failover",
+      "failoverFrom": "Failed over from #1 {{primary}}",
+      "rdPath": {
+        "name": "Remote Desktop path",
+        "badgeDirectP2p": "Direct / P2P only",
+        "badgeRelayReady": "Direct / P2P + Relay",
+        "directOnly": "Always tries Direct / P2P first. No video-capable relay is configured.",
+        "directOnlySkipCommunity": "Direct / P2P only — skips Community Sponsored Pool (does not carry video).",
+        "withFallback": "Direct / P2P first → {{relays}}",
+        "withFallbackSkipCommunity": "Direct / P2P first → {{relays}} (skips Community Sponsored Pool)",
+        "communitySkippedShort": "Excludes Remote Desktop video"
       }
     },
     "web": {
@@ -3361,7 +3458,12 @@
       "cmdRelayKettuOff": "Turn off the official Kettu relay",
       "cmdRelayOwnOn": "Turn on your saved self-hosted relay",
       "cmdRelayOwnOff": "Turn off your saved self-hosted relay",
-      "cmdPair": "Generate a pairing QR code and link on the host"
+      "cmdPair": "Generate a pairing QR code and link on the host",
+      "cmdRelayList": "List configured relays, priority order, and live status",
+      "cmdRelayAdd": "Add a self-hosted relay from its link",
+      "cmdRelayOrder": "Set the failover priority order across relays",
+      "cmdRelayModePriority": "Follow priority order with automatic failover",
+      "cmdRelayModeAuto": "Automatically pick the fastest reachable relay"
     },
     "status": {
       "on": "On",
@@ -3389,7 +3491,9 @@
       "firewall": "Devices on your local network connect to it directly, so the system may ask once whether Kettu can accept incoming connections.",
       "relay": "reachable from anywhere",
       "ownRelay": "through {{host}}",
-      "relaysBoth": "via Kettu relay & {{host}}"
+      "relaysBoth": "via Kettu relay & {{host}}",
+      "ownRelaysMany": "Via {{count}} self-hosted relays",
+      "relaysBothMany": "Via Kettu relay & {{count}} self-hosted relays"
     },
     "hostName": {
       "name": "This computer’s name",
@@ -3569,7 +3673,8 @@
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN."
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN.",
+      "ownRelaysMany": "Pairing also includes your {{count}} enabled self-hosted relays."
     },
     "device": {
       "rename": "Rename",
@@ -3742,7 +3847,9 @@
         "pinned": "The Kettu apps on computers, iPhones, iPads and Android phones reach it. Browsers can’t check a pinned certificate, so they need a relay with a domain.",
         "local": "In Local mode Kettu sends nothing to its own services. Your relay is yours, so it stays.",
         "switch_web": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect to {{host}} on your local network, or when you paste a new pairing link on the device.",
-        "own_web": "Your own relay works alone or alongside the official relay. Your Kettu account still sends {{host}}’s notifications to your iPhone."
+        "own_web": "Your own relay works alone or alongside the official relay. Your Kettu account still sends {{host}}’s notifications to your iPhone.",
+        "multi": "Devices on your local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect.",
+        "multi_web": "Devices on {{host}}’s local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect."
       },
       "confirm": {
         "offTitle": "Switch to no relay?",
@@ -3821,9 +3928,86 @@
           "protocol": "This relay speaks another version of the relay protocol. Update the relay, or Kettu.",
           "no_access_key": "This relay takes no access key. Update kettu-relay on the server.",
           "key_refused": "The relay refused this key. On the relay,",
-          "key_refusedEnd": "prints the link with its current key."
+          "key_refusedEnd": "prints the link with its current key.",
+          "duplicate": "This self-hosted relay address is already configured.",
+          "limit_reached": "The maximum number of self-hosted relays has been reached.",
+          "not_found": "That self-hosted relay could not be found.",
+          "invalid_name": "Relay name must be at most 64 characters without control characters."
         },
         "keyHint_web": "Kept on {{host}} only. Devices, this one included, never get it back."
+      },
+      "comboGroup": "Relay combination & failover",
+      "comboDescription": "Combine Official Relay, Community Sponsored Pool, and your own self-hosted relays. Drag to set failover priority.",
+      "comboDescription_web": "Combine Official Relay, Community Sponsored Pool, and self-hosted relays on {{host}}.",
+      "measureAll": "Test all speeds",
+      "drawerRegions": "Active & standby regions",
+      "combo": {
+        "strategyName": "Routing strategy",
+        "strategyDescPriority": "Connects in the priority order below and automatically fails over when a higher-priority relay is unavailable.",
+        "strategyDescAuto": "Continuously compares measured latency across enabled relays and picks the fastest reachable path.",
+        "modePriority": "Priority",
+        "modeAuto": "Auto",
+        "previewLabel": "Live route preview",
+        "previewNormal": "Sessions",
+        "previewRd": "Remote Desktop",
+        "lanDirect": "LAN direct",
+        "directP2pFirst": "Direct / P2P first",
+        "rdSkipsCommunity": "(skips Community Sponsored Pool)",
+        "officialName": "Official Relay",
+        "officialShort": "Official",
+        "officialDesc": "Dedicated high-availability Kettu nodes · Supports Remote Desktop",
+        "officialProNote": "Included with Kettu Pro · Dedicated nodes with Remote Desktop relay support",
+        "officialSignedOut": "Sign in to your Kettu account to use Official Relay.",
+        "communityName": "Community Sponsored Pool",
+        "communityShort": "Community",
+        "communityDesc": "Shared community pool with main fallback · Excludes Remote Desktop video",
+        "communityLocal": "Unavailable in Local mode. Turn on Kettu services in General to use cloud relays.",
+        "communitySignedOut": "Sign in to your Kettu account to use the Community Sponsored Pool.",
+        "proBadge": "Pro",
+        "freeBadge": "Free",
+        "freeUnlimitedBadge": "Free · Unlimited",
+        "communityBadge": "Community",
+        "selfHostedBadge": "Self-hosted",
+        "selfHostedPinnedBadge": "Self-hosted · Pinned",
+        "lockedPro": "Pro required",
+        "lockedLocal": "Local mode",
+        "lockedSignedOut": "Sign in required",
+        "stateOff": "Off",
+        "upgradePro": "Upgrade to Pro",
+        "supportsRd": "Supports Remote Desktop",
+        "rankPrimary": "#1 Primary",
+        "rankBackup": "#2 Backup",
+        "connectedRegions_one": "Connected · {{count}} region",
+        "connectedRegions_other": "Connected · {{count}} regions",
+        "nodesCount_one": "{{count}} node",
+        "nodesCount_other": "{{count}} nodes",
+        "dragLabel": "Drag to reorder {{name}}",
+        "moveUp": "Move {{name}} up",
+        "moveDown": "Move {{name}} down",
+        "moveToTop": "Move to top",
+        "editOwn": "Edit / Rename…",
+        "replaceKey": "Replace key…",
+        "removeOwn": "Remove",
+        "moreActions": "More actions for {{name}}",
+        "addOwn": "Add self-hosted relay",
+        "addConfirm": "Check & add relay",
+        "saveConfirm": "Check & save",
+        "limitReachedHint": "Maximum {{max}} self-hosted relays saved",
+        "ownQuota": "Saved {{saved}} / {{maxSaved}} · Enabled {{enabled}} / {{maxEnabled}}",
+        "ownEmptyHint": "Run kettu-relay on your own server for private failover & Remote Desktop",
+        "aliasLabel": "Display name (optional)",
+        "aliasPlaceholder": "e.g. Home VPS",
+        "aliasHint": "Friendly label shown in your relay chain and paired devices (up to 64 characters).",
+        "disableOneTitle": "Turn off this relay?",
+        "disableOneBody_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects through another active relay or your local network.",
+        "disableOneBody_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect through another active relay or your local network.",
+        "disableOneBody_web_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects to {{host}} through another active relay or the local network.",
+        "disableOneBody_web_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect to {{host}} through another active relay or the local network.",
+        "disableOneWarning": "Other enabled relays stay connected. Online devices update immediately; offline devices sync automatically after reconnecting.",
+        "disableOneConfirm": "Turn off relay",
+        "removeTitle": "Remove self-hosted relay?",
+        "removeBody": "Remove “{{name}}” and delete its saved access key from this computer. You can add it again later with its relay link.",
+        "removeConfirm": "Remove relay"
       }
     },
     "discoverable": {
@@ -4532,6 +4716,11 @@
       "tooLong": "Server alias cannot exceed {{max}} characters.",
       "duplicate": "A server named “{{alias}}” already exists."
     },
+    "validation": {
+      "invalidHost": "Enter a valid hostname or IP address (no spaces, slashes, or leading “-”).",
+      "invalidUsername": "Enter a valid SSH username (no spaces, “@”, or leading “-”).",
+      "invalidPort": "Port must be a whole number between 1 and 65535."
+    },
     "dialog": {
       "addTitle": "Add SSH servers",
       "editTitle": "Edit SSH server",
@@ -4641,7 +4830,7 @@
       "colProvider": "Provider",
       "colStatus": "Status",
       "colModels": "Models",
-      "colBalance": "Balance",
+      "colBalance": "Balance / quota",
       "localInline": "Local",
       "statusConnected": "Connected",
       "statusAuthError": "Invalid key",
@@ -4727,6 +4916,8 @@
       "summaryDetected": "{{count}} direct detected",
       "summaryModels": "{{count}} models found",
       "summaryBalance": "Balance {{amount}}",
+      "summaryKeyQuota": "Key quota {{amount}}",
+      "summaryKeyUnlimited": "No key limit",
       "summaryFailed": "Connection failed",
       "okShort": "Connected",
       "skipped": "Skipped",
@@ -4764,9 +4955,11 @@
       "legendInMenu": "Shown in model menu",
       "legendNew": "New on sync",
       "legendUnknownContext": "Context length unknown",
+      "legendEditModel": "Edit context & pricing",
       "tipClickAdd": "Click to add to model menu",
       "tipClickRemove": "Click to remove from model menu",
-      "tipRightClickEdit": "Right-click to edit or delete"
+      "tipRightClickEdit": "Right-click to edit or delete",
+      "tipEditAction": "Click edit or right-click to edit context & pricing"
     },
     "empty": {
       "title": "No model providers yet",
@@ -4840,14 +5033,20 @@
       },
       "balance": {
         "group": "Balance",
+        "keyQuotaGroup": "Key quota",
         "refresh": "Refresh balance",
+        "refreshKeyQuota": "Refresh key quota",
         "readAt": "Read {{ago}}",
         "justNow": "Read just now",
         "notRead": "Not read yet",
         "recharge": "Recharge balance",
         "bonus": "Bonus balance",
         "total": "Available balance",
-        "unlimited": "Unlimited",
+        "unlimited": "No key limit",
+        "keyUnlimitedShort": "No limit",
+        "keyUnlimitedHint": "Uses account balance",
+        "keyUnlimitedTooltip": "This API key has no per-key cap; spending still draws from your account balance.",
+        "viewAccountBalance": "View balance",
         "notConfigured": "Balance query not configured",
         "configure": "Configure",
         "noBalanceApi": "{{name}} does not provide a balance API.",
@@ -4868,7 +5067,10 @@
         "sourceSynced": "Synced",
         "sourceCustom": "Custom",
         "reasoning": "Reasoning",
-        "fillContext": "Set context"
+        "edit": "Edit",
+        "editModel": "Edit context and pricing for {{model}}",
+        "fillContext": "Set context",
+        "fillContextModel": "Set context and pricing for {{model}}"
       },
       "usedBy": {
         "group": "Used in",
@@ -4931,6 +5133,11 @@
       "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
       "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",
+      "disableOfficialTitle": "Also turn off {{agent}}’s official account",
+      "disableNativeTitle": "Also turn off {{agent}}’s CLI native models",
+      "disableOfficialDesc": "Hide all official native models and run only with Model APIs. Your terminal sign-in stays intact and can be turned back on anytime.",
+      "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
+      "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
       "importLink": {
         "placeholder": "Paste a kettu://provider/import?... link",
@@ -5205,7 +5412,11 @@
       "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."
+      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds.",
+      "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
+      "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
+      "syncSupportedBadge": "Sync supported",
+      "syncUnsupportedBadge": "Sync unavailable"
     },
     "danger": {
       "group": "Danger zone",
@@ -5260,7 +5471,8 @@
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
       "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
       "selectPluginBackend": "Select plugin backend",
-      "openMarketplace": "View in Marketplace"
+      "openMarketplace": "View in Marketplace",
+      "useOwnRelayNamed": "Use {{relay}} for sync"
     },
     "dialogs": {
       "cancel": "Cancel",

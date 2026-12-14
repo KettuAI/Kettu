@@ -23,14 +23,19 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
   decodeRemoteDesktopVideoFrame,
+  encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
+  REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
+  REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
   type RemoteDesktopDisplay,
   type RemoteDesktopEvent,
   type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopHostToViewerControl,
   type RemoteDesktopIndicatorState,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
@@ -378,11 +383,26 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       p2.host,
     )
 
-    // Computer Use agent operator exposed in status before opening.
-    const statusBefore = (await p1.rpc('remoteDesktop.status', {})) as {
-      agentOperator: { sessionId: string; agentName: string } | null
+    // Computer Use agent operator exposed in status before opening (including cross-host provenance when set).
+    currentHold = {
+      ...currentHold!,
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-sess-1',
     }
-    expect(statusBefore.agentOperator).toEqual({ sessionId: 'sess-cu-1', agentName: 'Codex' })
+    const statusBefore = (await p1.rpc('remoteDesktop.status', {})) as {
+      agentOperator: {
+        sessionId: string
+        agentName: string
+        sourceHostName?: string
+        sourceSessionId?: string
+      } | null
+    }
+    expect(statusBefore.agentOperator).toEqual({
+      sessionId: 'sess-cu-1',
+      agentName: 'Codex',
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-sess-1',
+    })
 
     // Viewer 1 opens -> gets control, pauses Computer Use, and updates top indicator pill.
     const open1 = (await p1.rpc('remoteDesktop.open', { mode: 'control' })) as {
@@ -395,6 +415,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(pausedSessions).toEqual(['sess-cu-1'])
     expect(indicators.at(-1)).toEqual({
       mode: 'control',
+      deviceId: '11111111111111111111111111111111',
       deviceName: 'MacBook Air',
       viewerCount: 1,
     })
@@ -434,6 +455,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(takeOver.activeController.viewerId).toBe(open2.viewerId)
     expect(indicators.at(-1)).toEqual({
       mode: 'control',
+      deviceId: '22222222222222222222222222222222',
       deviceName: 'iPad Pro',
       viewerCount: 2,
     })
@@ -476,7 +498,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(indicators.at(-1)).toBeNull()
   })
 
-  it('enforces per-viewer maxInFlight = 2 frame gating on RPC, always delivers config, drops intermediate deltas, and requests keyframe on ack', async () => {
+  it('never drops encoded delta frames mid-stream on RPC, forwards rich video.ack metrics, and recovers cleanly on runaway backlog', async () => {
     const bridge = new MockPluginBridge()
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
@@ -489,30 +511,33 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 
     const p = createMemoryPortPair()
     service.connectRemotePort(
-      { deviceId: '33333333333333333333333333333333', deviceName: 'Safari Web', via: 'relay' },
+      { deviceId: '33333333333333333333333333333333', deviceName: 'Safari Web', via: 'direct' },
       p.host,
     )
 
-    const opened = (await p.rpc('remoteDesktop.open', { mode: 'view' })) as { viewerId: string }
+    const opened = (await p.rpc('remoteDesktop.open', { mode: 'view', localCursor: true })) as {
+      viewerId: string
+    }
     const handle = bridge.viewerHandles.get(opened.viewerId)!
+    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
 
     const sendPacket = (kind: 'config' | 'key' | 'delta', seq: number): void => {
       handle.emitVideo(
         encodeRemoteDesktopVideoFrame({
           kind,
           displayIndex: 0,
-          cursorIncluded: true,
+          cursorIncluded: false,
           hardwareEncoded: true,
           seq,
           timestampUs: seq * 16_667,
           width: 1280,
           height: 720,
-          payload: new Uint8Array([seq]),
+          payload: new Uint8Array([seq & 0xff]),
         }),
       )
     }
 
-    // Config + seq 1 (key) + seq 2 (delta) + seq 3, 4, 5 (deltas while inFlight === 2).
+    // Normal in-flight burst: ALL encoded P-frames MUST be delivered intact (no destructive drops, no IDR storm).
     sendPacket('config', 0)
     sendPacket('key', 1)
     sendPacket('delta', 2)
@@ -526,33 +551,47 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
           e.type === 'remoteDesktop.frame',
       )
 
-    // Config is always delivered + exactly 2 in-flight frames (seq 1 and seq 2).
     expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
       ['config', 0],
       ['key', 1],
       ['delta', 2],
-    ])
-
-    // Another config packet arrives while window is full -> MUST still be delivered immediately!
-    sendPacket('config', 0)
-    expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
-      ['config', 0],
-      ['key', 1],
-      ['delta', 2],
-      ['config', 0],
-    ])
-
-    // Ack seq 1 -> flushes newest held frame (seq 5), skips 3 & 4, and requests a fresh keyframe!
-    await p.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 1, decodeMs: 4.2 })
-    expect(deliveredFrames().map((f) => [f.kind, f.seq])).toEqual([
-      ['config', 0],
-      ['key', 1],
-      ['delta', 2],
-      ['config', 0],
+      ['delta', 3],
+      ['delta', 4],
       ['delta', 5],
     ])
-    expect(handle.sentControls).toContainEqual({ type: 'video.ack', seq: 1, decodeMs: 4.2 })
-    expect(handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+    expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(0)
+
+    // Ack forwards recvAtUs, bytes, and decodeMs cleanly without spuriously requesting a keyframe.
+    await p.rpc('remoteDesktop.ack', {
+      viewerId: opened.viewerId,
+      seq: 5,
+      recvAtUs: 123_456,
+      bytes: 18_432,
+      decodeMs: 3.1,
+    })
+    expect(handle.sentControls).toContainEqual({
+      type: 'video.ack',
+      seq: 5,
+      recvAtUs: 123_456,
+      bytes: 18_432,
+      decodeMs: 3.1,
+    })
+    expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(0)
+
+    // Extreme runaway safety net: once unacked exceeds ceiling, drop deltas cleanly to next IDR once.
+    const startSeq = 10
+    for (let i = 0; i <= REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES + 2; i++) {
+      sendPacket('delta', startSeq + i)
+    }
+    expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+    const countBeforeKey = deliveredFrames().length
+    // Subsequent deltas while waiting for IDR are skipped cleanly without spamming IDR requests.
+    sendPacket('delta', 200)
+    expect(deliveredFrames().length).toBe(countBeforeKey)
+    expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+    // Next IDR replays config if needed and resumes streaming cleanly.
+    sendPacket('key', 201)
+    expect(deliveredFrames().at(-1)).toMatchObject({ kind: 'key', seq: 201 })
 
     await service.dispose()
   })
@@ -1514,7 +1553,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
     }
   }, 20_000)
 
-  it('rejects rd/video and rd/control Data Lane requests arriving over the primary fallback relay', async () => {
+  it('rejects rd/video and rd/control Data Lane requests arriving over any official relay (primary or regional)', async () => {
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -1538,26 +1577,808 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       account: null,
     }
 
-    for (const channel of [REMOTE_DESKTOP_VIDEO_CHANNEL, REMOTE_DESKTOP_CONTROL_CHANNEL] as const) {
-      let rejected: unknown = null
-      await router.dispatch({
-        streamId: 1,
-        device,
-        via: 'relay',
-        viaMainRelay: true,
-        target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
-        initWindow: 262_144,
-        accept: () => {
-          throw new Error(`Expected ${channel} over main-relay to be rejected`)
-        },
-        reject: (err) => {
-          rejected = err
-        },
-      })
-      expect(rejected).toMatchObject({ code: 'restricted' })
+    const officialCases = [
+      { acceptVia: 'main-relay' as const, viaMainRelay: true, viaOfficialRelay: true },
+      { acceptVia: 'official-relay' as const, viaMainRelay: false, viaOfficialRelay: true },
+    ]
+
+    for (const c of officialCases) {
+      for (const channel of [
+        REMOTE_DESKTOP_VIDEO_CHANNEL,
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+      ] as const) {
+        let rejected: unknown = null
+        await router.dispatch({
+          streamId: 1,
+          device,
+          via: 'relay',
+          acceptVia: c.acceptVia,
+          viaMainRelay: c.viaMainRelay,
+          viaOfficialRelay: c.viaOfficialRelay,
+          target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+          initWindow: 262_144,
+          accept: () => {
+            throw new Error(`Expected ${channel} over ${c.acceptVia} to be rejected`)
+          },
+          reject: (err) => {
+            rejected = err
+          },
+        })
+        expect(rejected).toMatchObject({
+          code: 'restricted',
+          key: 'remoteDesktop.officialRelayRestricted',
+        })
+      }
     }
 
     offLane()
     await service.dispose()
+  })
+
+  it('streams binary rd/video + rd/control over P2P Data Lane with video.ack, localCursor, session.stats, ping/pong, and SCTP backpressure protection', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+    const device: PairedDevice = {
+      id: '88888888888888888888888888888888',
+      publicKey: '',
+      name: 'Web Viewer',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+      addedAt: 0,
+      lastConnectedAt: Date.now(),
+      account: null,
+    }
+
+    const createMockStream = (id: number, target: LaneTarget) => {
+      const dataListeners = new Set<(chunk: Uint8Array) => void>()
+      const endListeners = new Set<() => void>()
+      const closeListeners = new Set<(err?: PortError) => void>()
+      const written: Uint8Array[] = []
+      let resolveDone!: () => void
+      const done = new Promise<void>((r) => {
+        resolveDone = r
+      })
+      const stream: MuxStream = {
+        id,
+        target,
+        sendCredit: 262_144,
+        receiveWindow: 262_144,
+        localEnded: false,
+        remoteEnded: false,
+        closed: false,
+        done,
+        write: async (data: Uint8Array) => {
+          written.push(new Uint8Array(data))
+        },
+        end: async () => {
+          for (const l of [...endListeners]) l()
+        },
+        cancel: async () => {
+          ;(stream as { closed: boolean }).closed = true
+          resolveDone()
+          for (const l of [...closeListeners]) l()
+        },
+        consume: () => {},
+        grantCredit: () => {},
+        onData: (l) => {
+          dataListeners.add(l)
+          return () => dataListeners.delete(l)
+        },
+        onEnd: (l) => {
+          endListeners.add(l)
+          return () => endListeners.delete(l)
+        },
+        onClose: (l) => {
+          closeListeners.add(l)
+          return () => closeListeners.delete(l)
+        },
+      }
+      return {
+        stream,
+        written,
+        pushInbound(bytes: Uint8Array) {
+          for (const l of [...dataListeners]) l(bytes)
+        },
+      }
+    }
+
+    const ctrlTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+    }
+    const vidTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    }
+    const ctrlMock = createMockStream(1, ctrlTarget)
+    const vidMock = createMockStream(2, vidTarget)
+    let sctpBuffered = 0
+
+    await router.dispatch({
+      streamId: 1,
+      device,
+      via: 'direct',
+      acceptVia: 'p2p',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      bufferedBytes: () => sctpBuffered,
+      target: ctrlTarget,
+      meta: { viewerId: 'rd_p2p_1', mode: 'control', codec: 'h264', localCursor: true },
+      initWindow: 262_144,
+      accept: () => ctrlMock.stream,
+      reject: (err) => {
+        throw new Error(`Unexpected rd/control reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+
+    await router.dispatch({
+      streamId: 2,
+      device,
+      via: 'direct',
+      acceptVia: 'p2p',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      bufferedBytes: () => sctpBuffered,
+      target: vidTarget,
+      meta: { viewerId: 'rd_p2p_1' },
+      initWindow: 1_048_576,
+      accept: () => vidMock.stream,
+      reject: (err) => {
+        throw new Error(`Unexpected rd/video reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+
+    await new Promise((r) => setTimeout(r, 15))
+
+    const handle = bridge.viewerHandles.get('rd_p2p_1')!
+    expect(handle).toBeDefined()
+    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+
+    // Verify viewer control -> plugin forwarding (video.ack, session.setLocalCursor, session.ping).
+    ctrlMock.pushInbound(
+      encodeRemoteDesktopControlMessage({
+        type: 'video.ack',
+        seq: 42,
+        recvAtUs: 1_234_567,
+        bytes: 18_432,
+        decodeMs: 3.1,
+      }),
+    )
+    ctrlMock.pushInbound(
+      encodeRemoteDesktopControlMessage({ type: 'session.setLocalCursor', localCursor: false }),
+    )
+    ctrlMock.pushInbound(
+      encodeRemoteDesktopControlMessage({ type: 'session.ping', id: 7, sentAtMs: 500 }),
+    )
+    await new Promise((r) => setTimeout(r, 15))
+
+    expect(handle.sentControls).toContainEqual({
+      type: 'video.ack',
+      seq: 42,
+      recvAtUs: 1_234_567,
+      bytes: 18_432,
+      decodeMs: 3.1,
+    })
+    expect(handle.sentControls).toContainEqual({
+      type: 'session.setLocalCursor',
+      localCursor: false,
+    })
+
+    // Emit plugin `session.stats` -> forwarded over binary `rd/control`.
+    handle.emitControl({
+      type: 'session.stats',
+      fps: 59.8,
+      bitrateBps: 4_200_000,
+      estimatedBandwidthBps: 5_000_000,
+      width: 1920,
+      height: 1080,
+      rttMs: 24.5,
+      minRttMs: 18.0,
+      queueDelayMs: 6.5,
+      decodeMs: 3.1,
+      inFlightFrames: 2,
+      inFlightBytes: 32_768,
+      droppedFrames: 1,
+      keyframesLastMinute: 2,
+      idrReasons: { initial: 1, reconfigure: 1, viewerRequest: 0, postEncodeDrop: 0 },
+      timing: { captureToEncodeMs: 1.2, encodeMs: 3.4, encodeToSendMs: 0.4, sendMs: 0.8 },
+      hardware: true,
+      localCursor: true,
+    })
+
+    const ctrlDecoder = new RemoteDesktopControlDecoder()
+    const receivedControls: RemoteDesktopHostToViewerControl[] = []
+    for (const chunk of ctrlMock.written) {
+      const dec = ctrlDecoder.push(chunk)
+      expect(dec.ok).toBe(true)
+      if (dec.ok) receivedControls.push(...(dec.messages as RemoteDesktopHostToViewerControl[]))
+    }
+    expect(
+      receivedControls.some((m) => m.type === 'session.ready' && m.viewerId === 'rd_p2p_1'),
+    ).toBe(true)
+    expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
+    expect(
+      receivedControls.some(
+        (m) =>
+          m.type === 'session.stats' && m.estimatedBandwidthBps === 5_000_000 && m.fps === 59.8,
+      ),
+    ).toBe(true)
+
+    // Raw binary video packets flow end-to-end without base64, and SCTP overflow drops whole delta cleanly.
+    const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          seq,
+          timestampUs: seq * 16_667,
+          width: 1920,
+          height: 1080,
+          payload: new Uint8Array([0xaa, seq]),
+        }),
+      )
+    }
+
+    emitRaw('config', 0)
+    emitRaw('key', 1)
+    emitRaw('delta', 2)
+
+    // Simulate SCTP backpressure overflow: delta 3 is dropped cleanly and requests IDR once, then key 4 resumes.
+    sctpBuffered = REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES + 1
+    emitRaw('delta', 3)
+    sctpBuffered = 0
+    emitRaw('delta', 4) // skipped while awaiting IDR
+    emitRaw('key', 5)
+
+    const vidDecoder = new RemoteDesktopVideoStreamDecoder()
+    const receivedPackets: RemoteDesktopVideoPacket[] = []
+    for (const chunk of vidMock.written) {
+      const dec = vidDecoder.push(chunk)
+      expect(dec.ok).toBe(true)
+      if (dec.ok) receivedPackets.push(...dec.packets)
+    }
+    expect(receivedPackets.map((p) => [p.kind, p.seq])).toEqual([
+      ['config', 0],
+      ['key', 1],
+      ['delta', 2],
+      ['key', 5],
+    ])
+
+    offLane()
+    await service.dispose()
+  })
+
+  it('forwards transportHint in session.start on both legacy RPC and binary Data Lane paths', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      bridge,
+    })
+
+    // 1. Legacy RPC paths: direct, p2p, relay, and local (-> direct).
+    const rpcCases: Array<{
+      kind: 'local' | 'remote'
+      via: 'direct' | 'p2p' | 'relay' | 'local'
+      expected: 'direct' | 'p2p' | 'relay'
+    }> = [
+      { kind: 'remote', via: 'direct', expected: 'direct' },
+      { kind: 'remote', via: 'p2p', expected: 'p2p' },
+      { kind: 'remote', via: 'relay', expected: 'relay' },
+      { kind: 'local', via: 'local', expected: 'direct' },
+    ]
+
+    for (const [idx, tc] of rpcCases.entries()) {
+      const pair = createMemoryPortPair()
+      if (tc.kind === 'local') {
+        service.connectLocalPort(pair.host)
+      } else {
+        service.connectRemotePort(
+          {
+            deviceId: `dev-rpc-${idx}`,
+            deviceName: `Client ${tc.via}`,
+            via: tc.via,
+          },
+          pair.host,
+        )
+      }
+      const openRes = (await pair.rpc('remoteDesktop.open', {
+        mode: 'view',
+        quality: 'auto',
+      })) as { viewerId: string }
+      const handle = bridge.viewerHandles.get(openRes.viewerId)!
+      expect(handle.sentControls[0]).toMatchObject({
+        type: 'session.start',
+        viewerId: openRes.viewerId,
+        transportHint: tc.expected,
+      })
+      pair.client.close()
+    }
+
+    // 2. Binary Data Lane paths via DataLaneRouter: direct, p2p (acceptVia), and own-relay.
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+
+    const laneCases: Array<{
+      viewerId: string
+      via: 'direct' | 'relay'
+      acceptVia?: 'p2p'
+      expected: 'direct' | 'p2p' | 'relay'
+    }> = [
+      { viewerId: 'rd_lane_direct', via: 'direct', expected: 'direct' },
+      { viewerId: 'rd_lane_p2p', via: 'direct', acceptVia: 'p2p', expected: 'p2p' },
+      { viewerId: 'rd_lane_relay', via: 'relay', expected: 'relay' },
+    ]
+
+    for (const [idx, tc] of laneCases.entries()) {
+      const target: LaneTarget = {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+      }
+      const device: PairedDevice = {
+        id: `lane-dev-${idx}`.padEnd(32, '0'),
+        publicKey: `pk-${idx}`,
+        name: `Lane ${tc.expected}`,
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+        addedAt: 0,
+        lastConnectedAt: Date.now(),
+        account: null,
+      }
+      const noopStream: MuxStream = {
+        id: idx + 10,
+        target,
+        sendCredit: 262_144,
+        receiveWindow: 262_144,
+        localEnded: false,
+        remoteEnded: false,
+        closed: false,
+        done: Promise.resolve(),
+        write: async () => {},
+        end: async () => {},
+        cancel: async () => {},
+        consume: () => {},
+        grantCredit: () => {},
+        onData: () => () => {},
+        onEnd: () => () => {},
+        onClose: () => () => {},
+      }
+      await router.dispatch({
+        streamId: idx + 10,
+        device,
+        via: tc.via,
+        ...(tc.acceptVia ? { acceptVia: tc.acceptVia } : {}),
+        viaMainRelay: false,
+        viaOfficialRelay: false,
+        target,
+        meta: { viewerId: tc.viewerId, mode: 'view', quality: 'auto' },
+        initWindow: 262_144,
+        accept: () => noopStream,
+        reject: (err) => {
+          throw new Error(`Unexpected lane reject (${tc.viewerId}): ${err?.message ?? 'unknown'}`)
+        },
+      })
+    }
+
+    await new Promise((r) => setTimeout(r, 15))
+    for (const tc of laneCases) {
+      const handle = bridge.viewerHandles.get(tc.viewerId)!
+      expect(handle).toBeDefined()
+      expect(handle.sentControls[0]).toMatchObject({
+        type: 'session.start',
+        viewerId: tc.viewerId,
+        transportHint: tc.expected,
+      })
+    }
+
+    // 3. Cross-process binary Data Lane port bridge (`connectDataLanePort`).
+    const lanePortAcks: unknown[] = []
+    let closeLanePort: (() => void) | null = null
+    const bridgePort: PortChannel<import('./host-service').RemoteDesktopLanePortMessage> = {
+      send: (msg) => {
+        if (msg.type === 'lane.ack') lanePortAcks.push(msg)
+      },
+      onMessage: () => {},
+      onClose: (cb) => {
+        closeLanePort = cb
+      },
+      close: () => {
+        closeLanePort?.()
+      },
+    }
+    service.connectDataLanePort(
+      { deviceId: 'bridge-dev-1', deviceName: 'Bridge P2P', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_port_p2p', mode: 'view', quality: 'auto' },
+      bridgePort,
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    expect(lanePortAcks).toEqual([{ type: 'lane.ack', ok: true }])
+    expect(bridge.viewerHandles.get('rd_port_p2p')!.sentControls[0]).toMatchObject({
+      type: 'session.start',
+      viewerId: 'rd_port_p2p',
+      transportHint: 'p2p',
+    })
+
+    offLane()
+    await service.dispose()
+  })
+})
+
+describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #5904)', () => {
+  const AGENT_CALLER = {
+    sourceHostName: 'Office Mac',
+    sourceSessionId: 'sess-agent-1',
+    agentId: 'claude-code',
+    agentName: 'Claude Code',
+    sessionTitle: 'Fix Xcode',
+  }
+
+  function createAgentHarness(opts?: {
+    enabled?: boolean
+    allowRemote?: boolean
+    autoLockOnDisconnect?: boolean
+    permissions?: { screenRecording: boolean; accessibility: boolean }
+    idleMs?: number
+    computerHold?: ComputerHold | null
+  }) {
+    const bridge = new MockPluginBridge()
+    if (opts?.permissions) {
+      bridge.state.permissions = { ...opts.permissions }
+    }
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: opts?.enabled ?? true,
+      autoLockOnDisconnect: opts?.autoLockOnDisconnect ?? true,
+    }
+    let allowRemote = opts?.allowRemote ?? true
+    let computerHold: ComputerHold | null = opts?.computerHold ?? null
+    const indicators: (RemoteDesktopIndicatorState | null)[] = []
+    const lockScreen = vi.fn()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getAllowRemoteAgentAutomation: () => allowRemote,
+      getHostName: () => 'Studio Mac',
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      getComputerHold: () => computerHold,
+      bridge,
+      onIndicatorChange: (state) => indicators.push(state),
+      lockScreen,
+      agentFrameTimeoutMs: 2_000,
+      agentIdleReleaseMs: opts?.idleMs ?? 60_000,
+    })
+
+    const emitJpegOnKeyframe = (handle: MockViewerHandle, seq = 1) => {
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        await origSend(msg)
+        if (msg.type === 'video.requestKeyframe') {
+          const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+          const packet = encodeRemoteDesktopVideoFrame({
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: true,
+            hardwareEncoded: false,
+            seq,
+            timestampUs: seq * 16_000,
+            width: 1280,
+            height: 800,
+            payload: jpeg,
+          })
+          queueMicrotask(() => handle.emitVideo(packet))
+        }
+      }
+    }
+
+    return {
+      bridge,
+      service,
+      settings,
+      indicators,
+      lockScreen,
+      setAllowRemote: (v: boolean) => {
+        allowRemote = v
+      },
+      setComputerHold: (h: ComputerHold | null) => {
+        computerHold = h
+      },
+      emitJpegOnKeyframe,
+    }
+  }
+
+  it('enforces local-only allowRemoteAgentAutomation switch, Bot refusal, permissions, and Remote Desktop enabled gate', async () => {
+    const offSwitch = createAgentHarness({ allowRemote: false })
+    const resOff = await offSwitch.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resOff.isError).toBe(true)
+    expect(resOff.structuredContent?.code).toBe('unavailable')
+    expect(String(resOff.structuredContent?.message ?? '')).toMatch(/Remote Agent automation/i)
+
+    const botRes = await createAgentHarness({ allowRemote: true }).service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+      'bot',
+    )
+    expect(botRes.isError).toBe(true)
+    expect(botRes.structuredContent?.code).toBe('unavailable')
+
+    const disabledRd = createAgentHarness({ enabled: false, allowRemote: true })
+    const resDisabled = await disabledRd.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resDisabled.isError).toBe(true)
+    expect(resDisabled.structuredContent?.code).toBe('unavailable')
+
+    const noPerm = createAgentHarness({
+      allowRemote: true,
+      permissions: { screenRecording: false, accessibility: true },
+    })
+    const resPerm = await noPerm.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resPerm.isError).toBe(true)
+    expect(String(resPerm.structuredContent?.message ?? '')).toMatch(/Screen Recording/i)
+
+    await offSwitch.service.dispose()
+    await disabledRd.service.dispose()
+    await noPerm.service.dispose()
+  })
+
+  it('captures on-demand JPEG snapshots with immediate pause, injects actions, blocks dangerous shortcuts, and exposes indicator metadata', async () => {
+    const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 7)
+      return handle
+    }
+
+    const snap = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snap.isError).toBeUndefined()
+    expect(snap.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'image', mimeType: 'image/jpeg' })]),
+    )
+    expect(snap.structuredContent).toMatchObject({
+      display_index: 0,
+      width: 1280,
+      height: 800,
+      coord_space: 'normalized_0_to_1',
+    })
+    expect(snap.hold).toMatchObject({
+      surface: 'screen',
+      control: 'agent',
+      action: 'read',
+    })
+
+    // On-demand capture unpauses -> requests keyframe -> acks -> immediately pauses to 0% idle capture.
+    const viewerHandle = [...h.bridge.viewerHandles.values()][0]!
+    expect(viewerHandle.sentControls.map((c) => c.type)).toContain('video.requestKeyframe')
+    expect(viewerHandle.sentControls.map((c) => c.type)).toContain('video.ack')
+    const pauseEvents = viewerHandle.sentControls.filter(
+      (c): c is Extract<RemoteDesktopHostToPluginControl, { type: 'video.pause' }> =>
+        c.type === 'video.pause',
+    )
+    expect(pauseEvents.at(-1)?.paused).toBe(true)
+
+    // Top indicator & status name both Agent and source host.
+    expect(h.service.getIndicatorState()).toMatchObject({
+      mode: 'control',
+      agentName: 'Claude Code',
+      sourceHostName: 'Office Mac',
+    })
+    expect(h.service.getStatus().agentOperator).toMatchObject({
+      agentName: 'Claude Code',
+      sourceHostName: 'Office Mac',
+    })
+
+    // Outgoing targetHostName hold on getComputerHold does NOT count as a local target-host operator.
+    h.setComputerHold({
+      sessionId: 'outgoing-1',
+      agentId: 'codex',
+      agentName: 'Codex',
+      app: 'Studio Display',
+      appPath: null,
+      control: 'agent',
+      act: null,
+      window: null,
+      targetHostName: 'Another Mac',
+    })
+    expect(h.service.getStatus().agentOperator?.agentName).toBe('Claude Code')
+
+    // Click action injects normalized mouseButton event and updates hold.act.
+    const act = await h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_act', {
+      action: 'click',
+      x: 0.4,
+      y: 0.6,
+    })
+    expect(act.isError).toBeUndefined()
+    expect(act.hold?.act).toMatchObject({ kind: 'click', x: 0.4, y: 0.6 })
+    expect(viewerHandle.sentControls).toContainEqual({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'click', x: 0.4, y: 0.6 },
+    })
+
+    // Dangerous shortcut is blocked cleanly before reaching plugin input.
+    const refused = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'key', key: 'q', modifiers: ['cmd'] },
+    )
+    expect(refused.isError).toBe(true)
+    expect(refused.structuredContent?.code).toBe('blocked')
+
+    // Live switch revocation closes cross-host Agent viewer immediately and NEVER locks the screen.
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      allowRemoteAgentAutomation: false,
+    })
+    await Promise.resolve()
+    expect(h.service.getIndicatorState()).toBeNull()
+    expect(h.lockScreen).not.toHaveBeenCalled()
+
+    await h.service.dispose()
+  })
+
+  it('shares the single-controller mutex with human Remote Desktop viewers and supports ask_user + hand-back (#5904)', async () => {
+    const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+
+    // 1. Human controller opens first -> Agent call is blocked with busy.
+    const humanPort = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-human', deviceName: 'iPad Pro', via: 'direct', role: 'owner' },
+      humanPort.host,
+    )
+    const humanOpen = (await humanPort.rpc('remoteDesktop.open', {
+      mode: 'control',
+      codec: 'jpeg',
+      quality: 'auto',
+    })) as { viewerId: string; mode: string }
+    expect(humanOpen.mode).toBe('control')
+
+    const blockedByHuman = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(blockedByHuman.isError).toBe(true)
+    expect(blockedByHuman.structuredContent?.code).toBe('busy')
+    expect(String(blockedByHuman.structuredContent?.message ?? '')).toContain('iPad Pro')
+
+    // Human drops to read-only view -> Agent can now acquire control.
+    await humanPort.rpc('remoteDesktop.setMode', { viewerId: humanOpen.viewerId, mode: 'view' })
+    const snapOk = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapOk.isError).toBeUndefined()
+
+    // 2. Human clicks Take over -> atomically demotes Agent to paused (`you`), holding next Agent call until hand-back.
+    const taken = (await humanPort.rpc('remoteDesktop.takeOver', {
+      viewerId: humanOpen.viewerId,
+    })) as { mode: string }
+    expect(taken.mode).toBe('control')
+
+    let actResolved = false
+    const pendingAct = h.service
+      .handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_act', {
+        action: 'move',
+        x: 0.5,
+        y: 0.5,
+      })
+      .then((res) => {
+        actResolved = true
+        return res
+      })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(actResolved).toBe(false)
+
+    // Human drops back to view & hands back -> pending Agent action resumes and succeeds.
+    await humanPort.rpc('remoteDesktop.setMode', { viewerId: humanOpen.viewerId, mode: 'view' })
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'hand-back')
+    const resumedAct = await pendingAct
+    expect(resumedAct.isError).toBeUndefined()
+
+    // 3. Agent calls action='ask_user' -> releases mutex so human can control, then resolves on hand-back ('done').
+    const askPromise = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'ask_user',
+        step: 'sign_in',
+        reason: 'Please enter your macOS password.',
+        target: 'System Settings',
+      },
+    )
+    await vi.waitFor(() => expect(h.service.getStatus().activeController).toBeNull())
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'hand-back')
+    const askRes = await askPromise
+    expect(askRes.isError).toBeUndefined()
+    expect(askRes.structuredContent).toMatchObject({ ok: true, outcome: 'done' })
+
+    // Releasing Agent never triggers autoLockOnDisconnect.
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+    await humanPort.rpc('remoteDesktop.close', { viewerId: humanOpen.viewerId })
+    await h.service.dispose()
+  })
+
+  it('auto-releases idle Agent vision sessions without locking the screen (#5904)', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true, idleMs: 5_000 })
+      const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+      h.bridge.openViewerStreams = async (params) => {
+        const handle = (await origOpen(params)) as MockViewerHandle
+        h.emitJpegOnKeyframe(handle, 1)
+        return handle
+      }
+
+      const snap = await h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(snap.isError).toBeUndefined()
+      expect(h.service.getIndicatorState()).not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(h.service.getIndicatorState()).toBeNull()
+      expect(h.lockScreen).not.toHaveBeenCalled()
+      await h.service.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

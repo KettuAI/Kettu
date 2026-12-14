@@ -125,6 +125,10 @@ if (mode === 'auth_password') {
   process.stderr.write('admin@nas.local: Permission denied (publickey,password).\n')
   process.exit(255)
 }
+if (mode === 'bad_key_format') {
+  process.stderr.write('Load key "/Users/me/.ssh/server.ppk": invalid format\nPermission denied (publickey).\n')
+  process.exit(255)
+}
 if (mode === 'unreachable_timeout') {
   process.stderr.write('ssh: connect to host 198.51.100.24 port 22: Operation timed out\n')
   process.exit(255)
@@ -541,6 +545,22 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect(resAuth).toMatchObject({
       status: 'auth_failed',
       authReason: 'password_required',
+      errorCode: 'password_required',
+    })
+
+    // 4b. OpenSSH invalid key format reported as unsupported_key_format.
+    const tBadKey = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('bad_key_format'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'linux',
+    })
+    const resBadKey = await tBadKey.probe(server)
+    expect(resBadKey).toMatchObject({
+      status: 'auth_failed',
+      authReason: 'unsupported_key_format',
+      errorCode: 'unsupported_key_format',
     })
 
     // 5. Unreachable with cause.
@@ -555,6 +575,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect(resDown).toMatchObject({
       status: 'unreachable',
       unreachableCause: 'timed out',
+      errorCode: 'timeout',
     })
 
     // 6. Git-only detected from banner.

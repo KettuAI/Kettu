@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  firstLineSelectionRect,
+  type SelectionBounds,
+  type SelectionRect,
+} from '@shared/selection-anchor'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
@@ -49,15 +54,41 @@ interface Passage {
   text: string
   range: Range
   source: HTMLElement
+  viewport: HTMLElement | null
   /** The message's entry, and where in its text the passage lies. */
   entryId: string
   start: number
   end: number
-  /** The range's last rectangle, kept for when a streaming update collapses the range. */
+  /** The range's full bounding rectangle, kept for visibility checks if streaming collapses it. */
   rect: DOMRect
+  /** The first-line fragment rectangle, kept for popover anchoring if streaming collapses it. */
+  anchorRect: DOMRect
 }
 
-function readSelection(root: HTMLElement): Passage | null {
+function toDomRect(rect: SelectionRect): DOMRect {
+  if (typeof DOMRect === 'function') {
+    return new DOMRect(rect.left, rect.top, rect.width, rect.height)
+  }
+  return {
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+    x: rect.left,
+    y: rect.top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
+function rangeAnchorRect(range: Range, bounds: SelectionBounds | null): DOMRect {
+  const fallback = range.getBoundingClientRect()
+  const firstLine = firstLineSelectionRect(range.getClientRects(), fallback, { bounds })
+  return firstLine ? toDomRect(firstLine) : fallback
+}
+
+function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage | null {
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
@@ -71,12 +102,31 @@ function readSelection(root: HTMLElement): Passage | null {
   if (!text) return null
   const copy = range.cloneRange()
   const { start, end } = passageOffsets(source, copy)
-  return { text, range: copy, source, entryId, start, end, rect: copy.getBoundingClientRect() }
+  const bounds = scroller?.isConnected ? scroller.getBoundingClientRect() : null
+  return {
+    text,
+    range: copy,
+    source,
+    viewport: scroller,
+    entryId,
+    start,
+    end,
+    rect: copy.getBoundingClientRect(),
+    anchorRect: rangeAnchorRect(copy, bounds),
+  }
 }
 
 function rectOf(passage: Passage): DOMRect {
   if (!passage.range.collapsed) passage.rect = passage.range.getBoundingClientRect()
   return passage.rect
+}
+
+function anchorRectOf(passage: Passage): DOMRect {
+  if (!passage.range.collapsed) {
+    const bounds = passage.viewport?.isConnected ? passage.viewport.getBoundingClientRect() : null
+    passage.anchorRect = rangeAnchorRect(passage.range, bounds)
+  }
+  return passage.anchorRect
 }
 
 /**
@@ -219,7 +269,7 @@ export function ReplyToSelection({
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         if (writingRef.current) return
-        const found = readSelection(root)
+        const found = readSelection(root, viewport.current)
         if (found?.text === dismissed.current) return
         setPassage(found)
         setOpen(found !== null)
@@ -248,7 +298,7 @@ export function ReplyToSelection({
       document.removeEventListener('keydown', escape)
       document.removeEventListener('selectionchange', changed)
     }
-  }, [content])
+  }, [content, viewport])
 
   useEffect(() => {
     if (!writing || !passage) return
@@ -275,7 +325,7 @@ export function ReplyToSelection({
   const anchor = useMemo(
     () =>
       passage && {
-        getBoundingClientRect: () => rectOf(passage),
+        getBoundingClientRect: () => anchorRectOf(passage),
         contextElement: passage.source,
       },
     [passage],
@@ -336,6 +386,7 @@ export function ReplyToSelection({
         side="top"
         align="center"
         sideOffset={6}
+        collisionPadding={8}
         initialFocus={false}
         finalFocus={returnFocus}
         className={cn(

@@ -15,6 +15,10 @@ export type ComputerOverlayPart = 'light' | 'label'
 export interface ComputerOverlayState {
   agentId: string
   agentName: string
+  /** When held by an Agent on another paired computer, that computer's display name. */
+  sourceHostName?: string | null
+  /** When a local Agent on this computer is controlling a paired remote computer, its display name. */
+  targetHostName?: string | null
   /** The app it uses; null before its first. */
   app: string | null
   /** The app's icon as a data URL; null until main has read it, or when it has none. */
@@ -63,14 +67,20 @@ export interface ComputerOverlayApi {
   }
   onState(listener: (state: ComputerOverlayState) => void): () => void
   act(action: ComputerOverlayAction): void
-  /** The label's size in CSS pixels, which its window takes. */
-  resize(width: number, height: number): void
+  /** The label's size in CSS pixels, which its window takes; `tucked` pins flush to the top edge. */
+  resize(width: number, height: number, tucked?: boolean): void
+  /** Moves the floating label horizontally by `deltaX` CSS pixels, clamped to the display work area. */
+  dragX(deltaX: number): void
+  /** Re-centers the floating label horizontally on its display work area. */
+  resetPosition(): void
 }
 
 export const COMPUTER_OVERLAY_CHANNELS = {
   state: 'computer-overlay:state',
   action: 'computer-overlay:action',
   resize: 'computer-overlay:resize',
+  dragX: 'computer-overlay:drag-x',
+  resetPosition: 'computer-overlay:reset-position',
   settings: 'computer-overlay:settings',
   settingsChanged: 'computer-overlay:settings-changed',
   themes: 'computer-overlay:themes',

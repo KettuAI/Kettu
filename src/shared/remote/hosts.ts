@@ -5,7 +5,14 @@ import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceName, normalizeDeviceName } from './device'
 import { isAccountId, isClientId, type DirectAddress } from './protocol'
-import { parseHostRelay, relayOrigin, type HostRelay } from './relay'
+import {
+  isOwnRelayId,
+  isRelayGroup,
+  parseHostRelay,
+  relayOrigin,
+  type HostRelay,
+  type RelayGroup,
+} from './relay'
 import {
   MAX_LISTED_REGIONS,
   isRegionId,
@@ -79,14 +86,53 @@ export type SshConfigHosts =
 export const sameSshAddress = (a: SshAddress, b: SshAddress): boolean =>
   a.target === b.target && a.sshPort === b.sshPort
 
-/** Per-host relay route preference: automatic RTT selection, prefer own relay, or prefer official relay. */
-export type HostRelayRoute = 'auto' | 'own' | 'official'
+/**
+ * Per-host relay route override:
+ * - `'follow'`: follow the host's advertised routing policy (default)
+ * - `'auto'`: composite RTT + stability score across all reachable endpoints
+ * - `'prefer:official'`: prioritize paid official cloud relays at Tier 0
+ * - `'prefer:community'`: prioritize community cloud relays at Tier 0
+ * - `'prefer:own:<origin>'`: prioritize a specific self-hosted relay origin at Tier 0
+ * - `'own'` / `'official'`: legacy 3-way preferences kept for backward compatibility
+ */
+export type HostRelayRoute =
+  | 'follow'
+  | 'auto'
+  | 'prefer:official'
+  | 'prefer:community'
+  | `prefer:own:${string}`
+  | 'own'
+  | 'official'
 
-const HOST_RELAY_ROUTES: readonly string[] = ['auto', 'own', 'official']
+const STATIC_HOST_RELAY_ROUTES: readonly string[] = [
+  'follow',
+  'auto',
+  'prefer:official',
+  'prefer:community',
+  'own',
+  'official',
+]
 
 /** Whether `value` is a valid per-host relay route preference. */
 export function isHostRelayRoute(value: unknown): value is HostRelayRoute {
-  return typeof value === 'string' && HOST_RELAY_ROUTES.includes(value)
+  if (typeof value !== 'string') return false
+  if (STATIC_HOST_RELAY_ROUTES.includes(value)) return true
+  if (value.startsWith('prefer:own:')) {
+    const origin = value.slice('prefer:own:'.length)
+    return origin.length > 0 && relayOrigin(origin) === origin
+  }
+  return false
+}
+
+/** Normalizes a `HostRelayRoute` (canonicalizing `'prefer:own:<url>'` origins). */
+export function normalizeHostRelayRoute(value: unknown): HostRelayRoute | undefined {
+  if (typeof value !== 'string') return undefined
+  if (STATIC_HOST_RELAY_ROUTES.includes(value)) return value as HostRelayRoute
+  if (value.startsWith('prefer:own:')) {
+    const origin = relayOrigin(value.slice('prefer:own:'.length))
+    return origin ? (`prefer:own:${origin}` as HostRelayRoute) : undefined
+  }
+  return undefined
 }
 
 /** A host this computer was added to. */
@@ -178,6 +224,7 @@ export type HostConnection =
    * `terminal` while its owner allows devices the terminal.
    */
   | { state: 'online'; address: DirectAddress; terminal?: true; features?: string[] }
+  | { state: 'online'; peer: true; terminal?: true; features?: string[] }
   | {
       state: 'online'
       relay: string
@@ -213,18 +260,21 @@ const RELAY_PROBLEMS: readonly string[] = [
   'signed_out',
 ]
 
-/** An official relay region selectable by the client, with measured RTT and live usage state. */
+/** A cloud relay region selectable by the client, with measured RTT and live usage state. */
 export interface ClientRelayOfficialNode {
   id: string
   url: string
   name?: string
   names?: Record<string, string>
+  group?: RelayGroup
   rtt: number | null
   inUse: boolean
 }
 
 /** A self-hosted own relay known from paired hosts, with measured RTT and live usage state. */
 export interface ClientRelayOwnNode {
+  id?: string
+  name?: string
   origin: string
   rtt: number | null
   inUse: boolean
@@ -731,7 +781,7 @@ function parseConnectionFeatures(value: unknown): string[] | undefined {
 
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
-  const { state, address, relay, region, regionNames, own, reason, terminal, features } =
+  const { state, address, peer, relay, region, regionNames, own, reason, terminal, features } =
     value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
@@ -745,6 +795,7 @@ function parseConnection(value: unknown): HostConnection | null {
       ...(terminal === true ? { terminal: true as const } : {}),
       ...(parsedFeatures ? { features: parsedFeatures } : {}),
     }
+    if (peer === true) return { state, peer: true, ...extra }
     if (typeof relay === 'string') {
       if (relayOrigin(relay) !== relay) return null
       if (own === true) return { state, relay, own: true, ...extra }
@@ -801,6 +852,7 @@ export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
     if (entry.name !== undefined && !isRegionName(entry.name)) return null
     const names = parseRegionNames(entry.names)
     if (names === null) return null
+    if (entry.group !== undefined && !isRelayGroup(entry.group)) return null
     if (entry.rtt !== null && !isRtt(entry.rtt)) return null
     if (typeof entry.inUse !== 'boolean') return null
     official.push({
@@ -808,6 +860,7 @@ export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
       url: entry.url,
       ...(entry.name !== undefined ? { name: entry.name } : {}),
       ...(names ? { names } : {}),
+      ...(entry.group !== undefined ? { group: entry.group as RelayGroup } : {}),
       rtt: entry.rtt,
       inUse: entry.inUse,
     })
@@ -817,9 +870,17 @@ export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
     const entry = raw as Record<string, unknown>
     if (typeof entry.origin !== 'string' || relayOrigin(entry.origin) !== entry.origin) return null
+    if (entry.id !== undefined && !isOwnRelayId(entry.id)) return null
+    if (entry.name !== undefined && !isRegionName(entry.name)) return null
     if (entry.rtt !== null && !isRtt(entry.rtt)) return null
     if (typeof entry.inUse !== 'boolean') return null
-    own.push({ origin: entry.origin, rtt: entry.rtt, inUse: entry.inUse })
+    own.push({
+      ...(entry.id !== undefined ? { id: entry.id } : {}),
+      ...(entry.name !== undefined ? { name: entry.name } : {}),
+      origin: entry.origin,
+      rtt: entry.rtt,
+      inUse: entry.inUse,
+    })
   }
   return {
     preference: serializeRelayPreference(parseRelayPreference(fields.preference)),

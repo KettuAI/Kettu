@@ -114,6 +114,9 @@
     "blockedTitle": "{{agent}} can’t run yet",
     "failedTitle": "{{agent}} failed to start",
     "openSettings": "Open settings",
+    "openAgentSettings": "Open Agent Settings",
+    "noModelSourcesTitle": "{{agent}} has no model sources enabled",
+    "noModelSourcesDesc": "The official source is disabled and no usable model provider is turned on. Open Agent Settings to re-enable the official source or enable a model provider.",
     "useAgent": "Use {{agent}}",
     "reading": "Reading {{agent}}’s models…",
     "readFailed": "Couldn’t read {{agent}}’s models",
@@ -172,7 +175,8 @@
       "tokens": "{{tokens}} tokens",
       "cacheHit": "Cache hit",
       "details": "Details",
-      "hideDetails": "Hide"
+      "hideDetails": "Hide",
+      "suggestionSkippedLimit": "Context reached {{limit}} tokens; skipped Tab next-message suggestion this turn to save usage."
     },
     "breakdown": {
       "loading": "Reading what fills the context",
@@ -751,7 +755,8 @@
     "localGroupName": "{{name}} · Local proxy",
     "notRunning": "Not running",
     "balanceShort": "Balance {{amount}}",
-    "balanceUnlimited": "Unlimited",
+    "keyQuotaShort": "Key quota {{amount}}",
+    "balanceUnlimited": "No key limit",
     "authErrorShort": "Invalid key",
     "authErrorCaption": "{{name}}’s API key was rejected. Update the key in Model providers.",
     "downCaptionLocal": "{{name}} is not running on {{host}}. Start it first, or pick another model.",

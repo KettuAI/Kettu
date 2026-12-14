@@ -725,4 +725,21 @@ describe('evaluatePiPermission', () => {
     )
     expect(piAuth).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
   })
+
+  it('uses POSIX quoting for Pi bash tool on Windows while keeping PowerShell quoting for powershell tool (#5867)', async () => {
+    // POSIX escaped spaces are valid in Git Bash (`bash` tool) on Windows.
+    const bashDecision = await evaluate(
+      'bash',
+      { command: 'git status -- ./my\\ file.txt' },
+      { mode: 'auto', platform: 'win32', cwd: 'C:\\work\\repo', homeDir: 'C:\\Users\\Alice' },
+    )
+    expect(bashDecision).toEqual({ action: 'allow', source: 'auto' })
+
+    const psDecision = await evaluate(
+      'powershell',
+      { command: 'Get-ChildItem C:\\work\\repo' },
+      { mode: 'auto', platform: 'win32', cwd: 'C:\\work\\repo', homeDir: 'C:\\Users\\Alice' },
+    )
+    expect(psDecision).toEqual({ action: 'allow', source: 'auto' })
+  })
 })
