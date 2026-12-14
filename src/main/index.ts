@@ -1436,8 +1436,8 @@ async function start(): Promise<void> {
     onProjects: (paths) => terminalHost.setProjects(paths),
     onArtifactsChanged: () => sharingArtifactsChanged?.(),
     onSessionsEnded: (sessionIds) => {
+      externalBrowser.endSessions(sessionIds)
       browserViews.endSessions(sessionIds)
-      for (const sessionId of sessionIds) externalBrowser.forget(sessionId)
       terminalHost.endSessions(sessionIds)
       deviceHost.endSessions(sessionIds)
       for (const sessionId of sessionIds) remoteHost.seen(sessionId)

@@ -63,7 +63,7 @@ export const TERMINAL_TOOLS: Tool[] = [
     name: 'terminal_run',
     title: 'Run in a terminal',
     description:
-      "Runs a one-line command in a terminal tab beside the conversation, where the user sees it and can take it over. Use this only for dev servers, watchers, long builds, commands that may ask for a password or interactive input, or commands the user wants to watch — use your own shell tool for ordinary one-shot commands. Pass `terminalId` to reuse an existing idle terminal instead of opening another tab; otherwise Kettu reuses an idle agent terminal when possible or opens a new tab (capped per session). Close temporary terminals with `terminal_stop` (`close: true`) when done. Give a short `name` that says what it is for; without one the tab shows the command. Returns the terminal's id; read its output with terminal_read.",
+      "Runs a one-line command in a terminal tab beside the conversation, where the user sees it and can take it over. Use this only for dev servers, watchers, long builds, commands that may ask for a password or interactive input, or commands the user wants to watch — keep using your own shell tool for ordinary one-shot commands. Across consecutive commands, prefer reusing the previous idle terminal (pass `terminalId` or rely on automatic idle-terminal reuse) instead of opening a fresh terminal tab each time (capped per session). Keep terminals the user needs to watch or use (such as a running dev server, watcher, or output to inspect), and close temporary terminals with `terminal_stop` (`close: true`) once finished so tabs and shell processes do not pile up. Give a short `name` that says what it is for; without one the tab shows the command. Returns the terminal's id; read its output with terminal_read.",
     inputSchema: object(
       {
         command: { type: 'string', description: 'One line, run as typed.' },
@@ -114,7 +114,7 @@ export const TERMINAL_TOOLS: Tool[] = [
     name: 'terminal_stop',
     title: 'Stop a terminal',
     description:
-      "Sends Ctrl+C to one of this session's terminals, stopping its command. Set `close: true` to end the shell and close the tab — always close temporary agent terminals you no longer need so tabs and shells do not pile up. Waits like terminal_input while the user has it." +
+      "Sends Ctrl+C to one of this session's terminals, stopping its command. Set `close: true` to end the shell and close the tab: keep terminals the user needs to watch or use (such as a running dev server, watcher, or output the user should inspect), and close temporary agent terminals once finished so tabs and shell processes do not pile up. Waits like terminal_input while the user has it." +
       USERS,
     inputSchema: object({ terminalId: TERMINAL_ID, close: { type: 'boolean', default: false } }, [
       'terminalId',

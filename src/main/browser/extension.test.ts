@@ -35,7 +35,11 @@ class MockExtensionClient {
   readonly overlayUpdates: { tabId: number; kind: string }[] = []
   readonly overlayInjecting: { tabId: number; active: boolean }[] = []
   readonly focusedTabs: number[] = []
+  readonly closedTabs: number[] = []
+  readonly detachedTabs: number[] = []
   readonly receivedStates: unknown[] = []
+  failNextAttachError: string | null = null
+  readonly failNavigateUrls = new Map<string, string>()
   private nextTabId = 100
   screenshotPayload = 'iVBORw0KGgo='
 
@@ -136,18 +140,27 @@ class MockExtensionClient {
     }
     if (method === 'tabs.close') {
       const tabId = Number(params.tabId)
+      this.closedTabs.push(tabId)
       this.tabs.delete(tabId)
       this.attached.delete(tabId)
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
     if (method === 'cdp.attach') {
+      if (this.failNextAttachError) {
+        const error = this.failNextAttachError
+        this.failNextAttachError = null
+        this.send({ type: 'reply', id, ok: false, error })
+        return
+      }
       this.attached.add(Number(params.tabId))
       this.send({ type: 'reply', id, ok: true, result: { attached: true } })
       return
     }
     if (method === 'cdp.detach') {
-      this.attached.delete(Number(params.tabId))
+      const tabId = Number(params.tabId)
+      this.detachedTabs.push(tabId)
+      this.attached.delete(tabId)
       this.send({ type: 'reply', id, ok: true, result: { detached: true } })
       return
     }
@@ -175,6 +188,11 @@ class MockExtensionClient {
 
       if (cdpMethod === 'Page.navigate') {
         const url = String(cdpParams.url ?? 'about:blank')
+        const errorText = this.failNavigateUrls.get(url)
+        if (errorText) {
+          this.send({ type: 'reply', id, ok: true, result: { frameId: 'main', errorText } })
+          return
+        }
         const tab = this.tabs.get(tabId)
         if (tab) {
           tab.url = url
@@ -1069,6 +1087,135 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     })
     await expect(external.openLink('bot-work-ro', 'https://example.com')).resolves.toBe(false)
     expect(external.sessionState('bot-work-ro').tabs).toEqual([])
+  })
+
+  it('closes unreferenced owned tabs on endSessions() while preserving shared tabs and live-referenced tabs in extension mode (#5907)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'User Inbox',
+      url: 'https://mail.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // s1 owns tab 100 (exclusive) and tab 101 (also referenced by live s2), and shares user tab 55.
+    const nav1 = await tools.call(1, 's1', 'browser_navigate', {
+      url: 'http://localhost:5173/first',
+    })
+    expect('result' in nav1).toBe(true)
+    const ownedOnlyId = external.agentTab('s1')!
+    const ownedOnlyNumeric = Number(ownedOnlyId.split(':').at(-1))
+
+    const newTab = await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    expect('result' in newTab).toBe(true)
+    const sharedOwnedId = external.agentTab('s1')!
+    const sharedOwnedNumeric = Number(sharedOwnedId.split(':').at(-1))
+
+    await external.shareTab('s1', 'ext:prof-work:55')
+    await external.shareTab('s2', sharedOwnedId)
+
+    external.setActiveSession({
+      sessionId: 's1',
+      title: 'Ending session',
+      agentName: 'Claude',
+      readOnly: false,
+    })
+
+    // setSessions() keeps detach-only semantics without closing tabs.
+    const navRec = await tools.call(3, 's-reconcile', 'browser_navigate', {
+      url: 'http://localhost:5173/reconcile',
+    })
+    expect('result' in navRec).toBe(true)
+    const recId = external.agentTab('s-reconcile')!
+    const recNumeric = Number(recId.split(':').at(-1))
+    external.setSessions(['s1', 's2'])
+    await vi.waitFor(() => {
+      expect(ext.attached.has(recNumeric)).toBe(false)
+    })
+    expect(ext.tabs.has(recNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(recNumeric)
+
+    // endSessions(['s1']) closes ownedOnlyNumeric, detaches user tab 55 without closing it,
+    // and keeps sharedOwnedNumeric open and attached for live session s2.
+    external.endSessions(['s1'])
+    await vi.waitFor(() => {
+      expect(ext.closedTabs).toContain(ownedOnlyNumeric)
+      expect(ext.attached.has(55)).toBe(false)
+    })
+    expect(ext.tabs.has(ownedOnlyNumeric)).toBe(false)
+    expect(external.tabTarget(ownedOnlyId)).toBeNull()
+    expect(ext.tabs.has(55)).toBe(true)
+    expect(ext.closedTabs).not.toContain(55)
+    expect(ext.tabs.has(sharedOwnedNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(sharedOwnedNumeric)
+    expect(ext.attached.has(sharedOwnedNumeric)).toBe(true)
+
+    const latestState = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
+    expect(latestState?.sessionId).toBeNull()
+    expect(latestState?.ownedTabIds).toEqual([])
+  })
+
+  it('rolls back newly created about:blank tabs in load() on extension attach or navigate failure, without closing reused tabs (#5907)', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Shared Tab',
+      url: 'https://docs.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. Attach failure on a brand-new about:blank tab rolls it back and closes the tab.
+    ext.failNextAttachError = 'Debugger attach failed'
+    await expect(external.load('s-ext-attach-fail', 'http://localhost:5173/a')).rejects.toThrow(
+      /Debugger attach failed/,
+    )
+    expect(external.agentTab('s-ext-attach-fail')).toBeNull()
+    expect(external.sessionState('s-ext-attach-fail').tabs).toEqual([])
+    expect(ext.closedTabs).toHaveLength(1)
+    expect(ext.tabs.has(ext.closedTabs[0]!)).toBe(false)
+
+    // 2. Navigate failure on a brand-new about:blank tab rolls it back and closes the tab.
+    ext.failNavigateUrls.set('http://localhost:5173/fail', 'net::ERR_NAME_NOT_RESOLVED')
+    await expect(external.load('s-ext-nav-fail', 'http://localhost:5173/fail')).rejects.toThrow(
+      /ERR_NAME_NOT_RESOLVED/,
+    )
+    expect(external.agentTab('s-ext-nav-fail')).toBeNull()
+    expect(external.sessionState('s-ext-nav-fail').tabs).toEqual([])
+    expect(ext.closedTabs).toHaveLength(2)
+    expect(ext.tabs.has(ext.closedTabs[1]!)).toBe(false)
+
+    // 3. Navigate failure on an existing reused tab keeps the tab open and active.
+    await external.load('s-ext-reuse', 'http://localhost:5173/ok')
+    const existingId = external.agentTab('s-ext-reuse')!
+    const existingNumeric = Number(existingId.split(':').at(-1))
+    await expect(external.load('s-ext-reuse', 'http://localhost:5173/fail')).rejects.toThrow(
+      /ERR_NAME_NOT_RESOLVED/,
+    )
+    expect(external.agentTab('s-ext-reuse')).toBe(existingId)
+    expect(ext.tabs.has(existingNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(existingNumeric)
   })
 })
 

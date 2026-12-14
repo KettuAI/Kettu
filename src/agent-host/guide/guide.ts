@@ -409,7 +409,9 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('browser', flags)
       ? [
           "Browser: browser_* opens and checks web apps, local dev servers or requested pages in Kettu's " +
-            'visible browser; after changing a page, check it unasked. Topic browser.',
+            'visible browser; after changing a page, check it unasked. Reuse your active tab with ' +
+            'browser_navigate, keep user-facing tabs open, and close temporary verification tabs with ' +
+            'browser_tabs (action: "close"). Topic browser.',
         ]
       : []),
     ...(isGuideGroupEnabled('devices', flags)
@@ -420,8 +422,10 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('terminal', flags)
       ? [
-          'Terminals: terminal_run runs servers, long or password commands visibly (not one-shot ' +
-            'shell calls; reuse or close with terminal_stop). Topic terminals.',
+          'Terminals: terminal_run runs servers, watchers, long or password commands visibly (use your ' +
+            'own shell tool for one-shot commands; reuse idle terminals instead of opening new tabs, ' +
+            'keep user-facing terminals open, and close temporary ones with terminal_stop close: true). ' +
+            'Topic terminals.',
         ]
       : []),
     ...(computerOn

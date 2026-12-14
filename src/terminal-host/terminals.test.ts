@@ -1385,6 +1385,182 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     })
     expect(ptys).toHaveLength(1)
     expect(ptys[0]!.written).toEqual(['pnpm dev\r', 'pnpm test\r'])
+
+    // Explicit terminalId reuse without passing name preserves the existing tab name.
+    await finishCommand(ptys[0]!)
+    const reusedWithoutName = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm lint',
+      terminalId: id,
+    })
+    expect(reusedWithoutName).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id, name: 'Tests', namedBy: 'agent', title: 'pnpm lint' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+  })
+
+  it('auto-reuses idle agent terminals across differing or omitted names, prefers exact matches, clears stale agent names, and skips user-named or busy terminals (#5907)', async () => {
+    const { manager, ptys, projectPath } = limitedHost({ maxSessionAgentTerminals: 4 })
+
+    // 1. Auto-reuse when name differs updates name and title on the same terminal.
+    const firstId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'pnpm build',
+        name: 'Build',
+      }),
+    )
+    await promptShown(ptys[0]!)
+    await finishCommand(ptys[0]!)
+
+    const renamedReuse = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm test',
+      name: 'Test',
+    })
+    expect(renamedReuse).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: 'Test', namedBy: 'agent', title: 'pnpm test' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+
+    // 2. Implicit auto-reuse without name clears a stale agent-assigned name so the tab shows the command.
+    await finishCommand(ptys[0]!)
+    const unnamedReuse = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm check',
+    })
+    expect(unnamedReuse).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: null, namedBy: null, title: 'pnpm check' },
+      },
+    })
+    expect(ptys).toHaveLength(1)
+
+    // 3. With multiple idle agent terminals, exact name match beats most-recently-used fallback.
+    // Keep firstId busy briefly so a second named agent terminal is opened alongside it.
+    ptys[0]!.process = 'node'
+    ptys[0]!.emit('checking\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const secondId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'pi',
+        folder: projectPath,
+        command: 'pnpm dev',
+        name: 'Build',
+      }),
+    )
+    await promptShown(ptys[1]!)
+    await finishCommand(ptys[1]!)
+    // Finish firstId later so firstId (unnamed) is more recently used than secondId ('Build').
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[0]!)
+    expect(ptys).toHaveLength(2)
+
+    const exactNamed = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm build:only',
+      name: 'Build',
+    })
+    expect(exactNamed).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: secondId, name: 'Build', namedBy: 'agent', title: 'pnpm build:only' },
+      },
+    })
+
+    // Finish secondId later so secondId ('Build') is now more recently used than firstId (unnamed).
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[1]!)
+
+    // Unnamed request prefers exact unnamed match (firstId) over newer named terminal (secondId).
+    const exactUnnamed = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm format:check',
+    })
+    expect(exactUnnamed).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: null, namedBy: null, title: 'pnpm format:check' },
+      },
+    })
+
+    // Finish firstId so firstId is most recently used; an unrelated new name falls back to firstId.
+    await vi.advanceTimersByTimeAsync(50)
+    await finishCommand(ptys[0]!)
+    const mruFallback = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm typecheck',
+      name: 'Types',
+    })
+    expect(mruFallback).toMatchObject({
+      result: {
+        kind: 'terminal',
+        reused: true,
+        terminal: { id: firstId, name: 'Types', namedBy: 'agent', title: 'pnpm typecheck' },
+      },
+    })
+
+    // 4. Never auto-reuses user-named, busy, or user-held terminals.
+    await finishCommand(ptys[0]!)
+    manager.rename(firstId, 'Pinned by user')
+    ptys[1]!.process = 'node'
+    ptys[1]!.emit('still running\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+
+    const fresh = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'pnpm lint',
+      name: 'Lint',
+    })
+    const thirdId = terminalOf(fresh)
+    expect(thirdId).not.toBe(firstId)
+    expect(thirdId).not.toBe(secondId)
+    expect(fresh).toMatchObject({ result: { kind: 'terminal' } })
+    expect('result' in fresh && 'reused' in fresh.result).toBe(false)
+    expect((await manager.list()).find((t) => t.id === firstId)).toMatchObject({
+      name: 'Pinned by user',
+      namedBy: 'user',
+    })
+    expect(ptys).toHaveLength(3)
   })
 
   it('evicts the oldest idle agent terminal when hitting the per-session cap, refuses when all are busy, and never evicts user terminals', async () => {
@@ -1408,7 +1584,9 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
       }),
     )
     await promptShown(ptys[1]!)
-    await finishCommand(ptys[1]!)
+    ptys[1]!.process = 'node'
+    ptys[1]!.emit('serving-1\r\n')
+    await vi.advanceTimersByTimeAsync(150)
 
     const t2 = terminalOf(
       await manager.agentCall({
@@ -1422,10 +1600,12 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     )
     await promptShown(ptys[2]!)
     ptys[2]!.process = 'node'
-    ptys[2]!.emit('serving\r\n')
+    ptys[2]!.emit('serving-2\r\n')
     await vi.advanceTimersByTimeAsync(150)
 
-    // 达到单会话上限 2：不同名称需要新开终端，自动 LRU 回收已完成空闲的 t1，保留活跃的 t2 和用户终端。
+    // Once t1's shell exits it can no longer be reused; hitting the per-session cap of 2 evicts
+    // exited t1 while preserving active t2 and the user-opened terminal.
+    ptys[1]!.emitExit(0)
     const t3 = terminalOf(
       await manager.agentCall({
         kind: 'run',
@@ -1557,15 +1737,33 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     // 多次创建终端只应探测一次 pwsh.exe 路径。
     expect(findOnPath).toHaveBeenCalledTimes(1)
 
-    // 开第 3 个终端时：识别出 t2 空闲并回收 t2，绝不误杀运行中的 t1。
+    // With relaxed auto-reuse, an idle Windows agent terminal is reused even when name differs,
+    // without killing the running t1 or re-probing pwsh.exe.
+    const reused = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'pi',
+      folder: projectPath,
+      command: 'npm run lint',
+      name: 'Lint',
+    })
+    expect(reused).toMatchObject({
+      result: { kind: 'terminal', reused: true, terminal: { id: t2, name: 'Lint' } },
+    })
+    expect(removed).toEqual([])
+    expect((await manager.list()).map((t) => t.id)).toEqual([t1, t2])
+    expect(findOnPath).toHaveBeenCalledTimes(1)
+
+    // Once t2 exits, opening another terminal evicts exited t2 while keeping running t1 intact.
+    ptys[1]!.emitExit(0)
     const t3 = terminalOf(
       await manager.agentCall({
         kind: 'run',
         sessionId: 's1',
         agentId: 'pi',
         folder: projectPath,
-        command: 'npm run lint',
-        name: 'Lint',
+        command: 'npm run build',
+        name: 'Build',
       }),
     )
     expect(removed).toEqual([t2])
