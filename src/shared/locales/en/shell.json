@@ -11,7 +11,7 @@
     "restarting": "Restarting the agent host. Your sessions come back by themselves.",
     "reconnecting": "Reconnecting to the host…",
     "stopped": "The agent host stopped and could not be restarted.",
-    "windowRevoked": "This window lost access to Kettu. Running tasks stay active; reload to reconnect.",
+    "windowRevoked": "This window lost access to Kettu. Background tasks are not affected; reload to reconnect.",
     "reloadWindow": "Reload window",
     "restart": "Restart",
     "reportProblem": "Report a problem"

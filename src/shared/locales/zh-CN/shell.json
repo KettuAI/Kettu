@@ -11,7 +11,7 @@
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
     "reconnecting": "正在重连电脑…",
     "stopped": "智能体后台进程已停止，且无法重启。",
-    "windowRevoked": "当前窗口已断开连接，后台任务仍在运行，重新加载窗口即可恢复。",
+    "windowRevoked": "当前窗口已断开连接，后台运行中的任务不受影响，重新加载窗口即可恢复。",
     "reloadWindow": "重新加载窗口",
     "restart": "重启",
     "reportProblem": "报告问题"

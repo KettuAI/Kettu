@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { RecordingPill } from '@renderer/features/report/report-status'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
 import { hasBand, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -41,18 +41,6 @@ export function HostBanner() {
     } finally {
       setBusy(false)
     }
-  }
-
-  const reloadWindow = (): void => {
-    if (!isWeb && typeof window.kettu?.app?.reloadWindow === 'function') {
-      try {
-        window.kettu.app.reloadWindow()
-        return
-      } catch {
-        // Fall through to a renderer-side reload if the preload bridge is unavailable.
-      }
-    }
-    window.location.reload()
   }
 
   return (
@@ -99,10 +87,10 @@ export function HostBanner() {
                 <span>{t('hostBanner.windowRevoked')}</span>
                 <Button
                   type="button"
-                  variant="quiet"
+                  variant="default"
                   size="xs"
                   className="app-region-no-drag shrink-0 rounded-full"
-                  onClick={reloadWindow}
+                  onClick={reloadAppWindow}
                 >
                   <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
                   {t('hostBanner.reloadWindow')}

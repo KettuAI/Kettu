@@ -16,13 +16,14 @@ import type {
   ProviderTestResult,
   ProviderUpdatePatch,
 } from '@shared/providers'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, isWindowRevokedError } from '@renderer/lib/host'
 import { useHostScope, type HostScope } from './host-scope'
 
 export interface HostProvidersState {
   loaded: boolean
   loading: boolean
   error: string | null
+  windowRevoked: boolean
   providers: ModelProvider[]
   presets: ProviderPresetsState | null
 }
@@ -31,6 +32,7 @@ export const EMPTY_HOST_PROVIDERS: HostProvidersState = {
   loaded: false,
   loading: false,
   error: null,
+  windowRevoked: false,
   providers: [],
   presets: null,
 }
@@ -125,7 +127,7 @@ export async function loadHostProviders(
   scope: Pick<HostScope, 'hostId' | 'request'>,
 ): Promise<void> {
   const { hostId, request } = scope
-  patchHost(hostId, (prev) => ({ ...prev, loading: true, error: null }))
+  patchHost(hostId, (prev) => ({ ...prev, loading: true, error: null, windowRevoked: false }))
   const [providersRes, presetsRes] = await Promise.allSettled([
     request('providers.list', undefined),
     request('providers.presets', undefined),
@@ -134,12 +136,15 @@ export async function loadHostProviders(
   const firstError = [providersRes, presetsRes].find((r) => r.status === 'rejected') ?? null
   const errText =
     firstError && firstError.status === 'rejected' ? errorMessage(firstError.reason) : null
+  const windowRevoked =
+    firstError && firstError.status === 'rejected' ? isWindowRevokedError(firstError.reason) : false
 
   patchHost(hostId, (prev) => ({
     ...prev,
     loaded: true,
     loading: false,
     error: errText,
+    windowRevoked,
     providers: providersRes.status === 'fulfilled' ? providersRes.value : prev.providers,
     presets: presetsRes.status === 'fulfilled' ? presetsRes.value : prev.presets,
   }))

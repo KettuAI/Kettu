@@ -41,6 +41,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
@@ -48,7 +49,7 @@ import {
   useProvidersActions,
 } from '@renderer/stores/providers'
 import { openProviderSettings } from '@renderer/stores/view'
-import { ControlError, IconAction, SetButton } from '../controls'
+import { ControlError, IconAction, SetButton, WindowRevokedNotice } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
   enabledModelsCount,
@@ -79,6 +80,8 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
   const state = useHostProviders(hostId)
+  const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
+  const windowRevoked = state.windowRevoked || connectionRevoked
   const actions = useProvidersActions()
 
   useEffect(() => {
@@ -112,13 +115,23 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
           <Icon icon={ArrowLeft01Icon} size={14} />
           {t('providers.detail.back')}
         </button>
-        <EmptyCard title={t('providers.list.empty')} />
+        {windowRevoked ? (
+          <WindowRevokedNotice className="kmp-detail-alert" />
+        ) : (
+          <EmptyCard title={t('providers.list.empty')} />
+        )}
       </div>
     )
   }
 
   return (
-    <ProviderDetailBody key={provider.id} provider={provider} preset={preset} actions={actions} />
+    <ProviderDetailBody
+      key={provider.id}
+      provider={provider}
+      preset={preset}
+      actions={actions}
+      windowRevoked={windowRevoked}
+    />
   )
 }
 
@@ -126,10 +139,12 @@ function ProviderDetailBody({
   provider,
   preset,
   actions,
+  windowRevoked,
 }: {
   provider: ModelProvider
   preset: ProviderPreset | null
   actions: ReturnType<typeof useProvidersActions>
+  windowRevoked: boolean
 }) {
   const { t } = useTranslation('settings')
   const now = useNow()
@@ -345,6 +360,8 @@ function ProviderDetailBody({
         <Icon icon={ArrowLeft01Icon} size={14} />
         {t('providers.detail.back')}
       </button>
+
+      {windowRevoked && <WindowRevokedNotice className="kmp-detail-alert" />}
 
       {/* Compact hero */}
       <header className="kmp-hero">
