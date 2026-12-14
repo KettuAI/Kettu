@@ -5,12 +5,13 @@
 import { ComputerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import { canShow } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { DropdownMenuItem } from '@renderer/components/ui/dropdown-menu'
 import { SetButton } from '@renderer/features/settings/controls'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
-import { openRemoteDesktop } from '@renderer/stores/view'
+import { closeRemoteDesktop, openRemoteDesktop, useViewStore } from '@renderer/stores/view'
 import { useRemoteDesktopHostStatus } from './remote-desktop-client'
 
 type UnavailableReasonKey =
@@ -32,7 +33,10 @@ function unavailableReasonKey(
   return null
 }
 
-/** Sidebar host dropdown item (`Open Remote Desktop`), hidden when `status.supported === false`. */
+/**
+ * Sidebar host dropdown item (`Open Remote Desktop` / `Close remote desktop`), hidden when
+ * `status.supported === false` unless this host's remote desktop viewer is currently open.
+ */
 export function RemoteDesktopMenuItem({
   hostId,
   hostName,
@@ -44,28 +48,41 @@ export function RemoteDesktopMenuItem({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { status, loading } = useRemoteDesktopHostStatus(hostId, online)
+  const isOpen = useViewStore((s) => s.main.kind === 'remote-desktop' && s.main.hostId === hostId)
 
-  // Hide completely when the host reports unsupported (e.g. headless Linux daemon).
-  if (status && !status.supported) return null
-  if (!online && !status) return null
+  // Hide completely when the host reports unsupported (e.g. headless Linux daemon), unless this
+  // host's remote desktop view is already open and needs an explicit close action.
+  if (!isOpen) {
+    if (status && !status.supported) return null
+    if (!online && !status) return null
+  }
 
-  const reasonKey = loading && !status ? 'entry.checking' : unavailableReasonKey(status, online)
+  const reasonKey = isOpen
+    ? null
+    : loading && !status
+      ? 'entry.checking'
+      : unavailableReasonKey(status, online)
   const reasonText = reasonKey ? t(reasonKey) : undefined
   const ready = Boolean(
     online && status?.supported && status.installed && status.enabled && status.permissionsReady,
   )
+  const enabled = isOpen || ready
 
   return (
-    <div role="none" title={!ready ? reasonText : undefined}>
+    <div role="none" title={!enabled ? reasonText : undefined}>
       <DropdownMenuItem
-        disabled={!ready}
+        disabled={!enabled}
         onClick={() => {
-          if (ready) openRemoteDesktop(hostId, hostName)
+          if (isOpen) {
+            closeRemoteDesktop(hostId, canShow)
+          } else if (ready) {
+            openRemoteDesktop(hostId, hostName)
+          }
         }}
       >
         <MenuGlyph icon={ComputerIcon} />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{t('entry.open')}</span>
+          <span className="truncate">{t(isOpen ? 'entry.close' : 'entry.open')}</span>
           {reasonText && (
             <span title={reasonText} className="truncate text-[11px] text-muted-foreground">
               {reasonText}

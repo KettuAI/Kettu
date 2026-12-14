@@ -2,6 +2,7 @@
   "title": "远程桌面",
   "entry": {
     "open": "打开远程桌面",
+    "close": "关闭远程桌面",
     "rowTitle": "远程桌面",
     "readyDesc": "通过端到端加密通道查看并操控 {{host}} 的桌面画面。",
     "activeDesc_other": "当前有 {{count}} 台设备正在连接。",

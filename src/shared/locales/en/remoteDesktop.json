@@ -2,6 +2,7 @@
   "title": "Remote Desktop",
   "entry": {
     "open": "Open Remote Desktop",
+    "close": "Close remote desktop",
     "rowTitle": "Remote Desktop",
     "readyDesc": "View and control {{host}}’s screen over an end-to-end encrypted stream.",
     "activeDesc_one": "{{count}} viewer connected right now.",

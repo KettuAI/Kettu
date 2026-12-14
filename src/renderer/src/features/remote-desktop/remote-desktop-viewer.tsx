@@ -10,6 +10,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,6 +33,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   avcCodecFromConfig,
+  fitRemoteDesktopViewport,
+  normalizeRemoteDesktopCoords,
   planRemoteDesktopKeyEvent,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopOpenEventBuffer,
@@ -51,6 +54,7 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
   type RemoteDesktopSessionStats,
+  type RemoteDesktopSize,
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
@@ -64,7 +68,7 @@ import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { goBack } from '@renderer/stores/view'
+import { closeRemoteDesktop } from '@renderer/stores/view'
 import {
   openRemoteDesktopBinaryViewer,
   requestRemoteDesktop,
@@ -129,21 +133,23 @@ function modifiersOf(event: {
   return mods
 }
 
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  return Math.max(0, Math.min(1, value))
-}
-
 function normalizedCoords(
   canvas: HTMLCanvasElement,
   clientX: number,
   clientY: number,
 ): { x: number; y: number } {
-  const rect = canvas.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }
+  return normalizeRemoteDesktopCoords(canvas.getBoundingClientRect(), clientX, clientY)
+}
+
+function measureStageContentSize(stage: HTMLElement): RemoteDesktopSize {
+  const style = window.getComputedStyle(stage)
+  const padX =
+    (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+  const padY =
+    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
   return {
-    x: clamp01((clientX - rect.left) / rect.width),
-    y: clamp01((clientY - rect.top) / rect.height),
+    width: Math.max(0, stage.clientWidth - padX),
+    height: Math.max(0, stage.clientHeight - padY),
   }
 }
 
@@ -295,7 +301,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const [rttMs, setRttMs] = useState<number | null>(null)
   const [decodeMs, setDecodeMs] = useState<number | null>(null)
   const [bitrateKbps, setBitrateKbps] = useState<number>(0)
-  const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null)
+  const [resolution, setResolution] = useState<RemoteDesktopSize | null>(null)
+  const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
   const [idrPerMin, setIdrPerMin] = useState<number>(0)
   const [droppedFrames, setDroppedFrames] = useState<number>(0)
   const [hostStats, setHostStats] = useState<RemoteDesktopSessionStats | null>(null)
@@ -345,6 +352,41 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   useEffect(() => {
     modeRef.current = mode
   }, [mode])
+
+  // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
+  // proportionally (both down and up) to fill the stage at any quality tier or window size.
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const updateSize = (width: number, height: number): void => {
+      const nextWidth = Number.isFinite(width) && width > 0 ? width : 0
+      const nextHeight = Number.isFinite(height) && height > 0 ? height : 0
+      setStageSize((prev) =>
+        prev && prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      )
+    }
+    const syncFromDom = (): void => {
+      const measured = measureStageContentSize(stage)
+      updateSize(measured.width, measured.height)
+    }
+    syncFromDom()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        const box = entry.contentBoxSize?.[0]
+        const width = box ? box.inlineSize : entry.contentRect.width
+        const height = box ? box.blockSize : entry.contentRect.height
+        updateSize(width, height)
+      })
+      observer.observe(stage)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize', syncFromDom)
+    return () => window.removeEventListener('resize', syncFromDom)
+  }, [])
 
   // Close diagnostics popover on outside pointerdown or Escape.
   useEffect(() => {
@@ -1366,9 +1408,9 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
   const handleBack = useCallback(() => {
     void handleDisconnect().finally(() => {
-      goBack(canShow)
+      closeRemoteDesktop(hostId, canShow)
     })
-  }, [handleDisconnect])
+  }, [handleDisconnect, hostId])
 
   const handleTakeOver = useCallback(async () => {
     const binary = binaryHandleRef.current
@@ -1515,11 +1557,27 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const encodeLabel = hostStats
     ? `${t('viewer.hud.msValue', { value: (Math.round(hostStats.timing.encodeMs * 10) / 10).toFixed(1) })} · ${t(hostStats.hardware ? 'viewer.hud.hw' : 'viewer.hud.sw')}`
     : t('viewer.hud.na')
-  const effectiveResolution =
-    resolution ??
-    (hostStats && hostStats.width > 0 && hostStats.height > 0
-      ? { width: hostStats.width, height: hostStats.height }
-      : null)
+  const hostStatsWidth = hostStats?.width ?? 0
+  const hostStatsHeight = hostStats?.height ?? 0
+  const effectiveResolution = useMemo<RemoteDesktopSize | null>(
+    () =>
+      resolution ??
+      (hostStatsWidth > 0 && hostStatsHeight > 0
+        ? { width: hostStatsWidth, height: hostStatsHeight }
+        : null),
+    [resolution, hostStatsWidth, hostStatsHeight],
+  )
+  const viewportSize = useMemo(
+    () => fitRemoteDesktopViewport(stageSize, effectiveResolution),
+    [stageSize, effectiveResolution],
+  )
+  const viewportStyle = useMemo(
+    () =>
+      viewportSize
+        ? { width: `${viewportSize.width}px`, height: `${viewportSize.height}px` }
+        : undefined,
+    [viewportSize],
+  )
   const effectiveIdrPerMin = Math.max(idrPerMin, hostStats?.keyframesLastMinute ?? 0)
   const effectiveDroppedFrames = droppedFrames + (hostStats?.droppedFrames ?? 0)
 
@@ -1762,7 +1820,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           }}
         />
 
-        <div className="k-rd-viewport">
+        <div className="k-rd-viewport" style={viewportStyle}>
           <canvas
             ref={canvasRef}
             className="k-rd-canvas"
