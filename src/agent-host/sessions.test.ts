@@ -32475,3 +32475,179 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     ])
   })
 })
+
+describe('reviving stored sessions ignores stale subagent metadata on non-subagent origins (#5839)', () => {
+  it('clears stale persisted subagent metadata when reviving a user session while keeping a real child subagent intact', async () => {
+    const repo = path.join(dir, 'repo-5839')
+    await mkdir(repo, { recursive: true })
+    const log = (): void => {}
+    const parentId = 'codex-user-5839'
+    const childId = 'codex-child-5839'
+    const staleSubagent = {
+      description: null,
+      canCancel: true,
+      stateKnown: true,
+      stopReason: 'end_turn' as const,
+    }
+    const childSubagent = {
+      description: 'Investigate test failure',
+      canCancel: true,
+      stateKnown: true,
+      stopReason: 'end_turn' as const,
+    }
+    const records: SessionRecord[] = [
+      {
+        id: parentId,
+        agentId: 'codex',
+        projectPath: repo,
+        acpSessionId: 'codex-parent-acp-5839',
+        title: 'Parent Codex session',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: 2,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      {
+        id: childId,
+        agentId: 'codex',
+        projectPath: repo,
+        acpSessionId: 'codex-child-acp-5839',
+        title: 'Child worker',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: null,
+        parentId,
+        origin: 'subagent',
+        description: 'Investigate test failure',
+        branch: null,
+      },
+    ]
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: records })
+    await file.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, () => Date.UTC(2026, 11, 14))
+    try {
+      db.write(parentId, {
+        head: { agentId: 'codex', acpSessionId: 'codex-parent-acp-5839' },
+        session: {
+          title: 'Parent Codex session',
+          config: [],
+          commands: [],
+          usage: null,
+          subagent: staleSubagent,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+          turnCache: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'user',
+              id: 'u:1',
+              content: [{ type: 'text', text: 'Run two helpers and report back' }],
+            },
+          },
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'a:1',
+              markdown: 'Done.',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      db.write(childId, {
+        head: { agentId: 'codex', acpSessionId: 'codex-child-acp-5839' },
+        session: {
+          title: 'Child worker',
+          config: [],
+          commands: [],
+          usage: null,
+          subagent: childSubagent,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+          turnCache: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'agent',
+              id: 'a:child-1',
+              markdown: 'Reported back to parent.',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+
+      const threads: Partial<ThreadStore> = {
+        load: async (id) => db.load(id),
+        window: async (id, linkless) => {
+          const encoded = db.windowEncoded(id, linkless ?? false)
+          if (!encoded) return null
+          const read =
+            encoded.kind === 'parsed'
+              ? encoded.thread
+              : await decodeThreadLoad(encoded.payload, () => {})
+          return read as StoredWindow | null
+        },
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        find: async () => ({ matches: [], capped: false, indexing: null }),
+      }
+
+      const { sessions } = manager(
+        {},
+        {
+          agents: { readConfig: async () => [] },
+          threads,
+        },
+      )
+      await sessions.load()
+
+      // Offline stored snapshots already drop stale subagent metadata on non-subagent sessions.
+      const offlineParent = await sessions.open(parentId)
+      expect(offlineParent.session.origin).toBe('user')
+      expect(offlineParent.session.subagent).toBeNull()
+
+      // Reviving the user session through a real host operation (refreshModels -> revive -> fill)
+      // must keep session.subagent null and scrub the stale persisted metadata from SQLite.
+      await sessions.refreshModels(parentId)
+      const liveParent = await sessions.snapshot(parentId)
+      expect(liveParent.session.origin).toBe('user')
+      expect(liveParent.session.subagent).toBeNull()
+
+      // A genuine child subagent revived via fill() must preserve its persisted subagent metadata.
+      const internals = sessions as unknown as {
+        revive(id: string): Promise<{ lastWrite: Promise<boolean> }>
+      }
+      await internals.revive(childId)
+      const liveChild = await sessions.snapshot(childId)
+      expect(liveChild.session.origin).toBe('subagent')
+      expect(liveChild.session.subagent).toEqual(childSubagent)
+
+      await sessions.shutdown()
+      expect(db.load(parentId)?.session.subagent).toBeNull()
+      expect(db.load(childId)?.session.subagent).toEqual(childSubagent)
+    } finally {
+      db.close()
+    }
+  })
+})

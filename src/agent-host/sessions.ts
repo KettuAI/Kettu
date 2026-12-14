@@ -7521,7 +7521,10 @@ export class SessionManager {
           await this.deps.threads
             .write(sessionId, {
               head: stored.head,
-              session: stored.session,
+              session:
+                record.origin !== 'subagent' && stored.session.subagent != null
+                  ? { ...stored.session, subagent: null }
+                  : stored.session,
               entries: updated,
             })
             .catch(() => {})
@@ -19380,7 +19383,7 @@ export class SessionManager {
     if (priorPage) {
       // Preserve completed subagent metadata (stopReason, stateKnown, description, model, usage)
       // persisted before the subagent was ever opened, and rewrite the lifecycle-only stored rows.
-      if (priorPage.session.subagent) {
+      if (record.origin === 'subagent' && priorPage.session.subagent) {
         temp.thread.session.subagent = { ...priorPage.session.subagent, canCancel: false }
       }
       if (priorPage.session.usage) {
@@ -22283,6 +22286,8 @@ export class SessionManager {
       subagent,
       swarm,
     } = stored.session
+    const isSubagent = live.record.origin === 'subagent'
+    const staleSubagent = !isSubagent && subagent != null
     live.thread = {
       session: {
         ...live.thread.session,
@@ -22292,7 +22297,7 @@ export class SessionManager {
         ),
         commands,
         usage,
-        ...(subagent ? { subagent } : {}),
+        subagent: isSubagent ? (subagent ?? live.thread.session.subagent) : null,
         ...(swarm ? { swarm } : {}),
         ...storedContext(context),
         ...storedSide(live.thread.session, sideChat),
@@ -22301,10 +22306,11 @@ export class SessionManager {
       order,
       byId,
     }
+    if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
-    // 重启恢复若发现了遗留的未决 bot_target_access 卡片，立即写盘落库而不等待防抖延迟。
-    if (settledBotTarget) this.checkpoint(live)
+    // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
+    if (settledBotTarget || staleSubagent) this.checkpoint(live)
     else this.scheduleCheckpoint(live)
   }
 
