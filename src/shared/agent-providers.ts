@@ -52,6 +52,8 @@ export type AgentDefaultProviderChoice =
 export interface AgentProvidersConfig {
   bindings: AgentProviderBinding[]
   defaultSelection?: AgentDefaultProviderChoice | null
+  /** When true, official/native login and models are hidden and sessions never fall back to them. */
+  officialDisabled?: boolean
 }
 
 /** Input item for replacing an agent's selected providers. */
@@ -360,6 +362,28 @@ export function resolveProviderRoute(
   }
 }
 
+/** Returns whether `agent` has at least one bound provider with a usable route. */
+export function hasUsableBoundProvider(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly (Pick<ModelProvider, 'id' | 'endpoints'> & {
+    status?: Pick<ProviderStatus, 'protocols'> | null
+  })[],
+): boolean {
+  const harnessId = harnessOf(agent)
+  if (!supportsModelProviders(harnessId)) return false
+  if (!config || config.bindings.length === 0) return false
+  const byId = new Map(providers.map((provider) => [provider.id, provider]))
+  for (const binding of config.bindings) {
+    const provider = byId.get(binding.providerId)
+    if (!provider) continue
+    if (resolveProviderRoute(harnessId, provider, binding).kind !== 'unavailable') {
+      return true
+    }
+  }
+  return false
+}
+
 /** Returns the upstream protocol used by a resolved route, or null when unavailable. */
 export function routeUpstreamProtocol(route: ProviderRoute): ProviderProtocol | null {
   if (route.kind === 'direct') return route.protocol
@@ -658,6 +682,7 @@ export interface AgentProvidersApi {
     agentId: AgentId,
     choice: AgentDefaultProviderChoice | null,
   ): Promise<AgentProvidersConfig>
+  setOfficialDisabled(agentId: AgentId, disabled: boolean): Promise<AgentProvidersConfig>
   discover(agentId: AgentId): Promise<DiscoveredConfigProvider[]>
   importDiscovered(input: {
     agentId: AgentId

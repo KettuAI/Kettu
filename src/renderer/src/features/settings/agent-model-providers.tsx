@@ -37,7 +37,10 @@ import type {
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { joinPlanTier } from '@renderer/features/account/model'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { Dialog } from '@renderer/components/ui/dialog'
 import {
   DropdownMenu,
@@ -52,6 +55,7 @@ import {
   refreshHostProviderModels,
   reloadAgentProviderConfig,
   reloadHostProvidersList,
+  setAgentOfficialDisabled,
   setAgentProviderConfig,
   useAgentProviderConfig,
 } from '@renderer/stores/agent-providers'
@@ -63,7 +67,7 @@ import {
   useProvidersActions,
 } from '@renderer/stores/providers'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
-import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { openHostSettingsItem } from './host-sections'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import {
@@ -92,6 +96,7 @@ import {
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
+const OFFICIAL_ROW_ID = '__official__'
 
 function protocolDisplayName(protocol: ProviderProtocol): string {
   switch (protocol) {
@@ -235,6 +240,18 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     const binding = next.bindings.find((b) => b.providerId === provider.id) ?? null
     if (binding && resolveProviderRoute(status.harnessId, provider, binding).kind === 'convert') {
       ensureProtocolBridge(hostId)
+    }
+  }
+
+  const toggleOfficial = async (nextOn: boolean) => {
+    setError(null)
+    setBusyId(OFFICIAL_ROW_ID)
+    try {
+      await setAgentOfficialDisabled(hostId, status.id, !nextOn)
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -401,6 +418,104 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
   const showFastModel = status.harnessId === 'claude-code'
   const terminalWrite = supportsTerminalProviderConfig(status.harnessId)
+  const officialDisabled = config.officialDisabled === true
+  const isOfficialOpen = expandedId === OFFICIAL_ROW_ID
+  const isNativeProviders = usesModelProviders(status)
+  const accountLabel =
+    status.account && status.account.kind !== 'none' ? status.account.label.trim() : ''
+  const accountEmail =
+    status.account && status.account.kind !== 'none' ? (status.account.email?.trim() ?? '') : ''
+  const officialNeedsSignIn =
+    !isNativeProviders && status.signIn === 'required' && !accountLabel && !accountEmail
+  const nativeProviderNames =
+    status.providers
+      ?.filter((p) => p.accounts.length > 0)
+      .map((p) => p.name)
+      .filter(Boolean) ??
+    status.modelProviders?.map((p) => p.id).filter(Boolean) ??
+    []
+  const officialTitle = t(
+    isNativeProviders
+      ? 'agents.modelProviders.officialRow.nativeTitle'
+      : 'agents.modelProviders.officialRow.officialTitle',
+  )
+  const officialBadge = t(
+    isNativeProviders
+      ? 'agents.modelProviders.officialRow.nativeBadge'
+      : 'agents.modelProviders.officialRow.officialBadge',
+  )
+  const officialSummary = officialDisabled
+    ? t(
+        isNativeProviders
+          ? 'agents.modelProviders.officialRow.disabledNativeSubtitle'
+          : 'agents.modelProviders.officialRow.disabledSubtitle',
+      )
+    : isNativeProviders
+      ? nativeProviderNames.length > 0
+        ? nativeProviderNames.join(' · ')
+        : t('agents.modelProviders.officialRow.nativeActiveSubtitle')
+      : officialNeedsSignIn
+        ? t('agents.modelProviders.officialRow.signedOutSubtitle')
+        : [accountLabel ? joinPlanTier(accountLabel, status.account?.tier) : '', accountEmail]
+            .filter(Boolean)
+            .join(' · ') || t('agents.modelProviders.officialRow.signedInSubtitle')
+
+  const officialRow = (
+    <div
+      key={OFFICIAL_ROW_ID}
+      className="kmp-arow"
+      data-open={isOfficialOpen ? '' : undefined}
+      data-off={officialDisabled ? '' : undefined}
+    >
+      <div
+        className="kmp-arow__main"
+        role="button"
+        tabIndex={0}
+        aria-expanded={isOfficialOpen}
+        onClick={() => setExpandedId((cur) => (cur === OFFICIAL_ROW_ID ? null : OFFICIAL_ROW_ID))}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setExpandedId((cur) => (cur === OFFICIAL_ROW_ID ? null : OFFICIAL_ROW_ID))
+          }
+        }}
+      >
+        <span className="kmp-arow__chev" aria-hidden="true">
+          <Icon icon={isOfficialOpen ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
+        </span>
+        <span className="kmp-arow__mark" aria-hidden="true">
+          <AgentMark agent={status.id} size={20} hostId={hostId} />
+        </span>
+        <b>{officialTitle}</b>
+        <span className="kmp-tag">{officialBadge}</span>
+        <span className="kmp-arow__models" title={officialSummary}>
+          {officialSummary}
+        </span>
+        <span className="kmp-arow__end" onClick={(e) => e.stopPropagation()}>
+          {!officialDisabled && officialNeedsSignIn && (
+            <Pill tone="attention">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
+          )}
+          <SettingSwitch
+            label={officialTitle}
+            checked={!officialDisabled}
+            disabled={busyId === OFFICIAL_ROW_ID}
+            onChange={(next) => void toggleOfficial(next)}
+          />
+        </span>
+      </div>
+      {isOfficialOpen && (
+        <div className="kmp-adv kmp-official-adv">
+          <p>
+            {t(
+              isNativeProviders
+                ? 'agents.modelProviders.officialRow.nativeExplain'
+                : 'agents.modelProviders.officialRow.officialExplain',
+            )}
+          </p>
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <>
@@ -440,45 +555,53 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         )}
 
         {providers.length === 0 ? (
-          <div className="kmp-card kmp-agent-empty">
-            <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
-            <div className="kmp-cat-grid">
-              {quick6Presets.map((preset) => (
+          <div className="kmp-card">
+            {officialRow}
+            <div className="kmp-agent-empty kmp-agent-empty--under">
+              <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
+              <div className="kmp-cat-grid">
+                {quick6Presets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="kmp-cat-tile"
+                    onClick={() => openAdd({ kind: 'preset', preset })}
+                  >
+                    <ProviderMark
+                      id={preset.icon || preset.id}
+                      name={preset.name}
+                      size={18}
+                      boxSize={18}
+                    />
+                    <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="kmp-agent-more">
                 <button
-                  key={preset.id}
                   type="button"
-                  className="kmp-cat-tile"
-                  onClick={() => openAdd({ kind: 'preset', preset })}
+                  className="kmp-link"
+                  onClick={() => openAdd({ kind: 'pick' })}
                 >
-                  <ProviderMark
-                    id={preset.icon || preset.id}
-                    name={preset.name}
-                    size={18}
-                    boxSize={18}
-                  />
-                  <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
+                  <Icon icon={ArrowRight01Icon} size={13} />
+                  {t('providers.catalog.allCount', { count: presets.length })}
                 </button>
-              ))}
+                <span className="kmp-sep">·</span>
+                <button
+                  type="button"
+                  className="kmp-link"
+                  onClick={() => openAdd({ kind: 'custom' })}
+                >
+                  <Icon icon={Add01Icon} size={13} />
+                  {t('providers.catalog.customAddress')}
+                </button>
+              </p>
             </div>
-            <p className="kmp-agent-more">
-              <button type="button" className="kmp-link" onClick={() => openAdd({ kind: 'pick' })}>
-                <Icon icon={ArrowRight01Icon} size={13} />
-                {t('providers.catalog.allCount', { count: presets.length })}
-              </button>
-              <span className="kmp-sep">·</span>
-              <button
-                type="button"
-                className="kmp-link"
-                onClick={() => openAdd({ kind: 'custom' })}
-              >
-                <Icon icon={Add01Icon} size={13} />
-                {t('providers.catalog.customAddress')}
-              </button>
-            </p>
           </div>
         ) : (
           <>
             <div className="kmp-card">
+              {officialRow}
               {providers.map((provider) => {
                 const binding = bindingById.get(provider.id) ?? null
                 const route = resolveProviderRoute(status.harnessId, provider, binding)

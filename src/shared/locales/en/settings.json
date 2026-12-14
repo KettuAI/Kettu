@@ -2281,7 +2281,29 @@
       "factProtocol": "Protocol",
       "importLocalNoKey": "Local proxy (no key needed)",
       "importMatchedTitle": "Matches “{{name}}” already in Kettu",
-      "importMatchedHint": "Importing binds directly to this provider without creating a duplicate."
+      "importMatchedHint": "Importing binds directly to this provider without creating a duplicate.",
+      "officialRow": {
+        "officialTitle": "Official account",
+        "nativeTitle": "CLI native models",
+        "officialBadge": "Official",
+        "nativeBadge": "Native",
+        "signedInSubtitle": "Enabled · Shows official native models",
+        "signedOutSubtitle": "Not signed in · Still shows native models",
+        "nativeActiveSubtitle": "Enabled · Shows CLI native models",
+        "disabledSubtitle": "Disabled · Hides all official native models",
+        "disabledNativeSubtitle": "Disabled · Hides all CLI native models",
+        "notSignedInPill": "Not signed in",
+        "officialExplain": "When turned off, all official native models are hidden and Kettu stops checking official sign-in or polling plan limits. Your terminal login files stay untouched, and you can turn it back on anytime.",
+        "nativeExplain": "When turned off, all CLI native models are hidden so only the Model APIs enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
+      },
+      "onlyApiLine": "Model API only · {{names}}",
+      "noSourcesLine": "No model sources enabled",
+      "noSourcesPill": "No sources",
+      "expandAccount": "Manage",
+      "collapseAccount": "Collapse",
+      "accountBypassedTitle": "Official source disabled · Runs only via Model APIs below",
+      "accountBypassedDesc": "Skips official sign-in checks and plan limit polls; existing terminal login files stay untouched.",
+      "officialDisabledPill": "Disabled"
     },
     "capabilities": {
       "title": "Integration capabilities",

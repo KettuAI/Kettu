@@ -4169,6 +4169,10 @@ export interface HostContract {
     params: { agentId: AgentId; choice: AgentDefaultProviderChoice | null }
     result: AgentProvidersConfig
   }
+  'agentProviders.setOfficialDisabled': {
+    params: { agentId: AgentId; disabled: boolean }
+    result: AgentProvidersConfig
+  }
   'agentProviders.discover': {
     params: { agentId: AgentId }
     result: DiscoveredConfigProvider[]
@@ -4819,6 +4823,7 @@ export const HOST_METHODS = [
   'agentProviders.updateBinding',
   'agentProviders.disconnect',
   'agentProviders.setDefault',
+  'agentProviders.setOfficialDisabled',
   'agentProviders.discover',
   'agentProviders.import',
   'protocolBridge.ensure',

@@ -121,9 +121,11 @@ export function agentTag(
     view: LimitView
     limits: readonly PlanLimit[]
     model: ConfigOption | undefined
+    officialDisabled?: boolean
+    hasBoundProvider?: boolean
   },
 ): AgentTag | null {
-  const { now, view, model } = options
+  const { now, view, model, officialDisabled = false, hasBoundProvider = false } = options
   const t = i18n.t.bind(i18n)
   const need = agentNeed(status)
   // An outdated program is told to update before its version is called unsupported.
@@ -166,7 +168,27 @@ export function agentTag(
       t('session:newSession.picker.failed'),
     )
   }
+  if (need === 'installing')
+    return tag(t('session:newSession.picker.tag.installing'), 'muted', null)
+  if (need === 'setup') {
+    return tag(
+      t('session:newSession.picker.tag.setsUp'),
+      'muted',
+      t('session:newSession.agentMenu.setsUp'),
+    )
+  }
+  if (officialDisabled) {
+    if (!hasBoundProvider) {
+      return tag(
+        t('session:newSession.picker.tag.noModelSources'),
+        'attention',
+        t('session:newSession.picker.noModelSources'),
+      )
+    }
+    return null
+  }
   if (need === 'sign-in') {
+    if (hasBoundProvider) return null
     const modelProviders = usesModelProviders(status)
     return tag(
       t(
@@ -180,15 +202,6 @@ export function agentTag(
           ? 'session:newSession.picker.noProvider'
           : 'session:newSession.picker.signedOut',
       ),
-    )
-  }
-  if (need === 'installing')
-    return tag(t('session:newSession.picker.tag.installing'), 'muted', null)
-  if (need === 'setup') {
-    return tag(
-      t('session:newSession.picker.tag.setsUp'),
-      'muted',
-      t('session:newSession.agentMenu.setsUp'),
     )
   }
   if (balanceUsedUp(status, model)) {

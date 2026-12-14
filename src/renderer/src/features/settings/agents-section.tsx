@@ -19,6 +19,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
+import { supportsModelProviders } from '@shared/agent-providers'
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
@@ -96,6 +97,7 @@ import {
   useSignInPage,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
+import { usableBoundProvidersFor, useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openAgentSettings, openHarnessSettings, openMarketplace } from '@renderer/stores/view'
@@ -110,6 +112,7 @@ import {
 } from './agent-parts'
 import { AgentProviders, ModelProviders, ProviderBalances } from './agent-providers'
 import { AgentModelProvidersSection } from './agent-model-providers'
+import { formatNameList } from './providers/helpers'
 import {
   currentLimits,
   FOLLOW_AGENT,
@@ -236,11 +239,21 @@ function accountIdentity(
 /** One agent in the list: its name, then its account and plan, and its plan usage at the end. */
 export function AgentListItem({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
+    hostId,
+    status.id,
+  )
   const dot = useScopedDot(status)
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
-  const reading = useAgentReads(status)
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const usableProviders = officialDisabled
+    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+    : []
+  const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
   const limits = currentLimits(newestLimits(usePlanReadings(), status), now)
   const limitSummary = summarizeAgentPlanLimits(limits, {
@@ -254,21 +267,31 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const label = account?.label.trim() ?? ''
   // The plan follows the email; without one, the plan or sign-in method is the account itself.
   const plan = !blocked && email && label ? joinPlanTier(label, account?.tier) : ''
-  const line = [identity?.text, plan].filter(Boolean).join(' · ')
+  const line =
+    officialDisabled && !blocked
+      ? usableProviders.length > 0
+        ? t('agents.modelProviders.onlyApiLine', {
+            names: formatNameList(usableProviders.map((u) => u.provider.name)),
+          })
+        : t('agents.modelProviders.noSourcesLine')
+      : [identity?.text, plan].filter(Boolean).join(' · ')
   const secondaryNote =
-    !off && ready.kind !== 'sign-in' && !limitSummary.primaryReached
+    !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
-  const end: ReactNode =
-    ready.kind === 'sign-in' ? (
-      <Pill tone="attention">
-        {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
-      </Pill>
-    ) : limitSummary.primary ? (
-      <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
-    ) : status.capabilities.reports ? (
-      <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
+  const end: ReactNode = officialDisabled ? (
+    usableProviders.length === 0 && !blocked ? (
+      <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
+  ) : ready.kind === 'sign-in' ? (
+    <Pill tone="attention">
+      {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
+    </Pill>
+  ) : limitSummary.primary ? (
+    <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
+  ) : status.capabilities.reports ? (
+    <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
+  ) : null
   return (
     <ItemRow
       item={status.id}
@@ -1177,7 +1200,18 @@ function AgentTitle({ status }: { status: AgentStatus }) {
 /** The line under it: the agent's state and the harness it runs on. */
 function AgentPageLine({ status }: { status: AgentStatus }) {
   const { t } = useTranslation(['settings', 'agents'])
-  const ready = readiness(status).kind === 'ready'
+  const { hostId } = useHostScope()
+  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
+    hostId,
+    status.id,
+  )
+  const r = readiness(status)
+  const ready = r.kind === 'ready'
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const usableProviders = officialDisabled
+    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+    : []
   const version = harnessVersion(status)
   const copy = programCopy(status)
   const harness = [
@@ -1194,6 +1228,29 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
         <span aria-hidden className="k-dot" />
         <span className="k-name">
           {t('agents.turnedOff')} · {harness}
+        </span>
+      </>
+    )
+  }
+  if (officialDisabled && r.kind !== 'missing' && r.kind !== 'failed') {
+    if (usableProviders.length > 0) {
+      return (
+        <>
+          <span aria-hidden className="k-dot" data-tone="ok" />
+          <span className="k-name">
+            {t('agents.modelProviders.onlyApiLine', {
+              names: formatNameList(usableProviders.map((u) => u.provider.name)),
+            })}{' '}
+            · {harness}
+          </span>
+        </>
+      )
+    }
+    return (
+      <>
+        <span aria-hidden className="k-dot" data-tone="attention" />
+        <span className="k-name">
+          {t('agents.modelProviders.noSourcesLine')} · {harness}
         </span>
       </>
     )
@@ -1302,8 +1359,16 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [act, busy, error] = useAction()
+  const { config: providerConfig } = useAgentProviderConfig(hostId, status.id)
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
+  const accountExpanded = officialDisabled && expandedAccountFor === status.id
   const r = readiness(status)
-  const reading = useAgentReads(status, { force: status.signIn === 'required' })
+  const reading = useAgentReads(status, {
+    force: !officialDisabled && status.signIn === 'required',
+    skipAccount: officialDisabled,
+  })
   const refreshAccount = useRefresh()
   const [accountError, setAccountError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
@@ -1312,7 +1377,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const [agyLoginOpen, setAgyLoginOpen] = useState(
     () => isAntigravity && consumePendingAgyLogin(status.id),
   )
-  useAgentOptionsRead(status, { paused: agyLoginOpen })
+  useAgentOptionsRead(status, { paused: agyLoginOpen || officialDisabled })
   const signOut = () => act(() => request('agents.logout', { agentId: status.id }))
   const running = status.state === 'ready'
   const providerMode = status.providers !== undefined
@@ -1373,13 +1438,16 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             )}
           </p>
         )}
-        {status.movedAccounts?.refused && <MovedAccountsNotice status={status} />}
-        {signsInWithKeyOnly(status.id) && (
+        {(!officialDisabled || accountExpanded) && status.movedAccounts?.refused && (
+          <MovedAccountsNotice status={status} />
+        )}
+        {(!officialDisabled || accountExpanded) && signsInWithKeyOnly(status.id) && (
           <p className="ui-sg-hint" data-wrap="">
             {t('agents.keyOnly.note', { name: status.harnessName })}
           </p>
         )}
-        {!providerMode &&
+        {(!officialDisabled || accountExpanded) &&
+          !providerMode &&
           r.kind === 'sign-in' &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>
@@ -1431,175 +1499,218 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           </p>
         )}
 
-        {providerMode ? (
-          <AgentProviders
-            status={status}
-            reading={reading}
-            running={running}
-            onSignIn={(command) => signInTerminal(status, command)}
-          />
-        ) : modelProviderMode ? (
-          <ModelProviders
-            status={status}
-            reading={reading}
-            onSignIn={hostId === null ? (command) => signInTerminal(status, command) : null}
-          />
-        ) : hasAccountRows ? (
+        {officialDisabled && !accountExpanded ? (
           <section className="k-group" aria-label={t('agents.account')}>
             <GroupLabel
               group={{
                 id: 'account',
                 label: t('agents.account'),
-                actions: status.capabilities.account ? (
-                  <IconAction
-                    label={t('agents.refreshAccount')}
-                    icon={RefreshIcon}
-                    busy={refreshAccount.phase === 'turning'}
-                    onClick={() => {
-                      setAccountError(null)
-                      void refreshAccount
-                        .run(() =>
-                          request('agents.refreshAccount', { agentId: status.id, force: true }),
-                        )
-                        .catch((e: unknown) => setAccountError(errorMessage(e)))
-                    }}
-                  />
-                ) : undefined,
+                actions: (
+                  <SetButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setExpandedAccountFor(status.id)}
+                  >
+                    {t('agents.modelProviders.expandAccount')}
+                  </SetButton>
+                ),
               }}
             />
-            {accountError && (
-              <p className="ui-sg-hint k-error" data-wrap="">
-                {accountError}
-              </p>
-            )}
-            {/* A balance read that failed before any balance was shown, as an expired sign-in. */}
-            {!status.disabled &&
-              status.balance?.state === 'error' &&
-              status.balance.balances.length === 0 &&
-              status.balance.error && (
-                <p className="ui-sg-hint k-error" data-wrap="">
-                  {status.balance.error}
-                </p>
-              )}
             <RowGroup>
-              {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
-                  which has none, name how the agent signs in. */}
-              {accountLabel && (
-                <Fact
-                  name={t(
-                    status.account?.kind === 'account' && !dshAccount
-                      ? 'agents.plan'
-                      : 'agents.loginMethod',
-                  )}
-                >
-                  {accountLabel}
-                </Fact>
-              )}
-              {status.account?.email && (
-                <Fact name={t('agents.email')}>{status.account.email}</Fact>
-              )}
-              {status.isolation && (
-                <RowFrame
-                  text={
-                    <RowText
-                      name={t('agents.antigravity.isolationRow')}
-                      description={t(
-                        status.isolation.mode === 'file'
-                          ? 'agents.antigravity.isolationFileHint'
-                          : 'agents.antigravity.isolationKeychainHint',
-                      )}
-                    />
-                  }
-                >
-                  <span
-                    className="k-agy-tag"
-                    data-tone={status.isolation.mode === 'file' ? 'ok' : undefined}
-                  >
-                    {status.isolation.mode === 'file' && <Icon icon={SquareLock02Icon} size={11} />}
-                    {t(
-                      status.isolation.mode === 'file'
-                        ? 'agents.antigravity.isolationBadgeFile'
-                        : 'agents.antigravity.isolationBadgeKeychain',
-                    )}
-                  </span>
-                </RowFrame>
-              )}
-              {status.apiKey && <ApiKeyRow status={status} />}
-              {status.authMethods
-                .filter((method) => method.type === 'env')
-                .flatMap((method) =>
-                  (method.envVars ?? []).map((variable) => (
-                    <AgentEnvKeyRow
-                      key={`${method.id}:${variable.name}`}
-                      agentId={status.id}
-                      agentName={status.name}
-                      variable={variable}
-                    />
-                  )),
-                )}
-              <SignInEndRow status={status} />
-              {(isAntigravity ||
-                (terminalSignIn && hostId === null) ||
-                (status.canLogout && status.signIn === 'signed-in')) && (
-                <RowFrame
-                  text={
-                    <RowText
-                      name={t('agents.signInRow')}
-                      description={
-                        isAntigravity
-                          ? t(
-                              status.isolation?.mode === 'file'
-                                ? 'agents.antigravity.signInHintFile'
-                                : 'agents.antigravity.signInHintKeychain',
-                            )
-                          : t('agents.signInRowHint')
-                      }
-                    />
-                  }
-                >
-                  {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
-                    <SetButton
-                      variant="destructive"
-                      disabled={busy}
-                      onClick={() => (status.sharesSignIn ? setSigningOut(true) : signOut())}
-                    >
-                      {t('agents.signOut')}
-                    </SetButton>
-                  )}
-                  {isAntigravity ? (
-                    <SetButton
-                      variant={status.signIn === 'required' ? 'primary' : 'secondary'}
-                      disabled={
-                        busy ||
-                        status.disabled ||
-                        (!status.isDefault && !!status.isolation && !status.isolation.supported)
-                      }
-                      onClick={() => setAgyLoginOpen(true)}
-                    >
-                      {t(
-                        status.signIn === 'signed-in'
-                          ? 'agents.antigravity.switchAccountButton'
-                          : 'agents.antigravity.signInButton',
-                      )}
-                    </SetButton>
-                  ) : (
-                    terminalSignIn?.command &&
-                    hostId === null && (
-                      <SetButton
-                        icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                        onClick={() => signInTerminal(status, terminalSignIn.command!)}
-                      >
-                        {t('agents.signInAgain')}
-                      </SetButton>
-                    )
-                  )}
-                </RowFrame>
-              )}
+              <RowFrame
+                text={
+                  <RowText
+                    name={t('agents.modelProviders.accountBypassedTitle')}
+                    description={t('agents.modelProviders.accountBypassedDesc')}
+                  />
+                }
+              >
+                <Pill>{t('agents.modelProviders.officialDisabledPill')}</Pill>
+              </RowFrame>
             </RowGroup>
           </section>
-        ) : null}
+        ) : (
+          <>
+            {officialDisabled && accountExpanded && (
+              <div className="mb-1 flex justify-end">
+                <SetButton variant="ghost" size="sm" onClick={() => setExpandedAccountFor(null)}>
+                  {t('agents.modelProviders.collapseAccount')}
+                </SetButton>
+              </div>
+            )}
+            {providerMode ? (
+              <AgentProviders
+                status={status}
+                reading={reading}
+                running={running}
+                onSignIn={(command) => signInTerminal(status, command)}
+              />
+            ) : modelProviderMode ? (
+              <ModelProviders
+                status={status}
+                reading={reading}
+                onSignIn={hostId === null ? (command) => signInTerminal(status, command) : null}
+              />
+            ) : hasAccountRows ? (
+              <section className="k-group" aria-label={t('agents.account')}>
+                <GroupLabel
+                  group={{
+                    id: 'account',
+                    label: t('agents.account'),
+                    actions: status.capabilities.account ? (
+                      <IconAction
+                        label={t('agents.refreshAccount')}
+                        icon={RefreshIcon}
+                        busy={refreshAccount.phase === 'turning'}
+                        onClick={() => {
+                          setAccountError(null)
+                          void refreshAccount
+                            .run(() =>
+                              request('agents.refreshAccount', { agentId: status.id, force: true }),
+                            )
+                            .catch((e: unknown) => setAccountError(errorMessage(e)))
+                        }}
+                      />
+                    ) : undefined,
+                  }}
+                />
+                {accountError && (
+                  <p className="ui-sg-hint k-error" data-wrap="">
+                    {accountError}
+                  </p>
+                )}
+                {/* A balance read that failed before any balance was shown, as an expired sign-in. */}
+                {!status.disabled &&
+                  status.balance?.state === 'error' &&
+                  status.balance.balances.length === 0 &&
+                  status.balance.error && (
+                    <p className="ui-sg-hint k-error" data-wrap="">
+                      {status.balance.error}
+                    </p>
+                  )}
+                <RowGroup>
+                  {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
+                      which has none, name how the agent signs in. */}
+                  {accountLabel && (
+                    <Fact
+                      name={t(
+                        status.account?.kind === 'account' && !dshAccount
+                          ? 'agents.plan'
+                          : 'agents.loginMethod',
+                      )}
+                    >
+                      {accountLabel}
+                    </Fact>
+                  )}
+                  {status.account?.email && (
+                    <Fact name={t('agents.email')}>{status.account.email}</Fact>
+                  )}
+                  {status.isolation && (
+                    <RowFrame
+                      text={
+                        <RowText
+                          name={t('agents.antigravity.isolationRow')}
+                          description={t(
+                            status.isolation.mode === 'file'
+                              ? 'agents.antigravity.isolationFileHint'
+                              : 'agents.antigravity.isolationKeychainHint',
+                          )}
+                        />
+                      }
+                    >
+                      <span
+                        className="k-agy-tag"
+                        data-tone={status.isolation.mode === 'file' ? 'ok' : undefined}
+                      >
+                        {status.isolation.mode === 'file' && (
+                          <Icon icon={SquareLock02Icon} size={11} />
+                        )}
+                        {t(
+                          status.isolation.mode === 'file'
+                            ? 'agents.antigravity.isolationBadgeFile'
+                            : 'agents.antigravity.isolationBadgeKeychain',
+                        )}
+                      </span>
+                    </RowFrame>
+                  )}
+                  {status.apiKey && <ApiKeyRow status={status} />}
+                  {status.authMethods
+                    .filter((method) => method.type === 'env')
+                    .flatMap((method) =>
+                      (method.envVars ?? []).map((variable) => (
+                        <AgentEnvKeyRow
+                          key={`${method.id}:${variable.name}`}
+                          agentId={status.id}
+                          agentName={status.name}
+                          variable={variable}
+                        />
+                      )),
+                    )}
+                  <SignInEndRow status={status} />
+                  {(isAntigravity ||
+                    (terminalSignIn && hostId === null) ||
+                    (status.canLogout && status.signIn === 'signed-in')) && (
+                    <RowFrame
+                      text={
+                        <RowText
+                          name={t('agents.signInRow')}
+                          description={
+                            isAntigravity
+                              ? t(
+                                  status.isolation?.mode === 'file'
+                                    ? 'agents.antigravity.signInHintFile'
+                                    : 'agents.antigravity.signInHintKeychain',
+                                )
+                              : t('agents.signInRowHint')
+                          }
+                        />
+                      }
+                    >
+                      {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
+                        <SetButton
+                          variant="destructive"
+                          disabled={busy}
+                          onClick={() => (status.sharesSignIn ? setSigningOut(true) : signOut())}
+                        >
+                          {t('agents.signOut')}
+                        </SetButton>
+                      )}
+                      {isAntigravity ? (
+                        <SetButton
+                          variant={status.signIn === 'required' ? 'primary' : 'secondary'}
+                          disabled={
+                            busy ||
+                            status.disabled ||
+                            (!status.isDefault && !!status.isolation && !status.isolation.supported)
+                          }
+                          onClick={() => setAgyLoginOpen(true)}
+                        >
+                          {t(
+                            status.signIn === 'signed-in'
+                              ? 'agents.antigravity.switchAccountButton'
+                              : 'agents.antigravity.signInButton',
+                          )}
+                        </SetButton>
+                      ) : (
+                        terminalSignIn?.command &&
+                        hostId === null && (
+                          <SetButton
+                            icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
+                            onClick={() => signInTerminal(status, terminalSignIn.command!)}
+                          >
+                            {t('agents.signInAgain')}
+                          </SetButton>
+                        )
+                      )}
+                    </RowFrame>
+                  )}
+                </RowGroup>
+              </section>
+            ) : null}
+          </>
+        )}
 
-        {status.balance && !status.disabled && (
+        {!officialDisabled && status.balance && !status.disabled && (
           <ProviderBalances
             providers={[
               {
@@ -1619,6 +1730,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         {/* Spending is a usage statistic, shown on the Usage page; what is billed by use, as an
             API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here. */}
         {status.disabled ||
+        officialDisabled ||
         providerMode ||
         modelProviderMode ||
         status.account?.kind === 'api_key' ||

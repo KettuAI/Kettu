@@ -3,6 +3,7 @@ import {
   validateAgentProviderDisconnect,
   validateAgentProviderImport,
   validateAgentProviderSetDefault,
+  validateAgentProviderSetOfficialDisabled,
   validateAgentProvidersSetSelected,
   validateAgentProviderUpdateBinding,
   validateOptionalSessionProvider,
@@ -159,5 +160,20 @@ describe('agent-validate 静态模型服务商 RPC 校验', () => {
         name: '   ',
       }),
     ).toThrow()
+  })
+
+  it('validates agentProviders.setOfficialDisabled params', () => {
+    expect(
+      validateAgentProviderSetOfficialDisabled({ agentId: 'claude-code', disabled: true }),
+    ).toEqual({ agentId: 'claude-code', disabled: true })
+    expect(validateAgentProviderSetOfficialDisabled({ agentId: 'codex', disabled: false })).toEqual(
+      { agentId: 'codex', disabled: false },
+    )
+    expect(() =>
+      validateAgentProviderSetOfficialDisabled({ agentId: 'claude-code', disabled: 'true' }),
+    ).toThrow(/disabled must be a boolean/)
+    expect(() =>
+      validateAgentProviderSetOfficialDisabled({ agentId: 'not an id', disabled: true }),
+    ).toThrow(/valid agent id/)
   })
 })

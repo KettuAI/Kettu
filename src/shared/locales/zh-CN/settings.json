@@ -2268,7 +2268,29 @@
       "factProtocol": "协议",
       "importLocalNoKey": "本机反代（免密钥）",
       "importMatchedTitle": "已与 Kettu 里的「{{name}}」匹配",
-      "importMatchedHint": "导入后直接绑定到这个 API，不会重复创建。"
+      "importMatchedHint": "导入后直接绑定到这个 API，不会重复创建。",
+      "officialRow": {
+        "officialTitle": "官方账号",
+        "nativeTitle": "CLI 原生模型",
+        "officialBadge": "官方",
+        "nativeBadge": "原生",
+        "signedInSubtitle": "已启用 · 展示官方原生模型",
+        "signedOutSubtitle": "未登录 · 仍展示原生模型",
+        "nativeActiveSubtitle": "已启用 · 展示 CLI 原生模型",
+        "disabledSubtitle": "已停用 · 隐藏全部官方原生模型",
+        "disabledNativeSubtitle": "已停用 · 隐藏全部 CLI 原生模型",
+        "notSignedInPill": "未登录",
+        "officialExplain": "关闭后将隐藏全部官方原生模型，不再检查官方登录状态或拉取套餐限额；不会清除终端里的登录文件，随时可以重新打开。",
+        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型 API；不会修改终端配置文件，随时可以重新打开。"
+      },
+      "onlyApiLine": "仅使用模型 API · {{names}}",
+      "noSourcesLine": "未启用任何模型来源",
+      "noSourcesPill": "无模型来源",
+      "expandAccount": "展开管理",
+      "collapseAccount": "收起",
+      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型 API 运行",
+      "accountBypassedDesc": "不检查官方登录，也不拉取套餐限额；原有终端登录文件保持不变。",
+      "officialDisabledPill": "已停用"
     },
     "capabilities": {
       "title": "接入能力",

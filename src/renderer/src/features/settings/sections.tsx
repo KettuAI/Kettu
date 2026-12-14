@@ -130,6 +130,14 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
+import { harnessOf } from '@shared/agents'
+import {
+  decodeProviderModelChoice,
+  supportsModelProviders,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
@@ -320,6 +328,7 @@ function useLightModelAgents() {
   const { hostId, request, useAgentsStore: useScopedAgentsStore } = useHostScope()
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const enabledAgents = useScopedAgentsStore(
     useShallow((s) =>
       menuAgents(s.order, s.byId).filter((a) => !a.uninstalled && a.id !== 'fake-agent'),
@@ -338,7 +347,16 @@ function useLightModelAgents() {
         (list) => {
           if (loadSeq.current !== seq) return
           setAgentsState({ status: 'loaded', list })
-          if (models) for (const agent of list) void readFirstOptions(hostId, agent.agentId)
+          if (models) {
+            const configs =
+              useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.configs ?? {}
+            for (const agent of list) {
+              const officialDisabled =
+                supportsModelProviders(harnessOf(agent.agentId)) &&
+                configs[agent.agentId]?.officialDisabled === true
+              if (!officialDisabled) void readFirstOptions(hostId, agent.agentId)
+            }
+          }
         },
         () => {
           if (loadSeq.current !== seq) return
@@ -361,7 +379,17 @@ function useLightModelAgents() {
           ),
         })
       : null
-  return { hostId, options, firstReads, agents, hiddenAgents, hiddenAgentsList, load }
+  return {
+    hostId,
+    options,
+    firstReads,
+    hostProviders,
+    hostProviderConfigs,
+    agents,
+    hiddenAgents,
+    hiddenAgentsList,
+    load,
+  }
 }
 
 /** Shared "A specific model" submenu section for lightweight and thinking translation selectors. */
@@ -371,6 +399,8 @@ function PinnedModelMenuGroup({
   hostId,
   options,
   firstReads,
+  hostProviders,
+  hostProviderConfigs,
   agents,
   hiddenAgents,
   hiddenAgentsList,
@@ -380,6 +410,8 @@ function PinnedModelMenuGroup({
   hostId: string | null
   options: Partial<Record<AgentId, AgentOptions>>
   firstReads: Partial<Record<string, { reading?: boolean }>>
+  hostProviders: readonly ModelProvider[]
+  hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
   agents: LightAgent[] | null
   hiddenAgents: AgentStatus[]
   hiddenAgentsList: string | null
@@ -395,7 +427,11 @@ function PinnedModelMenuGroup({
           <DropdownMenuItem disabled>{t('general.lightModel.reading')}</DropdownMenuItem>
         )}
         {agents?.map((agent) => {
-          const groups = modelGroups(options[agent.agentId])
+          const groups = modelGroups(options[agent.agentId], {
+            agentId: agent.agentId,
+            providers: hostProviders,
+            config: hostProviderConfigs[agent.agentId],
+          })
           const mark = <AgentMark agent={agent.agentId} size={15} hostId={hostId} />
           if (groups.length === 0) {
             const reading = firstReads[agentKey(hostId, agent.agentId)]?.reading === true
@@ -422,25 +458,27 @@ function PinnedModelMenuGroup({
                     onPick(agent.agentId, picked.slice(agent.agentId.length + 1))
                   }
                 >
-                  {groups.map(({ group, models }) => (
-                    <DropdownMenuGroup key={group ?? ''}>
-                      {group !== null && groups.length > 1 && (
-                        <DropdownMenuLabel>{group}</DropdownMenuLabel>
-                      )}
-                      {models.map((model) => (
-                        <DropdownMenuRadioItem
-                          key={model.value}
-                          value={pinnedValue(agent.agentId, model.value)}
-                        >
-                          <span className="min-w-0 truncate">
-                            {group !== null && groups.length > 1
-                              ? splitChoiceName(model)[1]
-                              : model.name}
-                          </span>
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuGroup>
-                  ))}
+                  {groups.map(({ group, models }) => {
+                    const showGroupHeader =
+                      group !== null &&
+                      (groups.length > 1 ||
+                        models.some((m) => decodeProviderModelChoice(m.value) !== null))
+                    return (
+                      <DropdownMenuGroup key={group ?? ''}>
+                        {showGroupHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
+                        {models.map((model) => (
+                          <DropdownMenuRadioItem
+                            key={model.value}
+                            value={pinnedValue(agent.agentId, model.value)}
+                          >
+                            <span className="min-w-0 truncate">
+                              {showGroupHeader ? splitChoiceName(model)[1] : model.name}
+                            </span>
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    )
+                  })}
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -467,15 +505,31 @@ function PinnedModelMenuGroup({
 /** The model Kettu's own requests ask: a small one, the session's, or one agent's pinned model. */
 export function LightModelChoice({ label }: { label: string }) {
   const { t } = useTranslation('settings')
-  const { hostId, options, firstReads, agents, hiddenAgents, hiddenAgentsList, load } =
-    useLightModelAgents()
+  const {
+    hostId,
+    options,
+    firstReads,
+    hostProviders,
+    hostProviderConfigs,
+    agents,
+    hiddenAgents,
+    hiddenAgentsList,
+    load,
+  } = useLightModelAgents()
   // A host older than the setting has none, and works as its default.
   const value: LightModel = useSettings().general.lightModel ?? DEFAULT_SETTINGS.general.lightModel
   const [apply, error] = useApply()
   const pinned = value.mode === 'pinned' ? value : null
   const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
+  const pinnedProviderCtx = pinned
+    ? {
+        agentId: pinned.agentId,
+        providers: hostProviders,
+        config: hostProviderConfigs[pinned.agentId],
+      }
+    : undefined
   const shown = pinned
-    ? `${agentName(pinned.agentId, hostId)} · ${modelName(options[pinned.agentId], pinned.model) ?? pinned.model}`
+    ? `${agentName(pinned.agentId, hostId)} · ${modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) ?? pinned.model}`
     : t(`general.lightModel.${value.mode}`)
   const unavailable =
     pinned && agents !== null && !agents.some((agent) => agent.agentId === pinned.agentId)
@@ -516,6 +570,8 @@ export function LightModelChoice({ label }: { label: string }) {
             hostId={hostId}
             options={options}
             firstReads={firstReads}
+            hostProviders={hostProviders}
+            hostProviderConfigs={hostProviderConfigs}
             agents={agents}
             hiddenAgents={hiddenAgents}
             hiddenAgentsList={hiddenAgentsList}
@@ -588,8 +644,17 @@ export function ThinkingTranslationModelChoice({
   disabled?: boolean
 }) {
   const { t } = useTranslation('settings')
-  const { hostId, options, firstReads, agents, hiddenAgents, hiddenAgentsList, load } =
-    useLightModelAgents()
+  const {
+    hostId,
+    options,
+    firstReads,
+    hostProviders,
+    hostProviderConfigs,
+    agents,
+    hiddenAgents,
+    hiddenAgentsList,
+    load,
+  } = useLightModelAgents()
   // A host older than the setting has none, and follows the lightweight task model.
   const value: ThinkingTranslationModel =
     useSettings().general.thinkingTranslationModel ??
@@ -597,24 +662,34 @@ export function ThinkingTranslationModelChoice({
   const [apply, error] = useApply()
   const pinned = value.mode === 'pinned' ? value : null
   const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : 'follow'
+  const pinnedProviderCtx = pinned
+    ? {
+        agentId: pinned.agentId,
+        providers: hostProviders,
+        config: hostProviderConfigs[pinned.agentId],
+      }
+    : undefined
+  const pinnedDisplayName = pinned
+    ? modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx)
+    : null
   const shown = pinned
-    ? `${agentName(pinned.agentId, hostId)} · ${modelName(options[pinned.agentId], pinned.model) ?? pinned.model}`
+    ? `${agentName(pinned.agentId, hostId)} · ${pinnedDisplayName ?? pinned.model}`
     : t('general.thinkingTranslationModel.follow')
   const pinnedAgentListed =
     pinned !== null && agents !== null && agents.some((agent) => agent.agentId === pinned.agentId)
-  const pinnedGroups = pinned ? modelGroups(options[pinned.agentId]) : []
+  const pinnedGroups = pinned ? modelGroups(options[pinned.agentId], pinnedProviderCtx) : []
+  const pinnedModelAvailable = pinned
+    ? pinnedGroups.some((g) => g.models.some((m) => m.value === pinned.model))
+    : false
   const unavailable =
     pinned && agents !== null && !pinnedAgentListed
       ? t('general.thinkingTranslationModel.unavailableAgent', {
           agent: agentName(pinned.agentId, hostId),
         })
-      : pinned &&
-          pinnedAgentListed &&
-          pinnedGroups.length > 0 &&
-          modelName(options[pinned.agentId], pinned.model) === null
+      : pinned && pinnedAgentListed && pinnedGroups.length > 0 && !pinnedModelAvailable
         ? t('general.thinkingTranslationModel.unavailableModel', {
             agent: agentName(pinned.agentId, hostId),
-            model: pinned.model,
+            model: pinnedDisplayName ?? pinned.model,
           })
         : null
   const choose = (next: ThinkingTranslationModel) => {
@@ -653,6 +728,8 @@ export function ThinkingTranslationModelChoice({
             hostId={hostId}
             options={options}
             firstReads={firstReads}
+            hostProviders={hostProviders}
+            hostProviderConfigs={hostProviderConfigs}
             agents={agents}
             hiddenAgents={hiddenAgents}
             hiddenAgentsList={hiddenAgentsList}

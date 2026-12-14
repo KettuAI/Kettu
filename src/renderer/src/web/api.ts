@@ -1180,6 +1180,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
           KettuApi['agentProviders']['setDefault']
         >,
+      setOfficialDisabled: (agentId, disabled) =>
+        link.request('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
+          KettuApi['agentProviders']['setOfficialDisabled']
+        >,
       discover: (agentId) =>
         link.request('agentProviders.discover', { agentId }) as ReturnType<
           KettuApi['agentProviders']['discover']

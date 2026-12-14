@@ -70,11 +70,13 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import {
   closeBotMemoryDoc,
@@ -2222,6 +2224,9 @@ function TaskDetail({
   )
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
   const sender = useHandoffSender(request)
+  const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
+  const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
+  const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
 
   let stateTone: DetailTone
   let stateText: string
@@ -2318,7 +2323,7 @@ function TaskDetail({
           ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
           : awaited
             ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : [agent, request.model].filter(Boolean).join(' · ')
+            : [agent, requestModelLabel].filter(Boolean).join(' · ')
   steps.push({
     state: workingState,
     warn: workingWarn,
@@ -2673,12 +2678,8 @@ function TaskDetail({
             <div className="kbp-fact-row">
               <span className="kbp-fact-row__k">{t('tasks.detail.who')}</span>
               <span className="kbp-fact-row__v">
-                <AgentMark
-                  agent={request.agentId}
-                  size={13}
-                  hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
-                />
-                <span>{[agent, request.model].filter(Boolean).join(' · ')}</span>
+                <AgentMark agent={request.agentId} size={13} hostId={targetHostId} />
+                <span>{[agent, requestModelLabel].filter(Boolean).join(' · ')}</span>
               </span>
             </div>
             {level && (

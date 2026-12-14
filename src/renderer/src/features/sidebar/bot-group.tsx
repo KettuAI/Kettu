@@ -51,6 +51,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
@@ -461,14 +462,22 @@ const BotRow = memo(function BotRow({
   )
   const channels = useBotChannels(bot.id)
 
+  const { providers: hostProviders } = useHostModelProviders(home)
   const modelChoices = useAgentOptionsStore(
     (s) =>
       optionsOn(s, home)[bot.agentId]?.config?.find((option) => option.category === 'model')
         ?.choices,
   )
   const modelShort = useMemo(
-    () => formatBotModelShort(bot.agentId, bot.model, agentName(bot.agentId), modelChoices),
-    [bot.agentId, bot.model, modelChoices],
+    () =>
+      formatBotModelShort(
+        bot.agentId,
+        bot.model,
+        agentName(bot.agentId),
+        modelChoices,
+        hostProviders,
+      ),
+    [bot.agentId, bot.model, modelChoices, hostProviders],
   )
 
   const liveState = useMemo(

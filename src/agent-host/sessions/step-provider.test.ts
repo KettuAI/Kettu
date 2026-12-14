@@ -582,4 +582,127 @@ describe('Internal session creation resolves agent defaultSelection provider', (
     expect(injectedToml).toContain('model_provider = "kettu_custom-codex"')
     expect(injectedToml).toContain('requires_openai_auth = false')
   })
+
+  it('forces first usable bound provider when officialDisabled is true even while signed in officially', async () => {
+    const { sessions, repoDir, launches, store } = await createTestHarness({
+      agentId: 'codex',
+      signIn: 'signed-in',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+          officialDisabled: true,
+        },
+      },
+    })
+
+    const created = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+      },
+      'win-1',
+    )
+    expect(created.provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+      protocol: 'responses',
+    })
+    expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5',
+    })
+
+    // Explicit null must not silently mark explicitOfficial=true when officialDisabled is set.
+    const explicitNull = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+        provider: null,
+      },
+      'win-1',
+    )
+    await sessions.flush()
+    const saved = await store.load()
+    const explicitRecord = saved.sessions.find((s) => s.id === explicitNull.id)
+    expect(explicitRecord?.explicitOfficial).toBeUndefined()
+  })
+
+  it('decodes encoded provider model choices for Bot main and work sessions without official sign-in (#5657)', async () => {
+    const { sessions, repoDir, launches } = await createTestHarness({
+      agentId: 'codex',
+      signIn: 'required',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+          officialDisabled: true,
+        },
+      },
+    })
+
+    const encodedModel = encodeProviderModelChoice('custom-codex', 'custom-gpt-5-mini')
+    const botDir = path.join(repoDir, 'bot-space')
+    await mkdir(botDir, { recursive: true })
+    const main = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-1',
+        name: 'Dev Bot',
+        handle: 'dev',
+        description: '',
+        avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+        agentId: 'codex',
+        model: encodedModel,
+        effort: null,
+        grants: [],
+        limits: DEFAULT_BOT_LIMITS,
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: botDir,
+      workspaceScoped: true,
+      title: 'Dev Bot',
+    })
+    expect(sessions.summary(main.sessionId).provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
+    expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
+
+    const work = await sessions.createBotWorkSession({
+      projectPath: repoDir,
+      agentId: 'codex',
+      model: encodedModel,
+      prompt: 'Check build',
+      title: 'Work',
+      level: 'read',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Dev Bot',
+        botHandle: 'dev',
+      },
+    })
+    expect(sessions.summary(work.sessionId).provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
+    expect(launches[1]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
+
+    // Live Bot model sync switches provider models and clears provider when returning to official.
+    await sessions.syncBotModelOptions(main.sessionId, {
+      model: encodeProviderModelChoice('custom-codex', 'custom-gpt-5'),
+    })
+    expect(sessions.summary(main.sessionId).provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+    })
+  })
 })

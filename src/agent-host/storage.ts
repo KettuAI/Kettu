@@ -2522,6 +2522,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
   return {
     bindings,
     ...(defaultSelection ? { defaultSelection } : {}),
+    ...(value.officialDisabled === true ? { officialDisabled: true } : {}),
   }
 }
 

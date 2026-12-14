@@ -34,6 +34,8 @@ export interface ProviderLibraryPort {
   listProviders(): Promise<ModelProvider[]>
   /** 按 ID 获取单个服务商的脱敏视图，不存在时返回 null。 */
   getProvider(providerId: string): Promise<ModelProvider | null>
+  /** Optional synchronous provider lookup for hot paths such as initial session provider routing. */
+  getProviderSync?(providerId: string): ModelProvider | null
   /** 获取预设列表，用于配置发现阶段的地址自动识别。 */
   listPresets(): Promise<readonly ProviderPresetHint[]>
   /** 读取服务商解密后的真实 API Key（仅限 Host 内部进程与终端直写使用，永不经 IPC 下发前端）。 */
@@ -75,6 +77,9 @@ export function createHostProviderLibraryPort(
       return library.list()
     },
     async getProvider(providerId) {
+      return library.get(providerId)
+    },
+    getProviderSync(providerId) {
       return library.get(providerId)
     },
     async listPresets() {

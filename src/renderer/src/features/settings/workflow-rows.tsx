@@ -83,6 +83,8 @@ import {
   Skel,
 } from './controls'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
+import { decodeProviderModelChoice, supportsModelProviders } from '@shared/agent-providers'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
@@ -142,6 +144,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const [effortInput, setEffortInput] = useState('')
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const agentsLoaded = useAgentsStore((s) => s.loaded || s.order.length > 0)
   const agentsById = useAgentsStore((s) => s.byId)
   const stepAgents = useAgentsStore(
@@ -155,10 +158,17 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
   const pinned = value.mode === 'pinned' ? value : null
   const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
   const displayAgentName = (id: AgentId) => agentsById[id]?.name ?? agentName(id, hostId)
+  const pinnedProviderCtx = pinned
+    ? {
+        agentId: pinned.agentId,
+        providers: hostProviders,
+        config: hostProviderConfigs[pinned.agentId],
+      }
+    : undefined
   const shown = pinned
     ? [
         displayAgentName(pinned.agentId),
-        modelName(options[pinned.agentId], pinned.model) ?? pinned.model,
+        modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) ?? pinned.model,
         pinned.effort ? pinned.effort : null,
       ]
         .filter(Boolean)
@@ -186,7 +196,14 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
       <ControlError error={error ?? unavailable} />
       <DropdownMenu
         onOpenChange={(open) => {
-          if (open) for (const agent of stepAgents) void readFirstOptions(hostId, agent.id)
+          if (open) {
+            for (const agent of stepAgents) {
+              const officialDisabled =
+                supportsModelProviders(agent.harnessId) &&
+                hostProviderConfigs[agent.id]?.officialDisabled === true
+              if (!officialDisabled) void readFirstOptions(hostId, agent.id)
+            }
+          }
         }}
       >
         <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
@@ -220,7 +237,11 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
               </DropdownMenuItem>
             ) : (
               stepAgents.map((agent) => {
-                const groups = modelGroups(options[agent.id])
+                const groups = modelGroups(options[agent.id], {
+                  agentId: agent.id,
+                  providers: hostProviders,
+                  config: hostProviderConfigs[agent.id],
+                })
                 const saved = customModels[agent.id] ?? []
                 const mark = <AgentMark agent={agent.id} size={15} hostId={hostId} />
                 return (
@@ -257,25 +278,27 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                             ))}
                           </DropdownMenuGroup>
                         )}
-                        {groups.map(({ group, models }) => (
-                          <DropdownMenuGroup key={group ?? ''}>
-                            {group !== null && groups.length > 1 && (
-                              <DropdownMenuLabel>{group}</DropdownMenuLabel>
-                            )}
-                            {models.map((model) => (
-                              <DropdownMenuRadioItem
-                                key={model.value}
-                                value={pinnedValue(agent.id, model.value)}
-                              >
-                                <span className="min-w-0 truncate">
-                                  {group !== null && groups.length > 1
-                                    ? splitChoiceName(model)[1]
-                                    : model.name}
-                                </span>
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </DropdownMenuGroup>
-                        ))}
+                        {groups.map(({ group, models }) => {
+                          const showGroupHeader =
+                            group !== null &&
+                            (groups.length > 1 ||
+                              models.some((m) => decodeProviderModelChoice(m.value) !== null))
+                          return (
+                            <DropdownMenuGroup key={group ?? ''}>
+                              {showGroupHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
+                              {models.map((model) => (
+                                <DropdownMenuRadioItem
+                                  key={model.value}
+                                  value={pinnedValue(agent.id, model.value)}
+                                >
+                                  <span className="min-w-0 truncate">
+                                    {showGroupHeader ? splitChoiceName(model)[1] : model.name}
+                                  </span>
+                                </DropdownMenuRadioItem>
+                              ))}
+                            </DropdownMenuGroup>
+                          )
+                        })}
                         {groups.length === 0 && saved.length === 0 && (
                           <DropdownMenuItem disabled>
                             {t(

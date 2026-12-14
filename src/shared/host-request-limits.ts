@@ -618,6 +618,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agentProviders.updateBinding': HOST_MS,
   'agentProviders.disconnect': HOST_MS,
   'agentProviders.setDefault': HOST_MS,
+  'agentProviders.setOfficialDisabled': HOST_MS,
   'agentProviders.discover': HOST_MS,
   'agentProviders.import': AGENT_MS,
   // A download, which takes as long as the network does.
