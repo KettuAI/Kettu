@@ -1311,6 +1311,7 @@ const ENTRIES = {
   'appearance.sidebar-routines': sidebarPage('routines'),
   'appearance.sidebar-marketplace': sidebarPage('marketplace'),
   'appearance.sidebar-usage': sidebarPage('usage'),
+  'appearance.sidebar-remoteDesktop': sidebarPage('remoteDesktop'),
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',

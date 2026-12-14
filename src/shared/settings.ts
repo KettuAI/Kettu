@@ -532,7 +532,14 @@ export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
 /** The pages under New session in the sidebar, in their default order. */
-export const SIDEBAR_PAGES = ['overview', 'artifacts', 'routines', 'marketplace', 'usage'] as const
+export const SIDEBAR_PAGES = [
+  'overview',
+  'artifacts',
+  'routines',
+  'marketplace',
+  'usage',
+  'remoteDesktop',
+] as const
 export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
 
 export function isSidebarPage(value: unknown): value is SidebarPage {

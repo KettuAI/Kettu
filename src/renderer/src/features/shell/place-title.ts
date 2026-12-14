@@ -57,6 +57,8 @@ export function placeTitle(place: HistoryPlace): string {
       return useTasksStore.getState().summaries[place.taskId]?.title ?? t('history.places.task')
     case 'workflow-editor':
       return place.workflowId ?? i18n.t('session:newSession.workflow.label')
+    case 'remote-desktop-hub':
+      return i18n.t('remoteDesktop:title')
     case 'remote-desktop':
       return place.hostName
         ? `${i18n.t('remoteDesktop:title')} · ${place.hostName}`

@@ -636,6 +636,7 @@
       "routines": "Routines",
       "marketplace": "Marketplace",
       "usage": "Usage",
+      "remoteDesktop": "Remote Desktop",
       "description": "Listed in the sidebar. Hidden, it still opens from Search.",
       "keywords": "sidebar page show hide order reorder customize",
       "move": "Move {{name}}",

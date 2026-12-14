@@ -106,8 +106,12 @@ export const REMOTE_DESKTOP_CLOSE_REASONS = [
   'kicked_by_owner',
   'plugin_stopped',
   'disabled',
+  'idle_timeout',
 ] as const
 export type RemoteDesktopCloseReason = (typeof REMOTE_DESKTOP_CLOSE_REASONS)[number]
+
+/** Idle keep-alive timeout before a suspended background viewer session disconnects automatically. */
+export const REMOTE_DESKTOP_IDLE_SUSPEND_MS = 5 * 60_000
 
 export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
 export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]

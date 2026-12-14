@@ -6,6 +6,7 @@ import {
   ArrowRight01Icon,
   BrowserIcon,
   Clock01Icon,
+  ComputerIcon,
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
@@ -62,6 +63,7 @@ import {
   openBotEditor,
   openMarketplace,
   openOverview,
+  openRemoteDesktopHub,
   openRoutine,
   openRoutines,
   openSession,
@@ -144,6 +146,9 @@ function runAction(action: SearchAction): void {
       break
     case 'openMarketplace':
       openMarketplace()
+      break
+    case 'openRemoteDesktop':
+      openRemoteDesktopHub()
       break
     case 'openSettings':
       openSettings()
@@ -520,6 +525,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   openArtifacts: StackStarIcon,
   openRoutines: TimeScheduleIcon,
   openMarketplace: Store01Icon,
+  openRemoteDesktop: ComputerIcon,
   openSettings: Settings02Icon,
   showShortcuts: KeyboardIcon,
   toggleSidebar: SidebarLeftIcon,

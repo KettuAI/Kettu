@@ -635,6 +635,7 @@
       "routines": "定时任务",
       "marketplace": "市场",
       "usage": "用量",
+      "remoteDesktop": "远程桌面",
       "description": "在侧边栏列出。隐藏后仍能从搜索打开。",
       "keywords": "侧边栏 页面 显示 隐藏 顺序 排序 自定义 sidebar",
       "move": "移动{{name}}",
