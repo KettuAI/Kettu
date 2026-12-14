@@ -32,6 +32,7 @@ import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
+import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import {
@@ -160,8 +161,25 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const href = local ?? raw
   const file = useFileRef(href, true)
   const own = useAgentFileRef(local)
-  if (file) return <FileLink file={file} {...gap} />
-  if (own) return <AgentFileLink file={own} {...gap} />
+  const labelText = textOf(props.children)
+  if (file) {
+    const customLabel = shouldPreserveFileLinkLabel(labelText, {
+      path: file.path,
+      rawHref: href,
+    }) ? (
+      <InsideLink value>{props.children}</InsideLink>
+    ) : undefined
+    return <FileLink file={file} label={customLabel} {...gap} />
+  }
+  if (own) {
+    const customLabel = shouldPreserveFileLinkLabel(labelText, {
+      path: own.path,
+      rawHref: local ?? raw,
+    }) ? (
+      <InsideLink value>{props.children}</InsideLink>
+    ) : undefined
+    return <AgentFileLink file={own} label={customLabel} {...gap} />
+  }
   // Any other local path has nowhere to go, and main opens nothing but web links.
   if (local !== null) {
     return (
