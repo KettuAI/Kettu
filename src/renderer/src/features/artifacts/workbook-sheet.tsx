@@ -16,7 +16,8 @@ import {
   TextItalicIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'

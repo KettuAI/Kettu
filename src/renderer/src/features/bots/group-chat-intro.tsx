@@ -2,7 +2,8 @@
 // the highest level it runs at and how its replies go back, the rules outside work follows.
 
 import { UserMultiple02Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { botChannelConnection, botChatCeiling, botChatOfSession } from '@shared/bots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useBotsStore } from '@renderer/stores/bots'

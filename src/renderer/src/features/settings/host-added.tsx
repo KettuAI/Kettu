@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Shield01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'

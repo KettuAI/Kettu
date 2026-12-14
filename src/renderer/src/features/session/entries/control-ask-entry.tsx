@@ -1,6 +1,7 @@
 import { memo, useEffect } from 'react'
 import { Key01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { host } from '@renderer/lib/host'

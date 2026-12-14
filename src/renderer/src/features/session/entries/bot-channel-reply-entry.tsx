@@ -10,7 +10,8 @@ import {
   SentIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { BOT_CHANNEL_REPLY_CHARS } from '@shared/bots'
 import type { BotChannelReplyEntry as Entry } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'

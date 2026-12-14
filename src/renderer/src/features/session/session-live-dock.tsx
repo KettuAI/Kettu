@@ -22,7 +22,8 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
 import { stopShortcutText } from '@shared/computer-use'

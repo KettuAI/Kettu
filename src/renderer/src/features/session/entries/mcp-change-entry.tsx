@@ -10,7 +10,8 @@ import {
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { restoreStands } from '@shared/mcp-switch'
 import type { McpSwitchTarget } from '@shared/mcp-switch'
 import type {

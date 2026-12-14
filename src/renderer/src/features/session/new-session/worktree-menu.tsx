@@ -23,7 +23,8 @@ import {
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
   applyBranchTemplatePrefix,
   branchProblem,

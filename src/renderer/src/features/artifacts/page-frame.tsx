@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { parseServed } from '@shared/artifact-page'
 import { RUNTIME_VERSION, type DriveMessage } from '@shared/artifact-runtime/page-messages'
 import { Icon } from '@renderer/components/affect/app-shell'

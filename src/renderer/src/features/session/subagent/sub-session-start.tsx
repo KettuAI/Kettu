@@ -1,6 +1,7 @@
 import { ArrowMoveDownRightIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { cn } from '@renderer/lib/utils'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'

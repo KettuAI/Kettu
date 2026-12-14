@@ -12,6 +12,8 @@ const SDK_PATHS = [{ name: '@anthropic-ai/claude-agent-sdk', message: SDK_MESSAG
 const SDK_PATTERNS = [{ group: ['@anthropic-ai/claude-agent-sdk/*'], message: SDK_MESSAGE }]
 const HOST_MESSAGE =
   "The hosts and the daemon run under Node.js; only the hosts' index.ts adapts Electron to them."
+const TRANS_MESSAGE =
+  "Import Trans from '@renderer/components/trans' instead of 'react-i18next' so TypeScript and tsgo do not expand every locale namespace."
 
 export default defineConfig([
   globalIgnores([
@@ -83,6 +85,25 @@ export default defineConfig([
     files: ['src/renderer/**/*.{ts,tsx}'],
     extends: [reactHooks.configs.flat.recommended, reactRefresh.configs.vite],
     languageOptions: { globals: globals.browser },
+  },
+  {
+    // react-i18next's TransLegacy generic order causes multi-gigabyte type expansion during cold
+    // renderer checks and breaks tsgo namespace inference; route every call site through our thin
+    // typed wrapper instead.
+    files: ['src/renderer/**/*.{ts,tsx}'],
+    ignores: ['src/renderer/src/components/trans.tsx'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            ...SDK_PATHS,
+            { name: 'react-i18next', importNames: ['Trans'], message: TRANS_MESSAGE },
+          ],
+          patterns: SDK_PATTERNS,
+        },
+      ],
+    },
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
