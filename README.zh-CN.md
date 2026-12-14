@@ -34,8 +34,14 @@
   <sub>赞助商 · <a href="https://www.kettu.sh/zh-CN/partners/">成为合作伙伴</a></sub><br>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-zh-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-zh-light.svg" alt="鱼鱼API — 多模型统一 API" height="48">
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-zh-dark.svg">
+      <img src="./assets/sponsors/yuyu-api-card-zh-light.svg" alt="鱼鱼API — Claude / GPT / Gemini 全协议统一 API" width="284">
+    </picture>
+  </a>&nbsp;&nbsp;
+  <a href="https://www.kettu.sh/go/infistar/readme-zh" rel="sponsored nofollow noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-zh-dark.svg">
+      <img src="./assets/sponsors/infistar-card-zh-light.svg" alt="无限星河AI — Claude / GPT / Gemini 等 200+ 官方模型" width="284">
     </picture>
   </a>
 </p>

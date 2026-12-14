@@ -34,8 +34,14 @@
   <sub>Sponsored by · <a href="https://www.kettu.sh/partners/">Become a partner</a></sub><br>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-en-dark.svg">
-      <img src="./assets/sponsors/yuyu-api-en-light.svg" alt="YUYU.API — Unified LLM API" height="48">
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-en-dark.svg">
+      <img src="./assets/sponsors/yuyu-api-card-en-light.svg" alt="YUYU.API — Unified Claude, GPT &amp; Gemini API" width="284">
+    </picture>
+  </a>&nbsp;&nbsp;
+  <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg">
+      <img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="284">
     </picture>
   </a>
 </p>
