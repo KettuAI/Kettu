@@ -128,6 +128,7 @@ function parseDeepSeekBalance(body: unknown, now: number): ProviderBalance | nul
   return {
     total,
     currency,
+    scope: 'account',
     ...(parts.length > 0 ? { parts } : {}),
     fetchedAt: now,
     error: null,
@@ -143,6 +144,7 @@ function parseOpenRouterBalance(body: unknown, now: number): ProviderBalance | n
   return {
     total: remaining,
     currency: 'USD',
+    scope: 'account',
     parts: [{ kind: 'remaining', amount: remaining, currency: 'USD' }],
     fetchedAt: now,
     error: null,
@@ -162,6 +164,7 @@ function parseSiliconFlowBalance(body: unknown, now: number): ProviderBalance | 
   return {
     total,
     currency: 'CNY',
+    scope: 'account',
     ...(parts.length > 0 ? { parts } : {}),
     fetchedAt: now,
     error: null,
@@ -179,6 +182,7 @@ function parseMoonshotBalance(body: unknown, now: number): ProviderBalance | nul
   return {
     total,
     currency: 'CNY',
+    scope: 'account',
     ...(parts.length > 0 ? { parts } : {}),
     fetchedAt: now,
     error: null,
@@ -235,6 +239,7 @@ function parseSub2ApiBalance(
       total: null,
       currency,
       unlimited: true,
+      scope: 'key',
       fetchedAt: now,
       error: null,
     }
@@ -268,6 +273,7 @@ function parseSub2ApiBalance(
   return {
     total,
     currency,
+    scope: 'key',
     parts: [{ kind: 'remaining', amount: total, currency }],
     fetchedAt: now,
     error: null,
@@ -288,6 +294,7 @@ function parseNewApiTokenUsage(
       total: null,
       currency,
       unlimited: true,
+      scope: 'key',
       fetchedAt: now,
       error: null,
     }
@@ -302,6 +309,7 @@ function parseNewApiTokenUsage(
     return {
       total,
       currency,
+      scope: 'key',
       parts: [{ kind: 'remaining', amount: total, currency }],
       fetchedAt: now,
       error: null,
@@ -314,6 +322,7 @@ function parseNewApiTokenUsage(
     return {
       total,
       currency,
+      scope: 'key',
       parts: [{ kind: 'remaining', amount: total, currency }],
       fetchedAt: now,
       error: null,
@@ -372,7 +381,14 @@ async function fetchOpenAiBillingBalance(
   if (sub.unlimited) {
     return {
       ok: true,
-      balance: { total: null, currency, unlimited: true, fetchedAt: now, error: null },
+      balance: {
+        total: null,
+        currency,
+        unlimited: true,
+        scope: 'key',
+        fetchedAt: now,
+        error: null,
+      },
     }
   }
   const usageUrl = billingUsageUrlFromSubscription(subscriptionUrl, now)
@@ -389,6 +405,7 @@ async function fetchOpenAiBillingBalance(
     balance: {
       total: remaining,
       currency,
+      scope: 'key',
       parts: [{ kind: 'remaining', amount: remaining, currency }],
       fetchedAt: now,
       error: null,
@@ -423,7 +440,7 @@ async function readNewApiBalance(
     const sub = parseOpenAiBillingSubscription(res.body)
     if (sub) {
       if (sub.unlimited) {
-        return { total: null, currency, unlimited: true, fetchedAt: now, error: null }
+        return { total: null, currency, unlimited: true, scope: 'key', fetchedAt: now, error: null }
       }
       const usageUrl = billingUsageUrlFromSubscription(spec.url, now)
       if (usageUrl) {
@@ -437,6 +454,7 @@ async function readNewApiBalance(
           return {
             total: remaining,
             currency,
+            scope: 'key',
             parts: [{ kind: 'remaining', amount: remaining, currency }],
             fetchedAt: now,
             error: null,

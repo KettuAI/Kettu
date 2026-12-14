@@ -22,6 +22,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
 import {
   formatProviderBalance,
+  isProviderKeyQuota,
   resolveProviderRoute,
   supportsModelProviders,
 } from '@shared/agent-providers'
@@ -1101,6 +1102,14 @@ function AddAgentDialog({
                                 provider.balance,
                                 t('providers.detail.balance.unlimited'),
                               )
+                          const balanceTitle =
+                            !provider.isLocal && provider.balance && !provider.balance.error
+                              ? provider.balance.unlimited
+                                ? t('providers.detail.balance.keyUnlimitedTooltip')
+                                : isProviderKeyQuota(provider.balance, provider.balanceSpec)
+                                  ? t('providers.detail.balance.keyQuotaGroup')
+                                  : undefined
+                              : undefined
                           const hasIssue =
                             provider.status.state === 'auth_error' ||
                             provider.status.state === 'unreachable' ||
@@ -1133,7 +1142,9 @@ function AddAgentDialog({
                                   {hasIssue ? (
                                     <ProviderStatusDot provider={provider} />
                                   ) : balance ? (
-                                    <span className="kmp-num kmp-muted">{balance}</span>
+                                    <span className="kmp-num kmp-muted" title={balanceTitle}>
+                                      {balance}
+                                    </span>
                                   ) : null}
                                   <SettingSwitch
                                     label={provider.name}

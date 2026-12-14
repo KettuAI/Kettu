@@ -39,6 +39,7 @@ import {
   formatContextTokens,
   formatProviderBalance,
   hasUsableBoundProvider,
+  isProviderKeyQuota,
   isProviderUnreachable,
   providerEffortOptionId,
   resolveProviderRoute,
@@ -1267,6 +1268,7 @@ export function AgentModelPicker({
       const isUnreachable = isProviderUnreachable(provider)
       const isAuthBad = provider.status.state === 'auth_error'
       const isDown = isUnreachable || isAuthBad
+      const isKeyQuota = isProviderKeyQuota(provider.balance, provider.balanceSpec)
       const balance = formatProviderBalance(provider.balance, t('providers.balanceUnlimited'))
       const providerSource: RowSource = {
         key: provider.id,
@@ -1275,9 +1277,13 @@ export function AgentModelPicker({
           ? t('providers.notRunning')
           : isAuthBad
             ? t('providers.authErrorShort')
-            : balance
-              ? t('providers.balanceShort', { amount: balance })
-              : null,
+            : provider.balance?.unlimited
+              ? t('providers.balanceUnlimited')
+              : balance
+                ? t(isKeyQuota ? 'providers.keyQuotaShort' : 'providers.balanceShort', {
+                    amount: balance,
+                  })
+                : null,
         warn: isDown,
       }
       const available = provider.models.filter((m) => !m.missingUpstream)

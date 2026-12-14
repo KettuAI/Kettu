@@ -4,6 +4,7 @@ import {
   classifyProviderSwitch,
   hasUsableBoundProvider,
   isProviderConversionEnabled,
+  isProviderKeyQuota,
   providerModelEffortLevels,
   resolveConvertedProtocolProbe,
   resolveProviderRoute,
@@ -640,6 +641,48 @@ describe('hasUsableBoundProvider', () => {
       hasUsableBoundProvider('antigravity', { bindings: [{ providerId: 'p-anth' }] }, [
         anthropicProvider,
       ]),
+    ).toBe(false)
+  })
+})
+
+describe('isProviderKeyQuota', () => {
+  it('distinguishes account balances from API key quotas across new and legacy entries', () => {
+    expect(
+      isProviderKeyQuota(
+        { total: 25, currency: 'CNY', scope: 'account', fetchedAt: 1, error: null },
+        { reader: 'deepseek' },
+      ),
+    ).toBe(false)
+    expect(
+      isProviderKeyQuota(
+        { total: 50, currency: 'USD', scope: 'key', fetchedAt: 1, error: null },
+        { reader: 'new-api' },
+      ),
+    ).toBe(true)
+    // Legacy cached entries without `scope` fall back to `unlimited` or gateway readers.
+    expect(
+      isProviderKeyQuota(
+        { total: null, currency: 'USD', unlimited: true, fetchedAt: 1, error: null },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'new-api' },
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'sub2api' },
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'custom' },
+      ),
     ).toBe(false)
   })
 })

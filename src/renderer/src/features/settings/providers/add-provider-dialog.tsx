@@ -19,6 +19,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
   isKettuDeepLink,
   parseProviderImportLink,
@@ -859,10 +860,24 @@ export function AddProviderDialog({
         testResult.balance &&
         (testResult.balance.unlimited || testResult.balance.total !== null)
       ) {
-        const amount = testResult.balance.unlimited
-          ? t('providers.detail.balance.unlimited')
-          : formatCurrencyAmount(testResult.balance.total!, testResult.balance.currency)
-        parts.push(t('providers.test.summaryBalance', { amount }))
+        if (testResult.balance.unlimited) {
+          parts.push(t('providers.test.summaryKeyUnlimited'))
+        } else {
+          const amount = formatCurrencyAmount(
+            testResult.balance.total!,
+            testResult.balance.currency,
+          )
+          const effectiveBalanceSpec =
+            testResult.detectedBalanceSpec ??
+            draftToBalanceSpec(balanceDraft) ??
+            (screen.kind === 'preset' ? screen.preset.balance : null)
+          const isKeyQuota = isProviderKeyQuota(testResult.balance, effectiveBalanceSpec)
+          parts.push(
+            t(isKeyQuota ? 'providers.test.summaryKeyQuota' : 'providers.test.summaryBalance', {
+              amount,
+            }),
+          )
+        }
       }
       return (
         <span className="kmp-sum kmp-sum--ok">

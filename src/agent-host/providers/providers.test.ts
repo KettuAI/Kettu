@@ -427,6 +427,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(orBalance).toEqual({
       total: 15.2,
       currency: 'USD',
+      scope: 'account',
       parts: [{ kind: 'remaining', amount: 15.2, currency: 'USD' }],
       fetchedAt: 1234,
       error: null,
@@ -1386,6 +1387,7 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
     expect(sub2apiBalance).toEqual({
       total: 18.5,
       currency: 'USD',
+      scope: 'key',
       parts: [{ kind: 'remaining', amount: 18.5, currency: 'USD' }],
       fetchedAt: 1000,
       error: null,
@@ -1440,6 +1442,7 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
     expect(newApiBilling).toEqual({
       total: 37.66,
       currency: 'USD',
+      scope: 'key',
       parts: [{ kind: 'remaining', amount: 37.66, currency: 'USD' }],
       fetchedAt: 1002,
       error: null,
@@ -1497,6 +1500,34 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
       total: null,
       currency: 'USD',
       unlimited: true,
+      scope: 'key',
+      fetchedAt: 1004,
+      error: null,
+    })
+
+    const newApiSubscriptionUnlimited = await readProviderBalance(
+      {
+        isLocal: false,
+        endpoints: { chat: 'https://newapi.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        balanceSpec: { reader: 'new-api' },
+      },
+      'sk-newapi-unbounded',
+      async (input) => {
+        if (String(input) === 'https://newapi.example.com/v1/dashboard/billing/subscription') {
+          return new Response(JSON.stringify({ hard_limit_usd: 100_000_000 }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+      1004,
+    )
+    expect(newApiSubscriptionUnlimited).toEqual({
+      total: null,
+      currency: 'USD',
+      unlimited: true,
+      scope: 'key',
       fetchedAt: 1004,
       error: null,
     })
