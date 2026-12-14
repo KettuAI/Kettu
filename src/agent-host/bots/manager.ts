@@ -160,6 +160,7 @@ import {
   authorizedHostsFromGrants,
   botWorktreeForLevel,
   callerLevelOfRank,
+  deduplicateBotGrants,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfScope,
@@ -906,6 +907,7 @@ export type BotTargetAccessCardDraft = Pick<
   | 'requestedProjectName'
   | 'requestedFolder'
   | 'registerProjectOnly'
+  | 'existingFolderGrantLevel'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -3947,34 +3949,7 @@ export class BotManager {
     const cachedById = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
     const platformOf = (hostId: string | null): Platform =>
       hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
-    const keyOf = (grant: Extract<BotGrant, { kind: 'project' | 'folder' }>): string =>
-      `${grant.hostId ?? ''}:${normalizeBotProjectPath(grant.path, platformOf(grant.hostId))}`
-
-    const projectIndexByKey = new Map<string, number>()
-    for (let i = 0; i < grants.length; i++) {
-      const grant = grants[i]!
-      if (grant.kind === 'project') projectIndexByKey.set(keyOf(grant), i)
-    }
-    if (projectIndexByKey.size === 0) return [...grants]
-
-    const out = [...grants]
-    const drop = new Set<number>()
-    for (let i = 0; i < out.length; i++) {
-      const grant = out[i]!
-      if (grant.kind !== 'folder') continue
-      const projectIdx = projectIndexByKey.get(keyOf(grant))
-      if (projectIdx === undefined) continue
-      drop.add(i)
-      const projectGrant = out[projectIdx]!
-      if (
-        projectGrant.kind === 'project' &&
-        grantLevelRank(grant.level) > grantLevelRank(projectGrant.level)
-      ) {
-        out[projectIdx] = { ...projectGrant, level: grant.level }
-      }
-    }
-    if (drop.size === 0) return out
-    return normalizeBotGrants(out.filter((_, index) => !drop.has(index)))
+    return deduplicateBotGrants(grants, platformOf)
   }
 
   /** Refuses what `create` would refuse, without creating anything. */
@@ -6679,6 +6654,9 @@ export class BotManager {
     const existingProjects = existingAuthorizedHost
       ? existingAuthorizedHost.projects.filter((p) => enough(levelFor(p.path))).map((p) => p.path)
       : []
+    const existingFolderGrantLevel = matchedRequested
+      ? await this.exactFolderGrantLevel(bot, host, matchedRequested.path)
+      : undefined
 
     return {
       kind: 'ask',
@@ -6693,12 +6671,42 @@ export class BotManager {
         alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
         requestedProjectPath: matchedRequested?.path ?? null,
         requestedProjectName: matchedRequested?.name ?? null,
+        ...(existingFolderGrantLevel ? { existingFolderGrantLevel } : {}),
         availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
         existingProjects,
         reason: params.reason.trim().slice(0, 500),
         level: wanted,
       },
     }
+  }
+
+  /**
+   * Returns the highest permanent `folder` grant level on `host` whose normalized path (or local
+   * realpath) exactly equals `projectPath`. Parent-directory grants never match.
+   */
+  private async exactFolderGrantLevel(
+    bot: Bot,
+    host: BotHostTarget,
+    projectPath: string,
+  ): Promise<BotGrantLevel | undefined> {
+    const targetKeys = new Set(
+      (await this.targetPaths(host.hostId, projectPath))
+        .map((p) => normalizeBotProjectPath(p, host.platform))
+        .filter((k) => k.length > 0),
+    )
+    if (targetKeys.size === 0) return undefined
+    let matched: BotGrantLevel | undefined
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+      const grantKeys = (await this.targetPaths(host.hostId, grant.path))
+        .map((p) => normalizeBotProjectPath(p, host.platform))
+        .filter((k) => k.length > 0)
+      if (!grantKeys.some((k) => targetKeys.has(k))) continue
+      if (matched === undefined || grantLevelRank(grant.level) > grantLevelRank(matched)) {
+        matched = grant.level
+      }
+    }
+    return matched
   }
 
   /**
@@ -6868,6 +6876,7 @@ export class BotManager {
       }
     }
 
+    let effectiveLevel = level
     if (params.decision === 'allow_permanent') {
       const added: Extract<BotGrant, { kind: 'computer' | 'project' | 'folder' }>[] =
         params.projectMode === 'all_projects'
@@ -6880,10 +6889,6 @@ export class BotManager {
               name: p.name,
               level,
             }))
-      // Never lower an existing grant level, and remove duplicate same-path project/folder entries
-      // using platform-aware normalization (plus local realpath resolution).
-      const replaced = new Set<BotGrant>()
-      const extraGrants: BotGrant[] = []
       const pathKeysCache = new Map<string, Set<string>>()
       const keysFor = async (p: string): Promise<Set<string>> => {
         const cached = pathKeysCache.get(p)
@@ -6901,78 +6906,94 @@ export class BotManager {
         for (const item of a) if (b.has(item)) return true
         return false
       }
-      const raised: BotGrant[] = []
-      for (const grant of added) {
-        const matchedOld: BotGrant[] = []
-        if (grant.kind === 'computer') {
-          for (const g of bot.grants) {
-            if (g.kind === 'computer' && g.hostId === host.hostId) matchedOld.push(g)
-          }
-        } else if (grant.kind === 'project') {
-          const targetKeys = await keysFor(grant.path)
-          for (const g of bot.grants) {
-            if ((g.kind !== 'project' && g.kind !== 'folder') || g.hostId !== host.hostId) {
-              continue
+      let nextBot: Bot | null = null
+      await this.writeBot(bot.id, async () => {
+        const current = this.bots.get(bot.id) ?? bot
+        // Never lower an existing grant level, and remove duplicate same-path project/folder
+        // entries using platform-aware normalization (plus local realpath resolution).
+        const replaced = new Set<BotGrant>()
+        const extraGrants: BotGrant[] = []
+        const raised: BotGrant[] = []
+        for (const grant of added) {
+          const matchedOld: BotGrant[] = []
+          if (grant.kind === 'computer') {
+            for (const g of current.grants) {
+              if (g.kind === 'computer' && g.hostId === host.hostId) matchedOld.push(g)
             }
-            if (setsIntersect(targetKeys, await keysFor(g.path))) matchedOld.push(g)
+          } else if (grant.kind === 'project') {
+            const targetKeys = await keysFor(grant.path)
+            for (const g of current.grants) {
+              if ((g.kind !== 'project' && g.kind !== 'folder') || g.hostId !== host.hostId) {
+                continue
+              }
+              if (setsIntersect(targetKeys, await keysFor(g.path))) matchedOld.push(g)
+            }
           }
-        }
-        let highest = level
-        for (const old of matchedOld) {
-          replaced.add(old)
-          if (isBotPlaceGrant(old) && grantLevelRank(old.level) > grantLevelRank(highest)) {
-            highest = old.level
+          let highest = level
+          for (const old of matchedOld) {
+            replaced.add(old)
+            if (isBotPlaceGrant(old) && grantLevelRank(old.level) > grantLevelRank(highest)) {
+              highest = old.level
+            }
           }
-        }
-        const effective = highest !== level ? { ...grant, level: highest } : grant
-        raised.push(effective)
+          const effective = highest !== level ? { ...grant, level: highest } : grant
+          raised.push(effective)
 
-        // When granting whole-computer project access, also clean up stale folder grants that match
-        // a registered project on that host (promoting higher-level ones to project to avoid downgrade).
-        if (effective.kind === 'computer' && host.projects.length > 0) {
-          const projectByKey = new Map<string, { path: string; name: string }>()
-          for (const proj of host.projects) {
-            for (const key of await keysFor(proj.path)) {
-              if (!projectByKey.has(key)) projectByKey.set(key, proj)
+          // When granting whole-computer project access, also clean up stale folder grants that
+          // match a registered project on that host (promoting higher-level ones to project to
+          // avoid downgrade).
+          if (effective.kind === 'computer' && host.projects.length > 0) {
+            const projectByKey = new Map<string, { path: string; name: string }>()
+            for (const proj of host.projects) {
+              for (const key of await keysFor(proj.path)) {
+                if (!projectByKey.has(key)) projectByKey.set(key, proj)
+              }
             }
-          }
-          for (const g of bot.grants) {
-            if (g.kind !== 'folder' || g.hostId !== host.hostId || replaced.has(g)) continue
-            let matchedProj: { path: string; name: string } | undefined
-            for (const key of await keysFor(g.path)) {
-              matchedProj = projectByKey.get(key)
-              if (matchedProj) break
-            }
-            if (!matchedProj) continue
-            replaced.add(g)
-            if (grantLevelRank(g.level) > grantLevelRank(effective.level)) {
-              extraGrants.push({
-                kind: 'project',
-                hostId: host.hostId,
-                hostName: host.name,
-                path: matchedProj.path,
-                name: matchedProj.name,
-                level: g.level,
-              })
+            for (const g of current.grants) {
+              if (g.kind !== 'folder' || g.hostId !== host.hostId || replaced.has(g)) continue
+              let matchedProj: { path: string; name: string } | undefined
+              for (const key of await keysFor(g.path)) {
+                matchedProj = projectByKey.get(key)
+                if (matchedProj) break
+              }
+              if (!matchedProj) continue
+              replaced.add(g)
+              if (grantLevelRank(g.level) > grantLevelRank(effective.level)) {
+                extraGrants.push({
+                  kind: 'project',
+                  hostId: host.hostId,
+                  hostName: host.name,
+                  path: matchedProj.path,
+                  name: matchedProj.name,
+                  level: g.level,
+                })
+              }
             }
           }
         }
+        if (raised.length === 1 && isBotPlaceGrant(raised[0]!)) {
+          effectiveLevel = raised[0]!.level
+        }
+        const next: Bot = {
+          ...current,
+          grants: normalizeBotGrants([
+            ...current.grants.filter((g) => !replaced.has(g)),
+            ...raised,
+            ...extraGrants,
+          ]),
+          updatedAt: this.now(),
+        }
+        await this.storage.saveBotConfig(next)
+        this.bots.set(bot.id, next)
+        nextBot = next
+      })
+      if (nextBot !== null) {
+        const changed: Bot = nextBot
+        for (const sessionId of this.openChatSessions(changed)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+        await this.emitBotChanged(changed)
       }
-      const next: Bot = {
-        ...bot,
-        grants: normalizeBotGrants([
-          ...bot.grants.filter((g) => !replaced.has(g)),
-          ...raised,
-          ...extraGrants,
-        ]),
-        updatedAt: this.now(),
-      }
-      await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
-      this.bots.set(bot.id, next)
-      for (const sessionId of this.openChatSessions(next)) {
-        this.deps.sessions.markBotContextDirty?.(sessionId)
-      }
-      await this.emitBotChanged(next)
     } else if (!params.oneDispatch) {
       const key = this.temporaryGrantKey(bot.id, params.sessionId)
       const prev = this.temporaryGrants.get(key) ?? []
@@ -6993,7 +7014,7 @@ export class BotManager {
       host,
       projectMode: params.projectMode,
       unlockedProjects,
-      level,
+      level: effectiveLevel,
     }
   }
 
@@ -7025,7 +7046,6 @@ export class BotManager {
       throw invalidParams(checked.reason)
     }
     const project = await this.deps.addProject(checked.path)
-    const current = this.bots.get(bot.id) ?? bot
     const targetPaths = await Promise.all(
       [folder.path, checked.path, project.path].map((p) => this.targetPaths(null, p)),
     )
@@ -7040,69 +7060,74 @@ export class BotManager {
       return candidates.some((c) => targetKeys.has(normalizeBotProjectPath(c, host.platform)))
     }
 
-    const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
-    const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
-    for (const g of current.grants) {
-      if (g.kind === 'folder' && g.hostId === null && (await matchesTarget(g.path))) {
-        oldFolders.push(g)
-      } else if (g.kind === 'project' && g.hostId === null && (await matchesTarget(g.path))) {
-        oldProjects.push(g)
-      }
-    }
     let effectiveLevel: BotGrantLevel = level
-    for (const old of [...oldFolders, ...oldProjects]) {
-      if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
-        effectiveLevel = old.level
+    let nextBot: Bot = bot
+    await this.writeBot(bot.id, async () => {
+      const current = this.bots.get(bot.id) ?? bot
+      const oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+      const oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[] = []
+      for (const g of current.grants) {
+        if (g.kind === 'folder' && g.hostId === null && (await matchesTarget(g.path))) {
+          oldFolders.push(g)
+        } else if (g.kind === 'project' && g.hostId === null && (await matchesTarget(g.path))) {
+          oldProjects.push(g)
+        }
       }
-    }
-    const computerGrant = current.grants.find(
-      (g): g is Extract<BotGrant, { kind: 'computer' }> =>
-        g.kind === 'computer' && g.hostId === null,
-    )
-    const inheritedByComputer =
-      computerGrant !== undefined &&
-      grantLevelRank(computerGrant.level) >= grantLevelRank(effectiveLevel)
+      effectiveLevel = level
+      for (const old of [...oldFolders, ...oldProjects]) {
+        if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
+          effectiveLevel = old.level
+        }
+      }
+      const computerGrant = current.grants.find(
+        (g): g is Extract<BotGrant, { kind: 'computer' }> =>
+          g.kind === 'computer' && g.hostId === null,
+      )
+      const inheritedByComputer =
+        computerGrant !== undefined &&
+        grantLevelRank(computerGrant.level) >= grantLevelRank(effectiveLevel)
 
-    const removed = new Set<BotGrant>([...oldFolders, ...oldProjects])
-    let nextGrants: BotGrant[]
-    let grantsChanged = false
-    if (inheritedByComputer) {
-      // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
-      const onlyFolders = new Set<BotGrant>(oldFolders)
-      if (onlyFolders.size > 0) {
-        nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
-        grantsChanged = true
+      const removed = new Set<BotGrant>([...oldFolders, ...oldProjects])
+      let nextGrants: BotGrant[]
+      let grantsChanged = false
+      if (inheritedByComputer) {
+        // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
+        const onlyFolders = new Set<BotGrant>(oldFolders)
+        if (onlyFolders.size > 0) {
+          nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
+          grantsChanged = true
+        } else {
+          nextGrants = current.grants
+        }
+        effectiveLevel = computerGrant.level
       } else {
-        nextGrants = current.grants
+        const projectGrant: BotGrant = {
+          kind: 'project',
+          hostId: null,
+          hostName: host.name,
+          path: project.path,
+          name: project.name,
+          level: effectiveLevel,
+        }
+        nextGrants = normalizeBotGrants([
+          ...current.grants.filter((g) => !removed.has(g)),
+          projectGrant,
+        ])
+        grantsChanged = true
       }
-      effectiveLevel = computerGrant.level
-    } else {
-      const projectGrant: BotGrant = {
-        kind: 'project',
-        hostId: null,
-        hostName: host.name,
-        path: project.path,
-        name: project.name,
-        level: effectiveLevel,
-      }
-      nextGrants = normalizeBotGrants([
-        ...current.grants.filter((g) => !removed.has(g)),
-        projectGrant,
-      ])
-      grantsChanged = true
-    }
 
-    let nextBot = current
-    if (grantsChanged) {
-      nextBot = { ...current, grants: nextGrants, updatedAt: this.now() }
-      await this.writeBot(current.id, () => this.storage.saveBotConfig(nextBot))
-      this.bots.set(current.id, nextBot)
-    }
+      nextBot = current
+      if (grantsChanged) {
+        nextBot = { ...current, grants: nextGrants, updatedAt: this.now() }
+        await this.storage.saveBotConfig(nextBot)
+        this.bots.set(current.id, nextBot)
+      }
+    })
     for (const sessionId of this.openChatSessions(nextBot)) {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
     await this.emitBotChanged(nextBot)
-    await this.reconcileRegisteredProjects([project], { excludeBotId: current.id })
+    await this.reconcileRegisteredProjects([project], { excludeBotId: nextBot.id })
 
     const updatedHost: BotHostTarget = {
       ...host,
@@ -7149,6 +7174,7 @@ export class BotManager {
     type ProjectEntry = { id: string; project: Project }
     const projectByKey = new Map<string, ProjectEntry>()
     for (const project of projects) {
+      if (project.missing) continue
       const candidates = await this.targetPaths(null, project.path)
       const keys = candidates
         .map((p) => normalizeBotProjectPath(p, platform))
@@ -11882,18 +11908,32 @@ export class BotManager {
     let granted: BotGrantLevel = BOT_WORKSPACE_LEVEL
     let isExtraFolder = false
     if (routine.projectPath !== null) {
-      const level = grantLevelForTarget(
-        bot.grants,
-        [],
-        { hostId: null, path: routine.projectPath, source: 'project' },
-        this.deps.platform,
-      )
-      const folder = grantLevelForTarget(
-        bot.grants,
-        [],
-        { hostId: null, path: routine.projectPath, source: 'extra_folder' },
-        this.deps.platform,
-      )
+      const candidates = await this.targetPaths(null, routine.projectPath)
+      let level: BotGrantLevel | null = null
+      let folder: BotGrantLevel | null = null
+      for (const candidate of candidates) {
+        const projLevel = grantLevelForTarget(
+          bot.grants,
+          [],
+          { hostId: null, path: candidate, source: 'project' },
+          this.deps.platform,
+        )
+        if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
+          level = projLevel
+        }
+        const folderLevel = grantLevelForTarget(
+          bot.grants,
+          [],
+          { hostId: null, path: candidate, source: 'extra_folder' },
+          this.deps.platform,
+        )
+        if (
+          folderLevel &&
+          (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
+        ) {
+          folder = folderLevel
+        }
+      }
       const best =
         level && folder
           ? grantLevelRank(level) >= grantLevelRank(folder)

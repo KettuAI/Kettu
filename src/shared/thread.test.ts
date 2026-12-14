@@ -1073,6 +1073,28 @@ describe('isThreadEntry', () => {
       at: 1_700_000_000_000,
       after: 'm:1',
     },
+    {
+      kind: 'bot_target_access',
+      id: 'bta:1',
+      botId: 'bot-1',
+      botName: 'Builder',
+      botHandle: 'builder',
+      hostId: 'remote-1',
+      hostName: 'Build Box',
+      platform: 'linux',
+      online: true,
+      alreadyAuthorizedHost: false,
+      requestedProjectPath: '/srv/demo',
+      requestedProjectName: 'demo',
+      existingFolderGrantLevel: 'commands',
+      availableProjects: [{ path: '/srv/demo', name: 'demo' }],
+      existingProjects: [],
+      reason: 'Run tests in demo project',
+      level: 'commands',
+      expiresAt: 1_700_000_600_000,
+      outcome: null,
+      after: 'm:1',
+    },
   ]
 
   it('accepts every kind of entry', () => {
@@ -1080,6 +1102,9 @@ describe('isThreadEntry', () => {
   })
 
   it('refuses unknown kinds and missing fields the renderer reads', () => {
+    const botTargetAccess = valid.find((entry) => entry.kind === 'bot_target_access')!
+    expect(isThreadEntry({ ...botTargetAccess, existingFolderGrantLevel: 'admin' })).toBe(false)
+    expect(isThreadEntry({ ...botTargetAccess, registerProjectOnly: false })).toBe(false)
     expect(isThreadEntry(null)).toBe(false)
     expect(isThreadEntry({ kind: 'mystery', id: 'x' })).toBe(false)
     expect(isThreadEntry({ kind: 'user', content: [] })).toBe(false)

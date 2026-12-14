@@ -8766,6 +8766,9 @@ export class SessionManager {
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
           ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
+          ...(entry.existingFolderGrantLevel
+            ? { existingFolderGrantLevel: entry.existingFolderGrantLevel }
+            : {}),
         })
       }
       for (const id of live.thread.order) {

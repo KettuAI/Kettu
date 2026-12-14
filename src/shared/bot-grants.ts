@@ -179,6 +179,85 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
 }
 
 /**
+ * Normalizes a grant list and collapses duplicate same-path `project` / `folder` entries (including
+ * platform-specific path equivalents such as case-insensitive Windows paths) to a single `project`
+ * grant without downgrading its level. Parent-folder grants and grants on other hosts stay intact.
+ */
+export function deduplicateBotGrants(
+  grants: readonly unknown[],
+  platformOf?: (hostId: string | null) => Platform,
+): BotGrant[] {
+  const normalized = normalizeBotGrants(grants)
+  if (!platformOf) return normalized
+  const keyOf = (grant: Extract<BotGrant, { kind: 'project' | 'folder' }>): string =>
+    `${grant.hostId ?? ''}:${normalizeBotProjectPath(grant.path, platformOf(grant.hostId))}`
+
+  const projectIndexByKey = new Map<string, number>()
+  for (let i = 0; i < normalized.length; i++) {
+    const grant = normalized[i]!
+    if (grant.kind === 'project') projectIndexByKey.set(keyOf(grant), i)
+  }
+  if (projectIndexByKey.size === 0) return normalized
+
+  const out = [...normalized]
+  const drop = new Set<number>()
+  for (let i = 0; i < out.length; i++) {
+    const grant = out[i]!
+    if (grant.kind === 'project') {
+      const winnerIdx = projectIndexByKey.get(keyOf(grant))
+      if (winnerIdx !== undefined && winnerIdx !== i) drop.add(i)
+      continue
+    }
+    if (grant.kind !== 'folder') continue
+    const projectIdx = projectIndexByKey.get(keyOf(grant))
+    if (projectIdx === undefined) continue
+    drop.add(i)
+    const projectGrant = out[projectIdx]!
+    if (projectGrant.kind === 'project' && RANK[grant.level] > RANK[projectGrant.level]) {
+      out[projectIdx] = { ...projectGrant, level: grant.level }
+    }
+  }
+  if (drop.size === 0) return out
+  return normalizeBotGrants(out.filter((_, index) => !drop.has(index)))
+}
+
+/** Visual distinction descriptor for a grant row: distinct icon per kind and neutral detail tag. */
+export function botGrantRowDisplay(
+  grant: BotGrant,
+  options?: { detail?: boolean },
+): {
+  iconKind: BotGrant['kind']
+  badgeKind: 'project' | 'folder' | null
+} {
+  if (grant.kind === 'project' || grant.kind === 'folder') {
+    return {
+      iconKind: grant.kind,
+      badgeKind: options?.detail ? grant.kind : null,
+    }
+  }
+  return { iconKind: grant.kind, badgeKind: null }
+}
+
+/**
+ * Resolves the effective permanent level when migrating an exact same-path folder grant to a
+ * project grant: preserves at least the existing folder level (no silent downgrade) and flags
+ * whether the selected level explicitly raises permissions above the existing folder grant.
+ */
+export function botTargetAccessMigrationLevel(
+  selectedLevel: BotGrantLevel,
+  existingFolderGrantLevel?: BotGrantLevel,
+): { targetLevel: BotGrantLevel; raisesLevel: boolean } {
+  if (!existingFolderGrantLevel) {
+    return { targetLevel: selectedLevel, raisesLevel: false }
+  }
+  const targetLevel = maxGrantLevel(selectedLevel, existingFolderGrantLevel)
+  return {
+    targetLevel,
+    raisesLevel: RANK[targetLevel] > RANK[existingFolderGrantLevel],
+  }
+}
+
+/**
  * Grants for an allowlist of computers: a whole computer, its selected projects and its extra
  * folders at `level`; a read-only extra folder stays read-only.
  */

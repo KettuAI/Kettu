@@ -450,7 +450,7 @@ export default function NewBotPage({
                 tabs={['projects']}
                 level={newLevel}
                 label={t('grants.addProjects')}
-                onAdd={(added) => setGrants((all) => mergeGrants(all, added))}
+                onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
               />
             </ResourceGroup>
             <ResourceGroup
@@ -466,7 +466,7 @@ export default function NewBotPage({
                 servers={servers}
                 tabs={['ssh']}
                 label={t('grants.addSsh')}
-                onAdd={(added) => setGrants((all) => mergeGrants(all, added))}
+                onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
               />
             </ResourceGroup>
           </div>

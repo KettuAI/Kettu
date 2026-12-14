@@ -783,6 +783,7 @@ export type BotTargetAccessAsk = Pick<
   | 'requestedProjectName'
   | 'requestedFolder'
   | 'registerProjectOnly'
+  | 'existingFolderGrantLevel'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -1761,6 +1762,20 @@ export class BotTools {
         return held !== null && grantLevelRank(held) >= grantLevelRank(params.level)
       })
       .map((proj) => proj.path)
+    let existingFolderGrantLevel: BotGrantLevel | undefined
+    if (matchedProject) {
+      const wantKey = normalizeBotProjectPath(matchedProject.path, host.platform)
+      for (const grant of bot.grants) {
+        if (grant.kind !== 'folder' || grant.hostId !== host.hostId) continue
+        if (normalizeBotProjectPath(grant.path, host.platform) !== wantKey) continue
+        if (
+          existingFolderGrantLevel === undefined ||
+          grantLevelRank(grant.level) > grantLevelRank(existingFolderGrantLevel)
+        ) {
+          existingFolderGrantLevel = grant.level
+        }
+      }
+    }
     return {
       botId: bot.id,
       botName: bot.name,
@@ -1772,6 +1787,7 @@ export class BotTools {
       alreadyAuthorizedHost: true,
       requestedProjectPath: matchedProject?.path ?? null,
       requestedProjectName: matchedProject?.name ?? null,
+      ...(existingFolderGrantLevel ? { existingFolderGrantLevel } : {}),
       availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
       existingProjects,
       reason: params.reason,
