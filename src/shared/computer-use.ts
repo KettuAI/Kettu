@@ -96,6 +96,11 @@ export interface ComputerPermissions {
 /** The part of the settings computer use reads, which main keeps and the host is sent. */
 export interface ComputerUseSettings {
   enabled: boolean
+  /**
+   * Independent local-only switch allowing Agents running on paired computers to automate this
+   * computer over HostBridge. Default off; paired devices and Agents can never turn it on remotely.
+   */
+  allowRemoteAgentAutomation: boolean
   /** Apps the user allowed for every session. */
   allowedApps: ComputerApp[]
   /** A click or key of the user's in the app an agent uses takes it over, and the agent waits. */
@@ -111,6 +116,7 @@ export function defaultStopShortcut(platform: string): string {
 
 export const DEFAULT_COMPUTER_USE: ComputerUseSettings = {
   enabled: false,
+  allowRemoteAgentAutomation: false,
   allowedApps: [],
   pauseOnUse: true,
   stopShortcut: '',
@@ -190,12 +196,46 @@ export interface ComputerHold {
   sessionId: string
   agentId: string
   agentName: string
+  /** When held by an Agent from another paired computer, that computer's display name. */
+  sourceHostName?: string
+  /** When held by an Agent from another paired computer, its origin session id. */
+  sourceSessionId?: string
   /** The app it last read or drove, and where the app lies, for its icon. */
   app: string | null
   appPath: string | null
   window: ComputerWindowRef | null
   control: ComputerControl
   act: ComputerAct | null
+}
+
+/** Provenance of a paired computer's Agent invoking `computer_*` on this host via HostBridge. */
+export interface RemoteComputerCaller {
+  sourceHostName: string
+  sourceSessionId: string
+  agentId: string
+  agentName: string
+  sessionTitle: string
+}
+
+/** Control actions forwarded from a local session to a paired host holding its remote Computer use. */
+export type RemoteComputerControlAction = 'take-over' | 'hand-back' | 'stop' | 'release'
+
+/** Lightweight hold snapshot returned to the calling host to sync its composer status row. */
+export interface RemoteComputerHoldSnapshot {
+  app: string | null
+  appPath: string | null
+  action: 'read' | 'act' | null
+  control: ComputerControl
+  window: { id: number; title: string | null } | null
+  act: ComputerAct | null
+}
+
+/** Result of `computer.remoteCall` returned over HostBridge. */
+export interface RemoteComputerCallResult {
+  content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
+  structuredContent?: Record<string, unknown>
+  isError?: boolean
+  hold: RemoteComputerHoldSnapshot | null
 }
 
 /** Where the window a session uses is now, in screen points, as main asks for it. */
@@ -258,6 +298,8 @@ export function isComputerHold(value: unknown): value is ComputerHold {
     isText(o.sessionId) &&
     isText(o.agentId) &&
     isText(o.agentName) &&
+    (o.sourceHostName === undefined || isText(o.sourceHostName, 256)) &&
+    (o.sourceSessionId === undefined || isText(o.sourceSessionId, 256)) &&
     (o.app === null || isText(o.app)) &&
     (o.appPath === null || isText(o.appPath, 4_096)) &&
     (window === null ||

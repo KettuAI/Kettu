@@ -19,7 +19,12 @@
     "computer": {
       "agent": "{{agent}} is using <b>{{target}}</b>",
       "looking": "{{agent}} is looking at <b>{{target}}</b>",
-      "you": "<b>You took over {{held}}</b><i>·</i>{{agent}} is waiting"
+      "you": "<b>You took over {{held}}</b><i>·</i>{{agent}} is waiting",
+      "remoteAgent": "<b>{{agent}}</b> from <b>{{host}}</b> is using <b>{{target}}</b>",
+      "remoteYou": "<b>You took over {{held}}</b><i>·</i>{{agent}} from {{host}} is waiting",
+      "remoteHostAgent": "{{agent}} is using <b>{{target}}</b> on <b>{{host}}</b>",
+      "remoteHostLooking": "{{agent}} is looking at <b>{{target}}</b> on <b>{{host}}</b>",
+      "remoteHostYou": "<b>You took over {{held}} on {{host}}</b><i>·</i>{{agent}} is waiting"
     },
     "remoteDesktop": {
       "controlling": "<b>{{device}}</b> is controlling this computer",

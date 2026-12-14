@@ -682,6 +682,37 @@ export async function handleHostBridgeCall(params: {
           }
         }
       }
+      case 'computer_call': {
+        try {
+          const result = await callHost(call.hostId, 'computer.remoteCall', {
+            caller: call.caller,
+            tool: call.tool,
+            input: call.input,
+          })
+          return { ok: true, data: result }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          const known = hosts.find((host) => host.id === call.hostId)
+          const label = known ? hostDisplayName(known) : call.hostId
+          return {
+            ok: false,
+            code: 'failed',
+            message: `Computer “${label}” needs a newer version of Kettu to support remote Agent computer use.`,
+          }
+        }
+      }
+      case 'computer_control': {
+        try {
+          const result = await callHost(call.hostId, 'computer.remoteControl', {
+            sourceSessionId: call.sourceSessionId,
+            action: call.action,
+          })
+          return { ok: true, data: result }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          return { ok: true, data: { hold: null } }
+        }
+      }
     }
   } catch (error) {
     if (isPortError(error) && error.code === 'not_found') {

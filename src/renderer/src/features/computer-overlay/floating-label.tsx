@@ -363,6 +363,7 @@ function ComputerUseFloatingLabel({
 
   const b = <b dir="auto" />
   const agent = state.agentName
+  const sourceHost = state.sourceHostName?.trim() || null
   const theirs = state.control === 'you'
   return (
     <div className="kco-float-room" style={{ padding: `${MARGIN.top}px ${MARGIN.x}px 0` }}>
@@ -372,12 +373,25 @@ function ComputerUseFloatingLabel({
             <>
               {isAgentId(state.agentId) && <StaticAgentMark agent={state.agentId} size={14} />}
               <span className="kco-float__text">
-                <Trans
-                  t={t}
-                  i18nKey="label.computer.you"
-                  values={{ agent, held: state.app ?? t('held.computer') }}
-                  components={{ b, i: <i aria-hidden /> }}
-                />
+                {sourceHost ? (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.remoteYou"
+                    values={{
+                      agent,
+                      host: sourceHost,
+                      held: state.app ?? t('held.computer'),
+                    }}
+                    components={{ b, i: <i aria-hidden /> }}
+                  />
+                ) : (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.you"
+                    values={{ agent, held: state.app ?? t('held.computer') }}
+                    components={{ b, i: <i aria-hidden /> }}
+                  />
+                )}
               </span>
               <button
                 type="button"
@@ -395,12 +409,25 @@ function ComputerUseFloatingLabel({
                 <Glyph icon={ComputerIcon} size={15} />
               )}
               <span className="kco-float__text">
-                <Trans
-                  t={t}
-                  i18nKey="label.computer.agent"
-                  values={{ agent, target: state.app ?? t('target.computer') }}
-                  components={{ b }}
-                />
+                {sourceHost ? (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.remoteAgent"
+                    values={{
+                      agent,
+                      host: sourceHost,
+                      target: state.app ?? t('target.computer'),
+                    }}
+                    components={{ b }}
+                  />
+                ) : (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.agent"
+                    values={{ agent, target: state.app ?? t('target.computer') }}
+                    components={{ b }}
+                  />
+                )}
               </span>
               <button type="button" className="kco-float__btn" onClick={() => api.act('take-over')}>
                 {t('actions.takeOver')}

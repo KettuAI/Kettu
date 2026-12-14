@@ -653,4 +653,79 @@ describe('main host-bridge', () => {
       vi.useRealTimers()
     }
   })
+
+  it('routes computer_call and computer_control to target desktop host and reports clear fallback on older hosts (#5903)', async () => {
+    const hosts: HostStatus[] = [
+      makeHost({ id: 'mac-new', name: 'Studio Mac', platform: 'darwin' }),
+      makeHost({ id: 'mac-old', name: 'Old Mac', platform: 'darwin' }),
+    ]
+    const openHostIds = new Set(['mac-new', 'mac-old'])
+    const calls: { hostId: string; method: string; payload: unknown }[] = []
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      calls.push({ hostId, method, payload })
+      if (hostId === 'mac-old') {
+        throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+      }
+      if (method === 'computer.remoteCall') {
+        return { content: [{ type: 'text', text: 'ok' }], hold: null }
+      }
+      if (method === 'computer.remoteControl') {
+        return { hold: null }
+      }
+      return undefined
+    })
+
+    const caller = {
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 's1',
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      sessionTitle: 'Cross-host',
+    }
+    const callRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'computer_call',
+        hostId: 'mac-new',
+        caller,
+        tool: 'computer_list_apps',
+        input: {},
+      },
+    })
+    expect(callRes).toEqual({
+      ok: true,
+      data: { content: [{ type: 'text', text: 'ok' }], hold: null },
+    })
+
+    const ctlRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'computer_control',
+        hostId: 'mac-new',
+        sourceSessionId: 's1',
+        action: 'stop',
+      },
+    })
+    expect(ctlRes).toEqual({ ok: true, data: { hold: null } })
+    expect(calls.map((c) => c.method)).toEqual(['computer.remoteCall', 'computer.remoteControl'])
+
+    const oldCallRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'computer_call',
+        hostId: 'mac-old',
+        caller,
+        tool: 'computer_list_apps',
+        input: {},
+      },
+    })
+    expect(oldCallRes.ok).toBe(false)
+    if (!oldCallRes.ok) expect(oldCallRes.message).toMatch(/newer version of Kettu/i)
+  })
 })

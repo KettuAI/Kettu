@@ -9,6 +9,7 @@ import {
   Add01Icon,
   ArrowReloadHorizontalIcon,
   ComputerIcon,
+  Cursor02Icon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -21,6 +22,7 @@ import {
 import { isLocalHost } from '@shared/remote/address'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -93,6 +95,10 @@ export function RemoteDesktopHub() {
   const recentActivity = useRemoteDesktopSessionsStore((s) => s.recentActivity)
   const localInstalled = useLocalRemoteDesktopPluginInstalled()
   const rdEnabled = useSettingsStore((s) => s.settings.remoteDesktop.enabled)
+  const allowRemoteAgentAutomation = useSettingsStore(
+    (s) => s.settings.computerUse.allowRemoteAgentAutomation,
+  )
+  const updateLocalSettings = useSettingsStore((s) => s.update)
 
   const canShowLocalHost = !isWeb && (isMac || isWindows)
   const { status: localStatus } = useRemoteDesktopHostStatus(
@@ -390,6 +396,31 @@ export function RemoteDesktopHub() {
                   </div>
                 </div>
 
+                <div className="k-rd-hub__row">
+                  <span className="k-rd-hub__tile" aria-hidden>
+                    <Icon icon={Cursor02Icon} size={15} />
+                  </span>
+                  <div className="k-rd-hub__row-main">
+                    <div className="k-rd-hub__row-title">
+                      <span className="k-rd-hub__row-name">{t('hub.local.allowRemoteAgent')}</span>
+                    </div>
+                    <div className="k-rd-hub__row-desc">{t('hub.local.allowRemoteAgentDesc')}</div>
+                  </div>
+                  <div className="k-rd-hub__row-end">
+                    <Switch
+                      aria-label={t('hub.local.allowRemoteAgent')}
+                      checked={allowRemoteAgentAutomation}
+                      onCheckedChange={(on) => {
+                        void updateLocalSettings({
+                          computerUse: { allowRemoteAgentAutomation: on },
+                        }).catch((error: unknown) => {
+                          toast(errorMessage(error))
+                        })
+                      }}
+                    />
+                  </div>
+                </div>
+
                 {localStatus && localStatus.viewerCount > 0 && (
                   <div className="k-rd-hub__row">
                     <span className="k-rd-hub__dot k-rd-hub__dot--live" aria-hidden />
@@ -616,7 +647,12 @@ function DesktopHostRow({
       ? { label: t('hub.state.live'), tone: 'success' as const }
       : status?.agentOperator
         ? {
-            label: t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
+            label: status.agentOperator.sourceHostName
+              ? t('hub.state.remoteAgentActive', {
+                  host: status.agentOperator.sourceHostName,
+                  agent: status.agentOperator.agentName,
+                })
+              : t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
             tone: 'attention' as const,
           }
         : !away && ready && officialRelayOnly

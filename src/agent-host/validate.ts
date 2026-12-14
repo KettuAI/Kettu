@@ -97,7 +97,12 @@ import {
   parseBotChannelKey,
 } from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
-import { isComputerAppDecision } from '@shared/computer-use'
+import {
+  isComputerAppDecision,
+  isComputerToolName,
+  type RemoteComputerCaller,
+  type RemoteComputerControlAction,
+} from '@shared/computer-use'
 import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
 import {
   FOLDER_NAME_MAX_CHARS,
@@ -6661,6 +6666,40 @@ export function createValidators(platform: Platform): Validators {
     'computer.declineSetup': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'computer.remoteCall': (params) => {
+      const o = fields(params)
+      const tool = o.tool
+      if (typeof tool !== 'string' || !isComputerToolName(tool)) {
+        throw invalidParams('tool must be a computer_* tool name')
+      }
+      const rawCaller = fields(o.caller)
+      const caller: RemoteComputerCaller = {
+        sourceHostName: string(rawCaller, 'sourceHostName', 200),
+        sourceSessionId: string(rawCaller, 'sourceSessionId', ID_CHARS),
+        agentId: optionalString(rawCaller, 'agentId', 120) ?? '',
+        agentName: string(rawCaller, 'agentName', 200),
+        sessionTitle: optionalString(rawCaller, 'sessionTitle', 300) ?? '',
+      }
+      const rawInput = o.input
+      if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+        throw invalidParams('input must be an object')
+      }
+      return { caller, tool, input: rawInput as Record<string, unknown> }
+    },
+    'computer.remoteControl': (params) => {
+      const o = fields(params)
+      const sourceSessionId = string(o, 'sourceSessionId', ID_CHARS)
+      const action = o.action
+      if (
+        action !== 'take-over' &&
+        action !== 'hand-back' &&
+        action !== 'stop' &&
+        action !== 'release'
+      ) {
+        throw invalidParams('action must be "take-over", "hand-back", "stop", or "release"')
+      }
+      return { sourceSessionId, action: action as RemoteComputerControlAction }
     },
     'fileAccess.decline': (params) => {
       const o = fields(params)

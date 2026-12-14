@@ -393,4 +393,35 @@ describe('ComputerOverlay', () => {
     overlay.setRemoteDesktop(null)
     expect(mocks.shortcuts.size).toBe(0)
   })
+
+  it('keeps the top indicator pill visible with content protection and sourceHostName while a remote Agent holds this computer (#5903)', () => {
+    mocks.focused = true
+    const { overlay } = createOverlay()
+
+    // A local hold stays hidden while Kettu itself is focused.
+    overlay.setHold(makeHold())
+    expect(mocks.createdWindows).toHaveLength(0)
+
+    // A cross-host remote Agent hold must stay visible even when Kettu is focused, with capture protection on.
+    overlay.setHold({
+      ...makeHold(),
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-s1',
+    })
+    const labelWin = mocks.createdWindows[0]!
+    expect(labelWin).toBeDefined()
+    expect(labelWin.setContentProtection).toHaveBeenCalledWith(true)
+    labelWin.webContents.emit('did-finish-load')
+    const stateCall = labelWin.webContents.send.mock.calls.find(
+      (call) => call[0] === CHANNELS.state,
+    )
+    expect(stateCall?.[1]).toMatchObject({ sourceHostName: 'Office Mac' })
+
+    // Resizing the remote-hold pill still positions it even while Kettu is focused.
+    mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(labelWin), 420, 56, false)
+    expect(labelWin.setBounds).toHaveBeenCalled()
+
+    overlay.setHold(null)
+    expect(labelWin.isDestroyed()).toBe(true)
+  })
 })

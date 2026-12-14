@@ -474,6 +474,8 @@ When computer use is off, or the system has not given it a permission it needs, 
 4. Act by token with \`computer_click\`, \`computer_type_text\`, \`computer_scroll\` and \`computer_drag\`, or by the pixels of the latest screenshot for what the tree misses; \`computer_press_key\`, \`computer_hotkey\` and \`computer_invoke_menu\` press keys and choose menu items. Actions reach the window in the background; \`delivery_mode\` \`foreground\` brings it to the front for a click.
 5. After acting, read the window again with \`since\` to get only what changed.
 
+Every \`computer_*\` tool accepts an optional \`host\` parameter (computer id or display name from \`list_targets\`). Omit \`host\` to operate this computer, or pass a paired desktop computer to operate its apps directly over Kettu's encrypted host bridge once the user has enabled "Allow paired computers' Agents to automate this computer" locally on that computer.
+
 Shortcuts and menu items that quit, log out, lock or shut down are refused.
 
 ## Who is operating

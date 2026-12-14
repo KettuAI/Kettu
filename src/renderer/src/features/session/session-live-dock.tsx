@@ -48,7 +48,13 @@ import {
   useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { focusPane, isBotBoardPanel, toggleBoard, useViewStore } from '@renderer/stores/view'
+import {
+  focusPane,
+  isBotBoardPanel,
+  openRemoteDesktop,
+  toggleBoard,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
 import {
   buildDockEntries,
@@ -490,18 +496,52 @@ function DockEntryRow({
 
     case 'computer-agent': {
       const target = entry.app ?? tControl('target.computer')
-      mark = <AppMark icon={handlers.computerIcon} app={entry.app} />
-      title = target
-      text = (
+      const remoteHost = entry.remoteHost
+      mark = <AppMark icon={remoteHost ? null : handlers.computerIcon} app={entry.app} />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = remoteHost ? (
+        entry.looking ? (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostLooking"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        ) : (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostAgent"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        )
+      ) : entry.looking ? (
         <Trans
           t={tControl}
-          i18nKey={entry.looking ? 'label.computer.looking' : 'label.computer.agent'}
+          i18nKey="label.computer.looking"
+          values={{ agent: agentName, target }}
+          components={{ b }}
+        />
+      ) : (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.agent"
           values={{ agent: agentName, target }}
           components={{ b }}
         />
       )
       actions = (
         <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--on-fox"
+              aria-describedby={textId}
+              onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
           <button
             type="button"
             className="ks-tray-btn ks-tray-btn--on-fox"
@@ -533,9 +573,17 @@ function DockEntryRow({
 
     case 'computer-you': {
       const held = entry.app ?? tControl('held.computer')
+      const remoteHost = entry.remoteHost
       mark = <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" />
-      title = held
-      text = (
+      title = remoteHost ? `${remoteHost.hostName} · ${held}` : held
+      text = remoteHost ? (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.remoteHostYou"
+          values={{ agent: agentName, held, host: remoteHost.hostName }}
+          components={{ b, i: <i aria-hidden /> }}
+        />
+      ) : (
         <Trans
           t={tControl}
           i18nKey="label.computer.you"
@@ -544,20 +592,32 @@ function DockEntryRow({
         />
       )
       actions = (
-        <button
-          type="button"
-          className="ks-tray-btn ks-tray-btn--ink"
-          aria-describedby={textId}
-          onClick={handlers.onComputerHandBack}
-        >
-          <HugeiconsIcon
-            icon={ArrowTurnBackwardIcon}
-            strokeWidth={1.9}
-            className="size-3.5"
-            aria-hidden
-          />
-          {tControl('actions.handBack')}
-        </button>
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--ink"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            <HugeiconsIcon
+              icon={ArrowTurnBackwardIcon}
+              strokeWidth={1.9}
+              className="size-3.5"
+              aria-hidden
+            />
+            {tControl('actions.handBack')}
+          </button>
+        </>
       )
       break
     }

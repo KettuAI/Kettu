@@ -513,6 +513,8 @@ export interface ComputerUseView {
   window?: { id: number; title: string | null } | null
   /** Its latest action in that window, where the pane draws its pointer. */
   act?: ComputerAct | null
+  /** When this local session is automating a paired remote computer via `host`, that target host. */
+  remoteHost?: { hostId: string; hostName: string } | null
 }
 
 /** Maximum code points kept in a pending inter-session task preview summary. */

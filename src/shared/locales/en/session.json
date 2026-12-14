@@ -584,7 +584,8 @@
   "computerBar": {
     "waiting": "Waiting for you to allow <app>{{app}}</app>",
     "stopping": "Taking back the computer…",
-    "stopLabel": "Stop using the computer for this turn; the turn goes on"
+    "stopLabel": "Stop using the computer for this turn; the turn goes on",
+    "viewRemoteScreen": "View screen"
   },
   "computerPane": {
     "title": "Computer",
@@ -604,7 +605,10 @@
     "noPermissionHint": "Allow it in System Settings, then quit and reopen Kettu.",
     "allow": "Open System Settings",
     "retry": "Try again",
-    "elsewhere": "The window shows only on the computer whose apps the agent uses."
+    "elsewhere": "The window shows only on the computer whose apps the agent uses.",
+    "remoteTitle": "{{agent}} is controlling {{host}}",
+    "remoteHint": "Open Remote Desktop to watch or take over {{host}}’s screen directly.",
+    "openRemoteDesktop": "Open Remote Desktop"
   },
   "computerSetup": {
     "label": "Computer use setup",

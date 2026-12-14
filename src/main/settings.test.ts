@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
   readOnlyHostKeys,
   splitSettingsPatch,
@@ -2693,15 +2694,17 @@ describe('host git.newSessionWorkspace setting exposure and catalog', () => {
 })
 
 describe('host computerUse setting exposure to paired devices', () => {
-  it('includes computerUse in hostSettingsPart as writable and defaults missing older parts safely', () => {
+  it('includes computerUse in hostSettingsPart as writable except local-only allowRemoteAgentAutomation and defaults missing older parts safely', () => {
     const enabled = structuredClone(DEFAULT_SETTINGS)
     enabled.computerUse = {
       enabled: true,
       allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
       pauseOnUse: false,
       stopShortcut: 'Control+Alt+Command+K',
+      allowRemoteAgentAutomation: true,
     }
     const disabled = structuredClone(DEFAULT_SETTINGS)
+    expect(disabled.computerUse.allowRemoteAgentAutomation).toBe(false)
 
     const onPart = hostSettingsPart(enabled)
     const offPart = hostSettingsPart(disabled)
@@ -2727,15 +2730,17 @@ describe('host computerUse setting exposure to paired devices', () => {
       ],
       pauseOnUse: 'yes' as unknown as boolean,
       stopShortcut: 'not-a-shortcut',
+      allowRemoteAgentAutomation: 'true' as unknown as boolean,
     }
     expect(withHostSettings(disabled, partialPart).computerUse).toEqual({
       enabled: true,
       allowedApps: [{ id: 'com.apple.Finder', name: 'Finder' }],
       pauseOnUse: DEFAULT_SETTINGS.computerUse.pauseOnUse,
       stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
+      allowRemoteAgentAutomation: false,
     })
 
-    // 已配对主机允许远程读写 computerUse 设置
+    // 已配对主机允许远程读写常规 computerUse 设置，但 allowRemoteAgentAutomation 必须保持本机专属只读
     expect(splitSettingsPatch({ computerUse: { enabled: true } })).toEqual({
       host: { computerUse: { enabled: true } },
       client: null,
@@ -2743,6 +2748,29 @@ describe('host computerUse setting exposure to paired devices', () => {
     expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: {} })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: { allowRemoteAgentAutomation: true } })).toEqual([
+      'computerUse.allowRemoteAgentAutomation',
+    ])
+    expect(
+      readOnlyHostKeys(
+        { computerUse: { allowRemoteAgentAutomation: false } },
+        { webRemoteAdmin: true },
+      ),
+    ).toEqual(['computerUse.allowRemoteAgentAutomation'])
+    expect(() =>
+      assertRemoteSettingsPatchAllowed(disabled, {
+        computerUse: { allowRemoteAgentAutomation: true },
+      }),
+    ).toThrow(/only be changed locally/i)
+    expect(() =>
+      assertRemoteSettingsPatchAllowed(enabled, {
+        computerUse: { allowRemoteAgentAutomation: false },
+      }),
+    ).toThrow(/only be changed locally/i)
+    // Agent settings catalog exposes allowRemoteAgentAutomation only as read-only info (never writable).
+    const remoteAgentEntry = CATALOG['computer-use.allow-remote-agent-automation']
+    expect(remoteAgentEntry.kind).toBe('info')
+    expect(remoteAgentEntry.patch).toBeUndefined()
   })
 
   it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {

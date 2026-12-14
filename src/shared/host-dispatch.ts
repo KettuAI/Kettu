@@ -4,6 +4,11 @@
 import type { SessionAttention, SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
 import type { BotWorkVisibility } from './bots'
+import type {
+  ComputerToolName,
+  RemoteComputerCaller,
+  RemoteComputerControlAction,
+} from './computer-use'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
@@ -216,6 +221,19 @@ export type HostBridgeCall =
       visibility: BotWorkVisibility
     }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
+  | {
+      kind: 'computer_call'
+      hostId: string
+      caller: RemoteComputerCaller
+      tool: ComputerToolName
+      input: Record<string, unknown>
+    }
+  | {
+      kind: 'computer_control'
+      hostId: string
+      sourceSessionId: string
+      action: RemoteComputerControlAction
+    }
 
 /** The answer to a cross-host bridge call. */
 export type HostBridgeAnswer =

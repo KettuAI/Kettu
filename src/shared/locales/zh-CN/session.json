@@ -566,7 +566,8 @@
   "computerBar": {
     "waiting": "等你允许使用 <app>{{app}}</app>",
     "stopping": "正在收回电脑…",
-    "stopLabel": "这一轮不再使用电脑，回合继续"
+    "stopLabel": "这一轮不再使用电脑，回合继续",
+    "viewRemoteScreen": "查看画面"
   },
   "computerPane": {
     "title": "电脑",
@@ -586,7 +587,10 @@
     "noPermissionHint": "在系统设置里允许，然后退出并重新打开 Kettu。",
     "allow": "打开系统设置",
     "retry": "重试",
-    "elsewhere": "只有在智能体使用其应用的那台电脑上才能显示窗口。"
+    "elsewhere": "只有在智能体使用其应用的那台电脑上才能显示窗口。",
+    "remoteTitle": "{{agent}} 正在操作 {{host}}",
+    "remoteHint": "打开远程桌面即可实时观看或接管 {{host}} 的屏幕。",
+    "openRemoteDesktop": "打开远程桌面"
   },
   "computerSetup": {
     "label": "设置 Computer use",

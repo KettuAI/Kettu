@@ -16,6 +16,10 @@ import type {
   ComputerToolErrorCode,
   ComputerUseSettings,
   ComputerWindowRef,
+  RemoteComputerCallResult,
+  RemoteComputerCaller,
+  RemoteComputerControlAction,
+  RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
 import {
   COMPUTER_APP_WAIT_MS,
@@ -58,6 +62,18 @@ export const PAUSE_SETTLE_MS = 1_500
 export const FRAME_CALL_MS = 2_500
 /** Timeout for background pause-on-use frontmost app checks. */
 export const PAUSE_CHECK_MS = 5_000
+
+const REMOTE_SESSION_PREFIX = 'remote-computer:'
+
+/** Synthetic single-holder session key for a paired computer's local Agent automating this host. */
+export function remoteComputerSessionKey(deviceId: string, sourceSessionId: string): string {
+  return `${REMOTE_SESSION_PREFIX}${deviceId}:${sourceSessionId}`
+}
+
+/** Whether `sessionId` represents a cross-host remote Agent hold rather than a local session. */
+export function isRemoteComputerSessionKey(sessionId: string): boolean {
+  return sessionId.startsWith(REMOTE_SESSION_PREFIX)
+}
 
 /** What runs the driver's tools: `ComputerDriver`, or a stand-in in tests. */
 export interface DriverLike {
@@ -111,7 +127,20 @@ export interface ComputerUseDeps {
   held(hold: ComputerHold | null): void
   /** Whether the session may access non-blocked desktop apps without per-app confirmation cards. */
   allowAppsDirectly?(sessionId: string): boolean
+  /** Display name of this computer for clear cross-host refusal messages. */
+  hostName?(): string
+  /** Whether Settings › Permissions › Strict permissions is enabled on this host. */
+  strictPermissions?(): boolean
   log: LogFn
+}
+
+interface RemoteHoldMeta {
+  deviceId: string
+  sourceHostName: string
+  sourceSessionId: string
+  agentId: string
+  agentName: string
+  sessionTitle: string
 }
 
 interface Waiting {
@@ -123,6 +152,7 @@ interface Waiting {
 
 interface Hold {
   sessionId: string
+  remote?: RemoteHoldMeta
   app: string | null
   appPath: string | null
   action: 'read' | 'act' | null
@@ -226,6 +256,28 @@ function passed(result: CallToolResult): CallToolResult {
   }
 }
 
+function toRemoteResult(
+  result: CallToolResult,
+  hold: RemoteComputerHoldSnapshot | null,
+): RemoteComputerCallResult {
+  const content: RemoteComputerCallResult['content'] = []
+  for (const item of result.content) {
+    if (item.type === 'text') {
+      content.push({ type: 'text', text: item.text })
+    } else if (item.type === 'image') {
+      content.push({ type: 'image', data: item.data, mimeType: item.mimeType })
+    }
+  }
+  return {
+    content,
+    ...(result.structuredContent
+      ? { structuredContent: result.structuredContent as Record<string, unknown> }
+      : {}),
+    ...(result.isError ? { isError: true } : {}),
+    hold,
+  }
+}
+
 export class ComputerUse {
   private hold: Hold | null = null
   /**
@@ -280,7 +332,9 @@ export class ComputerUse {
         this.arm(hold)
         this.emit(hold)
       },
-      handedBack: (sessionId, durationMs) => deps.handedBack(sessionId, durationMs),
+      handedBack: (sessionId, durationMs) => {
+        if (!isRemoteComputerSessionKey(sessionId)) deps.handedBack(sessionId, durationMs)
+      },
     })
   }
 
@@ -297,6 +351,94 @@ export class ComputerUse {
         return failure('timeout', 'The app did not answer in time. Read the window and try again.')
       }
       return failure('failed', `Computer use failed: ${message}`)
+    }
+  }
+
+  /**
+   * Serves a cross-host `computer_*` tool call sent over HostBridge by a paired computer's local
+   * Agent. Enforces the independent local-only `allowRemoteAgentAutomation` gate plus every local
+   * security policy (blocklist, refused shortcuts/menus, strict permissions, single-holder lock).
+   */
+  async callRemote(
+    deviceId: string,
+    caller: RemoteComputerCaller,
+    name: string,
+    input: unknown,
+  ): Promise<RemoteComputerCallResult> {
+    const remoteKey = remoteComputerSessionKey(deviceId, caller.sourceSessionId)
+    const remoteMeta: RemoteHoldMeta = {
+      deviceId,
+      sourceHostName: caller.sourceHostName.trim() || 'Paired computer',
+      sourceSessionId: caller.sourceSessionId,
+      agentId: caller.agentId,
+      agentName: caller.agentName.trim() || 'Agent',
+      sessionTitle: caller.sessionTitle.trim() || 'Remote session',
+    }
+    try {
+      const result = await this.runRemote(
+        remoteKey,
+        remoteMeta,
+        computerCall(name, input, this.deps.platform),
+      )
+      return toRemoteResult(result, this.snapshotFor(remoteKey))
+    } catch (error) {
+      if (error instanceof ComputerToolError) {
+        return toRemoteResult(failure(error.code, error.message), this.snapshotFor(remoteKey))
+      }
+      const message = (error as Error)?.message ?? String(error)
+      this.deps.log('warn', `Remote computer use ${name} failed: ${message}`)
+      if (isMcpTimeoutError(error) || /timed? ?out/i.test(message)) {
+        this.apps = null
+        return toRemoteResult(
+          failure('timeout', 'The app did not answer in time. Read the window and try again.'),
+          this.snapshotFor(remoteKey),
+        )
+      }
+      return toRemoteResult(
+        failure('failed', `Computer use failed: ${message}`),
+        this.snapshotFor(remoteKey),
+      )
+    }
+  }
+
+  /** Handles Take over / Hand back / Stop / Release forwarded from the calling paired session. */
+  controlRemote(
+    deviceId: string,
+    sourceSessionId: string,
+    action: RemoteComputerControlAction,
+  ): RemoteComputerHoldSnapshot | null {
+    const remoteKey = remoteComputerSessionKey(deviceId, sourceSessionId)
+    if (action === 'release') {
+      this.stopped.delete(remoteKey)
+      this.denied.delete(remoteKey)
+      this.granted.delete(remoteKey)
+      this.release(remoteKey)
+      return null
+    }
+    this.control(remoteKey, action)
+    return this.snapshotFor(remoteKey)
+  }
+
+  /** Releases any active remote hold belonging to a paired device that disconnected. */
+  releaseRemoteDevice(deviceId: string): void {
+    if (this.hold?.remote?.deviceId !== deviceId) return
+    const key = this.hold.sessionId
+    this.stopped.delete(key)
+    this.denied.delete(key)
+    this.granted.delete(key)
+    this.release(key)
+  }
+
+  private snapshotFor(sessionId: string): RemoteComputerHoldSnapshot | null {
+    const hold = this.hold
+    if (!hold || hold.sessionId !== sessionId) return null
+    return {
+      app: hold.app,
+      appPath: hold.appPath,
+      action: hold.action,
+      control: hold.control,
+      window: hold.window ? { id: hold.window.id, title: hold.window.title } : null,
+      act: hold.act,
     }
   }
 
@@ -319,11 +461,12 @@ export class ComputerUse {
   /** The user pressed Stop using: the driver ends, and the turn may not use the computer again. */
   stop(sessionId: string): void {
     if (this.hold?.sessionId !== sessionId) return
+    const isRemote = Boolean(this.hold.remote)
     this.stopped.add(sessionId)
     this.settleSession(sessionId)
     this.release(sessionId)
     void this.deps.driver?.stop().catch(() => {})
-    this.deps.stopped(sessionId)
+    if (!isRemote) this.deps.stopped(sessionId)
   }
 
   /** The session's turn ended: it lets go of the computer, and its next turn starts afresh. */
@@ -348,10 +491,17 @@ export class ComputerUse {
     // A setup waiting on the switch goes on at once rather than at its next check.
     if (this.setups.size > 0) void this.check().catch(() => {})
     this.syncWatch()
-    if (this.deps.settings().enabled) return
-    for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
-    if (this.hold) this.release(this.hold.sessionId)
-    void this.deps.driver?.stop().catch(() => {})
+    const current = this.deps.settings()
+    if (!current.enabled) {
+      for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
+      if (this.hold) this.release(this.hold.sessionId)
+      void this.deps.driver?.stop().catch(() => {})
+      return
+    }
+    if (!current.allowRemoteAgentAutomation && this.hold?.remote) {
+      this.release(this.hold.sessionId)
+      void this.deps.driver?.stop().catch(() => {})
+    }
   }
 
   /** Take over: the session's calls to its app wait until the user hands it back. */
@@ -506,6 +656,114 @@ export class ComputerUse {
     }
   }
 
+  private async runRemote(
+    remoteKey: string,
+    remoteMeta: RemoteHoldMeta,
+    call: ComputerCall,
+  ): Promise<CallToolResult> {
+    const hostLabel = this.deps.hostName?.().trim() || 'this computer'
+    const driver = this.deps.driver
+    if (!driver) {
+      throw new ComputerToolError(
+        'unavailable',
+        `Computer use is not available on “${hostLabel}”: it runs only in the Kettu desktop app.`,
+      )
+    }
+    const settings = this.deps.settings()
+    if (!settings.allowRemoteAgentAutomation) {
+      throw new ComputerToolError(
+        'unavailable',
+        `Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+      )
+    }
+    if (!settings.enabled) {
+      throw new ComputerToolError(
+        'unavailable',
+        `Computer use is turned off on “${hostLabel}”. Turn on Computer use on “${hostLabel}” in Settings › Permissions › Computer use first.`,
+      )
+    }
+    if (this.stopped.has(remoteKey)) throw stoppedError()
+    const missingPermissions = (await this.missing()).filter((step) => step !== 'enable')
+    if (missingPermissions.length > 0) {
+      const names = missingPermissions
+        .map((step) => (step === 'accessibility' ? 'Accessibility' : 'Screen Recording'))
+        .join(' and ')
+      throw new ComputerToolError(
+        'unavailable',
+        `Computer use on “${hostLabel}” needs ${names} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+      )
+    }
+    this.take(remoteKey, undefined, undefined, remoteMeta)
+    if (call.pid === null) return this.listApps(driver)
+    const { app, path } = await this.appOf(driver, call.pid)
+    const blocked = blockedApp(app, call.pid, this.deps.self)
+    if (blocked) throw new ComputerToolError('blocked', BLOCKED[blocked])
+    if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
+      throw new ComputerToolError(
+        'blocked',
+        'That shortcut quits an app, logs out, locks or empties the trash, which computer use ' +
+          'never presses.',
+      )
+    }
+    if (call.menuPath && refusedMenuItem(call.menuPath)) {
+      throw new ComputerToolError(
+        'blocked',
+        'That menu item quits an app, logs out, shuts down or empties the trash, which computer ' +
+          'use never chooses.',
+      )
+    }
+    if (
+      call.elementToken &&
+      this.snapshots.get(tokenSnapshot(call.elementToken))?.pid !== call.pid
+    ) {
+      throw invalidToken()
+    }
+    if (
+      this.deps.strictPermissions?.() &&
+      !settings.allowedApps.some((allowed) => allowed.id === app.id)
+    ) {
+      throw new ComputerToolError(
+        'not_allowed',
+        `Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
+      )
+    }
+    if (this.stopped.has(remoteKey)) throw stoppedError()
+    const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
+    this.take(remoteKey, using, call, remoteMeta)
+    let end: () => void
+    try {
+      end = await this.controls.begin(remoteKey, { deadline: Date.now() + CONTROL_WAIT_MS })
+    } catch (error) {
+      if (!(error instanceof ControlWait)) throw error
+      if (error.reason === 'held') return stillTheirs(this.hold?.app ?? app.name)
+      throw stoppedError()
+    }
+    try {
+      if (this.stopped.has(remoteKey)) throw stoppedError()
+      if (!this.deps.settings().allowRemoteAgentAutomation) {
+        throw new ComputerToolError(
+          'unavailable',
+          `Remote Agent automation was turned off on “${hostLabel}”.`,
+        )
+      }
+      if (call.acts) this.acted(remoteKey, call)
+      const read = call.tool === 'computer_get_window_state'
+      const args =
+        read && call.args.include_accessibility_tree !== false
+          ? { ...call.args, tree_format: 'both' }
+          : call.args
+      const result = await driver.call(call.driverTool, args)
+      if (read && call.windowId !== null) {
+        this.remember(result, call.pid, call.windowId, call.args.since !== undefined)
+        this.titled(call.pid, call.windowId)
+      }
+      return passed(result)
+    } finally {
+      this.quietSince = Math.max(this.quietSince, Date.now())
+      end()
+    }
+  }
+
   /**
    * Waits while the user sets computer use up, when the switch is off or a macOS permission is
    * missing; fails once they say Not now or do not finish in time, for the rest of the turn.
@@ -605,10 +863,12 @@ export class ComputerUse {
   }
 
   /** Takes the computer for the session, or fails naming the session that has it. */
-  private take(sessionId: string, app?: Using, call?: ComputerCall): void {
+  private take(sessionId: string, app?: Using, call?: ComputerCall, remote?: RemoteHoldMeta): void {
     const hold = this.hold
     if (hold && hold.sessionId !== sessionId) {
-      const title = this.deps.sessionTitle(hold.sessionId)
+      const title = hold.remote
+        ? `${hold.remote.sessionTitle} (${hold.remote.sourceHostName})`
+        : this.deps.sessionTitle(hold.sessionId)
       throw new ComputerToolError(
         'busy',
         `Another session, “${title}”, is using the computer. Wait for it to finish, or ask the ` +
@@ -617,6 +877,7 @@ export class ComputerUse {
     }
     const next: Hold = hold ?? {
       sessionId,
+      ...(remote ? { remote } : {}),
       app: null,
       appPath: null,
       action: null,
@@ -625,6 +886,7 @@ export class ComputerUse {
       act: null,
       timer: null,
     }
+    if (remote) next.remote = remote
     this.arm(next)
     let changed =
       !hold ||
@@ -668,19 +930,29 @@ export class ComputerUse {
   private emit(hold: Hold): void {
     if (this.hold !== hold) return
     this.syncWatch()
-    this.deps.using(hold.sessionId, {
-      app: hold.app,
-      appPath: hold.appPath,
-      action: hold.action,
-      control: hold.control,
-      window: hold.window ? { id: hold.window.id, title: hold.window.title } : null,
-      act: hold.act,
-    })
-    const agent = this.deps.agent(hold.sessionId)
+    if (!hold.remote) {
+      this.deps.using(hold.sessionId, {
+        app: hold.app,
+        appPath: hold.appPath,
+        action: hold.action,
+        control: hold.control,
+        window: hold.window ? { id: hold.window.id, title: hold.window.title } : null,
+        act: hold.act,
+      })
+    }
+    const agent = hold.remote
+      ? { id: hold.remote.agentId, name: hold.remote.agentName }
+      : this.deps.agent(hold.sessionId)
     this.deps.held({
       sessionId: hold.sessionId,
       agentId: agent.id,
       agentName: agent.name,
+      ...(hold.remote
+        ? {
+            sourceHostName: hold.remote.sourceHostName,
+            sourceSessionId: hold.remote.sourceSessionId,
+          }
+        : {}),
       app: hold.app,
       appPath: hold.appPath,
       window: hold.window,
@@ -697,7 +969,7 @@ export class ComputerUse {
     this.syncWatch()
     // Calls waiting on the user end as stopped.
     this.controls.turnEnded(sessionId)
-    this.deps.using(sessionId, null)
+    if (!hold.remote) this.deps.using(sessionId, null)
     this.deps.held(null)
   }
 
@@ -754,7 +1026,9 @@ export class ComputerUse {
     const state = this.controls.state(hold.sessionId)
     const quiet = Date.now() - this.quietSince > PAUSE_SETTLE_MS
     if (before !== false || !front || state.kind !== 'agent' || state.acting || !quiet) return
-    if (this.controls.takeOver(hold.sessionId)) this.deps.paused(hold.sessionId, hold.app ?? '')
+    if (this.controls.takeOver(hold.sessionId) && !hold.remote) {
+      this.deps.paused(hold.sessionId, hold.app ?? '')
+    }
   }
 
   /** Where an action lands in its window, as shares of the window, kept from the last one else. */

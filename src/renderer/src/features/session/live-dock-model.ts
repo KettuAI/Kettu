@@ -110,6 +110,7 @@ export type DockEntry =
       app: string | null
       appPath: string | null
       looking: boolean
+      remoteHost: { hostId: string; hostName: string } | null
     }
   | {
       key: string
@@ -117,6 +118,7 @@ export type DockEntry =
       priority: 3
       tone: 'you'
       app: string | null
+      remoteHost: { hostId: string; hostName: string } | null
     }
   | {
       key: string
@@ -363,6 +365,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           priority: 3,
           tone: 'you',
           app: computer.app,
+          remoteHost: computer.remoteHost ?? null,
         })
       } else {
         p2.push({
@@ -373,6 +376,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
           app: computer.app,
           appPath: computer.appPath ?? null,
           looking: !!computer.app && computer.action === 'read',
+          remoteHost: computer.remoteHost ?? null,
         })
       }
     }

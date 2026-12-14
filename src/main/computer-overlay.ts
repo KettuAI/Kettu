@@ -209,11 +209,12 @@ export class ComputerOverlay {
     }, 0)
   }
 
-  /** Shows what Kettu in the background shows, and keeps Remote Desktop's indicator always visible. */
+  /** Shows what Kettu in the background shows, and keeps Remote Desktop & remote-Agent pills always visible. */
   private sync(): void {
     const hold = this.hold
     const showRemoteDesktop = this.remoteDesktop !== null
-    const showHold = hold !== null && !appFocused()
+    const isRemoteHold = Boolean(hold?.sourceHostName)
+    const showHold = hold !== null && (!appFocused() || isRemoteHold)
     if (!showRemoteDesktop && !showHold) {
       this.syncContentProtection(this.label, false)
       this.hide(this.label)
@@ -222,7 +223,7 @@ export class ComputerOverlay {
       return
     }
     this.label ??= this.create('label')
-    this.syncContentProtection(this.label, showRemoteDesktop)
+    this.syncContentProtection(this.label, showRemoteDesktop || isRemoteHold)
     this.placeLabel()
     if (showHold && hold.window) {
       this.startFollowing()
@@ -298,13 +299,15 @@ export class ComputerOverlay {
     }
     // A frame read for an earlier window says nothing of this one.
     if (this.hold?.window?.id !== hold.window.id || this.hold?.window?.pid !== hold.window.pid) {
-      if (this.hold?.window && !appFocused()) this.startFollowing()
+      if (this.hold?.window && (!appFocused() || Boolean(this.hold.sourceHostName))) {
+        this.startFollowing()
+      }
       return
     }
     this.frameRead = true
     this.frame = frame
     this.followMisses = frame ? 0 : this.followMisses + 1
-    if (this.hold && !appFocused()) {
+    if (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName))) {
       this.placeLight()
       this.send()
       this.startFollowing()
@@ -414,6 +417,7 @@ export class ComputerOverlay {
     return {
       agentId: hold.agentId,
       agentName: hold.agentName,
+      sourceHostName: hold.sourceHostName ?? null,
       app: hold.app,
       appIcon: hold.appPath ? (this.icons.get(hold.appPath) ?? null) : null,
       control: hold.control,
@@ -534,7 +538,9 @@ export class ComputerOverlay {
       height: Math.ceil(Math.min(Math.max(height, 1), MAX_LABEL.height)),
     }
     this.labelTucked = this.remoteDesktop !== null && tucked === true
-    if (this.remoteDesktop || (this.hold && !appFocused())) this.placeLabel()
+    if (this.remoteDesktop || (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName)))) {
+      this.placeLabel()
+    }
   }
 
   private onDragX(event: IpcMainEvent, deltaX: unknown): void {
@@ -566,7 +572,9 @@ export class ComputerOverlay {
     const page = this.sender(event)
     if (page?.part !== 'label') return
     this.labelOffsetX = 0
-    if (this.remoteDesktop || (this.hold && !appFocused())) this.placeLabel()
+    if (this.remoteDesktop || (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName)))) {
+      this.placeLabel()
+    }
   }
 
   /** The stop shortcut, registered while a session holds the computer or a Remote Desktop viewer is connected. */

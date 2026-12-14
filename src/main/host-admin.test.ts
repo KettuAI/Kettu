@@ -263,6 +263,7 @@ describe('host-admin-computer', () => {
         allowedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
+        allowRemoteAgentAutomation: false,
       })
 
       settings.update({
@@ -271,6 +272,7 @@ describe('host-admin-computer', () => {
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
+          allowRemoteAgentAutomation: true,
         },
       })
 
@@ -280,6 +282,7 @@ describe('host-admin-computer', () => {
         allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
         pauseOnUse: false,
         stopShortcut: 'Control+Alt+Command+K',
+        allowRemoteAgentAutomation: true,
       })
 
       expect(events).toHaveLength(1)
@@ -291,8 +294,16 @@ describe('host-admin-computer', () => {
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
+          allowRemoteAgentAutomation: true,
         })
       }
+
+      // Paired devices cannot flip allowRemoteAgentAutomation remotely.
+      const rejected = await admin.answer(DEVICE_ID, 'settings.update', {
+        patch: { computerUse: { allowRemoteAgentAutomation: false } },
+      })
+      expect('error' in rejected && rejected.error.code).toBe('invalid_params')
+      expect(settings.get().computerUse.allowRemoteAgentAutomation).toBe(true)
 
       // Re-notifying with the same state does not emit a duplicate broadcast.
       admin.settingsChanged(settings.get())

@@ -28,6 +28,7 @@ import {
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
+  type RemoteDesktopAgentOperator,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
   type RemoteDesktopControllerInfo,
@@ -332,11 +333,7 @@ export class RemoteDesktopHostService {
     const permissionsReady =
       this.platform === 'darwin' ? permissions.screenRecording && permissions.accessibility : true
     const activeController = this.activeControllerInfo()
-    const hold = this.deps.getComputerHold?.() ?? null
-    const agentOperator =
-      hold && hold.control === 'agent'
-        ? { sessionId: hold.sessionId, agentName: hold.agentName || 'Agent' }
-        : null
+    const agentOperator = this.currentAgentOperator()
 
     return {
       supported: this.deps.supported,
@@ -2013,11 +2010,15 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private currentAgentOperator(): { sessionId: string; agentName: string } | null {
+  private currentAgentOperator(): RemoteDesktopAgentOperator | null {
     const hold = this.deps.getComputerHold?.() ?? null
-    return hold?.control === 'agent'
-      ? { sessionId: hold.sessionId, agentName: hold.agentName || 'Agent' }
-      : null
+    if (hold?.control !== 'agent') return null
+    return {
+      sessionId: hold.sessionId,
+      agentName: hold.agentName || 'Agent',
+      ...(hold.sourceHostName ? { sourceHostName: hold.sourceHostName } : {}),
+      ...(hold.sourceSessionId ? { sourceSessionId: hold.sourceSessionId } : {}),
+    }
   }
 
   private sendDataLaneControl(
