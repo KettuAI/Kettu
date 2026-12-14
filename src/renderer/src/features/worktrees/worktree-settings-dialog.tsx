@@ -26,7 +26,11 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { clearManualWhereForProject, keepTemplate } from '@renderer/stores/worktree-choice'
+import {
+  clearManualWhereForProject,
+  keepTemplate,
+  keepWorktreeSettings,
+} from '@renderer/stores/worktree-choice'
 import { useWorktreeSettings } from './worktree-settings-model'
 
 /**
@@ -148,10 +152,14 @@ function SettingsForm({
     }
     try {
       await host('projects.setWorktreeSettings', { path: projectPath, settings })
+      keepWorktreeSettings(projectPath, settings)
       keepTemplate(projectPath, settings.branchTemplate)
       const projectFolders = useProjectsStore
         .getState()
         .projects.find((item) => item.path === projectPath)?.folders
+      for (const folder of projectFolders ?? []) {
+        keepTemplate(folder, settings.branchTemplate)
+      }
       clearManualWhereForProject(projectPath, projectFolders)
       onClose()
     } catch (failure) {
