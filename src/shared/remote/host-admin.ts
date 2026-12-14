@@ -398,14 +398,17 @@ function remoteOf(
       : relayChoice === 'own' || relayChoice === 'off'
         ? false
         : Boolean(relay)
-  const resolvedOfficial = hasDual && typeof officialRelay === 'boolean' ? officialRelay : false
-  const resolvedCommunity = !hasDual
-    ? cloudActive
-    : typeof communityRelay === 'boolean'
-      ? communityRelay
-      : typeof officialRelay === 'boolean'
-        ? false
-        : cloudActive
+  const resolvedOfficial =
+    hasDual && cloudActive && typeof officialRelay === 'boolean' ? officialRelay : false
+  const resolvedCommunity = !cloudActive
+    ? false
+    : !hasDual
+      ? true
+      : typeof communityRelay === 'boolean'
+        ? communityRelay || !resolvedOfficial
+        : typeof officialRelay === 'boolean'
+          ? !resolvedOfficial
+          : true
   const ownOn = hasDual
     ? ownRelayEnabled && Boolean(ownRelay)
     : relayChoice === 'own' && Boolean(ownRelay)
