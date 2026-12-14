@@ -211,6 +211,9 @@ const theme = EditorView.theme({
     fontFamily: 'var(--font-mono)',
     fontVariantLigatures: 'none',
     fontSize: '0.8em',
+    // Lift the scaled inline-code run so glyph and pill centers align with surrounding prose.
+    verticalAlign: '0.08em',
+    boxDecorationBreak: 'clone',
   },
   '.cm-md-link': {
     color: 'var(--link)',

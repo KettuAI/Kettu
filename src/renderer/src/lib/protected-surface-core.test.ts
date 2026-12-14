@@ -8,12 +8,14 @@ import {
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
   isTrustedBuiltinStylesheet,
+  OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SURFACE_BASE_CSS,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
+  shouldSuppressElevatedPlaceholder,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 
@@ -649,5 +651,67 @@ describe('createToastFloorStore', () => {
     expect(store.snapshot()).toEqual(['pane-a-composer'])
 
     unsubscribe()
+  })
+})
+
+describe('shouldSuppressElevatedPlaceholder (#5760)', () => {
+  it('does not self-hide when Base UI marks #root inert for a Popover mounted inside the surface itself', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: true,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('still suppresses when another external overlay marks #root data-base-ui-inert', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: true,
+        hasOwnOverlay: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('always suppresses on hard signals (modal aria-hidden, native inert, closed ancestor, detached) even if own overlay is open', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: true,
+        baseUiInert: true,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: false,
+        hardSuppressed: false,
+        baseUiInert: false,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(true)
+  })
+
+  it('remains visible when connected with no suppression markers', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: false,
+        hasOwnOverlay: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('matches focus-managed overlays while excluding tooltips, hover cards, and hidden layers', () => {
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain('[data-overlay-layer]')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([hidden])')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="tooltip-content"])')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="hover-card-content"])')
   })
 })

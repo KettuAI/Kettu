@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, type PointerEvent, type UIEvent } from 'react'
-import { ArrowDown01Icon, ArrowUpRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, Cancel01Icon, FilterIcon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope } from '@shared/usage'
@@ -531,7 +531,7 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
               ) : (
                 <>
                   <span>{t('breakdown.drillDown')}</span>
-                  <Icon icon={ArrowUpRight01Icon} size={11} />
+                  <Icon icon={FilterIcon} size={11} />
                 </>
               )}
             </span>

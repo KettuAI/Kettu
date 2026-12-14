@@ -5,9 +5,13 @@ import type { TaskSummary } from '@shared/workflow'
 import {
   collectBotWorkflowTasks,
   resolveBotLiveSidebarState,
+  resolveBotPanelStatus,
+  resolveBotTasksEmptyState,
   resolveTaskBotOwner,
   shouldShowBotsSectionRunningBadge,
 } from './bot-sidebar-state'
+import enBotsLocale from './locales/en/bots.json'
+import zhBotsLocale from './locales/zh-CN/bots.json'
 
 function makeBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -227,5 +231,141 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
     expect(
       shouldShowBotsSectionRunningBadge({ open: false, runningCount: Number.POSITIVE_INFINITY }),
     ).toBe(false)
+  })
+})
+
+describe('bot right-panel status & empty-card consistency (#5879)', () => {
+  it('distinguishes chat-only replies from active background work sessions in the header', () => {
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('replying')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'running',
+        workingTotal: 2,
+        totalWaiting: 0,
+      }),
+    ).toBe('working_on')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'idle',
+        workingTotal: 0,
+        totalWaiting: 1,
+      }),
+    ).toBe('waiting')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'idle',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: true,
+        paused: false,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('offline')
+
+    expect(
+      resolveBotPanelStatus({
+        offline: false,
+        paused: true,
+        status: 'running',
+        workingTotal: 0,
+        totalWaiting: 0,
+      }),
+    ).toBe('paused')
+  })
+
+  it('switches the Tasks empty card to a replying state when chat is running with no work sessions', () => {
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('replying')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'idle',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: true,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 0,
+        offline: false,
+        paused: true,
+        status: 'running',
+      }),
+    ).toBe('idle')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: 2,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('none')
+
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: false,
+        notDoneCount: 0,
+        offline: false,
+        paused: false,
+        status: 'running',
+      }),
+    ).toBe('none')
+  })
+
+  it('defines matching replying header and empty-card copy across locales', () => {
+    for (const locale of [enBotsLocale, zhBotsLocale]) {
+      expect(locale.profile.replying.trim().length).toBeGreaterThan(0)
+      expect(locale.profile.replyingEmptyTitle.trim().length).toBeGreaterThan(0)
+      expect(locale.profile.replyingEmptyHint).toContain('{{name}}')
+    }
+    expect(zhBotsLocale.profile.replying).not.toBe(zhBotsLocale.profile.working)
+    expect(enBotsLocale.profile.replying).not.toBe(enBotsLocale.profile.working)
   })
 })

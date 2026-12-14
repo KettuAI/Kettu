@@ -43,6 +43,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
+import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
@@ -377,49 +378,63 @@ export function BotProfileColumn({
   }
 
   // Profile status indicator shared between full identity header and scrolled compact bar.
+  const panelStatus = resolveBotPanelStatus({
+    offline: Boolean(offlineHost),
+    paused: bot.paused,
+    status: bot.status,
+    workingTotal,
+    totalWaiting,
+  })
   let statusNode: ReactNode
-  if (offlineHost) {
-    statusNode = (
-      <>
-        <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-        <span>{t('profile.offline')}</span>
-      </>
-    )
-  } else if (bot.paused) {
-    statusNode = (
-      <>
-        <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-        <span>{t('profile.paused')}</span>
-      </>
-    )
-  } else if (workingTotal > 0) {
-    statusNode = (
-      <>
-        <TurnDots phase="working" className="text-(--thread-fox)" />
-        <span>{t('profile.workingOn', { count: workingTotal })}</span>
-      </>
-    )
-  } else if (bot.status === 'running') {
-    statusNode = (
-      <>
-        <TurnDots phase="working" className="text-(--thread-fox)" />
-        <span>{t('profile.working')}</span>
-      </>
-    )
-  } else if (totalWaiting > 0) {
-    statusNode = (
-      <>
-        <span className="kbp-fdot" aria-hidden />
-        <span>{t('profile.waitingForYou')}</span>
-      </>
-    )
-  } else {
-    statusNode = (
-      <>
-        <span className="kbp-idle-dot" aria-hidden />
-        <span>{t('profile.idle')}</span>
-      </>
-    )
+  switch (panelStatus) {
+    case 'offline':
+      statusNode = (
+        <>
+          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
+          <span>{t('profile.offline')}</span>
+        </>
+      )
+      break
+    case 'paused':
+      statusNode = (
+        <>
+          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
+          <span>{t('profile.paused')}</span>
+        </>
+      )
+      break
+    case 'working_on':
+      statusNode = (
+        <>
+          <TurnDots phase="working" className="text-(--thread-fox)" />
+          <span>{t('profile.workingOn', { count: workingTotal })}</span>
+        </>
+      )
+      break
+    case 'replying':
+      statusNode = (
+        <>
+          <TurnDots phase="working" className="text-(--thread-fox)" />
+          <span>{t('profile.replying')}</span>
+        </>
+      )
+      break
+    case 'waiting':
+      statusNode = (
+        <>
+          <span className="kbp-fdot" aria-hidden />
+          <span>{t('profile.waitingForYou')}</span>
+        </>
+      )
+      break
+    case 'idle':
+      statusNode = (
+        <>
+          <span className="kbp-idle-dot" aria-hidden />
+          <span>{t('profile.idle')}</span>
+        </>
+      )
+      break
   }
 
   const roleLine = firstRoleSentence(bot.description || bot.roleMarkdown)
@@ -453,7 +468,9 @@ export function BotProfileColumn({
         <span>
           {workingTotal > 0
             ? t('profile.footWorking', { count: workingTotal })
-            : t('profile.footNothingRunning')}
+            : panelStatus === 'replying'
+              ? t('profile.replying')
+              : t('profile.footNothingRunning')}
         </span>
       </span>
       <button type="button" className="kbp-foot-v__link" onClick={() => setBotRecord(bot.id, true)}>
@@ -960,11 +977,26 @@ function TaskGroups({
 
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
   const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const emptyState = resolveBotTasksEmptyState({
+    isIdle,
+    notDoneCount,
+    offline: Boolean(offline),
+    paused: bot.paused,
+    status: bot.status,
+  })
   const busyAll = actions.busy === 'archive-all'
 
   return (
     <>
-      {isIdle && notDoneCount === 0 && (
+      {emptyState === 'replying' && (
+        <div className="kbp-empty-card">
+          <TurnDots phase="working" className="mb-1 text-(--thread-fox)" />
+          <b>{t('profile.replyingEmptyTitle')}</b>
+          <span>{t('profile.replyingEmptyHint', { name: bot.name })}</span>
+        </div>
+      )}
+
+      {emptyState === 'idle' && (
         <div className="kbp-empty-card">
           <Glyph icon={CheckmarkCircle02Icon} size={18} />
           <b>{t('profile.idleTitle')}</b>

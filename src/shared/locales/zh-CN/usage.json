@@ -280,7 +280,7 @@
     "andMore_other": "还有 {{count}} 个",
     "expandAll": "展开全部 {{count}} 项",
     "collapseTop": "收起至前 {{count}} 项",
-    "drillDown": "下钻",
+    "drillDown": "筛选",
     "drillClear": "取消筛选",
     "filtered": "已筛选",
     "drillAction": "按 {{name}} 筛选用量",
