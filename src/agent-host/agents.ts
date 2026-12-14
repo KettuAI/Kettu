@@ -449,8 +449,6 @@ export interface AgentTimings {
   limitsBackgroundMs: number
   /** How long one read of the plan limits may take before later refreshes stop waiting for it. */
   limitsReadMs: number
-  /** How often Claude Code is asked when its sign-in ends while nothing else asks. */
-  signInEndMs: number
   /** How long the hidden `session/new` that reads an agent's options may take. */
   optionsMs: number
   /** How old a non-running agent's cached options may be before refreshing on demand. */
@@ -484,7 +482,6 @@ export const AGENT_TIMINGS: AgentTimings = {
   limitsMs: 60_000,
   limitsBackgroundMs: 5 * 60_000,
   limitsReadMs: 90_000,
-  signInEndMs: 24 * 60 * 60_000,
   optionsMs: 30_000,
   optionsStaleMs: 6 * 60 * 60_000,
   optionsStaleRetryMs: 5 * 60_000,
@@ -832,10 +829,10 @@ class Slot {
    * account home were busy, so it should flush automatically once all of them become idle.
    */
   limitsDeferred = false
-  signInEndRun: Promise<void> | null = null
-  signInEndReadAt = 0
+  claudeAuthStatusRun: Promise<void> | null = null
+  claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
-  signInEndReportSignedOut = false
+  claudeAuthStatusReportSignedOut = false
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */
@@ -1043,15 +1040,6 @@ function programOf(def: AgentDefinition): AgentStatus['program'] {
     case 'node-script':
       return null
   }
-}
-
-/** Whether two subscription accounts are one sign-in, as far as their addresses tell. */
-function sameSignIn(before: AgentAccount | null, after: AgentAccount): boolean {
-  return (
-    before?.kind === 'account' &&
-    after.kind === 'account' &&
-    (before.email === null || after.email === null || before.email === after.email)
-  )
 }
 
 interface OpenCodeProviderSnapshot {
@@ -1458,7 +1446,6 @@ export class AgentManager {
   private readManifest: HarnessManifest | null = null
   private manifestReadAt: number | null = null
   private limitsTimer: ReturnType<typeof setInterval> | null = null
-  private signInEndTimer: ReturnType<typeof setInterval> | null = null
   private openCodeWatchEnabled = false
   private readonly openCodeWatchers = new Map<AgentId, () => void>()
   /** 待在微任务中补刷配额的 Antigravity 目录映射，值为 true 表示空闲后也主动刷新到期/超冷却配额。 */
@@ -3555,26 +3542,6 @@ export class AgentManager {
   }
 
   /**
-   * Asks when each Claude Code agent's sign-in ends soon after the host starts, then once a day
-   * whether or not it is in use; each ask is a short `claude auth status`.
-   */
-  startSignInEndReads(): void {
-    if (this.signInEndTimer || this.stopped) return
-    const readDue = (): void => {
-      if (this.stopped) return
-      for (const slot of this.slots.values()) {
-        if (Date.now() - slot.signInEndReadAt >= this.timings.signInEndMs) {
-          void this.readSignInEnd(slot)
-        }
-      }
-    }
-    const first = setTimeout(readDue, SIGN_IN_FIRST_READ_MS)
-    first.unref?.()
-    this.signInEndTimer = setInterval(readDue, Math.min(this.timings.signInEndMs, HOUR_MS))
-    this.signInEndTimer.unref?.()
-  }
-
-  /**
    * Keeps the plan limits current while agents are in use, since rate-limit events rarely carry
    * the used share: only agents already running with a live session, so none starts or stays up
    * for it.
@@ -5330,8 +5297,6 @@ export class AgentManager {
     this.registryTimer = null
     if (this.limitsTimer) clearInterval(this.limitsTimer)
     this.limitsTimer = null
-    if (this.signInEndTimer) clearInterval(this.signInEndTimer)
-    this.signInEndTimer = null
     this.openCodeWatchEnabled = false
     for (const unwatch of this.openCodeWatchers.values()) unwatch()
     this.openCodeWatchers.clear()
@@ -5403,11 +5368,6 @@ export class AgentManager {
         if (JSON.stringify(slot.balances) === JSON.stringify(balances)) return
         slot.balances = balances
         this.emit(slot)
-      },
-      signInEnds: (at) => {
-        // A process that has not yet noticed a new sign-in still reports the old one's end.
-        const known = slot.account?.signInEnds
-        if (known === undefined || at > known) this.setSignInEnds(slot, at)
       },
       modelProviders: (providers) => {
         if (JSON.stringify(providers) === JSON.stringify(slot.modelProviders)) return
@@ -5498,11 +5458,6 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && slot.account.kind === 'account' && slot.account.label) {
       slot.agyPlanNeedsRefresh = false
     }
-    // A report without the end, such as a session's start, keeps the one read for the sign-in.
-    const ends = before?.signInEnds
-    if (named.signInEnds === undefined && ends !== undefined && sameSignIn(before, named)) {
-      slot.account = { ...slot.account, signInEnds: ends }
-    }
     // A gateway has no plan: windows kept from a sign-in before it would show as its limits.
     if (throughGateway(slot) || claudeWithoutSubscription(slot) || codexWithoutChatGptAuth(slot)) {
       slot.limits.clear()
@@ -5585,22 +5540,10 @@ export class AgentManager {
     const before = slot.account
     slot.account = { kind: account.kind, label, email }
     if (tier) slot.account.tier = tier
-    if (account.signInEnds !== undefined) slot.account.signInEnds = account.signInEnds
     this.emit(slot)
     if (accountModelsMayHaveChanged(slot, before, slot.account)) {
       this.scheduleOptionsRefresh(slot)
     }
-  }
-
-  /** Sets or clears when the agent's subscription sign-in ends; only a subscription has one. */
-  private setSignInEnds(slot: Slot, at: number | null): void {
-    const account = slot.account
-    if (account?.kind !== 'account' || (account.signInEnds ?? null) === at) return
-    const next: AgentAccount = { ...account }
-    if (at === null) delete next.signInEnds
-    else next.signInEnds = at
-    slot.account = next
-    this.emit(slot)
   }
 
   private claudeSettingsPath(slot: Slot, env: Env): string {
@@ -5720,13 +5663,12 @@ export class AgentManager {
   }
 
   /**
-   * Asks Claude Code's own `auth status` for its account and when a stored sign-in ends, at most
-   * once a minute unless forced. Non-subscription sign-ins (gateway, API key, external provider)
-   * update the slot whenever they differ; signed-out (`none`) is only applied when
-   * `reportSignedOut` is set (e.g. from Settings refreshAccount) so background polling never
-   * prompts sign-in for unused agents. Never rejects.
+   * Asks Claude Code's own `auth status` for its account, at most once a minute unless forced.
+   * Non-subscription sign-ins (gateway, API key, external provider) update the slot whenever they
+   * differ; signed-out (`none`) is only applied when `reportSignedOut` is set (e.g. from Settings
+   * refreshAccount) so silent probes never prompt sign-in for unused agents. Never rejects.
    */
-  private readSignInEnd(
+  private readClaudeAuthStatus(
     slot: Slot,
     options?: { force?: boolean; reportSignedOut?: boolean },
   ): Promise<void> {
@@ -5734,31 +5676,31 @@ export class AgentManager {
       return Promise.resolve()
     }
     const force = options?.force === true
-    if (options?.reportSignedOut) slot.signInEndReportSignedOut = true
-    if (slot.signInEndRun) return slot.signInEndRun
-    if (!force && Date.now() - slot.signInEndReadAt < this.timings.limitsMs) {
-      slot.signInEndReportSignedOut = false
+    if (options?.reportSignedOut) slot.claudeAuthStatusReportSignedOut = true
+    if (slot.claudeAuthStatusRun) return slot.claudeAuthStatusRun
+    if (!force && Date.now() - slot.claudeAuthStatusReadAt < this.timings.limitsMs) {
+      slot.claudeAuthStatusReportSignedOut = false
       return Promise.resolve()
     }
-    slot.signInEndRun = this.signInEndRead(slot)
+    slot.claudeAuthStatusRun = this.claudeAuthStatusRead(slot)
       .catch((error: unknown) => {
         const message = (error as Error).message
-        this.deps.diagnostics.log('warn', `${slot.name}: its sign-in end was not read: ${message}`)
+        this.deps.diagnostics.log('warn', `${slot.name}: its auth status was not read: ${message}`)
       })
       .finally(() => {
-        slot.signInEndRun = null
-        slot.signInEndReportSignedOut = false
+        slot.claudeAuthStatusRun = null
+        slot.claudeAuthStatusReportSignedOut = false
       })
-    return slot.signInEndRun
+    return slot.claudeAuthStatusRun
   }
 
-  private async signInEndRead(slot: Slot): Promise<void> {
+  private async claudeAuthStatusRead(slot: Slot): Promise<void> {
     const env = this.startEnv(slot)
     const settings = await this.readClaudeUserSettings(slot, env)
     const configured = configuredClaudeAccount(env, settings, this.deps.platform)
     if (configured) {
       // 生效配置已明确指向第三方 API / API Key / 云厂商，直接应用，避免 CLI 漏读 settings.local.json 误报未登录。
-      slot.signInEndReadAt = Date.now()
+      slot.claudeAuthStatusReadAt = Date.now()
       const account = slot.account
       if (
         account === null ||
@@ -5767,8 +5709,6 @@ export class AgentManager {
         (configured.kind === 'external' && account.label !== configured.label)
       ) {
         this.setAccount(slot, configured)
-      } else {
-        this.setSignInEnds(slot, null)
       }
       return
     }
@@ -5780,9 +5720,9 @@ export class AgentManager {
       cwd: os.homedir(),
       env,
       platform: this.deps.platform,
-      timeoutMs: SIGN_IN_STATUS_MS,
+      timeoutMs: CLAUDE_AUTH_STATUS_MS,
     })
-    slot.signInEndReadAt = Date.now()
+    slot.claudeAuthStatusReadAt = Date.now()
     if (run.error || run.timedOut || run.aborted) {
       throw new Error(run.error ?? `claude auth status ${run.timedOut ? 'timed out' : 'stopped'}`)
     }
@@ -5794,8 +5734,7 @@ export class AgentManager {
     if (!status) return
     const account = slot.account
     if (status.kind === 'none') {
-      this.setSignInEnds(slot, null)
-      if (slot.signInEndReportSignedOut) this.setAccount(slot, status)
+      if (slot.claudeAuthStatusReportSignedOut) this.setAccount(slot, status)
       return
     }
     if (status.kind !== 'account') {
@@ -5806,14 +5745,12 @@ export class AgentManager {
         (status.kind === 'external' && account.label !== status.label)
       ) {
         this.setAccount(slot, status)
-      } else {
-        this.setSignInEnds(slot, null)
       }
       return
     }
-    // 显式账号刷新或登录后回调（signInEndReportSignedOut）测得有效订阅时，必须把此前卡在 required 的状态恢复为 signed-in；
-    // 后台定时轮询保持谨慎，避免用本地未失效缓存覆盖刚被服务端拒绝的会话状态。
-    const recoverRequired = slot.signIn === 'required' && slot.signInEndReportSignedOut
+    // 显式账号刷新或登录后回调（claudeAuthStatusReportSignedOut）测得有效订阅时，必须把此前卡在 required 的状态恢复为 signed-in；
+    // 静默探测保持谨慎，避免用本地未失效缓存覆盖刚被服务端拒绝的会话状态。
+    const recoverRequired = slot.signIn === 'required' && slot.claudeAuthStatusReportSignedOut
     if (
       recoverRequired ||
       (account === null && slot.signIn !== 'required') ||
@@ -5825,8 +5762,6 @@ export class AgentManager {
     ) {
       // No account was reported yet, the auth kind changed, or the stored sign-in is another one.
       this.setAccount(slot, status)
-    } else {
-      this.setSignInEnds(slot, status.signInEnds ?? null)
     }
   }
 
@@ -6163,7 +6098,7 @@ export class AgentManager {
       const hadNonSubscription = claudeWithoutSubscription(slot)
       const neverSignedIn = slot.account === null && slot.signIn !== 'signed-in'
       if (force && hadNonSubscription) {
-        await this.readSignInEnd(slot, { force: true, reportSignedOut: true })
+        await this.readClaudeAuthStatus(slot, { force: true, reportSignedOut: true })
         if (slot.signIn === 'required' || claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
@@ -6182,7 +6117,7 @@ export class AgentManager {
       } else if (!force && neverSignedIn) {
         // 后台或配额浮层刷新到从未登录的闲置实例时，先做无副作用 CLI 探测：
         // 已登录订阅或配了自定义网关则自动补齐；未登录则静默跳过，避免拉起 SDK 并误弹侧边栏「需要登录」。
-        await this.readSignInEnd(slot, { force: false, reportSignedOut: false })
+        await this.readClaudeAuthStatus(slot, { force: false, reportSignedOut: false })
         if (claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
@@ -9636,12 +9571,12 @@ export class AgentManager {
       const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
       const probeAuth =
         force || slot.account === null || wasNonSubscription || slot.signIn === 'required'
-      const beforeReadAt = slot.signInEndReadAt
-      const ends = this.readSignInEnd(slot, { force: probeAuth, reportSignedOut: true })
+      const beforeReadAt = slot.claudeAuthStatusReadAt
+      const probe = this.readClaudeAuthStatus(slot, { force: probeAuth, reportSignedOut: true })
       // 先等待轻量 CLI 状态解析完成：若是已确认未登录或第三方自定义网关（如仅配置 ANTHROPIC_BASE_URL），
       // 无需再启动 SDK 子进程查询不存在的套餐配额；若 CLI 探测失败且为 force，仍允许走后续回退。
-      await ends
-      const authProbed = slot.signInEndReadAt > beforeReadAt
+      await probe
+      const authProbed = slot.claudeAuthStatusReadAt > beforeReadAt
       if (claudeWithoutSubscription(slot)) {
         this.limitsReadEnded(slot, null)
         return
@@ -11836,10 +11771,7 @@ const RESETS_GAP_MS = 5_000
 /** How soon a read that fell short of the credits' expiries is tried again. */
 const RESETS_RETRY_MS = 20_000
 /** How long `claude auth status` may take; it answers from the stored sign-in, without a request. */
-const SIGN_IN_STATUS_MS = 10_000
-/** How soon after the host starts its first ask of when Claude Code's sign-in ends runs. */
-const SIGN_IN_FIRST_READ_MS = 30_000
-const HOUR_MS = 60 * 60_000
+const CLAUDE_AUTH_STATUS_MS = 10_000
 /** 存在已过期窗口时的短防抖间隔（10 秒），避免重置时间已过却仍被 60 秒常规冷却拦截。 */
 const EXPIRED_LIMITS_DEBOUNCE_MS = 10_000
 /** 瞬时读取失败时的指数退避起步上限（1 分钟），避免单次超时直接锁死 5 分钟。 */

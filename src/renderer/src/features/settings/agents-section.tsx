@@ -79,7 +79,6 @@ import {
   usesModelProviders,
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
-import { agentSignInEnd, signInEndValue } from '@renderer/features/agents/sign-in-end'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { exhaustedSecondaryText } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -1556,26 +1555,6 @@ function AgentEnvKeyRow({
   )
 }
 
-/** When the subscription sign-in ends; nothing for an agent that reports no end. */
-function SignInEndRow({ status }: { status: AgentStatus }) {
-  const { t } = useTranslation('settings')
-  const now = useNow()
-  const end = agentSignInEnd(status, now)
-  if (!end) return null
-  return (
-    <RowFrame text={<RowText name={t('agents.signInEnds.name')} />}>
-      <span
-        className="k-fact"
-        data-wide=""
-        data-tone={end.phase === 'ended' ? 'warning' : undefined}
-        data-selectable=""
-      >
-        {signInEndValue(end, now)}
-      </span>
-    </RowFrame>
-  )
-}
-
 function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -1867,7 +1846,6 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                         />
                       )),
                     )}
-                  <SignInEndRow status={status} />
                   {(isAntigravity ||
                     (terminalSignIn && hostId === null) ||
                     (status.canLogout && status.signIn === 'signed-in')) && (

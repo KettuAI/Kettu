@@ -1415,8 +1415,6 @@
         "signIn": "登录",
         "addProvider": "配置厂商",
         "noModelSources": "无模型来源",
-        "signInEnding": "登录快到期",
-        "signInEnded": "登录可能已过期",
         "installing": "正在安装…",
         "setsUp": "待配置",
         "noBalance": "余额用完",

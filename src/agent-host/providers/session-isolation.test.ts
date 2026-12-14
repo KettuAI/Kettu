@@ -91,7 +91,6 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       hooks: {
         traffic: () => {},
         account: (account) => accounts.push(account),
-        signInEnds: () => {},
         ignored: () => {},
         log: () => {},
       },
@@ -188,7 +187,6 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       hooks: {
         traffic: () => {},
         account: () => {},
-        signInEnds: () => {},
         ignored: () => {},
         log: () => {},
       },

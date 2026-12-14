@@ -4539,7 +4539,6 @@ export class AgentHost {
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
     host.agents.startLimitReads()
-    host.agents.startSignInEndReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
     void agentsDetected.then(() => {
