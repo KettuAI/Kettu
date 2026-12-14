@@ -1537,7 +1537,7 @@ function CallersSection({
           count={hooks.length}
           badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
         />
-        <WebhookRows bot={bot} onOpen={onOpenHook} onNew={onNewHook} />
+        <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
       </section>
 
       {/* 5. Routines */}

@@ -19,9 +19,9 @@ import {
   describeAgeBucket,
   formatKeyFingerprint,
   formatQuotaSummary,
+  isOwnRelaySyncBackendId,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
-  OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
   summarizePendingApprovals,
   useConfigSyncStore,
@@ -391,7 +391,7 @@ function ownRelayUnavailableHintMap(
   }
 }
 
-/** 存储后端下拉选择行。 */
+/** Storage backend selector row (supports Kettu Cloud, per-entry self-hosted relays, and plugins). */
 export function SyncBackendRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
@@ -402,14 +402,13 @@ export function SyncBackendRow() {
   const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
   const usingPlugin = isUsingPluginSyncBackend(state)
   const usingOwnRelay = isUsingOwnRelaySyncBackend(state)
-  const ownRelayBackend = state.availableBackends.find(
-    (item) => item.id === OWN_RELAY_SYNC_BACKEND_ID,
-  )
+  const ownRelayBackends = state.availableBackends.filter((item) => item.kind === 'own-relay')
+  const selectedOwnRelayBackend = isOwnRelaySyncBackendId(state.backendId)
+    ? (ownRelayBackends.find((item) => item.id === state.backendId) ?? ownRelayBackends[0] ?? null)
+    : null
   const selectedOwnRelayUnavailable =
-    state.backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelayBackend?.disabled
-      ? ownRelayBackend.unavailableReason
-        ? ownRelayUnavailableHints[ownRelayBackend.unavailableReason]
-        : null
+    selectedOwnRelayBackend?.disabled && selectedOwnRelayBackend.unavailableReason
+      ? ownRelayUnavailableHints[selectedOwnRelayBackend.unavailableReason]
       : null
   const options = buildSyncBackendOptions(state, {
     officialOption: t('sync.backend.officialOption'),
@@ -418,37 +417,60 @@ export function SyncBackendRow() {
   })
   const activeValue = options.some((option) => option.value === state.backendId)
     ? state.backendId
-    : ''
+    : selectedOwnRelayBackend && options.some((o) => o.value === selectedOwnRelayBackend.id)
+      ? selectedOwnRelayBackend.id
+      : ''
 
   return (
-    <div className="ui-sg-row">
-      <span className="ui-sg-label">
-        <b>{t('sync.backend.storageName')}</b>
-        <small>
-          {selectedOwnRelayUnavailable
-            ? selectedOwnRelayUnavailable
-            : usingOwnRelay
-              ? t('sync.backend.ownRelayStorageDesc')
-              : usingPlugin
-                ? t('sync.backend.pluginStorageDesc')
-                : t('sync.backend.storageDesc')}
-        </small>
-      </span>
-      <span className="ui-sg-control">
-        <span className="ks-inline-actions ks-inline-actions--wrap">
-          <SettingSelect
-            label={t('sync.backend.storageName')}
-            value={activeValue}
-            placeholder={t('sync.free.selectPluginBackend')}
-            disabled={busy === 'set-backend'}
-            options={options}
-            onChange={(next) => void setBackend(next)}
-          />
-          <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
-            {t('sync.backend.manageRelay')}
-          </SetButton>
+    <div className="k-block">
+      <div className="k-line">
+        <span className="ui-sg-label">
+          <b>
+            {t('sync.backend.storageName')}{' '}
+            {selectedOwnRelayBackend && (
+              <Pill className={selectedOwnRelayBackend.disabled ? 'ks-badge-warn' : 'ks-badge-ok'}>
+                {t(
+                  selectedOwnRelayBackend.disabled
+                    ? 'sync.backend.syncUnsupportedBadge'
+                    : 'sync.backend.syncSupportedBadge',
+                )}
+              </Pill>
+            )}
+          </b>
+          <small>
+            {selectedOwnRelayUnavailable
+              ? selectedOwnRelayUnavailable
+              : usingOwnRelay
+                ? t('sync.backend.ownRelayStorageDescStateful', {
+                    relay: selectedOwnRelayBackend?.name ?? t('sync.backend.ownRelayOption'),
+                  })
+                : usingPlugin
+                  ? t('sync.backend.pluginStorageDesc')
+                  : t('sync.backend.storageDesc')}
+          </small>
         </span>
-      </span>
+        <span className="ui-sg-control">
+          <span className="ks-inline-actions ks-inline-actions--wrap">
+            <SettingSelect
+              label={t('sync.backend.storageName')}
+              value={activeValue}
+              placeholder={t('sync.free.selectPluginBackend')}
+              disabled={busy === 'set-backend'}
+              options={options}
+              onChange={(next) => void setBackend(next)}
+            />
+            <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
+              {t('sync.backend.manageRelay')}
+            </SetButton>
+          </span>
+        </span>
+      </div>
+      {ownRelayBackends.length > 1 && (
+        <div className="k-inset k-inset--callout k-inset--info">
+          <Icon icon={Shield01Icon} size={15} />
+          <span>{t('sync.backend.ownRelayStatefulNote')}</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -585,8 +607,10 @@ export function SyncFreeHeroCard() {
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const setBackend = useConfigSyncStore((s) => s.setBackend)
+  const ownRelayBackends =
+    state?.availableBackends.filter((item) => item.kind === 'own-relay') ?? []
   const ownRelayBackend =
-    state?.availableBackends.find((item) => item.id === OWN_RELAY_SYNC_BACKEND_ID) ?? null
+    ownRelayBackends.find((item) => !item.disabled) ?? ownRelayBackends[0] ?? null
   const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
   const ownRelayUnavailableReason =
     ownRelayBackend?.disabled && ownRelayBackend.unavailableReason
@@ -615,9 +639,11 @@ export function SyncFreeHeroCard() {
               size="md"
               disabled={ownRelayBackend.disabled}
               loading={busy === 'set-backend'}
-              onClick={() => void setBackend(OWN_RELAY_SYNC_BACKEND_ID)}
+              onClick={() => void setBackend(ownRelayBackend.id)}
             >
-              {t('sync.free.useOwnRelay')}
+              {ownRelayBackends.length > 1
+                ? t('sync.free.useOwnRelayNamed', { relay: ownRelayBackend.name })
+                : t('sync.free.useOwnRelay')}
             </SetButton>
           )}
           {ownRelayBackend?.disabled && (

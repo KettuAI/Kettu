@@ -9,9 +9,26 @@ const REREAD_MS = 30_000
 
 const SIGNED_OUT: DiscoveredHosts = { state: 'signed_out' }
 
+function enabledOwnRelayDiscoveryKey(remote: {
+  ownRelays?: readonly { id: string; url: string; pin: string | null; enabled: boolean }[]
+  ownRelayEnabled: boolean
+  ownRelay: { url: string; pin: string | null } | null
+}): string {
+  if (remote.ownRelays && remote.ownRelays.length > 0) {
+    return remote.ownRelays
+      .filter((entry) => entry.enabled)
+      .map((entry) => `${entry.id}\0${entry.url}\0${entry.pin ?? ''}`)
+      .sort()
+      .join('\n')
+  }
+  return remote.ownRelayEnabled && remote.ownRelay
+    ? `${remote.ownRelay.url}\0${remote.ownRelay.pin ?? ''}`
+    : ''
+}
+
 /**
- * 挂载或在已配对电脑、账号状态、自建中继配置变化时拉取可发现电脑列表。
- * 开启自建中继时，即使未登录官方账号或处于本地模式也能直接发现同中继在线电脑。
+ * Fetches discoverable computers on mount and whenever paired hosts, account state, or enabled
+ * self-hosted relays change. Self-hosted relay discovery works even when signed out or in Local mode.
  */
 export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
   // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
@@ -23,11 +40,7 @@ export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
     s.status?.state === 'signed-in' ? s.status.account.id : (s.status?.state ?? ''),
   )
   const cloudOff = useCloudOff()
-  const ownRelayKey = useSettingsStore((s) =>
-    s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay
-      ? `${s.settings.remote.ownRelay.url}\0${s.settings.remote.ownRelay.pin ?? ''}`
-      : '',
-  )
+  const ownRelayKey = useSettingsStore((s) => enabledOwnRelayDiscoveryKey(s.settings.remote))
   const noSource = (account === 'signed-out' || cloudOff) && ownRelayKey === ''
   useEffect(() => {
     if (enabled && !noSource) void loadDiscovered()
@@ -43,7 +56,7 @@ export function useDiscoveredHosts(enabled = true): DiscoveredHosts | null {
 export function useRereadDiscovered(): void {
   const cloudOff = useCloudOff()
   const ownRelayActive = useSettingsStore(
-    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+    (s) => enabledOwnRelayDiscoveryKey(s.settings.remote) !== '',
   )
   const noSource =
     (useAccountStore((s) => s.status?.state === 'signed-out') || cloudOff) && !ownRelayActive

@@ -271,4 +271,57 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       regions: ['main'],
     })
   })
+
+  it('supports multi-relay owns, policy priority ordering, and token: null isolation', async () => {
+    const OWN_TWO = 'https://own-2.example.com'
+    const { pinged } = mockNetwork()
+    const storage = memoryStorage()
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, storage)
+
+    expect(await relay.token()).toBe('relay-token')
+    await relay.refreshSpeeds()
+
+    const { link, connect, emit } = fakeLink()
+    relay.attach(link, { id: 'host-2', urls: [MAIN, HK] })
+    connect()
+
+    emit({
+      type: 'relay.regions',
+      list: vectors.regions.signed,
+      regions: [
+        { id: 'main', rtt: 150 },
+        { id: 'hk-1', rtt: 20 },
+      ],
+    })
+    await expect
+      .poll(() => relay.devices.ranked('host-2')?.map((r) => r.id))
+      .toEqual(['hk-1', 'main'])
+
+    emit({
+      type: 'relay.own',
+      own: { url: OWN_DOMAIN, rtt: 30 },
+      owns: [
+        { id: 'home', name: 'Home VPS', url: OWN_DOMAIN, rtt: 30 },
+        { id: 'ip-only', url: OWN_IP, pin: PIN, rtt: 5 },
+        { id: 'backup', name: 'Backup VPS', url: OWN_TWO, rtt: 50 },
+      ],
+      groups: ['community'],
+      policy: { mode: 'priority', order: [`own:${OWN_TWO}`, 'community', `own:${OWN_DOMAIN}`] },
+    })
+    await expect.poll(() => pinged.includes(OWN_TWO)).toBe(true)
+
+    const snap = relay.snapshot(OWN_TWO)
+    expect(snap.own).toEqual([
+      { id: 'home', name: 'Home VPS', origin: OWN_DOMAIN, rtt: expect.any(Number), inUse: false },
+      { id: 'backup', name: 'Backup VPS', origin: OWN_TWO, rtt: expect.any(Number), inUse: true },
+    ])
+
+    // Priority policy puts OWN_TWO first, then community cloud regions, then OWN_DOMAIN — all own endpoints keep token: null.
+    expect(relay.endpoints('host-2', [MAIN, HK])).toEqual([
+      { url: OWN_TWO, token: null },
+      { url: HK },
+      { url: MAIN },
+      { url: OWN_DOMAIN, token: null },
+    ])
+  })
 })

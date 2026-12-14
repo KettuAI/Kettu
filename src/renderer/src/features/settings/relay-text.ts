@@ -2,13 +2,22 @@
 
 import { useTranslation } from 'react-i18next'
 import type { RelayStatus } from '@shared/remote/relay-host'
-import { relaySummary, type RemoteStatus } from '@shared/remote/status'
+import { relaySummary, type OwnRelayReport, type RemoteStatus } from '@shared/remote/status'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useCloudOffHere } from './use-cloud-off-here'
 
-/** Whether devices may reach the host through at least one relay (official or own). */
+function enabledOwnReports(status: RemoteStatus | null): OwnRelayReport[] {
+  const relay = status?.relay
+  if (!relay) return []
+  if (relay.ownRelays && relay.ownRelays.length > 0) {
+    return relay.ownRelays.filter((entry) => entry.enabled !== false)
+  }
+  return relay.own ? [relay.own] : []
+}
+
+/** Whether devices may reach the host through at least one relay (cloud or self-hosted). */
 export function relayInUse(status: RemoteStatus | null): boolean {
-  return status?.relay?.state === 'on' || Boolean(status?.relay?.own)
+  return status?.relay?.state === 'on' || enabledOwnReports(status).length > 0
 }
 
 /**
@@ -26,47 +35,64 @@ export function useRelayLine(status: RemoteStatus | null): {
   const onHost = useHostContext()
   const cloudOff = useCloudOffHere()
   const relay = status?.relay
-  const own = relay?.own ?? null
-  const host = own ? relayHostName(own.url) : ''
+  const owns = enabledOwnReports(status)
+  const primaryOwn = owns[0] ?? null
+  const connectedOwns = owns.filter((entry) =>
+    entry.connection ? entry.connection.state === 'connected' : entry.rtt !== null,
+  )
+  const ownLabel = (entry: OwnRelayReport): string => entry.name?.trim() || relayHostName(entry.url)
+  const host = primaryOwn ? ownLabel(primaryOwn) : ''
+  const connectedOwnHost = connectedOwns[0] ? ownLabel(connectedOwns[0]) : host
   const officialRelay = cloudOff ? undefined : relay
   const officialStates =
     officialRelay?.state === 'on' ? officialRelay.relays.map((r) => r.connection) : []
-  const ownConn = own?.connection ?? null
 
   const officialConnected = officialStates.some((c) => c.state === 'connected')
-  const ownConnected = ownConn?.state === 'connected'
+  const ownConnected = connectedOwns.length > 0
 
   const officialError = officialRelay?.state === 'on' ? firstError(officialRelay.relays) : null
   const officialAuthProblem =
     officialRelay?.state === 'on' ? (officialRelay.authProblem ?? null) : null
-  const ownError =
-    ownConn && (ownConn.state === 'retrying' || ownConn.state === 'refused') ? ownConn.error : null
+  const firstOwnError = (() => {
+    for (const entry of owns) {
+      const conn = entry.connection
+      if (conn && (conn.state === 'retrying' || conn.state === 'refused')) return conn.error
+    }
+    return null
+  })()
 
   const conflict =
-    officialStates.some((c) => c.state === 'conflict') || ownConn?.state === 'conflict'
+    officialStates.some((c) => c.state === 'conflict') ||
+    owns.some((entry) => entry.connection?.state === 'conflict')
   const anyConnected = officialConnected || ownConnected
   const anyConnecting =
     !anyConnected &&
     (officialStates.some((c) => c.state === 'connecting') ||
-      ownConn?.state === 'connecting' ||
-      (own !== null && ownConn === null && own.rtt === null))
+      owns.some(
+        (entry) =>
+          entry.connection?.state === 'connecting' || (!entry.connection && entry.rtt === null),
+      ))
   const failed =
     !anyConnected &&
-    (conflict || officialError !== null || ownError !== null || officialAuthProblem !== null)
+    (conflict || officialError !== null || firstOwnError !== null || officialAuthProblem !== null)
   const problemIsOwnOnly =
-    own !== null &&
+    owns.length > 0 &&
     !officialError &&
     !officialAuthProblem &&
-    (ownError !== null || ownConn?.state === 'conflict')
-  const error = ownError ?? officialError
+    (firstOwnError !== null || owns.some((entry) => entry.connection?.state === 'conflict'))
+  const error = firstOwnError ?? officialError
   const group = errorGroup(error)
 
-  const summary = cloudOff && !own ? null : relaySummary(relay)
+  const summary = cloudOff && owns.length === 0 ? null : relaySummary(relay)
   const part =
     officialConnected && ownConnected
-      ? t('remote.status.relaysBoth', { host })
+      ? connectedOwns.length > 1
+        ? t('remote.status.relaysBothMany', { count: connectedOwns.length })
+        : t('remote.status.relaysBoth', { host: connectedOwnHost })
       : ownConnected
-        ? t('remote.status.ownRelay', { host })
+        ? connectedOwns.length > 1
+          ? t('remote.status.ownRelaysMany', { count: connectedOwns.length })
+          : t('remote.status.ownRelay', { host: connectedOwnHost })
         : officialConnected
           ? t('remote.status.relay')
           : null
@@ -94,7 +120,7 @@ export function useRelayLine(status: RemoteStatus | null): {
       : null,
     connecting: !anyConnecting
       ? null
-      : own && officialStates.length === 0
+      : owns.length > 0 && officialStates.length === 0
         ? t('remote.relay.own.connecting', { host })
         : t('remote.relay.connecting'),
     signInHint:

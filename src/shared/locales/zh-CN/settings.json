@@ -2797,7 +2797,13 @@
       "bothRelays": "Kettu 中继与自建中继",
       "bothRelaysAt": "Kettu 中继与 {{host}}",
       "dualRelayBadge": "双中继",
-      "noRelay": "无中继 · 仅直连"
+      "noRelay": "无中继 · 仅直连",
+      "communityRelay": "社区赞助池",
+      "communityAt": "社区赞助池 · {{region}}",
+      "communityShort": "社区池 · {{region}}",
+      "ownRelayShort": "自建 · {{name}}",
+      "multiRelayBadge": "{{count}} 个中继",
+      "multiRelayCount": "已配置 {{count}} 个中继"
     },
     "relayNodes": {
       "group": "官方中继路由",
@@ -2823,7 +2829,9 @@
       "state": {
         "inUse": "使用中",
         "standby": "备用"
-      }
+      },
+      "officialGroupLabel": "官方中继节点",
+      "communityGroupLabel": "社区赞助池节点"
     },
     "naming": {
       "group": "名称",
@@ -2996,7 +3004,14 @@
         "official": "仅官方",
         "noteAuto": "直连优先；无直连时在官方中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至官方中继（局域网直连始终优先）。",
-        "noteOfficial": "仅通过 Kettu 官方中继连接此电脑，跳过其自建中继（遵循「电脑 › 官方中继路由」的区域偏好）。"
+        "noteOfficial": "仅通过 Kettu 官方中继连接此电脑，跳过其自建中继（遵循「电脑 › 官方中继路由」的区域偏好）。",
+        "descriptionMulti": "这台电脑配置了多个中继。可选择遵循宿主机优先级、自动择优，或为本机指定偏好的中继。",
+        "follow": "跟随宿主机",
+        "prefer": "指定偏好",
+        "preferList": "为这台电脑选择偏好的中继",
+        "preferTarget": "优先 {{target}}",
+        "noteFollow": "严格遵循 {{name}} 上设定的中继优先级与自动故障切换顺序（局域网直连始终优先）。",
+        "notePrefer": "连接 {{name}} 时优先走「{{target}}」，不可用时自动故障切换到其他已配置中继（局域网直连始终优先）。"
       },
       "dualRelayNote": "若全局关闭官方中继，本机的自建中继通道仍会独立保持连接，不会被误断开。",
       "addresses": "局域网直连地址",
@@ -3117,6 +3132,20 @@
         "foreign": "{{name}} 上的 {{path}} 不是 Kettu 的安装脚本装的，所以那里的 Kettu 没有动。",
         "running": "{{name}} 上还有一个 Kettu daemon 在服务之外运行，比如用 kettu run 起的。它的服务已经移除；在那台机器上停掉这个 daemon 后再试。",
         "failed": "没能从 {{name}} 卸载 Kettu。"
+      },
+      "channelOfficialPro": "官方中继（Pro）",
+      "channelCommunity": "社区赞助池",
+      "failoverBadge": "已故障切换",
+      "failoverFrom": "已从 #1 {{primary}} 自动切换",
+      "rdPath": {
+        "name": "远程桌面数据路径",
+        "badgeDirectP2p": "仅直连 / P2P",
+        "badgeRelayReady": "直连 / P2P + 中继兜底",
+        "directOnly": "始终优先直连 / P2P，当前未配置可承载视频的中继。",
+        "directOnlySkipCommunity": "仅直连 / P2P（自动跳过社区赞助池，社区池不承载视频流）。",
+        "withFallback": "直连 / P2P 优先 → {{relays}}",
+        "withFallbackSkipCommunity": "直连 / P2P 优先 → {{relays}}（跳过社区赞助池）",
+        "communitySkippedShort": "不承载远程桌面视频流"
       }
     },
     "web": {
@@ -3398,7 +3427,12 @@
       "cmdRelayKettuOff": "关闭官方 Kettu 中继",
       "cmdRelayOwnOn": "开启已保存的自建中继",
       "cmdRelayOwnOff": "关闭已保存的自建中继",
-      "cmdPair": "在主机终端生成配对二维码与链接"
+      "cmdPair": "在主机终端生成配对二维码与链接",
+      "cmdRelayList": "查看全部已配置中继、优先级顺序与连接状态",
+      "cmdRelayAdd": "通过链接添加一个新的自建中继",
+      "cmdRelayOrder": "调整各中继的故障切换优先级顺序",
+      "cmdRelayModePriority": "切回按顺序优先并自动故障切换",
+      "cmdRelayModeAuto": "切换为自动测速择优"
     },
     "status": {
       "on": "已打开",
@@ -3425,7 +3459,9 @@
       "firewall": "内网里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
       "relay": "在哪都连得上",
       "ownRelay": "经 {{host}}",
-      "relaysBoth": "经 Kettu 中继与 {{host}}"
+      "relaysBoth": "经 Kettu 中继与 {{host}}",
+      "ownRelaysMany": "经 {{count}} 个自建中继",
+      "relaysBothMany": "经 Kettu 中继与 {{count}} 个自建中继"
     },
     "hostName": {
       "name": "这台电脑的名字",
@@ -3599,7 +3635,8 @@
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。"
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。",
+      "ownRelaysMany": "配对链接也会包含当前启用的 {{count}} 个自建中继。"
     },
     "device": {
       "rename": "改名",
@@ -3772,7 +3809,9 @@
         "pinned": "电脑、iPhone、iPad 和 Android 手机上的 Kettu 应用都能连。浏览器没法按指纹认证书，要用有域名的中继。",
         "local": "本地模式下 Kettu 不向自己的服务发送任何东西。中继是你自己的，所以照用。",
         "switch_web": "Kettu 先检查中继和密钥，过了才启用。现在在线的设备马上同步过去；不在线的设备下次在内网连到 {{host}} 时更新，或在设备上粘贴新的配对链接更新。",
-        "own_web": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。"
+        "own_web": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。",
+        "multi": "同一局域网内的设备始终优先直连。在线设备会立刻同步最新中继组合；离线设备在下次重连时自动更新。",
+        "multi_web": "与 {{host}} 同一局域网内的设备始终优先直连。在线设备会立刻同步最新中继组合；离线设备在下次重连时自动更新。"
       },
       "confirm": {
         "offTitle": "切换到不用中继？",
@@ -3848,6 +3887,75 @@
           "invalid_name": "中继名称不能超过 64 个字符，且不能包含控制字符。"
         },
         "keyHint_web": "只存在 {{host}} 上，任何设备（包括这台）都读不回来。"
+      },
+      "comboGroup": "中继组合与故障切换",
+      "comboDescription": "自由组合官方中继、社区赞助池与多个自建中继，拖动或上下移动即可设定故障切换顺序。",
+      "comboDescription_web": "在 {{host}} 上组合使用官方中继、社区赞助池与自建中继。",
+      "measureAll": "全部测速",
+      "drawerRegions": "已连入与备用区域节点",
+      "combo": {
+        "strategyName": "路由策略",
+        "strategyDescPriority": "严格按下方列表顺序连接；高优先级中继不可用时自动故障切换到下一顺位。",
+        "strategyDescAuto": "持续比较已启用中继的实测延迟，自动选择当前最快的可达路径。",
+        "modePriority": "按顺序优先",
+        "modeAuto": "自动择优",
+        "previewLabel": "实时生效路径预览",
+        "previewNormal": "常规会话",
+        "previewRd": "远程桌面",
+        "lanDirect": "局域网直连",
+        "directP2pFirst": "直连 / P2P 优先",
+        "rdSkipsCommunity": "（自动跳过社区赞助池）",
+        "officialName": "官方中继",
+        "officialShort": "官方中继",
+        "officialDesc": "Kettu 官方高可用节点 · 支持远程桌面转发",
+        "officialProNote": "Pro 会员专享 · 高可用官方节点，支持跨网远程桌面转发",
+        "officialSignedOut": "登录 Kettu 账号后即可启用官方中继。",
+        "communityName": "社区赞助池",
+        "communityShort": "社区池",
+        "communityDesc": "社区共享池含主中继兜底 · 不承载远程桌面画面",
+        "communityLocal": "本地模式下不可用。可在「通用」中重新开启 Kettu 云服务。",
+        "communitySignedOut": "登录 Kettu 账号后即可使用社区赞助池。",
+        "proBadge": "Pro",
+        "freeBadge": "免费",
+        "freeUnlimitedBadge": "免费 · 不限流量",
+        "communityBadge": "社区池",
+        "selfHostedBadge": "自建",
+        "selfHostedPinnedBadge": "自建 · 证书固定",
+        "lockedPro": "需 Pro",
+        "lockedLocal": "本地模式",
+        "lockedSignedOut": "未登录",
+        "stateOff": "已关闭",
+        "upgradePro": "升级 Pro",
+        "supportsRd": "支持远程桌面",
+        "rankPrimary": "#1 主选",
+        "rankBackup": "#2 备选",
+        "connectedRegions_other": "已连接 · {{count}} 个区域",
+        "nodesCount_other": "{{count}} 个节点",
+        "dragLabel": "拖动调整 {{name}} 的优先级",
+        "moveUp": "上移 {{name}}",
+        "moveDown": "下移 {{name}}",
+        "moveToTop": "置顶为 #1",
+        "editOwn": "编辑 / 重命名…",
+        "replaceKey": "更换访问密钥…",
+        "removeOwn": "移除",
+        "moreActions": "{{name}} 的更多操作",
+        "addOwn": "添加自建中继",
+        "addConfirm": "检查并添加",
+        "saveConfirm": "检查并保存",
+        "limitReachedHint": "已达最多保存 {{max}} 个自建中继上限",
+        "ownQuota": "已保存 {{saved}} / {{maxSaved}} · 已启用 {{enabled}} / {{maxEnabled}}",
+        "ownEmptyHint": "部署自建 kettu-relay，获得私有主备容灾与远程桌面转发",
+        "aliasLabel": "显示名称（可选）",
+        "aliasPlaceholder": "例如：家里 VPS",
+        "aliasHint": "便于在中继列表和已配对设备中识别的别名（最多 64 字符）。",
+        "disableOneTitle": "确定关闭这个中继？",
+        "disableOneBody_other": "当前有 {{count}} 台已配对设备离线，关闭后它们仍会尝试该中继，直到经其他已启用中继或局域网重新连入。",
+        "disableOneBody_web_other": "当前有 {{count}} 台已配对设备离线，关闭后它们仍会尝试该中继，直到经其他已启用中继或局域网重新连入 {{host}}。",
+        "disableOneWarning": "其余已启用的中继会继续保持连接；在线设备立刻同步，离线设备将在重连后自动更新。",
+        "disableOneConfirm": "关闭该中继",
+        "removeTitle": "移除这个自建中继？",
+        "removeBody": "将从本机移除「{{name}}」并删除其保存的访问密钥。之后仍可随时粘贴链接重新添加。",
+        "removeConfirm": "移除中继"
       }
     },
     "discoverable": {
@@ -5222,7 +5330,11 @@
       "ownRelayProbeFailed": "无法连接自建中继，未能检测同步能力",
       "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
-      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
+      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。",
+      "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
+      "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
+      "syncSupportedBadge": "支持同步",
+      "syncUnsupportedBadge": "暂不支持同步"
     },
     "danger": {
       "group": "危险操作",
@@ -5276,7 +5388,8 @@
       "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
       "selectPluginBackend": "选择插件后端",
-      "openMarketplace": "去 Marketplace 查看"
+      "openMarketplace": "去 Marketplace 查看",
+      "useOwnRelayNamed": "使用 {{relay}} 同步"
     },
     "dialogs": {
       "cancel": "取消",

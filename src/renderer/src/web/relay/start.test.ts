@@ -34,6 +34,19 @@ describe('web relay client dual-relay support', () => {
         OWN,
       ),
     ).toBe(false)
+    expect(
+      isRelayAtOrigin(
+        {
+          id: relayId,
+          urls: [MAIN],
+          owns: [
+            { id: 'primary', name: 'Primary', url: 'https://other.example.com' },
+            { id: 'backup', name: 'Backup', url: OWN },
+          ],
+        },
+        OWN,
+      ),
+    ).toBe(true)
   })
 })
 

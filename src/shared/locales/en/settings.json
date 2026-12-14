@@ -2823,7 +2823,13 @@
       "bothRelays": "Kettu relay & own relay",
       "bothRelaysAt": "Kettu relay & {{host}}",
       "dualRelayBadge": "Dual relay",
-      "noRelay": "No relay · direct only"
+      "noRelay": "No relay · direct only",
+      "communityRelay": "Community Sponsored Pool",
+      "communityAt": "Community Sponsored Pool · {{region}}",
+      "communityShort": "Community · {{region}}",
+      "ownRelayShort": "Self-hosted · {{name}}",
+      "multiRelayBadge": "{{count}} relays",
+      "multiRelayCount": "{{count}} relays configured"
     },
     "relayNodes": {
       "group": "Official relay routing",
@@ -2849,7 +2855,9 @@
       "state": {
         "inUse": "In use",
         "standby": "Standing by"
-      }
+      },
+      "officialGroupLabel": "Official Relay",
+      "communityGroupLabel": "Community Sponsored Pool"
     },
     "naming": {
       "group": "Name",
@@ -3024,7 +3032,14 @@
         "official": "Official only",
         "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between official and own relays with automatic failover.",
         "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the official relay if unreachable (direct LAN always comes first).",
-        "noteOfficial": "Route through the official Kettu relay instead of its own relay (follows your region preference under Computers › Official relay routing)."
+        "noteOfficial": "Route through the official Kettu relay instead of its own relay (follows your region preference under Computers › Official relay routing).",
+        "descriptionMulti": "This computer advertises multiple relays. Choose whether to follow its host priority, pick the fastest path, or prefer a specific relay.",
+        "follow": "Follow host",
+        "prefer": "Prefer",
+        "preferList": "Preferred relay for this computer",
+        "preferTarget": "Prefer {{target}}",
+        "noteFollow": "Follows {{name}}’s configured relay priority and failover order (Direct LAN always comes first).",
+        "notePrefer": "Prioritizes {{target}} when relaying to {{name}}, automatically failing over to other configured relays if unavailable (Direct LAN always comes first)."
       },
       "dualRelayNote": "Even if the official relay is turned off globally, this computer’s own relay stays connected independently.",
       "addresses": "LAN direct address",
@@ -3145,6 +3160,20 @@
         "foreign": "{{path}} on {{name}} was not installed by Kettu’s install script, so Kettu there was left as it is.",
         "running": "A Kettu daemon still runs on {{name}} outside its service, as kettu run does. Its service was removed; stop that daemon there and try again.",
         "failed": "Could not uninstall Kettu from {{name}}."
+      },
+      "channelOfficialPro": "Official Relay (Pro)",
+      "channelCommunity": "Community Sponsored Pool",
+      "failoverBadge": "Failover",
+      "failoverFrom": "Failed over from #1 {{primary}}",
+      "rdPath": {
+        "name": "Remote Desktop path",
+        "badgeDirectP2p": "Direct / P2P only",
+        "badgeRelayReady": "Direct / P2P + Relay",
+        "directOnly": "Always tries Direct / P2P first. No video-capable relay is configured.",
+        "directOnlySkipCommunity": "Direct / P2P only — skips Community Sponsored Pool (does not carry video).",
+        "withFallback": "Direct / P2P first → {{relays}}",
+        "withFallbackSkipCommunity": "Direct / P2P first → {{relays}} (skips Community Sponsored Pool)",
+        "communitySkippedShort": "Excludes Remote Desktop video"
       }
     },
     "web": {
@@ -3429,7 +3458,12 @@
       "cmdRelayKettuOff": "Turn off the official Kettu relay",
       "cmdRelayOwnOn": "Turn on your saved self-hosted relay",
       "cmdRelayOwnOff": "Turn off your saved self-hosted relay",
-      "cmdPair": "Generate a pairing QR code and link on the host"
+      "cmdPair": "Generate a pairing QR code and link on the host",
+      "cmdRelayList": "List configured relays, priority order, and live status",
+      "cmdRelayAdd": "Add a self-hosted relay from its link",
+      "cmdRelayOrder": "Set the failover priority order across relays",
+      "cmdRelayModePriority": "Follow priority order with automatic failover",
+      "cmdRelayModeAuto": "Automatically pick the fastest reachable relay"
     },
     "status": {
       "on": "On",
@@ -3457,7 +3491,9 @@
       "firewall": "Devices on your local network connect to it directly, so the system may ask once whether Kettu can accept incoming connections.",
       "relay": "reachable from anywhere",
       "ownRelay": "through {{host}}",
-      "relaysBoth": "via Kettu relay & {{host}}"
+      "relaysBoth": "via Kettu relay & {{host}}",
+      "ownRelaysMany": "Via {{count}} self-hosted relays",
+      "relaysBothMany": "Via Kettu relay & {{count}} self-hosted relays"
     },
     "hostName": {
       "name": "This computer’s name",
@@ -3637,7 +3673,8 @@
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN."
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN.",
+      "ownRelaysMany": "Pairing also includes your {{count}} enabled self-hosted relays."
     },
     "device": {
       "rename": "Rename",
@@ -3810,7 +3847,9 @@
         "pinned": "The Kettu apps on computers, iPhones, iPads and Android phones reach it. Browsers can’t check a pinned certificate, so they need a relay with a domain.",
         "local": "In Local mode Kettu sends nothing to its own services. Your relay is yours, so it stays.",
         "switch_web": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect to {{host}} on your local network, or when you paste a new pairing link on the device.",
-        "own_web": "Your own relay works alone or alongside the official relay. Your Kettu account still sends {{host}}’s notifications to your iPhone."
+        "own_web": "Your own relay works alone or alongside the official relay. Your Kettu account still sends {{host}}’s notifications to your iPhone.",
+        "multi": "Devices on your local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect.",
+        "multi_web": "Devices on {{host}}’s local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect."
       },
       "confirm": {
         "offTitle": "Switch to no relay?",
@@ -3896,6 +3935,79 @@
           "invalid_name": "Relay name must be at most 64 characters without control characters."
         },
         "keyHint_web": "Kept on {{host}} only. Devices, this one included, never get it back."
+      },
+      "comboGroup": "Relay combination & failover",
+      "comboDescription": "Combine Official Relay, Community Sponsored Pool, and your own self-hosted relays. Drag to set failover priority.",
+      "comboDescription_web": "Combine Official Relay, Community Sponsored Pool, and self-hosted relays on {{host}}.",
+      "measureAll": "Test all speeds",
+      "drawerRegions": "Active & standby regions",
+      "combo": {
+        "strategyName": "Routing strategy",
+        "strategyDescPriority": "Connects in the priority order below and automatically fails over when a higher-priority relay is unavailable.",
+        "strategyDescAuto": "Continuously compares measured latency across enabled relays and picks the fastest reachable path.",
+        "modePriority": "Priority",
+        "modeAuto": "Auto",
+        "previewLabel": "Live route preview",
+        "previewNormal": "Sessions",
+        "previewRd": "Remote Desktop",
+        "lanDirect": "LAN direct",
+        "directP2pFirst": "Direct / P2P first",
+        "rdSkipsCommunity": "(skips Community Sponsored Pool)",
+        "officialName": "Official Relay",
+        "officialShort": "Official",
+        "officialDesc": "Dedicated high-availability Kettu nodes · Supports Remote Desktop",
+        "officialProNote": "Included with Kettu Pro · Dedicated nodes with Remote Desktop relay support",
+        "officialSignedOut": "Sign in to your Kettu account to use Official Relay.",
+        "communityName": "Community Sponsored Pool",
+        "communityShort": "Community",
+        "communityDesc": "Shared community pool with main fallback · Excludes Remote Desktop video",
+        "communityLocal": "Unavailable in Local mode. Turn on Kettu services in General to use cloud relays.",
+        "communitySignedOut": "Sign in to your Kettu account to use the Community Sponsored Pool.",
+        "proBadge": "Pro",
+        "freeBadge": "Free",
+        "freeUnlimitedBadge": "Free · Unlimited",
+        "communityBadge": "Community",
+        "selfHostedBadge": "Self-hosted",
+        "selfHostedPinnedBadge": "Self-hosted · Pinned",
+        "lockedPro": "Pro required",
+        "lockedLocal": "Local mode",
+        "lockedSignedOut": "Sign in required",
+        "stateOff": "Off",
+        "upgradePro": "Upgrade to Pro",
+        "supportsRd": "Supports Remote Desktop",
+        "rankPrimary": "#1 Primary",
+        "rankBackup": "#2 Backup",
+        "connectedRegions_one": "Connected · {{count}} region",
+        "connectedRegions_other": "Connected · {{count}} regions",
+        "nodesCount_one": "{{count}} node",
+        "nodesCount_other": "{{count}} nodes",
+        "dragLabel": "Drag to reorder {{name}}",
+        "moveUp": "Move {{name}} up",
+        "moveDown": "Move {{name}} down",
+        "moveToTop": "Move to top",
+        "editOwn": "Edit / Rename…",
+        "replaceKey": "Replace key…",
+        "removeOwn": "Remove",
+        "moreActions": "More actions for {{name}}",
+        "addOwn": "Add self-hosted relay",
+        "addConfirm": "Check & add relay",
+        "saveConfirm": "Check & save",
+        "limitReachedHint": "Maximum {{max}} self-hosted relays saved",
+        "ownQuota": "Saved {{saved}} / {{maxSaved}} · Enabled {{enabled}} / {{maxEnabled}}",
+        "ownEmptyHint": "Run kettu-relay on your own server for private failover & Remote Desktop",
+        "aliasLabel": "Display name (optional)",
+        "aliasPlaceholder": "e.g. Home VPS",
+        "aliasHint": "Friendly label shown in your relay chain and paired devices (up to 64 characters).",
+        "disableOneTitle": "Turn off this relay?",
+        "disableOneBody_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects through another active relay or your local network.",
+        "disableOneBody_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect through another active relay or your local network.",
+        "disableOneBody_web_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects to {{host}} through another active relay or the local network.",
+        "disableOneBody_web_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect to {{host}} through another active relay or the local network.",
+        "disableOneWarning": "Other enabled relays stay connected. Online devices update immediately; offline devices sync automatically after reconnecting.",
+        "disableOneConfirm": "Turn off relay",
+        "removeTitle": "Remove self-hosted relay?",
+        "removeBody": "Remove “{{name}}” and delete its saved access key from this computer. You can add it again later with its relay link.",
+        "removeConfirm": "Remove relay"
       }
     },
     "discoverable": {
@@ -5300,7 +5412,11 @@
       "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."
+      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds.",
+      "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
+      "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
+      "syncSupportedBadge": "Sync supported",
+      "syncUnsupportedBadge": "Sync unavailable"
     },
     "danger": {
       "group": "Danger zone",
@@ -5355,7 +5471,8 @@
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
       "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
       "selectPluginBackend": "Select plugin backend",
-      "openMarketplace": "View in Marketplace"
+      "openMarketplace": "View in Marketplace",
+      "useOwnRelayNamed": "Use {{relay}} for sync"
     },
     "dialogs": {
       "cancel": "Cancel",

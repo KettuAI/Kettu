@@ -41,6 +41,7 @@ import {
 import { LoadColumns } from './host-load'
 import { closeRequest } from './pair-close'
 import { relayLatencyTier } from './relay-latency'
+import { buildHostRelayChain } from './relay-ui-model'
 import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { ControlError, IconAction, Pill, Segmented, SetButton, SettingSwitch } from './controls'
@@ -346,14 +347,14 @@ export function AddHostButton() {
   )
 }
 
-/** Compact live route pill for an online host, plus a Dual relay badge when both relays exist. */
+/** Compact live route pill for an online host, plus a multi-relay count badge when >= 2 relays exist. */
 export function HostRoutePill({ host, showDual = true }: { host: HostStatus; showDual?: boolean }) {
   const { t } = useTranslation('settings')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const badge = hostRouteBadge(t, host, relayNodes)
-  const dual = showDual && hostHasDualRelay(host, mainRelayUrl)
-  if (!badge && !dual) return null
+  const chainCount = showDual ? buildHostRelayChain(host, relayNodes, mainRelayUrl).length : 0
+  if (!badge && chainCount < 2) return null
   const tier = badge ? relayLatencyTier(badge.rtt) : null
   const ms = tier !== null && badge?.rtt != null ? Math.round(badge.rtt) || 0 : null
   return (
@@ -376,7 +377,8 @@ export function HostRoutePill({ host, showDual = true }: { host: HostStatus; sho
           </span>
         </Pill>
       )}
-      {dual && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
+      {chainCount === 2 && <Pill>{t('hosts.via.dualRelayBadge')}</Pill>}
+      {chainCount > 2 && <Pill>{t('hosts.via.multiRelayBadge', { count: chainCount })}</Pill>}
     </>
   )
 }
@@ -529,15 +531,16 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
 export function HostRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const selfVersion = useHostsStore((s) => s.status?.self.version ?? null)
-  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
   const displayName = hostDisplayName(host)
   const online = host.connection.state === 'online'
-  const dual = hostHasDualRelay(host, mainRelayUrl)
+  const multi = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const routePrefNote =
-    dual && host.relayRoute && host.relayRoute !== 'auto'
-      ? hostRelayRouteLabel(t, host.relayRoute)
+    multi && host.relayRoute && host.relayRoute !== 'follow'
+      ? hostRelayRouteLabel(t, host.relayRoute, host, relayNodes)
       : null
-  const baseLine = hostRowLine(t, host, selfVersion, mainRelayUrl)
+  const baseLine = hostRowLine(t, host, selfVersion, mainRelayUrl, relayNodes)
   const line = [baseLine, routePrefNote].filter((part): part is string => !!part).join(' \u00b7 ')
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (

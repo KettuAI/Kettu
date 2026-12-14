@@ -12,6 +12,37 @@ import {
 } from '@shared/remote/relay-regions'
 import type { PairedDevice } from '@shared/remote/device'
 
+export {
+  buildHostRelayChain,
+  buildRelayChainEntries,
+  buildRoutePreview,
+  classifyHostActiveRoute,
+  groupClientCloudRelays,
+  hostHasMultiRelay,
+  hostRelayRouteFromSlot,
+  hostRemoteDesktopPath,
+  isHostOnCommunityRelay,
+  moveRelaySlotByDelta,
+  moveRelaySlotByIndex,
+  moveRelaySlotToTop,
+  multiRelayDisableWarning,
+  parseHostRelayRouteUi,
+  relayHostLabel,
+  type GroupedCloudRelayNodes,
+  type HostActiveRouteInfo,
+  type HostActiveRouteKind,
+  type HostRelayChainItem,
+  type HostRelayPreferenceMode,
+  type HostRelayPreferenceUi,
+  type HostRemoteDesktopPath,
+  type MultiRelayDisableWarning,
+  type RelayChainEntry,
+  type RelayLockedReason,
+  type RelaySlotKind,
+  type RoutePreview,
+  type RoutePreviewStep,
+} from '@shared/remote/relay-ui-model'
+
 /**
  * Normalizes a persisted global relay preference for the official-only routing UI.
  * Any legacy `own:...` preference falls back to `'auto'` because per-host own relay preference
