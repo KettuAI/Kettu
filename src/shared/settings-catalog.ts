@@ -1395,6 +1395,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('notifications', 'error', (file) => file.notifications.error),
   },
+  'notifications.bot-work': {
+    section: 'notifications',
+    row: 'bot-work',
+    group: 'notifications.groups.when',
+    name: 'notifications.botWork.name',
+    description: 'notifications.botWork.description',
+    keywords: 'notifications.botWork.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('notifications', 'botWork', (file) => file.notifications.botWork),
+  },
   'notifications.updates': {
     section: 'notifications',
     row: 'updates',

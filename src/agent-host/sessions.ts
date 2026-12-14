@@ -426,6 +426,7 @@ import {
   permissionDiffCounts,
   replySummary,
   requestText,
+  turnEndedSoundScenario,
 } from './attention'
 import type { AgentInboxKind } from '@shared/agent-inbox'
 import {
@@ -10597,7 +10598,7 @@ export class SessionManager {
 
   /** True when `sessionId` is a Bot-owned work session (`origin: 'bot_work'`). */
   isBotWork(sessionId: string): boolean {
-    return this.records.get(sessionId)?.origin === 'bot_work'
+    return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.origin === 'bot_work'
   }
 
   /** Whether a local session (or its active turns, subagents, or background work) is currently running. */
@@ -28965,14 +28966,7 @@ export class SessionManager {
     changed: number,
   ): void {
     const text = reply ?? turnEndText(stopReason)
-    const soundScenario: NotificationSoundScenario | undefined =
-      live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
-        ? 'bot'
-        : live.record.origin === 'subagent' ||
-            live.record.origin === 'task' ||
-            live.record.startedBy !== undefined
-          ? 'subtask'
-          : undefined
+    const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
     const attentionMeta =
       changed > 0 || soundScenario
         ? {

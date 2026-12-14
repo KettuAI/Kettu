@@ -160,6 +160,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.turnEnded',
   'notifications.error',
   'notifications.routines',
+  'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
   'notifications.sound',

@@ -3,11 +3,13 @@
 
 import path from 'node:path'
 import { diffHunkStats } from '@shared/diff-hunks'
+import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
   previewsCommand,
   type PendingPermission,
   type PendingQuestion,
+  type SessionView,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
@@ -265,4 +267,35 @@ export function changedFiles(thread: ThreadState): number {
     for (const item of entry.content) if (item.type === 'diff') paths.add(item.path)
   }
   return paths.size
+}
+
+/** Resolves the notification sound scenario override for a finished turn, if any. */
+export function turnEndedSoundScenario(
+  origin: SessionView['origin'],
+  startedBy?: string,
+): NotificationSoundScenario | undefined {
+  if (origin === 'bot_main') return 'bot'
+  if (
+    origin === 'bot_work' ||
+    origin === 'subagent' ||
+    origin === 'task' ||
+    startedBy !== undefined
+  ) {
+    return 'subtask'
+  }
+  return undefined
+}
+
+/**
+ * Whether a session attention event should be suppressed before emitting `host:attention`.
+ * Bot work sessions (`bot_work`) stay silent on `turn-ended` and `error` by default because
+ * approvals and final summaries surface in the Bot's main conversation; users can opt in via
+ * `notifications.botWork`.
+ */
+export function shouldSuppressBotWorkAttention(
+  kind: 'permission' | 'turn-ended' | 'error',
+  isBotWork: boolean,
+  notifyBotWork: boolean,
+): boolean {
+  return isBotWork && (kind === 'turn-ended' || kind === 'error') && !notifyBotWork
 }
