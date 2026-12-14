@@ -93,6 +93,7 @@ import {
   effectiveModeOf,
   effectiveTaskPermissionLevel,
   explicitTaskPermission,
+  isReadOnlyModeValue,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
@@ -1137,12 +1138,6 @@ export interface SessionMemoryDeps {
   ): Promise<{ entry: MemoryEntry; undo: string }>
   remove(scope: MemoryScope, id: string, by: MemorySource): Promise<{ undo: string; title: string }>
   undo(undoId: string): Promise<'undone' | 'changed' | 'gone'>
-}
-
-/** Whether a raw permission mode value represents an explicit read-only mode. */
-function isReadOnlyModeValue(value: string): boolean {
-  const normalized = value.trim().toLowerCase()
-  return normalized === 'read-only' || normalized === 'read_only' || normalized === 'readonly'
 }
 
 /** A memory write an agent made directly, as its thread records it. */
@@ -9508,7 +9503,7 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     // 权限边界完全由用户配置的资源授权与渠道上限决定，框架层面不再强行截断外部来源的 full 级别。
-    const level = params.level
+    const level: BotGrantLevel = isReadOnlyModeValue(params.mode) ? 'read' : params.level
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
@@ -16488,7 +16483,7 @@ export class SessionManager {
       role?: string
       /** Permission ceiling enforced on this session (e.g. remote Bot work sessions). */
       scope?: PermissionScope
-      /** Optional owner-only permission preset for remote Bot work sessions (`bot.sourceKind === 'main'`). */
+      /** Optional permission preset for remote Bot work sessions (`main`, or `full-access` for trusted `handoff`). */
       permissionMode?: WorkflowPermissionMode | null
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
@@ -16586,7 +16581,15 @@ export class SessionManager {
         : params.parentId !== undefined
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
           : this.projectOwnerOf(projectPath)
-    const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
+    const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
+    const explicitBotReadOnly = params.bot !== undefined && isReadOnlyModeValue(rawBotMode)
+    const ownerBotTier = explicitBotReadOnly
+      ? null
+      : params.bot?.sourceKind === 'main'
+        ? (params.permissionMode ?? null)
+        : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
+          ? 'full-access'
+          : null
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
@@ -16595,8 +16598,9 @@ export class SessionManager {
       const inherited = this.recordOf(params.parentId).worktree
       if (inherited) worktree = cloneWorktreeRecord(inherited)
     } else if (params.bot !== undefined) {
-      const botLevel: BotGrantLevel =
-        ownerBotTier !== null
+      const botLevel: BotGrantLevel = explicitBotReadOnly
+        ? 'read'
+        : ownerBotTier !== null
           ? grantLevelOfWorkflowPermission(ownerBotTier)
           : params.scope
             ? grantLevelOfScope(params.scope.level)
@@ -16678,6 +16682,13 @@ export class SessionManager {
         scope: params.scope ?? { level: 'edit', web: false },
         permissionMode: ownerBotTier,
         requestedMode: rawRequestedMode,
+      })
+    } else if (explicitBotReadOnly) {
+      this.configureScopedOrTieredPermission(live, {
+        agentId: params.agentId,
+        scope: scopeOfLevel('read'),
+        permissionMode: null,
+        requestedMode: rawRequestedMode ?? rawBotMode,
       })
     } else if (params.scope) {
       this.configureScopedOrTieredPermission(live, {
@@ -34877,16 +34888,19 @@ export class SessionManager {
     }
     const config = live?.thread.session.config ?? []
     const hasLiveConfig = live !== undefined && config.length > 0 && !isSyntheticOnlyConfig(config)
+    const savedMode = record.config ? this.savedModeRankOfRecord(record) : null
     const liveRank = hasLiveConfig
       ? this.starterRankFromConfig(record.agentId, config)
-      : record.config
-        ? this.starterRankFromRecord(record)
+      : savedMode?.hasMode
+        ? savedMode.rank
         : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (() => {
               const level = this.deps.botChatLevel?.(record.bot.botId, record.id) ?? null
               return level ? workflowPermissionRank(this.workflowPermissionOfBotLevel(level)) : null
             })()
-          : this.starterRankFromConfig(record.agentId, config)
+          : record.config
+            ? this.starterRankFromRecord(record)
+            : this.starterRankFromConfig(record.agentId, config)
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (record.origin === 'task') {
       if (hasLiveConfig && effectiveModeOf(record.agentId, config)?.planning) return 1
@@ -34900,12 +34914,15 @@ export class SessionManager {
     return liveRank
   }
 
-  /** 从已持久化会话记录的 config 字段恢复权限模式等级（用于休眠或重启后尚未唤醒的会话）。 */
-  private starterRankFromRecord(record: SessionRecord): ModeRank | null {
+  /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
+  private savedModeRankOfRecord(record: SessionRecord): {
+    hasMode: boolean
+    rank: ModeRank | null
+  } {
     const harness = harnessOf(record.agentId)
     const saved = record.config
     const piNative = harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
-    if (!saved) return isRanked(harness) && !piNative ? 1 : null
+    if (!saved) return { hasMode: false, rank: isRanked(harness) && !piNative ? 1 : null }
     const knownId = modeOptionIdFor(record.agentId)
     const cachedModeId =
       knownId === null
@@ -34915,11 +34932,17 @@ export class SessionManager {
       (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
       (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
       (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    if (piNative && rawMode === undefined) return null
     const planning =
       rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
-    if (!isRanked(harness)) return planning ? 1 : null
-    return starterRank(harness, rawMode, planning)
+    const hasMode = rawMode !== undefined || planning
+    if (piNative && rawMode === undefined) return { hasMode, rank: null }
+    if (!isRanked(harness)) return { hasMode, rank: planning ? 1 : null }
+    return { hasMode, rank: starterRank(harness, rawMode, planning) }
+  }
+
+  /** 从已持久化会话记录的 config 字段恢复权限模式等级（用于休眠或重启后尚未唤醒的会话）。 */
+  private starterRankFromRecord(record: SessionRecord): ModeRank | null {
+    return this.savedModeRankOfRecord(record).rank
   }
 
   private starterRankFromConfig(

@@ -265,6 +265,96 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it('preserves full-access permissionMode for handoff dispatches while keeping non-full handoffs scoped (#5780)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-handoff-1', branch: 'kettu/handoff' }))
+
+    const fullHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(fullHandoff.ok).toBe(true)
+    const fullPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(fullPayload?.permissionMode).toBe('full-access')
+    expect(fullPayload?.worktree).toEqual({ base: 'HEAD' })
+
+    // Non-full handoff stays scope-gated without forwarding an owner permissionMode.
+    callHost.mockClear()
+    const autoHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(autoHandoff.ok).toBe(true)
+    const autoPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(autoPayload?.permissionMode).toBeUndefined()
+    expect(autoPayload?.worktree).toEqual({ base: 'HEAD' })
+  })
+
+  it('narrows explicit read-only mode to read scope and skips worktree allocation (#5701)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-ro-1', branch: null }))
+
+    const roRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'read-only',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(roRes.ok).toBe(true)
+    const payload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(payload?.permissionMode).toBeUndefined()
+    expect(payload?.scope).toEqual({ level: 'read', web: true })
+    expect(payload?.worktree).toBeUndefined()
+    expect(payload?.options).toEqual({ model: 'o3', mode: 'read-only' })
+
+    // Explicit read-only still fails closed against older hosts without SESSION_SCOPE_FEATURE.
+    callHost.mockClear()
+    const oldHost = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'read-only',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldHost.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('forwards registerProject: false when dispatching to an extra authorized folder (#3472)', async () => {
     const callHost = vi.fn<
       (

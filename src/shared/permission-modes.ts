@@ -189,6 +189,13 @@ export function permissionModeRank(harness: RankedHarness, mode: string): ModeRa
   return Object.hasOwn(MODE_RANKS[harness], mode) ? MODE_RANKS[harness][mode]! : null
 }
 
+/** Whether a raw permission mode value represents an explicit read-only mode. */
+export function isReadOnlyModeValue(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'read-only' || normalized === 'read_only' || normalized === 'readonly'
+}
+
 /** 校验某原生权限模式是否在 Bot 对话入口上限（read / write / commands / full）允许范围内。 */
 export function botModeAllowedByCeiling(
   agentId: AgentId,

@@ -197,6 +197,39 @@ describe('createWorktreeGit', () => {
     expect(unmergedState.merged).toBe(false)
   })
 
+  it('does not mark a branch merged when cherry-picked commits sit beside a merge commit with unique changes (#5738)', async () => {
+    const record = await create('merge-with-unique-fix')
+    await commit(record.path, 'topic.txt', 'topic\n')
+    const topicCommit = git(record.path, 'rev-parse', 'HEAD').trim()
+
+    await commit(project, 'upstream.txt', 'upstream\n')
+    git(record.path, 'merge', '--no-ff', '--no-commit', 'main')
+    await writeFile(path.join(record.path, 'fix.txt'), 'unique merge fix\n')
+    git(record.path, 'add', 'fix.txt')
+    git(record.path, 'commit', '-q', '-m', 'merge main with unique fix')
+
+    // Cherry-pick only the non-merge commit onto main; fix.txt exists only on the branch merge commit.
+    git(project, 'cherry-pick', topicCommit)
+    expect(await isThere(path.join(project, 'fix.txt'))).toBe(false)
+
+    const unmerged = await worktrees.inspect(project, record)
+    expect(unmerged.merged).toBe(false)
+    expect(unmerged.uncommitted).toBe(0)
+
+    // Cleanup with branch: 'delete' must preserve the branch ref while unique merge changes remain unmerged.
+    expect(
+      await worktrees.remove(project, record, { branch: 'delete', expected: unmerged }),
+    ).toEqual({ branchDeleted: false })
+    expect(git(project, 'branch', '--list', record.branch).trim()).not.toBe('')
+    expect(await isThere(path.join(project, 'fix.txt'))).toBe(false)
+
+    // Once main actually incorporates the branch's merge changes, inspect reports merged: true.
+    git(project, 'merge', '--squash', '-q', record.branch)
+    git(project, 'commit', '-q', '-m', 'squash merge including fix')
+    expect(await isThere(path.join(project, 'fix.txt'))).toBe(true)
+    expect((await worktrees.inspect(project, record)).merged).toBe(true)
+  })
+
   it('handles a folder deleted outside Kettu and a branch that is gone', async () => {
     const record: WorktreeRecord = await create('gone one')
     await rm(record.path, { recursive: true, force: true })
