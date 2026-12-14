@@ -2165,7 +2165,7 @@ export function Composer({
               </p>
             )}
             <span className="kettu-tray__group kettu-tray__group--end">
-              <SpeedButton speed={session.speed} running={activeRunning} />
+              <SpeedButton speed={session.speed} />
               <CacheButton
                 cache={timed}
                 lastRequest={session.lastRequest}
