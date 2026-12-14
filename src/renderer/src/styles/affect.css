@@ -10210,8 +10210,9 @@ body[data-composer-menu-open] .kettu-toasts {
   min-height: calc(var(--thread-prose-size, 14px) * 1.55);
   overflow: hidden;
 }
-/* 图片附件右上角关闭按钮：写在非分层样式中覆盖 ChatComposer 的 `:where(.ui-ccc__body) button` 重置，
-   与 rounded-2xl (16px) 同心内嵌（6px + 10px = 16px），在深色/浅色图片与双主题下均保持清晰克制的对比度。 */
+/* Image attachment top-right remove button: unlayered so it overrides ChatComposer's
+   `:where(.ui-ccc__body) button` reset, tucked concentrically inside `rounded-2xl`
+   (6px + 10px = 16px), hidden at rest and revealed on tile hover or keyboard focus. */
 .kettu-attachment-remove {
   position: absolute;
   top: 6px;
@@ -10231,11 +10232,20 @@ body[data-composer-menu-open] .kettu-toasts {
     0 1px 3px color-mix(in srgb, var(--viewer-scrim) 35%, transparent);
   backdrop-filter: blur(var(--blur-subtle));
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
   transition:
+    opacity var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard),
     transform var(--duration-fast) var(--ease-standard);
+}
+[data-attachment-tile='image']:is(:hover, :focus-visible, :has(:focus-visible))
+  .kettu-attachment-remove,
+.kettu-attachment-remove:is(:focus-visible, :active) {
+  opacity: 1;
+  pointer-events: auto;
 }
 .kettu-attachment-remove:hover,
 .kettu-attachment-remove:focus-visible {
@@ -10248,6 +10258,12 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 .kettu-attachment-remove:active {
   transform: scale(0.94);
+}
+@media (hover: none), (pointer: coarse) {
+  .kettu-attachment-remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .kettu-attachment-file-remove {
   color: var(--text-tertiary);
