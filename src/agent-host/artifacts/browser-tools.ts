@@ -385,11 +385,10 @@ export const BROWSER_TOOLS: Tool[] = [
     name: 'browser_navigate',
     title: 'Navigate',
     description:
-      'Opens a URL in the session browser (Kettu built-in, or the user’s connected desktop ' +
-      'Chrome/Edge when Desktop extension or Chrome direct is active) and returns the page with ' +
-      'a snapshot. Local dev servers (localhost, 127.0.0.1, [::1], *.localhost, *.test) open ' +
-      'immediately; external sites ask the user to allow the origin once. After you change a web ' +
-      'page, open it here to check it before you finish.',
+      'Opens a URL in the session browser (built-in or connected desktop browser) and returns a ' +
+      'snapshot, reusing your active tab. Local dev servers (localhost, 127.0.0.1, [::1], ' +
+      '*.localhost, *.test) open at once; other sites ask once. Check changed web pages here, keep ' +
+      'user-facing tabs open, and close temporary check tabs with browser_tabs (action: "close").',
     inputSchema: object(
       {
         url: { type: 'string', maxLength: 8_192, description: 'An absolute http(s) address.' },
@@ -739,7 +738,13 @@ export const BROWSER_TOOLS: Tool[] = [
     description:
       'Lists the browser’s tabs, opens a blank one, switches to one or closes one. Your other ' +
       'browser tools act on your current tab; a tab you open or switch to becomes it, and a tab ' +
-      'the user selects does not. Answers the tabs with their indexes.',
+      'the user selects does not. Prefer reusing your active tab with browser_navigate instead ' +
+      'of opening extra tabs with action "new". Keep tabs the user should view or interact with ' +
+      '(such as dev previews, pages waiting for sign-in/review, or pages they asked to open), and ' +
+      'close temporary verification, self-check, or screenshot tabs with action "close" before ' +
+      'finishing so tabs do not pile up (especially in the desktop browser Kettu tab group). ' +
+      'Never close user-shared tabs unless disconnecting them is needed. Answers the tabs with ' +
+      'their indexes.',
     inputSchema: object(
       {
         action: { type: 'string', enum: [...BROWSER_TAB_ACTIONS] },

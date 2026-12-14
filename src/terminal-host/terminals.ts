@@ -679,18 +679,25 @@ export class TerminalManager {
       }
     }
 
-    // 1. 优先自动复用同会话、同目录、名称兼容且已确认空闲的 Agent 终端，避免短命令连发刷屏。
-    const reusable = sessionAgents
+    // 1. Prefer reusing an idle, non-user-named agent terminal in the same session and cwd:
+    //    tier 1 = exact name match (most recently used first);
+    //    tier 2 = any other idle agent terminal in the same cwd (most recently used first).
+    const idleCandidates = sessionAgents
       .filter(
         (candidate) =>
           candidate.cwd === project.cwd &&
           candidate.info.namedBy !== 'user' &&
-          (name === null ? candidate.info.name === null : candidate.info.name === name) &&
           this.isTerminalIdle(candidate, winProcesses, { forReuse: true }),
       )
-      .sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0]
+      .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+    const exactMatch = idleCandidates.find((candidate) =>
+      name === null ? candidate.info.name === null : candidate.info.name === name,
+    )
+    const reusable = exactMatch ?? idleCandidates[0]
     if (reusable) {
-      return await this.runInTerminal(reusable, call.command, name)
+      return await this.runInTerminal(reusable, call.command, name, {
+        clearAgentNameWhenUnnamed: true,
+      })
     }
 
     // 2. 新建前检查单会话 Agent 终端上限：优先按 LRU 回收已退出或空闲的 Agent 终端。
@@ -803,11 +810,12 @@ export class TerminalManager {
     )
   }
 
-  /** 在已选定的空闲 Agent 终端里直接写入新命令并重新进入本轮接管态。 */
+  /** Runs a new command in an idle agent terminal and re-enters turn control. */
   private async runInTerminal(
     terminal: Terminal,
     command: string,
     name: string | null,
+    options: { clearAgentNameWhenUnnamed?: boolean } = {},
   ): Promise<TerminalCallAnswer> {
     const end = await this.controls.begin(terminal.info.id, {
       deadline: this.now() + CONTROL_WAIT_MS,
@@ -816,7 +824,7 @@ export class TerminalManager {
       if (!terminal.pty || terminal.info.exitCode !== null) {
         throw new TerminalError('internal', t('terminal.shellExited'))
       }
-      return { result: this.executeInExistingTerminal(terminal, command, name) }
+      return { result: this.executeInExistingTerminal(terminal, command, name, options) }
     } finally {
       end()
     }
@@ -826,6 +834,7 @@ export class TerminalManager {
     terminal: Terminal,
     command: string,
     name: string | null,
+    options: { clearAgentNameWhenUnnamed?: boolean } = {},
   ): Extract<TerminalCallAnswer, { result: unknown }>['result'] {
     const now = this.now()
     terminal.lastUsedAt = now
@@ -833,9 +842,14 @@ export class TerminalManager {
     terminal.commandCompleted = false
     terminal.lastPasswordCheckKey = null
     terminal.info.title = typedTitle(command)
-    if (name !== null && terminal.info.namedBy !== 'user') {
-      terminal.info.name = name
-      terminal.info.namedBy = 'agent'
+    if (terminal.info.namedBy !== 'user') {
+      if (name !== null) {
+        terminal.info.name = name
+        terminal.info.namedBy = 'agent'
+      } else if (options.clearAgentNameWhenUnnamed) {
+        terminal.info.name = null
+        terminal.info.namedBy = null
+      }
     }
     terminal.pty!.write(`${command}\r`)
     this.options.sink.info(this.view(terminal))

@@ -1285,18 +1285,7 @@ export class ExternalBrowserManager {
     if (session.agentTab === targetId) {
       session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
     }
-    await this.detachTargetClean(targetId)
-
-    const extRef = parseExtensionTabId(targetId)
-    if (extRef) {
-      const conn = this.extensionServer.getConnection(extRef.instanceId)
-      if (conn?.alive) {
-        await conn.request('tabs.close', { tabId: extRef.tabId }).catch(() => {})
-      }
-      this.extKnownTabs.delete(targetId)
-    } else if (this.client?.isConnected()) {
-      await this.client.closeTarget(targetId).catch(() => {})
-    }
+    await this.detachAndCloseTab(targetId)
 
     const state = this.sessionState(sessionId)
     this.deps.onSessionState(state)
@@ -1380,6 +1369,7 @@ export class ExternalBrowserManager {
       session.extensionInstanceId = conn.instanceId
       this.activeExtensionSessionId = sessionId
       let tabId = session.agentTab
+      let createdNewTab = false
       if (!tabId || parseExtensionTabId(tabId)?.instanceId !== conn.instanceId) {
         if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
           throw new ToolFailure(
@@ -1390,10 +1380,19 @@ export class ExternalBrowserManager {
         tabId = await this.createExtensionTab(conn, 'about:blank')
         session.ownedTabs.push(tabId)
         this.setAgentTab(session, tabId)
+        createdNewTab = true
       }
-      const target = await this.ensureAttached(sessionId, tabId)
-      await this.deps.gateControl?.(sessionId)
-      await this.navigateAndWait(target, url)
+      let target: ExternalCdpTarget | ExtensionCdpTarget
+      try {
+        target = await this.ensureAttached(sessionId, tabId)
+        await this.deps.gateControl?.(sessionId)
+        await this.navigateAndWait(target, url)
+      } catch (error) {
+        if (createdNewTab) {
+          await this.rollbackCreatedTab(session, tabId)
+        }
+        throw error
+      }
       if (target instanceof ExtensionCdpTarget) {
         target.updateMeta({ url })
         const known = this.extKnownTabs.get(tabId)
@@ -1410,6 +1409,7 @@ export class ExternalBrowserManager {
 
     const client = await this.ensureConnected()
     let tabId = session.agentTab
+    let createdNewTab = false
     if (!tabId) {
       if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
         throw new ToolFailure(
@@ -1420,10 +1420,19 @@ export class ExternalBrowserManager {
       tabId = await client.createTarget('about:blank')
       session.ownedTabs.push(tabId)
       this.setAgentTab(session, tabId)
+      createdNewTab = true
     }
-    const target = await this.ensureAttached(sessionId, tabId)
-    await this.deps.gateControl?.(sessionId)
-    await this.navigateAndWait(target, url)
+    let target: ExternalCdpTarget | ExtensionCdpTarget
+    try {
+      target = await this.ensureAttached(sessionId, tabId)
+      await this.deps.gateControl?.(sessionId)
+      await this.navigateAndWait(target, url)
+    } catch (error) {
+      if (createdNewTab) {
+        await this.rollbackCreatedTab(session, tabId)
+      }
+      throw error
+    }
     await this.syncOverlayForTab(sessionId, target)
     this.emitSession(sessionId)
     return {
@@ -1616,7 +1625,52 @@ export class ExternalBrowserManager {
     this.syncExtensionStates()
   }
 
-  /** Releases all tracking for a closed/archived session. */
+  /**
+   * Ends archived or deleted sessions: closes unreferenced agent-owned tabs while only detaching
+   * user-shared tabs so the user's own browser tabs are never closed.
+   */
+  endSessions(sessionIds: readonly string[]): void {
+    const ownedTabs = new Set<string>()
+    const sharedTabs = new Set<string>()
+    let touched = false
+
+    for (const sessionId of sessionIds) {
+      this.clearIdleTimer(sessionId)
+      const session = this.sessions.get(sessionId)
+      const hadSession = this.sessions.delete(sessionId)
+      const hadMode = this.sessionModes.delete(sessionId)
+      if (this.activeExtensionSessionId === sessionId) {
+        this.activeExtensionSessionId = null
+        touched = true
+      }
+      if (this.focusedSession?.sessionId === sessionId) {
+        this.focusedSession = null
+        touched = true
+      }
+      if (hadSession || hadMode) touched = true
+      if (!session) continue
+      for (const tabId of session.ownedTabs) ownedTabs.add(tabId)
+      for (const tabId of session.sharedTabs) sharedTabs.add(tabId)
+    }
+
+    for (const tabId of ownedTabs) {
+      if (!this.isTabReferencedAnywhere(tabId)) {
+        void this.detachAndCloseTab(tabId)
+      }
+    }
+    for (const tabId of sharedTabs) {
+      if (ownedTabs.has(tabId)) continue
+      if (!this.isTabReferencedAnywhere(tabId)) {
+        void this.detachTargetClean(tabId)
+      }
+    }
+
+    if (touched) {
+      this.syncExtensionStates()
+    }
+  }
+
+  /** Releases all tracking for a session without closing any browser tabs. */
   forget(sessionId: string): void {
     this.clearIdleTimer(sessionId)
     const session = this.sessions.get(sessionId)
@@ -2756,12 +2810,33 @@ export class ExternalBrowserManager {
   }
 
   private async navigateAndWait(target: CdpTarget, url: string): Promise<void> {
-    const loadDone = this.waitForLoadEvent(target)
-    const nav = await target.sendCommand<{ errorText?: string }>('Page.navigate', { url })
-    if (nav?.errorText) {
-      throw new ToolFailure('navigation_failed', `Failed to load ${url}: ${nav.errorText}`)
+    let cancelWait = (): void => {}
+    const loadDone = new Promise<void>((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        off()
+        resolve()
+      }
+      cancelWait = finish
+      const timer = setTimeout(finish, NAV_WAIT_MS)
+      const off = target.onMessage((method) => {
+        if (method === 'Page.loadEventFired' || method === 'Page.frameStoppedLoading') {
+          finish()
+        }
+      })
+    })
+    try {
+      const nav = await target.sendCommand<{ errorText?: string }>('Page.navigate', { url })
+      if (nav?.errorText) {
+        throw new ToolFailure('navigation_failed', `Failed to load ${url}: ${nav.errorText}`)
+      }
+      await loadDone
+    } finally {
+      cancelWait()
     }
-    await loadDone
   }
 
   private waitForLoadEvent(target: CdpTarget): Promise<void> {
@@ -2898,6 +2973,41 @@ export class ExternalBrowserManager {
       clearTimeout(session.idleTimer)
       session.idleTimer = null
     }
+  }
+
+  /** Detaches any active debugger session and closes an agent-owned tab in the external browser. */
+  private async detachAndCloseTab(targetId: string): Promise<void> {
+    await this.detachTargetClean(targetId)
+
+    const extRef = parseExtensionTabId(targetId)
+    if (extRef) {
+      const target = this.extTargets.get(targetId)
+      target?.markDestroyed()
+      this.extTargets.delete(targetId)
+      this.extKnownTabs.delete(targetId)
+      const conn = this.extensionServer.getConnection(extRef.instanceId)
+      if (conn?.alive) {
+        await conn.request('tabs.close', { tabId: extRef.tabId }).catch(() => {})
+      }
+      return
+    }
+
+    this.allKnownPageTargets.delete(targetId)
+    if (this.client?.isConnected()) {
+      await this.client.closeTarget(targetId).catch(() => {})
+    }
+  }
+
+  /** Rolls back a newly created blank tab when attach, control gating, or initial navigation fails. */
+  private async rollbackCreatedTab(session: ExternalSession, tabId: string): Promise<void> {
+    session.ownedTabs = session.ownedTabs.filter((id) => id !== tabId)
+    session.allowedTabs.delete(tabId)
+    if (session.agentTab === tabId) {
+      this.setAgentTab(session, session.ownedTabs[0] ?? session.sharedTabs[0] ?? null)
+    }
+    await this.detachAndCloseTab(tabId)
+    this.emitSession(session.sessionId)
+    this.syncExtensionStates()
   }
 
   private async detachTargetClean(targetId: string): Promise<void> {
