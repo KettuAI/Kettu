@@ -1363,6 +1363,7 @@ export class PiConnection implements AgentConnection {
         asyncId: parsed.asyncId,
         childId: parsed.childId,
         childRunId: rec?.childRunId,
+        segments: parsed.segments,
       })
       if (resolved) {
         tail.file = resolved.realFile
@@ -1418,6 +1419,7 @@ export class PiConnection implements AgentConnection {
       asyncId: parsed.asyncId,
       childId: parsed.childId,
       childRunId: registryRec?.childRunId ?? scanned.childRunId,
+      segments: parsed.segments,
     })
 
     if (resolved) {
@@ -2986,6 +2988,7 @@ export class PiConnection implements AgentConnection {
           asyncId: parsed.asyncId,
           childId: parsed.childId,
           childRunId: rec?.childRunId,
+          segments: parsed.segments,
         })
         if (resolved) {
           tail.file = resolved.realFile

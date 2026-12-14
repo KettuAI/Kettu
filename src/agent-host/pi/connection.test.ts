@@ -3551,4 +3551,82 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
 
     await connection.closeSession(opened.sessionId)
   })
+
+  it('loads nested child subagent reply instead of outer task reply when outer file also exists (#5742)', async () => {
+    const { connection, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const parentId = 'parent-nested-5742'
+    const parentFile = path.join(cwdDir, `2026-12-14T09-00-00-000Z_${parentId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: parentId, cwd })}\n`,
+    )
+
+    const innerFile = path.join(parentBase, 'outer', 'inner', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(innerFile), { recursive: true })
+    await writeFile(
+      innerFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-inner',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'i1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'INNER' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const childAcpId = piSubagentSessionId(parentId, ['outer', 'inner'])
+    const firstWatch = watch()
+    connection.register(childAcpId, firstWatch.target)
+    await connection.loadStandaloneSubagent(childAcpId, cwd)
+    const onlyChild = firstWatch
+      .entries()
+      .filter((entry) => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+    expect(onlyChild).toEqual(['INNER'])
+
+    // Adding the outer task's own file must not hijack the nested child load.
+    const outerFile = path.join(parentBase, 'outer', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(outerFile), { recursive: true })
+    await writeFile(
+      outerFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-outer',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'o1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'OUTER' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    connection.unregister(childAcpId, firstWatch.target)
+    const secondWatch = watch()
+    connection.register(childAcpId, secondWatch.target)
+    await connection.loadStandaloneSubagent(childAcpId, cwd)
+    const both = secondWatch
+      .entries()
+      .filter((entry) => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+    expect(both).toEqual(['INNER'])
+  })
 })

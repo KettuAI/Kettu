@@ -8541,6 +8541,7 @@ describe('SessionManager.usages', () => {
         tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
         entry: async (id, entryId, images) => db.entry(id, entryId, images),
         write: async (id, change) => db.write(id, change),
+        origins: async () => [],
         putOrigin: async () => undefined,
       }
       const { sessions } = manager(
@@ -8600,6 +8601,345 @@ describe('SessionManager.usages', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('replays a completed Pi subagent whose stored thread holds only turn_end after restart while preserving completed state (#5741)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'parent-pi-5741',
+          agentId: 'pi',
+          acpSessionId: 'pi-parent-5741',
+          projectPath: '/repo',
+          title: 'Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await store.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    try {
+      const threads: Partial<ThreadStore> = {
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        origins: async () => [],
+        putOrigin: async () => undefined,
+      }
+
+      // First run: parent opens, subagent starts and finishes without ever being expanded.
+      const run1Targets = new Map<string, SessionTarget>()
+      const run1 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async (acpId: string) => {
+                  run1Targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:parent-1',
+                          markdown: 'Parent running',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => run1Targets.set(id, target),
+                unregister: (id: string) => run1Targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run1.sessions.load()
+      await run1.sessions.open('parent-pi-5741')
+
+      const parentTarget = run1Targets.get('pi-parent-5741')!
+      const childAcpId = 'pi-subagent:pi-parent-5741:run-finished-unopened'
+      parentTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            title: 'Inspect cache',
+            description: 'scout',
+            state: { kind: 'running' },
+          },
+        ],
+      })
+      parentTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          },
+        ],
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await run1.sessions.shutdown()
+      await store.flush()
+
+      const childSummary = run1.sessions
+        .list()
+        .find((item) => item.parentId === 'parent-pi-5741' && item.origin === 'subagent')
+      expect(childSummary).toBeDefined()
+      const childId = childSummary!.id
+
+      const persistedBefore = db.page(childId, null, null, 'refs', false)
+      expect(persistedBefore?.entries.map((entry) => entry.kind)).toEqual(['turn_end'])
+      expect(persistedBefore?.session.subagent?.stateKnown).toBe(true)
+      expect(persistedBefore?.session.subagent?.stopReason).toBe('end_turn')
+
+      // Second run (after restart): opening the never-expanded child replays its body and keeps
+      // its completed state.
+      let parentLoadedAfterRestart = false
+      const standaloneLoads: string[] = []
+      const run2Targets = new Map<string, SessionTarget>()
+      const run2 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => {
+                  parentLoadedAfterRestart = true
+                  return { config: [] }
+                },
+                loadStandaloneSubagent: async (acpId: string) => {
+                  standaloneLoads.push(acpId)
+                  run2Targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:child-body-1',
+                          markdown: 'Replayed subagent answer.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => run2Targets.set(id, target),
+                unregister: (id: string) => run2Targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run2.sessions.load()
+
+      const firstOpen = await run2.sessions.open(childId)
+      expect(standaloneLoads).toEqual([childAcpId])
+      expect(parentLoadedAfterRestart).toBe(false)
+      expect(firstOpen.entries.map((entry) => entry.kind)).toEqual(['agent', 'turn_end'])
+      expect(
+        firstOpen.entries.some(
+          (entry) => entry.kind === 'agent' && entry.markdown === 'Replayed subagent answer.',
+        ),
+      ).toBe(true)
+      expect(firstOpen.session.subagent?.stateKnown).toBe(true)
+      expect(firstOpen.session.subagent?.stopReason).toBe('end_turn')
+
+      // Subsequent open hits the cached thread without invoking loadStandaloneSubagent again.
+      const secondOpen = await run2.sessions.open(childId)
+      expect(standaloneLoads).toEqual([childAcpId])
+      expect(secondOpen.entries.map((entry) => entry.kind)).toEqual(['agent', 'turn_end'])
+      expect(secondOpen.session.subagent?.stopReason).toBe('end_turn')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('opens an imported OMP history gracefully when its recorded model was deleted (#5785)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'omp-imported-native',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-native-5785',
+          projectPath: '/repo',
+          title: 'Imported OMP native recovery',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          imported: true,
+        },
+        {
+          id: 'omp-imported-detached',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-detached-5785',
+          projectPath: '/repo',
+          title: 'Imported OMP detached fallback',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          imported: true,
+        },
+      ],
+    })
+    await store.flush()
+
+    const fallbackModelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'anthropic/claude-sonnet-4',
+      choices: [{ value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    }
+    const targets = new Map<string, SessionTarget>()
+    const closedProbes: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          name: () => 'OMP',
+          signedIn: () => {},
+          status: () => ({ capabilities: null, limits: [] }),
+          ensureReady: async () => ({
+            init: { capabilities: { loadSession: true, closeSession: true } },
+            connection: {
+              newSession: async () => ({
+                sessionId: 'omp-probe-1',
+                config: [fallbackModelOption],
+              }),
+              loadSession: async (acpId: string) => {
+                if (acpId === 'omp-acp-native-5785') {
+                  targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:omp-1',
+                          markdown: 'Recovered OMP conversation history.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return {
+                    config: [fallbackModelOption],
+                    modelFallback: {
+                      missingModel: 'anyrouter(gpt)/gpt-6.1-sol',
+                      fallbackModel: 'anthropic/claude-sonnet-4',
+                    },
+                  }
+                }
+                throw new AgentRequestError(
+                  'agent_error',
+                  'Could not restore model anyrouter(gpt)/gpt-6.1-sol',
+                )
+              },
+              register: (id: string, target: SessionTarget) => targets.set(id, target),
+              unregister: (id: string) => targets.delete(id),
+              closeSession: async (id: string) => {
+                closedProbes.push(id)
+              },
+              isClosed: false,
+            },
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Native recovery via modelFallback keeps the session live and ready on the fallback model.
+    const nativeSnap = await sessions.open('omp-imported-native')
+    expect(nativeSnap.session.status).toBe('ready')
+    expect(nativeSnap.session.error).toBeNull()
+    expect(nativeSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
+    expect(
+      nativeSnap.entries.some(
+        (e) => e.kind === 'agent' && e.markdown === 'Recovered OMP conversation history.',
+      ),
+    ).toBe(true)
+    expect(
+      nativeSnap.entries.some(
+        (e) =>
+          e.kind === 'notice' &&
+          e.severity === 'warning' &&
+          e.description?.includes('anyrouter(gpt)/gpt-6.1-sol') &&
+          e.description?.includes('Claude Sonnet 4'),
+      ),
+    ).toBe(true)
+
+    // 2. Direct `Could not restore model ...` error degrades gracefully without entering `failed`.
+    const detachedSnap = await sessions.open('omp-imported-detached')
+    expect(detachedSnap.session.status).toBe('closed')
+    expect(detachedSnap.session.error).toBeNull()
+    expect(detachedSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
+    expect(
+      detachedSnap.entries.some(
+        (e) =>
+          e.kind === 'notice' &&
+          e.severity === 'warning' &&
+          e.description?.includes('anyrouter(gpt)/gpt-6.1-sol'),
+      ),
+    ).toBe(true)
+    expect(closedProbes).toEqual(['omp-probe-1'])
   })
 })
 
