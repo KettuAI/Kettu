@@ -3017,6 +3017,66 @@ describe('agent-given session titles', () => {
     await s2.flush()
   })
 
+  it('protects explicit start_session and custom titles from automatic title and self-subagent root overwrites (#5710)', async () => {
+    const sent = titleAgent({ ownTitles: 'sent' })
+    const { sessions } = manager({}, { agents: sent.agents, settings: titleSettings })
+    await sessions.load()
+
+    const caller = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const explicitId = await sessions.startFromTool(caller.id, {
+      prompt: 'Fix multi-agent title preservation',
+      title: 'Explicit Codex Subsession',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sent.prompt).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(sessions.summary(explicitId).status).toBe('ready'))
+
+    const explicitTarget = sent.targets.get('acp-2')!
+    explicitTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [{ kind: 'title', title: 'root' }],
+    })
+    explicitTarget.apply({
+      patches: [],
+      effects: [{ kind: 'subagent', sessionId: 'acp-2', canCancel: true, title: 'root' }],
+    })
+    expect(sessions.summary(explicitId).title).toBe('Explicit Codex Subsession')
+    expect(sessions.sessionInfo(explicitId)?.title).toBe('Explicit Codex Subsession')
+
+    // After stop + send_message resume, the explicit title remains protected too.
+    await sessions.stopFromTool(explicitId, true)
+    await sessions.sendFromTool(explicitId, 'Continue task', undefined, false)
+    await vi.waitFor(() => expect(sent.prompt).toHaveBeenCalledTimes(2))
+    explicitTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [
+        { kind: 'title', title: 'root' },
+        { kind: 'subagent', sessionId: 'acp-2', canCancel: true, title: 'root' },
+      ],
+    })
+    expect(sessions.summary(explicitId).title).toBe('Explicit Codex Subsession')
+    expect(sessions.sessionInfo(explicitId)?.title).toBe('Explicit Codex Subsession')
+
+    // A user customTitle also blocks automatic title patches from mutating underlying thread title.
+    const manual = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Investigate reconnect issue' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(manual.id).status).toBe('ready'))
+    sessions.rename(manual.id, 'My Custom Title')
+    const manualTarget = sent.targets.get('acp-3')!
+    manualTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [{ kind: 'title', title: 'root' }],
+    })
+    expect(sessions.summary(manual.id).title).toBe('My Custom Title')
+    sessions.rename(manual.id, null)
+    expect(sessions.summary(manual.id).title).toBe('Investigate reconnect issue')
+    await sessions.flush()
+  })
+
   it('still auto-titles start_session without a title, unless renamed by the agent first', async () => {
     const sent = titleAgent({
       ownTitles: 'sent',

@@ -3937,6 +3937,66 @@ describe('limits and subagents', () => {
     ])
   })
 
+  it('drops reserved Codex root names in thread/list, thread/name/updated, and root subAgentActivity (#5710)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', () => ({
+      data: [
+        {
+          ...threadResponse('root-named').thread,
+          name: 'root',
+          preview: 'Investigate flaky worker',
+        },
+        {
+          ...threadResponse('slash-root-only').thread,
+          name: '/root',
+          preview: '/root',
+        },
+      ],
+      nextCursor: null,
+    }))
+
+    const listed = await connection.listSessions('/project', null)
+    expect(listed.sessions.map((s) => ({ id: s.sessionId, title: s.title }))).toEqual([
+      { id: 'root-named', title: 'Investigate flaky worker' },
+      { id: 'slash-root-only', title: null },
+    ])
+
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+    await connection.newSession('/project')
+
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: 'root' })
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: '/root' })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-root-1',
+        kind: 'started',
+        agentThreadId: 'thread-1',
+        agentPath: '/root',
+      },
+    })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-child-1',
+        kind: 'started',
+        agentThreadId: 'child-1',
+        agentPath: '/root/worker',
+      },
+    })
+
+    await until(() => parent.effects.some((e) => e.kind === 'subagent'))
+    expect(parent.effects.filter((e) => e.kind === 'title')).toEqual([])
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'worker' },
+    ])
+  })
+
   it('reuses thread/read metadata on legacy child replay and backfills titles when resuming a subagent directly', async () => {
     const { server, connection } = await connect()
     server.history.set('parent-legacy', [

@@ -6271,6 +6271,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       sessionId: req.sessionId!,
       status: 'ready',
       permissionCount: 0,
+      lastTurnEndedAt: clock,
     })
     await vi.waitFor(() => {
       expect(
@@ -6292,6 +6293,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
           sessionId,
           status: 'ready',
           permissionCount: 0,
+          lastTurnEndedAt: clock,
         })
       },
     )
@@ -6340,6 +6342,242 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(remoteAfterFail.endedAt).toBe(remoteBefore.endedAt)
     expect(remoteAfterFail.error).toBe(remoteBefore.error)
     expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
+  })
+
+  it('ignores stale prior-turn ready updates after rework rearm until the new turn runs or ends after rearm (#5801)', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run rework guard flow' })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Rework task',
+      prompt: 'Turn 1',
+    })
+    const turn1EndedAt = (clock += 1_000)
+    sessions.repliesBySession.set(req.sessionId!, 'Turn 1 complete')
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: turn1EndedAt,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+
+    // Rearm for follow-up work; simulate the new user entry having no assistant reply yet.
+    clock += 1_000
+    sessions.repliesBySession.set(req.sessionId!, null)
+    const rearm = await manager.rearmForRework(null, req.sessionId!)
+    expect(rearm).not.toBeNull()
+
+    // Stale ready updates arriving before openTurn (prior timestamp, null, or omitted) must not
+    // mark the request delivered with summary: null or fire a stale completion report.
+    for (const staleUpdate of [
+      {
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: turn1EndedAt,
+        lastTurnReason: 'end_turn' as const,
+      },
+      {
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: null,
+        lastTurnReason: null,
+      },
+      {
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+      },
+    ]) {
+      await manager.onLocalSessionUpdate({
+        sessionId: req.sessionId!,
+        ...staleUpdate,
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const stillRunning = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(stillRunning.status).toBe('running')
+    expect(stillRunning.endedAt).toBeNull()
+    expect(stillRunning.summary).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(1)
+
+    // Rollback must still work cleanly if delivery fails after stale ready updates arrived.
+    await rearm!.rollback()
+    const rolledBack = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(rolledBack.status).toBe('delivered')
+    expect(rolledBack.summary).toBe('Turn 1 complete')
+    expect(rolledBack.endedAt).toBe(turn1EndedAt)
+
+    // Re-arm again, ignore stale ready, then enter running and finish Turn 2 cleanly.
+    clock += 500
+    const secondRearm = await manager.rearmForRework(null, req.sessionId!)
+    expect(secondRearm).not.toBeNull()
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: turn1EndedAt,
+      lastTurnReason: 'end_turn',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('running')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    clock += 1_000
+    sessions.repliesBySession.set(req.sessionId!, 'Turn 2 real summary')
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(2)
+    })
+    const deliveredTurn2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(deliveredTurn2.status).toBe('delivered')
+    expect(deliveredTurn2.summary).toBe('Turn 2 real summary')
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')).at(-1)?.text,
+    ).toContain('Turn 2 real summary')
+  })
+
+  it('rearms cancelled work after stop_session without reverting on stale cancelled ready and suppresses stale visibility reports (#5710)', async () => {
+    const bot = await makeBot()
+    const { sessionId: mainSessionId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Start and resume work',
+    })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Resumable Codex job',
+      prompt: 'Initial attempt',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+    const workSessionId = req.sessionId!
+
+    // 1. stop_session cancels the work request.
+    clock += 1_000
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionId: workSessionId,
+      cascade: true,
+    })
+    await manager.finishSessionStop({
+      stopId,
+      callerSessionId: mainSessionId,
+      targetHostId: null,
+      sessionIds: [workSessionId],
+      cascade: true,
+    })
+    const stoppedAt = clock
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('cancelled')
+
+    // 2. Resuming via send_message re-arms the cancelled request back to running.
+    clock += 1_000
+    const rearm = await manager.rearmForRework(null, workSessionId)
+    expect(rearm).not.toBeNull()
+    expect(manager.reportsWorkSessionTo(null, workSessionId, mainSessionId)).toBe(true)
+
+    // Stale ready/cancelled summaries (e.g. addPrompt or set_session_visibility before openTurn)
+    // must not revert the request to cancelled or replay a stale report.
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: stoppedAt,
+      lastTurnReason: 'cancelled',
+    })
+    manager.onWorkVisibilityChanged(workSessionId, 'project')
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: 'cancelled',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const activeAfterStale = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(activeAfterStale.status).toBe('running')
+    expect(activeAfterStale.visibility).toBe('project')
+    expect(activeAfterStale.endedAt).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    // 3. Resumed turn enters running, toggles visibility again, and finishes with a real report.
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'running',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    manager.onWorkVisibilityChanged(workSessionId, 'bot_private')
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'running',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    clock += 2_000
+    sessions.repliesBySession.set(workSessionId, 'Resumed run succeeded')
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    const completed = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(completed.status).toBe('delivered')
+    expect(completed.summary).toBe('Resumed run succeeded')
+    expect(
+      sessions.sent.find((s) => s.kettu && s.text.includes('[Bot work report'))?.text,
+    ).toContain('Resumed run succeeded')
   })
 
   it('skips remote target probes for local-only Bots, bounds slow remote preambles, deduplicates main creation, and emits bot.changed after sendMessage (#3736)', async () => {
