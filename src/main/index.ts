@@ -873,7 +873,12 @@ async function start(): Promise<void> {
         win.focus()
       }
     },
-    onSessionState: (state) => broadcast('browser:external-state', state),
+    onSessionState: (state) => {
+      if (state.engine === 'builtin') {
+        browserViews.reattachVisibleWindow(state.sessionId)
+      }
+      broadcast('browser:external-state', state)
+    },
     onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
@@ -3178,6 +3183,7 @@ async function start(): Promise<void> {
     window.on('focus', () => cancelPendingSessionEnd())
     const wakeWindow = (): void => {
       pageHiddenByWindow.set(window.id, false)
+      browserViews.reattachVisibleWindow()
       syncAllWindowPaces()
     }
     window.on('show', wakeWindow)

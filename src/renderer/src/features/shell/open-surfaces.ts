@@ -1,3 +1,4 @@
+import { effectiveBrowserPanelEngine, hasOpenBrowserSurfaceTab } from '@shared/browser'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
@@ -51,6 +52,10 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
   const shown = visibleSidePane(view, panel, { remote, terminalAllowed, botMain: isBotMain })
   if (shown) return shown === 'surfaces'
   const browserSessionId = panelBrowserSession(panel)
+  const browserState = browserSessionId ? useBrowserStore.getState() : null
+  const externalBrowser = browserSessionId
+    ? browserState?.externalBySession[browserSessionId]
+    : undefined
   const order = (view.sideOrder[panel] ?? []).map(kindOfKey)
   const has: Record<SurfaceKind, boolean> = {
     terminal:
@@ -62,8 +67,12 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
     browser:
       !isWeb &&
       !!browserSessionId &&
-      (!!useBrowserStore.getState().bySession[browserSessionId]?.tabs.length ||
-        order.includes('browser')),
+      (hasOpenBrowserSurfaceTab({
+        builtinTabCount: browserState?.bySession[browserSessionId]?.tabs.length ?? 0,
+        external: externalBrowser,
+        externalTabOpen: browserState?.externalTabOpen[browserSessionId] === true,
+      }) ||
+        (effectiveBrowserPanelEngine(externalBrowser) === 'builtin' && order.includes('browser'))),
     devices:
       !remote && !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0,
   }
@@ -162,10 +171,15 @@ function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): Si
     exclude !== 'terminal' &&
     view.terminalPlacement === 'side' &&
     terminalsOf(useTerminalsStore.getState().byId, panel).length > 0
+  const browserState = browserSessionId ? useBrowserStore.getState() : null
   const hasBrowser =
     !isWeb &&
     !!browserSessionId &&
-    (useBrowserStore.getState().bySession[browserSessionId]?.tabs.length ?? 0) > 0
+    hasOpenBrowserSurfaceTab({
+      builtinTabCount: browserState?.bySession[browserSessionId]?.tabs.length ?? 0,
+      external: browserState?.externalBySession[browserSessionId],
+      externalTabOpen: browserState?.externalTabOpen[browserSessionId] === true,
+    })
   const hasDevices =
     !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0
   const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
