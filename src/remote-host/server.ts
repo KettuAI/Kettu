@@ -60,6 +60,14 @@ import {
   type Pong,
 } from '@shared/remote/keepalive'
 import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/noise'
+import {
+  isP2pMessage,
+  P2P_DATA_FEATURE,
+  P2P_FEATURE,
+  parseP2p,
+  PeerAnswers,
+  type PeerSystem,
+} from '@shared/remote/p2p'
 import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
@@ -249,12 +257,17 @@ export interface RemoteServerOptions {
   regions?: ServerRegions
   /** The devices' notifications, which a host without its signing key has none of. */
   notifications?(): DeviceNotifications | null
+  /** WebRTC peer-to-peer backend; null or absent disables P2P signaling on this host. */
+  peers?(): PeerSystem | null
   /** A port to the terminal host for a device's terminals, or null while it cannot have one. */
   openTerminalPort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to the device host for a device's mobile devices, or null while it cannot have one. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
-  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  openRemoteDesktopPort?(
+    device: PortDevice,
+    via: 'direct' | 'p2p' | 'relay',
+  ): Promise<PortChannel | null>
   /**
    * Hands an owner's call beyond its sessions to the host's parent, which answers it; without it
    * devices are refused these calls.
@@ -279,8 +292,18 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
-/** How a device connection reached the host: direct/SSH, a regional or own relay, or the official primary fallback relay. */
-export type AcceptVia = 'direct' | 'relay' | 'main-relay'
+/** How a device connection reached the host. */
+export type AcceptVia = 'direct' | 'p2p' | 'own-relay' | 'official-relay' | 'main-relay'
+
+/** True when a connection arrived through any relay (self-hosted or official). */
+export function isViaRelay(via: AcceptVia): boolean {
+  return via === 'own-relay' || via === 'official-relay' || via === 'main-relay'
+}
+
+/** True when a connection arrived through any official relay (regional or primary fallback). */
+export function isViaOfficialRelay(via: AcceptVia): boolean {
+  return via === 'official-relay' || via === 'main-relay'
+}
 
 /** The host's side of every device connection. */
 export class RemoteServer {
@@ -328,6 +351,11 @@ export class RemoteServer {
   /** The host's Kettu account now, null while it is signed in to none. */
   get account(): string | null {
     return this.options.account?.() ?? null
+  }
+
+  /** WebRTC peer-to-peer backend when loaded on this host. */
+  peers(): PeerSystem | null {
+    return this.options.peers?.() ?? null
   }
 
   /**
@@ -785,7 +813,9 @@ class DeviceConnection {
   /** The discovery messages before the welcome, each handled after the one before. */
   private steps: Promise<void> = Promise.resolve()
 
+  readonly acceptVia: AcceptVia
   readonly viaRelay: boolean
+  readonly viaOfficialRelay: boolean
   readonly viaMainRelay: boolean
 
   constructor(
@@ -793,7 +823,9 @@ class DeviceConnection {
     private readonly server: RemoteServer,
     via: AcceptVia,
   ) {
-    this.viaRelay = via === 'relay' || via === 'main-relay'
+    this.acceptVia = via
+    this.viaRelay = isViaRelay(via)
+    this.viaOfficialRelay = isViaOfficialRelay(via)
     this.viaMainRelay = via === 'main-relay'
     const { options } = server
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
@@ -1104,6 +1136,8 @@ class DeviceConnection {
       const lane = new HostDataLane({
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        acceptVia: this.acceptVia,
+        viaOfficialRelay: this.viaOfficialRelay,
         viaMainRelay: this.viaMainRelay,
         version,
         channel: this.channel!,
@@ -1387,6 +1421,9 @@ class DeviceSession {
   /** What the device last heard of the host's own relay, and any deferred RTT update timer. */
   private ownRelaySent: { key: string; rtt: number | null; at: number } | null = null
   private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
+  /** Whether the latest welcome advertised P2P signaling, and this session's responder state. */
+  private offersP2p = false
+  private p2p: PeerAnswers | null = null
 
   constructor(
     private readonly server: RemoteServer,
@@ -1497,8 +1534,13 @@ class DeviceSession {
     })
     this.remoteDesktop = new DeviceRemoteDesktop({
       device: { id: this.device.id, name: this.device.name },
-      via: () => (this.connection?.viaRelay ? 'relay' : 'direct'),
-      viaMainRelay: () => this.connection?.viaMainRelay === true,
+      via: () =>
+        this.connection?.acceptVia === 'p2p'
+          ? 'p2p'
+          : this.connection?.viaRelay
+            ? 'relay'
+            : 'direct',
+      viaOfficialRelay: () => this.connection?.viaOfficialRelay === true,
       open: (portDevice, via) =>
         server.options.openRemoteDesktopPort?.(portDevice, via) ?? Promise.resolve(null),
       send: (value) => this.send(value),
@@ -1527,8 +1569,10 @@ class DeviceSession {
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
+    if (connection.viaOfficialRelay) {
+      this.remoteDesktop?.movedToOfficialRelay()
+    }
     if (connection.viaMainRelay) {
-      this.remoteDesktop?.movedToMainRelay()
       this.devices?.movedToMainRelay()
     }
     if (!wasForeground && this.foreground) this.syncHostShown()
@@ -1722,6 +1766,8 @@ class DeviceSession {
     this.uploads.closeAll()
     this.downloads.closeAll()
     this.forwards.close()
+    this.p2p?.close()
+    this.p2p = null
     for (const asked of this.asking.values()) asked.reject(ended())
     this.asking.clear()
     const port = this.port
@@ -1819,6 +1865,7 @@ class DeviceSession {
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
+    this.offersP2p = this.server.peers() !== null
     const clientId =
       this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
     const daemon = this.server.options.daemon?.() ?? null
@@ -1844,6 +1891,7 @@ class DeviceSession {
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
+        ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
         ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
@@ -1864,6 +1912,7 @@ class DeviceSession {
   /** A message from the device once welcomed. */
   private fromDevice(value: unknown): void {
     if (typeof value !== 'object' || value === null) return
+    if (isP2pMessage(value)) return this.signalP2p(value)
     const { type, id, method, name, stream, size, received, ms } = value as Record<string, unknown>
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       this.lastRequest = Math.max(this.lastRequest, id)
@@ -1934,6 +1983,26 @@ class DeviceSession {
         return
     }
     this.toHost(value)
+  }
+
+  /** Handles authenticated `p2p.*` signaling without forwarding it to the agent host. */
+  private signalP2p(value: unknown): void {
+    const message = parseP2p(value)
+    if (!message || !this.offersP2p) return
+    const system = this.server.peers()
+    if (!system) {
+      if (message.type === 'p2p.offer') {
+        this.send({ type: 'p2p.close', id: message.id, reason: 'unsupported' })
+      }
+      return
+    }
+    this.p2p ??= new PeerAnswers({
+      system,
+      send: (answer) => this.send(answer),
+      accept: (transport) => this.server.accept(transport, 'p2p'),
+      now: this.now,
+    })
+    this.p2p.signal(message)
   }
 
   /** The device's terminals, whose port to the terminal host opens at its first request. */

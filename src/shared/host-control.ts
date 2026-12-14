@@ -26,6 +26,7 @@ import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publi
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
+import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
@@ -1251,6 +1252,12 @@ export type MainToRemoteHost =
   | { type: 'remote-host:client-pace'; ms: number }
   // 将一个桌面窗口的直连事件 MessagePort 移交给 remote-host，高频事件直发窗口。
   | { type: 'remote-host:connect-window'; windowId: number }
+  // 将一个桌面窗口的远程桌面二进制 Data Lane 观看端口移交给 remote-host。
+  | {
+      type: 'remote-host:open-rd-viewer'
+      hostId: string
+      params?: RemoteDesktopBinaryViewerOpenParams
+    }
   // 按桌面窗口独立设置远端补丁节拍（0ms 立即冲刷积压补丁）。
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
   // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
@@ -1447,14 +1454,14 @@ export type RemoteHostToMain =
       type: 'remote-host:open-remote-desktop-port'
       requestId: number
       device: PortDevice
-      via?: 'direct' | 'relay'
+      via?: 'direct' | 'p2p' | 'relay'
     }
   // A binary Data Lane bridge port (`rd/control` or `rd/video`) to main; answered by remote-host:port.
   | {
       type: 'remote-host:open-remote-desktop-lane-port'
       requestId: number
       device: PortDevice
-      via: 'direct' | 'relay'
+      via: 'direct' | 'p2p' | 'relay'
       channel: string
       meta?: Record<string, unknown>
     }

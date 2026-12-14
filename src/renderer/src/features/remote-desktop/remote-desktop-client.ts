@@ -7,6 +7,8 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
   isRemoteDesktopLocalMethod,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopContract,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
@@ -32,6 +34,21 @@ function normalizeEvent(raw: unknown): RemoteDesktopEvent | null {
     }
   }
   return raw as RemoteDesktopEvent
+}
+
+/**
+ * Opens a zero-base64 binary Data Lane viewer session (`rd/control` + `rd/video`) when supported
+ * by the platform bridge (Desktop remote hosts and Web clients). Returns null for local desktop
+ * preview so the caller uses the local MessagePort RPC path directly.
+ */
+export function openRemoteDesktopBinaryViewer(
+  hostId: string | null,
+  params?: RemoteDesktopBinaryViewerOpenParams,
+): RemoteDesktopBinaryViewerHandle | null {
+  const opener = window.kettu.remoteDesktop.openBinaryViewer
+  if (!opener) return null
+  if (hostId === null && window.kettu.client === 'desktop') return null
+  return opener(hostId, params)
 }
 
 export async function requestRemoteDesktop<M extends RemoteDesktopMethod>(

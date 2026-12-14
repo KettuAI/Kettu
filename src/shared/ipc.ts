@@ -124,7 +124,11 @@ import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
-import type { RemoteDesktopApi, RemoteDesktopRemoteMethod } from './remote-desktop'
+import type {
+  RemoteDesktopApi,
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopRemoteMethod,
+} from './remote-desktop'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -1108,6 +1112,12 @@ export interface IpcSendContract {
   'terminal-host:connect': []
   'device-host:connect': []
   'remote-desktop:connect': []
+  /** Opens a zero-base64 binary Data Lane viewer MessagePort to a paired remote host. */
+  'remote-desktop:open-viewer': [
+    sessionId: number,
+    hostId: string,
+    params?: RemoteDesktopBinaryViewerOpenParams,
+  ]
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
@@ -1154,6 +1164,7 @@ export interface PreloadEventContract {
   'device-host:port': []
   'device-host:reset': HostResetEvent
   'remote-desktop:port': []
+  'remote-desktop:viewer-port': [sessionId: number]
   'remote-desktop:reset': HostResetEvent
   'host-sessions:port': []
   /** remote-host 到渲染窗口的高频远端事件直连端口。 */

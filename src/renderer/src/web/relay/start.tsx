@@ -333,6 +333,7 @@ async function showApp(
       client: base.client,
       settings: base.settings,
       address: null,
+      dataLaneDirect: { dial: dialHere(shown.relay), routeKind: 'own-relay' },
       storage: localStore(),
       forget: async (link) => {
         link.stop()

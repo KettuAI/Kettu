@@ -5155,6 +5155,8 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
     )
     expect(enHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)
     expect(zhHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)
+    expect(enHostsLocale.remoteDesktop.officialRelayRestricted.length).toBeGreaterThan(0)
+    expect(zhHostsLocale.remoteDesktop.officialRelayRestricted.length).toBeGreaterThan(0)
     expect(enHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
     expect(zhHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
   })

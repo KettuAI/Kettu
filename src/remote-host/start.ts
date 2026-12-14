@@ -35,6 +35,7 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
+import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
   isHostRelayRoute,
   parseSshAddress,
@@ -108,13 +109,19 @@ import {
   parseWaiting,
 } from './notifications'
 import { webPushStoreKey } from './web-push'
+import type {
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopViewerInbound,
+} from '@shared/remote-desktop'
 import { PairingCodes } from './pairing'
+import { loadPeers } from './peers'
 import {
   attachPluginStreamBus,
   type PluginPermissionChecker,
   type PluginStreamBus,
 } from './plugin-stream-bus'
 import { PluginRemoteBridge } from './plugin-remote'
+import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
@@ -175,7 +182,10 @@ export interface RemoteHostDeps {
   /** A port to the device host for a device's mobile devices, or null while it cannot run. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
-  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  openRemoteDesktopPort?(
+    device: PortDevice,
+    via: 'direct' | 'p2p' | 'relay',
+  ): Promise<PortChannel | null>
   /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop` (`rd/control`, `rd/video`). */
   openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
   /** A port to main for a host's device session; only the desktop app has one. */
@@ -208,6 +218,12 @@ export interface StartedRemoteHost {
   accept(transport: Transport): void
   /** 注册一个桌面窗口的远端事件直连端口。 */
   connectWindow(windowId: number, port: PortChannel<FromHosts>): void
+  /** 将一个桌面窗口的二进制远程桌面观看端口直接桥接到目标主机的 `rd/control` + `rd/video` 数据面。 */
+  openRemoteDesktopViewer(
+    hostId: string,
+    params: RemoteDesktopBinaryViewerOpenParams | undefined,
+    port: PortChannel<RemoteDesktopViewerInbound>,
+  ): void
   /** 主机侧持久化数据面流路由器（跨 `serve` 重启保留已注册的核心服务与插件处理器）。 */
   readonly dataLaneRouter: DataLaneRouter
   /** 主机侧受控回环端口转发与只读端口发现服务（core:forward / core:ports）。 */
@@ -273,6 +289,17 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  let rtcFactory: RtcFactory | null = null
+  const peersReady = loadPeers(log).then((factory) => {
+    rtcFactory = factory
+  })
+  const peerSystem = (): PeerSystem | null =>
+    rtcFactory
+      ? {
+          create: rtcFactory,
+          stun: () => selectStunServers(regions?.stun() ?? []),
+        }
+      : null
   const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents()
   let hostName = ''
@@ -664,6 +691,7 @@ export function startRemoteHost(
 
   async function serve(options: ServeOptions): Promise<Serving> {
     const { userDataPath, platform, appVersion } = init!
+    await peersReady
     const staticKey = await importKeyPair(Buffer.from(options.privateKey, 'base64'))
     const uploads = path.join(userDataPath, 'remote', 'uploads')
     const [devices, activity] = await Promise.all([
@@ -782,6 +810,7 @@ export function startRemoteHost(
       dataLaneRouter,
       relay: onRelay,
       relayId: () => relayId,
+      peers: peerSystem,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
       ...(daemonInfo
         ? {
@@ -863,7 +892,7 @@ export function startRemoteHost(
           const acceptedVia =
             mainRelayOrigin !== null && relayOrigin(origin) === mainRelayOrigin
               ? 'main-relay'
-              : 'relay'
+              : 'official-relay'
           void webSocketTransport(socket, true).then(
             (transport) => server.accept(transport, acceptedVia),
             () => {},
@@ -915,7 +944,7 @@ export function startRemoteHost(
         fetchInfo: fetchRelayInfo,
         accepted: (socket) =>
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, 'relay'),
+            (transport) => server.accept(transport, 'own-relay'),
             () => {},
           ),
         // 自建中继若宣告 `hosts` feature，则在开启可发现时上报主机 profile，供同中继免账号发现。
@@ -1096,6 +1125,7 @@ export function startRemoteHost(
     device: NonNullable<Init['device']>,
   ): Promise<{ client: HostClient; report(): void }> {
     const { userDataPath, appVersion } = init!
+    await peersReady
     const key = await importKeyPair(Buffer.from(device.privateKey, 'base64'))
     const hosts = await HostStore.load(userDataPath, log)
     let ready = false
@@ -1165,6 +1195,8 @@ export function startRemoteHost(
         if (live?.loopback?.port === port) return true
         return false
       },
+      peers: peerSystem,
+      punched: (opened, reason) => regions?.punched(opened, reason),
       log,
     })
     if (clientPaceMs > 0) started.setPace(clientPaceMs)
@@ -2308,6 +2340,13 @@ export function startRemoteHost(
     },
     connectWindow: (windowId, port) => {
       windowEvents.connectWindow(windowId, port)
+    },
+    openRemoteDesktopViewer: (hostId, params, port) => {
+      if (running) {
+        void running.then(() => attachRemoteDesktopViewerPort(client, hostId, params, port, log))
+        return
+      }
+      attachRemoteDesktopViewerPort(client, hostId, params, port, log)
     },
     dataLaneRouter,
     userForwards,

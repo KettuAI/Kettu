@@ -2742,6 +2742,7 @@
       "directAt": "Direct · {{address}}",
       "lan": "Local network",
       "lanDirect": "LAN direct",
+      "p2p": "P2P direct",
       "lanAt": "Local network · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",

@@ -2719,6 +2719,7 @@
       "directAt": "直连 · {{address}}",
       "lan": "内网",
       "lanDirect": "局域网直连",
+      "p2p": "P2P 直连",
       "lanAt": "内网 · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",

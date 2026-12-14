@@ -11,6 +11,7 @@ import type {
   ClientRelayOfficialNode,
   ClientRelayOwnNode,
 } from '@shared/remote/hosts'
+import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
   RELAY_TOKENS_FEATURE,
@@ -461,8 +462,8 @@ export class HostedRelay {
   }
 
   /** A peer to peer attempt ended, for the day's report. */
-  punched(opened: boolean): void {
-    this.stats?.punched(opened)
+  punched(opened: boolean, reason?: P2pFailureReason): void {
+    this.stats?.punched(opened, reason)
   }
 
   dialed(url: string, outcome: RelayAttempt): void {

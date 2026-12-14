@@ -99,7 +99,8 @@
     }
   },
   "remoteDesktop": {
-    "mainRelayRestricted": "Video streaming is disabled over the primary fallback relay (reserved for session and config sync). Connect via direct LAN/VPN, a regional relay node, or a self-hosted relay."
+    "mainRelayRestricted": "Video streaming is disabled over the primary fallback relay (reserved for session and config sync). Connect via direct LAN/VPN, a regional relay node, or a self-hosted relay.",
+    "officialRelayRestricted": "Remote desktop video streaming is disabled over official relay servers. Connect via P2P direct, LAN/VPN direct, or a self-hosted kettu-relay."
   },
   "push": {
     "deviceRequestTitle": "{{device}} wants to connect to {{host}}",

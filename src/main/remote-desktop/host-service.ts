@@ -9,15 +9,22 @@ import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
+  byteToFrameKind,
+  decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
   isRemoteDesktopCodec,
   isRemoteDesktopMode,
   isRemoteDesktopPermissionKind,
   isRemoteDesktopQuality,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
-  REMOTE_DESKTOP_MAX_IN_FLIGHT_FRAMES,
+  REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
+  REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+  REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
@@ -27,6 +34,7 @@ import {
   type RemoteDesktopDisplay,
   type RemoteDesktopEvent,
   type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopHostToViewerControl,
   type RemoteDesktopHostStatus,
   type RemoteDesktopIndicatorState,
   type RemoteDesktopMode,
@@ -51,7 +59,7 @@ export interface RemoteDesktopCaller {
   kind: 'local' | 'remote'
   deviceId: string
   deviceName: string
-  via: 'direct' | 'relay' | 'local'
+  via: 'direct' | 'p2p' | 'relay' | 'local'
   /** Caller authorization role; isolated external Bot sessions are always rejected. */
   role?: 'owner' | 'bot'
 }
@@ -88,6 +96,7 @@ export interface RemoteDesktopHostServiceDeps {
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
+  | { type: 'lane.backpressure'; bufferedBytes: number }
   | { type: 'lane.end' }
   | { type: 'lane.close'; error?: PortError }
   | { type: 'lane.ack'; ok: true }
@@ -118,10 +127,15 @@ interface ViewerRecord {
   dataLaneVideo: DataLaneOutputSink | null
   /** Optional raw binary Data Lane stream attached for `rd/control` delivery. */
   dataLaneControl: DataLaneOutputSink | null
-  /** Per-viewer sliding-window state for JSON/base64 RPC video frames (`maxInFlight = 2`). */
+  /** Unacknowledged RPC frame sequence numbers (bounded only by runaway safety net). */
   inFlightSeqs: number[]
-  pendingFrame: RemoteDesktopVideoPacket | null
-  skippedSinceAck: boolean
+  /** Set once on extreme runaway RPC backlog so deltas drop cleanly until the next IDR arrives. */
+  waitingForKeyframe: boolean
+  /** Packet-boundary framing cursor for zero-copy raw binary Data Lane `rd/video` streaming. */
+  dataLanePacketRemaining: number
+  dataLaneSkippingPacket: boolean
+  dataLaneHeaderPending: Uint8Array
+  dataLaneWaitingForKeyframe: boolean
   /** Latest `avcC` config packet cached for replay before recovery keyframes. */
   lastConfigPacket: RemoteDesktopVideoPacket | null
   /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
@@ -136,7 +150,16 @@ interface ViewerRecord {
 interface DataLaneOutputSink {
   write(data: Uint8Array): Promise<void>
   close(error?: PortError): void
+  bufferedBytes?(): number
 }
+
+interface VideoAckMetrics {
+  recvAtUs?: number
+  bytes?: number
+  decodeMs?: number
+}
+
+const EMPTY_U8 = new Uint8Array(0)
 
 const SILENT_LOG: NativePluginLogger = {
   info: () => {},
@@ -438,6 +461,7 @@ export class RemoteDesktopHostService {
     const dataListeners = new Set<(chunk: Uint8Array) => void>()
     const closeListeners = new Set<() => void>()
     let closed = false
+    let reportedBufferedBytes = 0
 
     const sink: DataLaneOutputSink = {
       write: async (data) => {
@@ -450,6 +474,7 @@ export class RemoteDesktopHostService {
         port.send({ type: 'lane.close', ...(error ? { error } : {}) })
         port.close()
       },
+      bufferedBytes: () => reportedBufferedBytes,
     }
 
     port.onMessage((raw) => {
@@ -457,6 +482,13 @@ export class RemoteDesktopHostService {
       const msg = raw as RemoteDesktopLanePortMessage
       if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
         for (const listener of [...dataListeners]) listener(msg.data)
+      } else if (
+        msg.type === 'lane.backpressure' &&
+        typeof msg.bufferedBytes === 'number' &&
+        Number.isFinite(msg.bufferedBytes) &&
+        msg.bufferedBytes >= 0
+      ) {
+        reportedBufferedBytes = msg.bufferedBytes
       } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
         closed = true
         for (const listener of [...closeListeners]) listener()
@@ -695,10 +727,9 @@ export class RemoteDesktopHostService {
         const viewerId = requireViewerId(record)
         const viewer = this.requireOwnedViewer(caller, viewerId)
         viewer.needsConfigReplay = true
-        // Clear stale RPC backpressure so the recovery keyframe is never wedged behind lost frames.
         viewer.inFlightSeqs = []
-        viewer.pendingFrame = null
-        viewer.skippedSinceAck = false
+        viewer.waitingForKeyframe = false
+        viewer.dataLaneWaitingForKeyframe = false
         if (!viewer.dataLaneVideo && viewer.lastConfigPacket !== null) {
           this.deliverRpcVideoPacket(viewer, viewer.lastConfigPacket)
         }
@@ -726,8 +757,32 @@ export class RemoteDesktopHostService {
             message: '"decodeMs" must be a non-negative finite number',
           })
         }
+        const recvAtUs = record.recvAtUs
+        if (
+          recvAtUs !== undefined &&
+          (typeof recvAtUs !== 'number' || !Number.isFinite(recvAtUs) || recvAtUs < 0)
+        ) {
+          throw new PortRequestError({
+            code: 'invalid_params',
+            message: '"recvAtUs" must be a non-negative finite number',
+          })
+        }
+        const bytes = record.bytes
+        if (
+          bytes !== undefined &&
+          (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes < 0)
+        ) {
+          throw new PortRequestError({
+            code: 'invalid_params',
+            message: '"bytes" must be a non-negative integer',
+          })
+        }
         const viewer = this.requireOwnedViewer(caller, viewerId)
-        this.handleAck(viewer, seq, decodeMs)
+        this.handleAck(viewer, seq, {
+          ...(recvAtUs !== undefined ? { recvAtUs } : {}),
+          ...(bytes !== undefined ? { bytes } : {}),
+          ...(decodeMs !== undefined ? { decodeMs } : {}),
+        })
         return { ok: true }
       }
 
@@ -809,15 +864,15 @@ export class RemoteDesktopHostService {
     request: IncomingLaneRequest,
     channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
   ): Promise<void> {
-    if (request.viaMainRelay === true) {
-      request.reject(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+    if (request.viaOfficialRelay === true || request.viaMainRelay === true) {
+      request.reject(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
       return
     }
     const caller: RemoteDesktopCaller = {
       kind: 'remote',
       deviceId: request.device.id,
       deviceName: request.device.name,
-      via: request.via,
+      via: request.acceptVia === 'p2p' ? 'p2p' : request.via,
       role: 'owner',
     }
 
@@ -834,6 +889,7 @@ export class RemoteDesktopHostService {
         if (!acceptedStream || acceptedStream.closed) return
         void acceptedStream.cancel(error).catch(() => {})
       },
+      bufferedBytes: () => request.bufferedBytes?.() ?? 0,
     }
 
     try {
@@ -888,13 +944,23 @@ export class RemoteDesktopHostService {
       const viewer = this.requireOwnedViewer(caller, requestedViewerId)
       viewer.dataLaneVideo?.close()
       viewer.dataLaneVideo = sink
+      viewer.dataLanePacketRemaining = 0
+      viewer.dataLaneSkippingPacket = false
+      viewer.dataLaneHeaderPending = EMPTY_U8
+      viewer.dataLaneWaitingForKeyframe = false
       onClose(() => {
         if (viewer.dataLaneVideo === sink) {
           viewer.dataLaneVideo = null
         }
       })
-      // Request a fresh config + keyframe immediately so the Data Lane client decodes cleanly.
-      void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+      // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
+      queueMicrotask(() => {
+        if (viewer.closing || viewer.dataLaneVideo !== sink) return
+        if (viewer.lastConfigPacket !== null) {
+          void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
+        }
+        void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+      })
       return
     }
 
@@ -917,6 +983,10 @@ export class RemoteDesktopHostService {
           typeof meta?.displayIndex === 'number' && Number.isInteger(meta.displayIndex)
             ? meta.displayIndex
             : 0,
+        ...(typeof meta?.mapPrimaryModifier === 'boolean'
+          ? { mapPrimaryModifier: meta.mapPrimaryModifier }
+          : {}),
+        ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
       }
       const opened = await this.handleOpen(caller, openParams, null, requestedViewerId ?? undefined)
       viewer = this.viewers.get(opened.viewerId)
@@ -928,6 +998,39 @@ export class RemoteDesktopHostService {
     viewer.dataLaneControl = sink
     const controlDecoder = new RemoteDesktopControlDecoder()
     const targetViewer = viewer
+
+    // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
+    // viewers immediately learn their `viewerId`, mode, displays, and controller state.
+    queueMicrotask(() => {
+      if (targetViewer.closing || targetViewer.dataLaneControl !== sink) return
+      const displays =
+        this.pluginState.displays.length > 0
+          ? structuredClone(this.pluginState.displays)
+          : [
+              {
+                id: targetViewer.displayIndex,
+                index: targetViewer.displayIndex,
+                name: `Display ${targetViewer.displayIndex + 1}`,
+                width: targetViewer.width,
+                height: targetViewer.height,
+                scaleFactor: 1,
+                primary: targetViewer.displayIndex === 0,
+              },
+            ]
+      this.sendDataLaneControl(targetViewer, {
+        type: 'session.ready',
+        viewerId: targetViewer.viewerId,
+        mode: targetViewer.mode,
+        displays,
+        activeDisplayIndex: targetViewer.displayIndex,
+        codec: targetViewer.codec,
+        hardware: targetViewer.hardwareEncoder,
+        width: targetViewer.width,
+        height: targetViewer.height,
+        activeController: this.activeControllerInfo(),
+        agentOperator: this.currentAgentOperator(),
+      })
+    })
 
     onData((chunk) => {
       const decoded = controlDecoder.push(chunk)
@@ -972,8 +1075,23 @@ export class RemoteDesktopHostService {
       }
       case 'video.ack': {
         if (typeof msg.seq === 'number' && Number.isInteger(msg.seq) && msg.seq >= 0) {
-          const decodeMs = typeof msg.decodeMs === 'number' ? msg.decodeMs : undefined
-          this.handleAck(viewer, msg.seq, decodeMs)
+          const recvAtUs =
+            typeof msg.recvAtUs === 'number' && Number.isFinite(msg.recvAtUs) && msg.recvAtUs >= 0
+              ? msg.recvAtUs
+              : undefined
+          const bytes =
+            typeof msg.bytes === 'number' && Number.isInteger(msg.bytes) && msg.bytes >= 0
+              ? msg.bytes
+              : undefined
+          const decodeMs =
+            typeof msg.decodeMs === 'number' && Number.isFinite(msg.decodeMs) && msg.decodeMs >= 0
+              ? msg.decodeMs
+              : undefined
+          this.handleAck(viewer, msg.seq, {
+            ...(recvAtUs !== undefined ? { recvAtUs } : {}),
+            ...(bytes !== undefined ? { bytes } : {}),
+            ...(decodeMs !== undefined ? { decodeMs } : {}),
+          })
         }
         break
       }
@@ -987,6 +1105,13 @@ export class RemoteDesktopHostService {
         break
       }
       case 'video.requestKeyframe': {
+        viewer.needsConfigReplay = true
+        viewer.dataLaneWaitingForKeyframe = false
+        if (viewer.dataLaneVideo && viewer.lastConfigPacket !== null) {
+          void viewer.dataLaneVideo
+            .write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket))
+            .catch(() => {})
+        }
         await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
         break
       }
@@ -1015,8 +1140,32 @@ export class RemoteDesktopHostService {
         }
         break
       }
+      case 'session.setLocalCursor': {
+        if (typeof msg.localCursor === 'boolean') {
+          await viewer.pluginStreams
+            .sendControl({ type: 'session.setLocalCursor', localCursor: msg.localCursor })
+            .catch(() => {})
+        }
+        break
+      }
       case 'session.takeOver': {
         await this.promoteToController(viewer).catch(() => {})
+        break
+      }
+      case 'session.ping': {
+        if (
+          typeof msg.id === 'number' &&
+          Number.isInteger(msg.id) &&
+          typeof msg.sentAtMs === 'number' &&
+          Number.isFinite(msg.sentAtMs)
+        ) {
+          this.sendDataLaneControl(viewer, {
+            type: 'session.pong',
+            id: msg.id,
+            sentAtMs: msg.sentAtMs,
+            hostTimeMs: Date.now(),
+          })
+        }
         break
       }
     }
@@ -1088,6 +1237,7 @@ export class RemoteDesktopHostService {
       typeof params.mapPrimaryModifier === 'boolean'
         ? params.mapPrimaryModifier
         : settings.smartModifierMap
+    const localCursor = typeof params.localCursor === 'boolean' ? params.localCursor : true
 
     const displays = this.pluginState.displays
     const requestedDisplay =
@@ -1117,7 +1267,7 @@ export class RemoteDesktopHostService {
       viewerId,
       peerDeviceId: caller.deviceId,
       peerDeviceName: caller.deviceName,
-      via: caller.via,
+      via: caller.via === 'p2p' ? 'direct' : caller.via,
     })
 
     // Enforce Single-Controller Mutex atomically.
@@ -1154,8 +1304,11 @@ export class RemoteDesktopHostService {
       dataLaneVideo: null,
       dataLaneControl: null,
       inFlightSeqs: [],
-      pendingFrame: null,
-      skippedSinceAck: false,
+      waitingForKeyframe: false,
+      dataLanePacketRemaining: 0,
+      dataLaneSkippingPacket: false,
+      dataLaneHeaderPending: EMPTY_U8,
+      dataLaneWaitingForKeyframe: false,
       lastConfigPacket: null,
       needsConfigReplay: true,
       lastDeliveredWasConfig: false,
@@ -1193,6 +1346,7 @@ export class RemoteDesktopHostService {
       codec,
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
+      localCursor,
     }
     // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
     // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.
@@ -1324,12 +1478,14 @@ export class RemoteDesktopHostService {
     return { activeDisplayIndex: display.index, display }
   }
 
-  private handleAck(viewer: ViewerRecord, seq: number, decodeMs?: number): void {
+  private handleAck(viewer: ViewerRecord, seq: number, metrics: VideoAckMetrics = {}): void {
     void viewer.pluginStreams
       .sendControl({
         type: 'video.ack',
         seq,
-        ...(decodeMs !== undefined ? { decodeMs } : {}),
+        ...(metrics.recvAtUs !== undefined ? { recvAtUs: metrics.recvAtUs } : {}),
+        ...(metrics.bytes !== undefined ? { bytes: metrics.bytes } : {}),
+        ...(metrics.decodeMs !== undefined ? { decodeMs: metrics.decodeMs } : {}),
       })
       .catch(() => {})
 
@@ -1337,22 +1493,6 @@ export class RemoteDesktopHostService {
     viewer.inFlightSeqs = viewer.inFlightSeqs.filter((s) => s > seq)
     if (viewer.lastConfigPacket !== null && seq >= viewer.lastConfigPacket.seq) {
       viewer.needsConfigReplay = false
-    }
-
-    if (
-      viewer.pendingFrame !== null &&
-      viewer.inFlightSeqs.length < REMOTE_DESKTOP_MAX_IN_FLIGHT_FRAMES
-    ) {
-      const next = viewer.pendingFrame
-      viewer.pendingFrame = null
-      const hadSkipped = viewer.skippedSinceAck
-      viewer.skippedSinceAck = false
-
-      this.deliverRpcVideoPacket(viewer, next)
-
-      if (hadSkipped && next.kind !== 'key') {
-        void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
-      }
     }
   }
 
@@ -1373,11 +1513,12 @@ export class RemoteDesktopHostService {
               hardwareEncoder: msg.hardware,
             }
           }
-          if (viewer.dataLaneControl) {
-            void viewer.dataLaneControl
-              .write(encodeRemoteDesktopControlMessage(msg))
-              .catch(() => {})
-          }
+          this.sendDataLaneControl(viewer, {
+            ...msg,
+            mode: viewer.mode,
+            activeController: this.activeControllerInfo(),
+            agentOperator: this.currentAgentOperator(),
+          })
           break
 
         case 'displays.changed':
@@ -1392,11 +1533,7 @@ export class RemoteDesktopHostService {
             displays: msg.displays,
             activeDisplayIndex: msg.activeDisplayIndex,
           })
-          if (viewer.dataLaneControl) {
-            void viewer.dataLaneControl
-              .write(encodeRemoteDesktopControlMessage(msg))
-              .catch(() => {})
-          }
+          this.sendDataLaneControl(viewer, msg)
           break
 
         case 'cursor.state':
@@ -1408,11 +1545,7 @@ export class RemoteDesktopHostService {
             visible: msg.visible,
             shape: msg.shape,
           })
-          if (viewer.dataLaneControl) {
-            void viewer.dataLaneControl
-              .write(encodeRemoteDesktopControlMessage(msg))
-              .catch(() => {})
-          }
+          this.sendDataLaneControl(viewer, msg)
           break
 
         case 'notice':
@@ -1422,20 +1555,45 @@ export class RemoteDesktopHostService {
             code: msg.code,
             message: msg.message,
           })
-          if (viewer.dataLaneControl) {
-            void viewer.dataLaneControl
-              .write(encodeRemoteDesktopControlMessage(msg))
-              .catch(() => {})
-          }
+          this.sendDataLaneControl(viewer, msg)
           break
+
+        case 'session.stats': {
+          const stats = {
+            fps: msg.fps,
+            bitrateBps: msg.bitrateBps,
+            estimatedBandwidthBps: msg.estimatedBandwidthBps,
+            width: msg.width,
+            height: msg.height,
+            rttMs: msg.rttMs,
+            minRttMs: msg.minRttMs,
+            queueDelayMs: msg.queueDelayMs,
+            decodeMs: msg.decodeMs,
+            inFlightFrames: msg.inFlightFrames,
+            inFlightBytes: msg.inFlightBytes,
+            droppedFrames: msg.droppedFrames,
+            keyframesLastMinute: msg.keyframesLastMinute,
+            idrReasons: msg.idrReasons,
+            timing: msg.timing,
+            hardware: msg.hardware,
+            localCursor: msg.localCursor,
+          }
+          this.emitToViewer(viewer, {
+            type: 'remoteDesktop.stats',
+            viewerId: viewer.viewerId,
+            stats,
+          })
+          this.sendDataLaneControl(viewer, msg)
+          break
+        }
       }
     })
 
     viewer.pluginStreams.onVideoBytes((chunk) => {
       if (viewer.closing) return
-      // Fast path: raw 24-byte-header packets straight over Data Lane with zero base64!
+      // Fast path: raw 24-byte-header packets straight over Data Lane with zero base64.
       if (viewer.dataLaneVideo) {
-        void viewer.dataLaneVideo.write(chunk).catch(() => {})
+        this.deliverDataLaneVideoBytes(viewer, chunk)
         return
       }
 
@@ -1459,10 +1617,128 @@ export class RemoteDesktopHostService {
   }
 
   /**
-   * Enforces per-viewer `maxInFlight = 2` sliding-window gating on the JSON/base64 RPC path:
-   * - `config` (`avcC`) frames are ALWAYS delivered immediately without consuming window slots.
-   * - When `inFlight >= 2`, intermediate `delta` frames are dropped and only the newest frame is
-   *   retained for delivery on `remoteDesktop.ack`, flagging a keyframe request when skipped.
+   * Streams raw 24-byte-header `rd/video` chunks over the binary Data Lane with zero base64/JSON
+   * wrapping. Inspects packet headers in-place so `avcC` configs are cached for replay and extreme
+   * SCTP/transport backpressure drops only whole delta packets cleanly until the next IDR arrives.
+   */
+  private deliverDataLaneVideoBytes(viewer: ViewerRecord, chunk: Uint8Array): void {
+    const sink = viewer.dataLaneVideo
+    if (!sink || chunk.byteLength === 0) return
+
+    let bytes = chunk
+    if (viewer.dataLaneHeaderPending.byteLength > 0) {
+      const merged = new Uint8Array(viewer.dataLaneHeaderPending.byteLength + chunk.byteLength)
+      merged.set(viewer.dataLaneHeaderPending, 0)
+      merged.set(chunk, viewer.dataLaneHeaderPending.byteLength)
+      viewer.dataLaneHeaderPending = EMPTY_U8
+      bytes = merged
+    }
+
+    let offset = 0
+    let forwardStart = -1
+    const flushForward = (end: number): void => {
+      if (forwardStart >= 0 && end > forwardStart) {
+        const slice =
+          forwardStart === 0 && end === bytes.byteLength ? bytes : bytes.subarray(forwardStart, end)
+        void sink.write(slice).catch(() => {})
+      }
+      forwardStart = -1
+    }
+
+    while (offset < bytes.byteLength) {
+      if (viewer.dataLanePacketRemaining > 0) {
+        const take = Math.min(viewer.dataLanePacketRemaining, bytes.byteLength - offset)
+        if (!viewer.dataLaneSkippingPacket && forwardStart < 0) {
+          forwardStart = offset
+        }
+        offset += take
+        viewer.dataLanePacketRemaining -= take
+        if (viewer.dataLanePacketRemaining === 0) {
+          viewer.dataLaneSkippingPacket = false
+        }
+        continue
+      }
+
+      const remaining = bytes.byteLength - offset
+      if (remaining < REMOTE_DESKTOP_VIDEO_HEADER_BYTES) {
+        flushForward(offset)
+        viewer.dataLaneHeaderPending = bytes.slice(offset)
+        return
+      }
+
+      const version = bytes[offset]!
+      const kind = byteToFrameKind(bytes[offset + 1]!)
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset + offset,
+        REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+      )
+      const payloadLength = view.getUint32(20, false)
+      if (
+        version !== REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION ||
+        !kind ||
+        payloadLength > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES
+      ) {
+        if (forwardStart < 0) forwardStart = offset
+        flushForward(bytes.byteLength)
+        return
+      }
+
+      const packetTotal = REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLength
+      if (kind === 'config' && remaining >= packetTotal) {
+        const parsed = decodeRemoteDesktopVideoFrame(bytes.subarray(offset, offset + packetTotal))
+        if (parsed) viewer.lastConfigPacket = parsed
+      }
+
+      let skip = false
+      if (kind === 'key' || kind === 'jpeg') {
+        if (viewer.dataLaneWaitingForKeyframe) {
+          viewer.dataLaneWaitingForKeyframe = false
+          if (kind === 'key' && viewer.lastConfigPacket !== null) {
+            flushForward(offset)
+            void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
+          }
+        }
+      } else if (kind === 'delta') {
+        if (viewer.dataLaneWaitingForKeyframe) {
+          skip = true
+        } else if ((sink.bufferedBytes?.() ?? 0) >= REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES) {
+          flushForward(offset)
+          viewer.dataLaneWaitingForKeyframe = true
+          skip = true
+          void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        }
+      }
+
+      if (skip) {
+        flushForward(offset)
+        if (remaining >= packetTotal) {
+          offset += packetTotal
+        } else {
+          viewer.dataLanePacketRemaining = packetTotal - remaining
+          viewer.dataLaneSkippingPacket = true
+          offset = bytes.byteLength
+        }
+      } else {
+        if (forwardStart < 0) forwardStart = offset
+        if (remaining >= packetTotal) {
+          offset += packetTotal
+        } else {
+          viewer.dataLanePacketRemaining = packetTotal - remaining
+          viewer.dataLaneSkippingPacket = false
+          offset = bytes.byteLength
+        }
+      }
+    }
+
+    flushForward(bytes.byteLength)
+  }
+
+  /**
+   * Delivers encoded packets on the fallback RPC path without ever overwriting or dropping
+   * intermediate P-frames mid-stream (pacing lives pre-encode in the plugin). Only as an extreme
+   * runaway-queue safety net when unacknowledged frames exceed `REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES`
+   * does it drop deltas cleanly until the next IDR keyframe once.
    */
   private enqueueRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
     if (packet.kind === 'config') {
@@ -1471,19 +1747,23 @@ export class RemoteDesktopHostService {
       this.deliverRpcVideoPacket(viewer, packet)
       return
     }
-    if (viewer.inFlightSeqs.length < REMOTE_DESKTOP_MAX_IN_FLIGHT_FRAMES) {
+    if (viewer.waitingForKeyframe) {
+      if (packet.kind === 'delta') return
+      viewer.waitingForKeyframe = false
+      viewer.inFlightSeqs = []
       this.deliverRpcVideoPacket(viewer, packet)
       return
     }
-    if (viewer.pendingFrame !== null) {
-      // Replacing a previously queued frame means at least one frame was skipped.
-      viewer.skippedSinceAck = true
+    if (
+      packet.kind === 'delta' &&
+      viewer.inFlightSeqs.length >= REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES
+    ) {
+      viewer.waitingForKeyframe = true
+      viewer.needsConfigReplay = true
+      void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+      return
     }
-    if (packet.kind === 'key') {
-      // A keyframe resets stream continuity cleanly.
-      viewer.skippedSinceAck = false
-    }
-    viewer.pendingFrame = packet
+    this.deliverRpcVideoPacket(viewer, packet)
   }
 
   private deliverRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
@@ -1723,9 +2003,40 @@ export class RemoteDesktopHostService {
     }
   }
 
+  private currentAgentOperator(): { sessionId: string; agentName: string } | null {
+    const hold = this.deps.getComputerHold?.() ?? null
+    return hold?.control === 'agent'
+      ? { sessionId: hold.sessionId, agentName: hold.agentName || 'Agent' }
+      : null
+  }
+
+  private sendDataLaneControl(
+    viewer: ViewerRecord,
+    message: RemoteDesktopHostToViewerControl,
+  ): void {
+    if (!viewer.dataLaneControl) return
+    void viewer.dataLaneControl.write(encodeRemoteDesktopControlMessage(message)).catch(() => {})
+  }
+
   private emitToViewer(viewer: ViewerRecord, event: RemoteDesktopEvent): void {
     if (viewer.portEntry && this.ports.has(viewer.portEntry)) {
       viewer.portEntry.port.send({ type: 'event', event })
+    }
+    if (viewer.dataLaneControl) {
+      if (event.type === 'remoteDesktop.modeChanged') {
+        this.sendDataLaneControl(viewer, {
+          type: 'mode.changed',
+          viewerId: event.viewerId,
+          mode: event.mode,
+          activeController: event.activeController,
+        })
+      } else if (event.type === 'remoteDesktop.closed') {
+        this.sendDataLaneControl(viewer, {
+          type: 'session.closed',
+          viewerId: event.viewerId,
+          reason: event.reason,
+        })
+      }
     }
   }
 

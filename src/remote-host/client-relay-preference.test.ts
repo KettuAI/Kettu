@@ -145,7 +145,7 @@ async function setupMultiRelay(
   const latency = options.latencyMs ?? {}
   const acceptFrom = (socket: WebSocket, origin: string) =>
     void webSocketTransport(socket, true).then((transport) =>
-      server.accept(delayed(transport, latency[origin] ?? 0), 'relay'),
+      server.accept(delayed(transport, latency[origin] ?? 0), 'official-relay'),
     )
 
   const officialHost = new RelayHost({
@@ -531,7 +531,7 @@ describe('shared HostLink manual relay preference locking', () => {
 
       const dialRoute = (ms: number) => async (): Promise<Transport> => {
         const [clientSide, serverSide] = memoryTransports()
-        server.accept(delayed(serverSide, ms), 'relay')
+        server.accept(delayed(serverSide, ms), 'official-relay')
         return clientSide
       }
 
@@ -779,7 +779,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
               socket.url.startsWith(GZ.replace('https', 'wss'))
                 ? transport
                 : delayTransport(transport, 100),
-              'relay',
+              'official-relay',
             ),
           ),
         changed: () => {},
@@ -1067,7 +1067,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
         fetchInfo: relays.fetchInfo,
         accepted: (socket) =>
           void webSocketTransport(socket, true).then((transport) =>
-            server.accept(transport, 'relay'),
+            server.accept(transport, 'official-relay'),
           ),
         changed: () => {},
         log,
