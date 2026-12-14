@@ -13741,6 +13741,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -13896,6 +13897,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       {},
       {
         options: optionsStore,
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -29053,6 +29055,7 @@ describe('evict poisoned agy acp subprocess on empty model table or model lookup
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -29128,6 +29131,7 @@ describe('evict poisoned agy acp subprocess on empty model table or model lookup
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,

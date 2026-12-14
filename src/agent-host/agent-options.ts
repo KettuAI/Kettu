@@ -11,6 +11,7 @@ import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import { findSpeedOption } from '@shared/speed-option'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
@@ -88,10 +89,12 @@ export const isValueOf = isConfigValue
 
 /**
  * Resolves a requested model string against a select model option's choices:
- * - exact `choice.value` match wins immediately;
+ * - exact (or case-insensitive) `choice.value` match wins immediately;
  * - otherwise falls back to a unique `choice.modelId` match (disambiguating `shownAs` aliases
  *   such as Claude Code's `default` -> `opus`, while returning `null` when multiple distinct
- *   routes/providers expose the same bare `modelId`).
+ *   routes/providers expose the same bare `modelId`);
+ * - finally resolves Claude model aliases <-> canonical model ids (e.g. `fable` <->
+ *   `claude-fable-5-2`) when unambiguously matched.
  */
 export function resolveModelChoiceValue(
   option: Pick<ConfigOption, 'type' | 'choices'>,
@@ -99,13 +102,16 @@ export function resolveModelChoiceValue(
 ): string | null {
   if (option.type !== 'select' || !option.choices?.length) return null
   if (option.choices.some((choice) => choice.value === wanted)) return wanted
+  const lower = wanted.toLowerCase()
+  const byCase = option.choices.filter((choice) => choice.value.toLowerCase() === lower)
+  if (byCase.length === 1) return byCase[0]!.value
   const byModelId = option.choices.filter((choice) => choice.modelId === wanted)
   if (byModelId.length === 1) return byModelId[0]!.value
   if (byModelId.length > 1) {
     const canonical = byModelId.filter((choice) => !choice.shownAs)
     if (canonical.length === 1) return canonical[0]!.value
   }
-  return null
+  return resolveClaudeModelChoiceValue(option.choices, wanted)
 }
 
 export interface ResolvedStartOption {
@@ -746,15 +752,35 @@ export function withFreshModels(
     if (option.category !== 'model' || option.type !== 'select' || !option.choices) return option
     const seen = fresh.find((o) => o.id === option.id && o.type === 'select')
     if (!seen?.choices || seen.choices.length === 0) return option
-    const kept = seen.choices.some((c) => c.value === option.value)
-      ? []
-      : option.choices.filter((c) => c.value === option.value)
+    let value = option.value
+    let kept: NonNullable<ConfigOption['choices']> = []
+    if (!seen.choices.some((c) => c.value === option.value)) {
+      const currentChoice =
+        typeof option.value === 'string'
+          ? option.choices.find((c) => c.value === option.value)
+          : undefined
+      const mapped =
+        typeof option.value === 'string' && option.value.toLowerCase() !== 'default'
+          ? (resolveModelChoiceValue(seen, option.value) ??
+            (currentChoice?.shownAs && currentChoice.shownAs.toLowerCase() !== 'default'
+              ? resolveModelChoiceValue(seen, currentChoice.shownAs)
+              : null) ??
+            (currentChoice?.modelId ? resolveModelChoiceValue(seen, currentChoice.modelId) : null))
+          : null
+      if (mapped !== null) {
+        value = mapped
+      } else {
+        kept = option.choices.filter((c) => c.value === option.value)
+      }
+    }
     const choices = [...seen.choices, ...kept]
-    if (JSON.stringify(choices) === JSON.stringify(option.choices)) return option
+    if (value === option.value && JSON.stringify(choices) === JSON.stringify(option.choices)) {
+      return option
+    }
     const before = new Set(option.choices.map((c) => c.value))
     added.push(...choices.filter((c) => !before.has(c.value)).map((c) => c.value))
     changed = true
-    return { ...option, choices }
+    return { ...option, value, choices }
   })
   return changed ? { config, added } : null
 }

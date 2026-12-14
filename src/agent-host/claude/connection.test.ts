@@ -3247,6 +3247,47 @@ describe('effort at its default', () => {
     })
   })
 
+  it('normalizes model alias fable to listed full model id claude-fable-5-2 on first setConfigOption', async () => {
+    const s = await setup()
+    s.sdk.init = {
+      commands: [],
+      models: [
+        {
+          value: 'default',
+          resolvedModel: 'claude-haiku-5-5',
+          displayName: 'Default (recommended)',
+          description: 'Haiku 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'haiku',
+          resolvedModel: 'claude-haiku-5-5',
+          displayName: 'Haiku 5.5',
+          description: 'Fastest',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'claude-fable-5-2',
+          displayName: 'Fable 5.2',
+          description: 'Strongest',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+      ],
+    }
+    const opened = await s.connection.newSession('/repo')
+    const config = await s.connection.setConfigOption(opened.sessionId, 'model', 'fable')
+    const modelOpt = config.find((o) => o.id === 'model')
+    expect(modelOpt?.value).toBe('claude-fable-5-2')
+    expect(modelOpt?.choices?.find((c) => c.value === 'claude-fable-5-2')?.name).toBe('Fable 5.2')
+    expect(modelOpt?.choices?.some((c) => c.value === 'fable')).toBe(false)
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'claude-fable-5-2',
+    ])
+  })
+
   it('honors explicit SDK supportedEffortLevels and supportsEffort: false over fallback', async () => {
     const s = await setup()
     s.sdk.init = {
