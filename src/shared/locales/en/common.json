@@ -133,7 +133,9 @@
     "collapseSection": "Collapse section",
     "popMove": "move",
     "popGo": "jump",
-    "closesOnPick": "closes on pick"
+    "closesOnPick": "closes on pick",
+    "resize": "Resize table of contents",
+    "resizeHint": "Drag to resize. Double-click to reset width."
   },
   "themeRecovery": {
     "title": "Built-in theme active (Safe Mode).",

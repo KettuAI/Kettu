@@ -249,11 +249,13 @@
   outline-offset: 1px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .avs-ctx__chip {
+  .avs-ctx__chip,
+  .avs-left-resizer::before {
     transition: none;
   }
 }
-:root[data-reduce-motion='always'] .avs-ctx__chip {
+:root[data-reduce-motion='always'] .avs-ctx__chip,
+:root[data-reduce-motion='always'] .avs-left-resizer::before {
   transition: none;
 }
 .avs-bar {
@@ -283,6 +285,11 @@
   justify-content: flex-end;
   gap: var(--space-1);
 }
+.avs-bar__back {
+  width: 30px;
+  margin-left: -6px;
+  padding: 0;
+}
 .avs-bar__switch {
   display: inline-flex;
   flex: 0 1 auto;
@@ -290,11 +297,15 @@
   gap: var(--space-2);
   min-width: 0;
   height: 30px;
-  margin-left: -6px;
+  margin-left: 0;
   padding: 0 8px 0 6px;
   border-radius: var(--radius-lg);
   color: var(--text-primary);
   transition: background-color var(--duration-fast) ease;
+}
+.avs-bar__lead > .avs-switcher:first-child .avs-bar__switch,
+.avs-bar__lead > .avs-bar__switch:first-child {
+  margin-left: -6px;
 }
 button.avs-bar__switch:hover,
 .avs-bar__switch[aria-expanded='true'] {
@@ -476,6 +487,11 @@ button.avs-bar__switch:hover,
 .avs-bar__btn:is([aria-pressed='true'], [aria-expanded='true']) {
   background: var(--bg-selected);
   color: var(--text-primary);
+}
+.avs-bar__btn:focus-visible,
+.avs-bar__switch:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
 }
 .avs-bar__export {
   height: 30px;
@@ -835,7 +851,43 @@ button.avs-bar__switch:hover,
 }
 .avs-card[data-side='left'] {
   left: 12px;
-  width: min(248px, calc(100% - 24px));
+  width: min(var(--avs-left-w, 248px), calc(100% - 24px));
+}
+.avs-left-resizer {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: calc(12px + var(--avs-left-w, 248px));
+  z-index: 31;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.avs-left-resizer::before {
+  content: '';
+  position: absolute;
+  top: var(--radius-card);
+  bottom: var(--radius-card);
+  left: 50%;
+  width: 2px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color var(--duration-fast) ease;
+}
+.avs-left-resizer:hover::before,
+.avs-left-resizer[data-separator='active']::before,
+.avs-left-resizer:focus-visible::before {
+  background: var(--focus);
+}
+.avs[data-left-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+.avs[data-left-resizing] .avs-stage {
+  pointer-events: none;
 }
 /* Popped under the page chip at the content's top left, clear of the dock. */
 .avs-card[data-side='left'][data-pop] {

@@ -6,12 +6,22 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import {
+  MAX_TOC_WIDTH,
+  MIN_TOC_WIDTH,
+  DEFAULT_TOC_WIDTH,
+  clampTocWidth,
+  dragTocWidth,
+  stepTocWidth,
+} from '@shared/markdown-toc'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cardIn, cardOut } from '@renderer/lib/motion'
@@ -60,6 +70,12 @@ export interface LeftCard {
   onOpenChange: (open: boolean) => void
   /** Its width, when not the shell's usual one. */
   width?: number
+  /** Enables smooth docked resizing (180-380px) persisted through the caller. */
+  resizable?: {
+    width: number
+    onCommit: (width: number) => void
+    onReset: () => void
+  }
   /**
    * In the side panel or where the viewer is narrow, it pops under the content's top left over
    * the content instead of standing along the left edge.
@@ -102,6 +118,8 @@ export function ArtifactShell({
   const { t } = useTranslation(['artifacts', 'common'])
   const reduce = useReducedMotionConfig()
   const root = useRef<HTMLDivElement>(null)
+  const leftResizerRef = useRef<HTMLDivElement>(null)
+  const leftDragCleanupRef = useRef<(() => void) | null>(null)
   const [width, setWidth] = useState(0)
   const [bottomH, setBottomH] = useState(0)
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
@@ -166,7 +184,9 @@ export function ArtifactShell({
     }
   }, [leftShown, leftPops, left])
 
-  const leftWidth = left?.width ?? LEFT_W
+  const leftResizable = Boolean(leftShown && !leftPops && !narrow && left?.resizable)
+  const leftWidth =
+    leftResizable && left?.resizable ? clampTocWidth(left.resizable.width) : (left?.width ?? LEFT_W)
   const leftRoom = leftShown && !leftPops ? leftWidth + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
   // Beside content gives the cards room; over a canvas they only move the fit and the chrome.
@@ -192,13 +212,13 @@ export function ArtifactShell({
   const pillTarget = useCallback((el: HTMLElement | null) => setTarget('pill', el), [])
   const cornerTarget = useCallback((el: HTMLElement | null) => setTarget('corner', el), [])
   // The dock's button reads these when pressed, so the shell's value stays the same across renders.
-  const latest = useRef({ left, right, tier })
+  const latestRef = useRef({ left, right, tier })
   useLayoutEffect(() => {
-    latest.current = { left, right, tier }
+    latestRef.current = { left, right, tier }
   })
   const hasLeft = left !== null
   const setLeft = useCallback((shown: boolean) => {
-    const now = latest.current
+    const now = latestRef.current
     // Below wide, opening the left card puts the right one away.
     if (shown && now.tier !== 'wide') now.right?.onClose()
     now.left?.onOpenChange(shown)
@@ -268,7 +288,143 @@ export function ArtifactShell({
     }
   }
 
+  useEffect(() => {
+    if (!leftResizable) leftDragCleanupRef.current?.()
+  }, [leftResizable])
+
+  useEffect(() => () => leftDragCleanupRef.current?.(), [])
+
+  const applyLiveLeftWidth = useCallback(
+    (nextWidth: number) => {
+      const rootEl = root.current
+      if (!rootEl) return
+      rootEl.style.setProperty('--avs-left-w', `${nextWidth}px`)
+      const room = `${nextWidth + EDGE}px`
+      if (layout === 'beside') {
+        rootEl.style.setProperty('--avs-content-l', room)
+      } else {
+        rootEl.style.setProperty('--avs-chrome-l', room)
+      }
+    },
+    [layout],
+  )
+
+  const onLeftResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !left?.resizable) return
+    leftDragCleanupRef.current?.()
+    const rootEl = root.current
+    const handle = leftResizerRef.current
+    if (!rootEl || !handle) return
+
+    event.preventDefault()
+    const pointerId = event.pointerId
+    try {
+      handle.setPointerCapture?.(pointerId)
+    } catch {
+      // Fall back to window listeners if pointer capture is unavailable for this pointer.
+    }
+
+    const rootRect = rootEl.getBoundingClientRect()
+    const scale =
+      rootEl.offsetWidth > 0 && rootRect.width > 0 ? rootRect.width / rootEl.offsetWidth : 1
+    const cardRect = cards.left?.getBoundingClientRect()
+    const startWidth =
+      cardRect && cardRect.width > 0
+        ? clampTocWidth(cardRect.width / (scale || 1))
+        : clampTocWidth(left.resizable.width)
+    const startX = event.clientX
+    let latest = startWidth
+    let moved = false
+    let finished = false
+
+    rootEl.dataset.leftResizing = ''
+    handle.dataset.separator = 'active'
+    handle.setAttribute('aria-valuenow', String(startWidth))
+
+    const finish = (commit: boolean) => {
+      if (finished) return
+      finished = true
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      window.removeEventListener('keydown', onEscape, true)
+      leftDragCleanupRef.current = null
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) {
+          handle.releasePointerCapture?.(pointerId)
+        }
+      } catch {
+        // Ignore if capture was already released.
+      }
+      delete rootEl.dataset.leftResizing
+      delete handle.dataset.separator
+      const applied = commit && moved ? clampTocWidth(latest) : startWidth
+      applyLiveLeftWidth(applied)
+      handle.setAttribute('aria-valuenow', String(applied))
+      if (commit && moved) {
+        latestRef.current.left?.resizable?.onCommit(applied)
+      }
+    }
+
+    // Direct CSS variable mutation avoids rAF latency and full-tree React re-renders during drag.
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.isTrusted && moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = dragTocWidth(startWidth, (moveEvent.clientX - startX) / (scale || 1))
+      if (next === latest) return
+      moved = true
+      latest = next
+      applyLiveLeftWidth(next)
+      handle.setAttribute('aria-valuenow', String(next))
+    }
+
+    const onUp = (upEvent: Event) => {
+      if (upEvent instanceof PointerEvent && upEvent.pointerId !== pointerId) return
+      finish(true)
+    }
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return
+      finish(false)
+    }
+    const onEscape = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      finish(false)
+    }
+
+    leftDragCleanupRef.current = () => finish(false)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
+    window.addEventListener('keydown', onEscape, true)
+  }
+
+  const onLeftResizeDoubleClick = () => {
+    leftDragCleanupRef.current?.()
+    applyLiveLeftWidth(DEFAULT_TOC_WIDTH)
+    leftResizerRef.current?.setAttribute('aria-valuenow', String(DEFAULT_TOC_WIDTH))
+    left?.resizable?.onReset()
+  }
+
+  const onLeftResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!left?.resizable) return
+    const next = stepTocWidth(left.resizable.width, event.key, event.shiftKey)
+    if (next === undefined) return
+    event.preventDefault()
+    applyLiveLeftWidth(next)
+    leftResizerRef.current?.setAttribute('aria-valuenow', String(next))
+    left.resizable.onCommit(next)
+  }
+
   const style = {
+    '--avs-left-w': `${leftWidth}px`,
     '--avs-content-l': `${contentRoom.left}px`,
     '--avs-content-r': `${contentRoom.right}px`,
     '--avs-content-b': `${bottomRoom}px`,
@@ -321,9 +477,6 @@ export function ArtifactShell({
                 className="avs-card"
                 data-side="left"
                 data-pop={leftPops || undefined}
-                style={
-                  left.width ? { width: `min(${left.width}px, calc(100% - 24px))` } : undefined
-                }
                 {...slide(leftPops ? 'top' : 'left')}
               >
                 <div className="avs-card__head">
@@ -340,6 +493,23 @@ export function ArtifactShell({
               </motion.div>
             )}
           </AnimatePresence>
+          {leftResizable && (
+            <div
+              ref={leftResizerRef}
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label={t('common:toc.resize')}
+              aria-valuemin={MIN_TOC_WIDTH}
+              aria-valuemax={MAX_TOC_WIDTH}
+              aria-valuenow={leftWidth}
+              title={t('common:toc.resizeHint')}
+              className="avs-left-resizer app-region-no-drag"
+              onPointerDown={onLeftResizePointerDown}
+              onDoubleClick={onLeftResizeDoubleClick}
+              onKeyDown={onLeftResizeKeyDown}
+            />
+          )}
           <AnimatePresence initial={false}>
             {right && (
               <motion.div

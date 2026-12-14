@@ -415,6 +415,7 @@
     "switcher": {
       "label": "Switch artifact",
       "inProject": "In this project",
+      "allArtifacts": "All Artifacts",
       "ask": {
         "document": "Ask an agent for a new document…",
         "slides": "Ask an agent for a new deck…",

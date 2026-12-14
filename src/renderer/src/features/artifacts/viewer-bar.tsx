@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
+  ArrowLeft01Icon,
   ArrowReloadHorizontalIcon,
   BrowserIcon,
   LeftToRightListDashIcon,
@@ -15,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
+import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneContext } from '@renderer/features/shell/panel-button'
@@ -23,6 +25,7 @@ import { longAgo, shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { usePageWidth } from '@renderer/stores/artifact-page-width'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
+import { openArtifacts } from '@renderer/stores/view'
 import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModePill } from './mode-pill'
@@ -81,6 +84,8 @@ export interface BarProps {
   title: string
   /** Other artifacts to switch to, in the main area only. */
   switcher: MenuItem[] | null
+  /** Returns to the Artifacts list page, in the main area only. */
+  onBack?: (() => void) | null
   files: BarFiles | null
   version: { number: number; at: number | null } | null
   /** Highlight tone for the side panel's version chip: viewing an earlier version, or a new one arrived. */
@@ -166,7 +171,7 @@ function Pill({
 }
 
 function MainRow(props: BarProps) {
-  const { kind, title, switcher, files, version, historyOpen, onVersion, presence } = props
+  const { kind, title, switcher, onBack, files, version, historyOpen, onVersion, presence } = props
   const { presenceItems, onChat, onPresent, share, exporting, menu } = props
   const { t } = useTranslation(['artifacts', 'common'])
   const { tier, tight } = useShell()
@@ -174,6 +179,13 @@ function MainRow(props: BarProps) {
   // Wide, the tools keep their words; narrower they drop them, the mode pill never does.
   const labels = tier === 'wide'
   const [sharing, setSharing] = useState(false)
+  const backLabel = t('page.backToArtifacts')
+  const handleBack =
+    onBack === undefined
+      ? shouldShowViewerBackButton(props.where)
+        ? () => openArtifacts({ reset: true })
+        : null
+      : onBack
   // Narrow, who is here and Present go into More; under 480 px, Share too.
   const folded = tier === 'narrow' || tight
   const extra: MenuItem[] = folded
@@ -186,6 +198,17 @@ function MainRow(props: BarProps) {
   return (
     <div className="avs-bar">
       <NoDrag className="avs-bar__lead">
+        {handleBack && (
+          <button
+            type="button"
+            aria-label={backLabel}
+            title={backLabel}
+            onClick={handleBack}
+            className="avs-bar__btn avs-bar__back"
+          >
+            <Icon icon={ArrowLeft01Icon} size={15} />
+          </button>
+        )}
         <Switcher kind={kind} title={title} items={switcher} />
         {version && (
           <Tooltip>
