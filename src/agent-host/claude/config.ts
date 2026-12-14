@@ -102,25 +102,152 @@ function titleCase(level: string): string {
 }
 
 /**
- * The model a value names: exact `value` match first, else matching `resolvedModel` or canonical
- * Claude model id (preferring a concrete alias over `default`).
+ * Resolves a model string (alias, full model id, or dated/context-suffixed id) to a listed
+ * `ModelInfo` entry:
+ * 1. Exact or case-insensitive `value` match;
+ * 2. Exact `resolvedModel` match;
+ * 3. Canonical Claude model id match (matching context suffix when present, and matching
+ *    versioned `displayName` on aliases when the CLI omits `resolvedModel`);
+ * 4. Bare Claude alias (`fable`, `opus`, `sonnet`, `haiku`, etc.) to the newest listed concrete
+ *    first-party model of the same family.
+ */
+export function resolveListedModel(
+  models: readonly ModelInfo[],
+  value: string,
+  { allowDefault = false }: { allowDefault?: boolean } = {},
+): ModelInfo | undefined {
+  const trimmed = value.trim()
+  if (!trimmed || models.length === 0) return undefined
+  const exact = models.find((model) => model.value === trimmed)
+  if (exact) return exact
+  const lower = trimmed.toLowerCase()
+  const byCase = models.find((model) => model.value.toLowerCase() === lower)
+  if (byCase) return byCase
+  if (lower === DEFAULT_MODEL) return undefined
+
+  const eligible = allowDefault ? models : models.filter((model) => model.value !== DEFAULT_MODEL)
+  const nonDefault = models.filter((model) => model.value !== DEFAULT_MODEL)
+
+  const byResolved =
+    nonDefault.find((model) => model.resolvedModel === trimmed) ??
+    (allowDefault ? models.find((model) => model.resolvedModel === trimmed) : undefined)
+  if (byResolved) return byResolved
+
+  const target = canonicalClaudeModel(trimmed)
+  const suffix = contextSuffixOf(trimmed)
+  const targetVersion = claudeVersionedIdentity(trimmed)
+  const matchesCanonical = (model: ModelInfo): boolean => {
+    const candidate = model.resolvedModel ?? model.value
+    if (canonicalClaudeModel(candidate) === target) return true
+    if (targetVersion && aliasFamilyOf(model.value) === targetVersion.family) {
+      const listedVersion = modelVersionedIdentity(model)
+      if (
+        listedVersion &&
+        listedVersion.family === targetVersion.family &&
+        listedVersion.major === targetVersion.major &&
+        listedVersion.minor === targetVersion.minor
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+  const canonicalPool = nonDefault.filter(matchesCanonical)
+  const canonicalMatches =
+    canonicalPool.length > 0 ? canonicalPool : allowDefault ? eligible.filter(matchesCanonical) : []
+  if (canonicalMatches.length > 0) {
+    return (
+      canonicalMatches.find(
+        (model) => contextSuffixOf(model.resolvedModel ?? model.value) === suffix,
+      ) ?? canonicalMatches[0]
+    )
+  }
+
+  const aliasFamily = directAliasFamilyOf(trimmed)
+  if (aliasFamily !== null) {
+    const bareAliasMatches = nonDefault.filter(
+      (model) => !model.value.includes('/') && directAliasFamilyOf(model.value) === aliasFamily,
+    )
+    if (bareAliasMatches.length > 0) {
+      return (
+        bareAliasMatches.find(
+          (model) => contextSuffixOf(model.resolvedModel ?? model.value) === suffix,
+        ) ?? bareAliasMatches[0]
+      )
+    }
+    const familyMatches = nonDefault.filter((model) => {
+      if (model.value.includes('/')) return false
+      return modelVersionedIdentity(model)?.family === aliasFamily
+    })
+    if (familyMatches.length > 0) {
+      const sameSuffix = familyMatches.filter(
+        (model) => contextSuffixOf(model.resolvedModel ?? model.value) === suffix,
+      )
+      const candidates = sameSuffix.length > 0 ? sameSuffix : familyMatches
+      let best = candidates[0]!
+      let bestVersion = modelVersionedIdentity(best)
+      for (const candidate of candidates.slice(1)) {
+        const version = modelVersionedIdentity(candidate)
+        if (compareClaudeVersions(version, bestVersion) > 0) {
+          best = candidate
+          bestVersion = version
+        }
+      }
+      return best
+    }
+    if (allowDefault) {
+      const def = models.find((model) => model.value === DEFAULT_MODEL)
+      if (def && modelVersionedIdentity(def)?.family === aliasFamily) return def
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolves a requested Claude model alias or id against a `ConfigOption` select choice list
+ * (e.g. `'fable'` <-> `'claude-fable-5-2'`), returning the target choice value or `null` when
+ * unmatched or ambiguous across multiple slash-prefixed provider routes.
+ */
+export function resolveClaudeModelChoiceValue(
+  choices: readonly NonNullable<ConfigOption['choices']>[number][],
+  wanted: string,
+): string | null {
+  const trimmed = wanted.trim()
+  if (!trimmed || choices.length === 0) return null
+  const visible = choices.filter((choice) => !choice.shownAs)
+  const pool = visible.length > 0 ? visible : choices
+  const target = canonicalClaudeModel(trimmed)
+  const suffix = contextSuffixOf(trimmed)
+  const slashMatches = pool.filter(
+    (choice) =>
+      choice.value.includes('/') && canonicalClaudeModel(choice.modelId ?? choice.value) === target,
+  )
+  if (slashMatches.length > 1) return null
+  if (slashMatches.length === 1) {
+    const match = slashMatches[0]!
+    if (!suffix || contextSuffixOf(match.modelId ?? match.value) === suffix) return match.value
+  }
+  const toModelInfo = (choice: NonNullable<ConfigOption['choices']>[number]): ModelInfo => ({
+    value: choice.value,
+    displayName: choice.name,
+    description: choice.description ?? '',
+    ...(choice.modelId ? { resolvedModel: choice.modelId } : {}),
+  })
+  const resolved =
+    resolveListedModel(pool.map(toModelInfo), trimmed) ??
+    (pool !== choices ? resolveListedModel(choices.map(toModelInfo), trimmed) : undefined)
+  if (!resolved) return null
+  const hit = choices.find((choice) => choice.value === resolved.value)
+  if (hit?.shownAs && choices.some((choice) => choice.value === hit.shownAs)) return hit.shownAs
+  return resolved.value
+}
+
+/**
+ * The model a value names: exact `value` match first, else matching `resolvedModel`, canonical
+ * Claude model id, or alias family (preferring a concrete entry over `default`).
  */
 export function modelInfo(models: readonly ModelInfo[], value: string): ModelInfo | undefined {
-  const exact = models.find((model) => model.value === value)
-  if (exact) return exact
-  if (value === DEFAULT_MODEL) return undefined
-  const byResolved =
-    models.find((model) => model.value !== DEFAULT_MODEL && model.resolvedModel === value) ??
-    models.find((model) => model.resolvedModel === value)
-  if (byResolved) return byResolved
-  const target = canonicalClaudeModel(value)
-  return (
-    models.find(
-      (model) =>
-        model.value !== DEFAULT_MODEL &&
-        canonicalClaudeModel(model.resolvedModel ?? model.value) === target,
-    ) ?? models.find((model) => canonicalClaudeModel(model.resolvedModel ?? model.value) === target)
-  )
+  return resolveListedModel(models, value, { allowDefault: true })
 }
 
 /** Where a session at its default effort takes the level from, before the model's own default. */
@@ -151,6 +278,58 @@ const DOCUMENTED_DEFAULT_EFFORT = 'high'
 
 type ClaudeFamily = 'fable' | 'opus' | 'sonnet' | 'haiku'
 
+const CONTEXT_SUFFIX_RE = /\[[^\]]+\]$/
+
+interface ClaudeVersionedIdentity {
+  family: ClaudeFamily
+  major: number
+  minor: number
+}
+
+function contextSuffixOf(value: string): string {
+  return CONTEXT_SUFFIX_RE.exec(value.trim())?.[0]?.toLowerCase() ?? ''
+}
+
+function claudeVersionedIdentity(
+  text: string | undefined,
+  restrictFamily?: ClaudeFamily,
+): ClaudeVersionedIdentity | null {
+  if (!text) return null
+  const normalized = canonicalClaudeModel(text)
+  if (LEGACY_CLAUDE_3_RE.test(normalized)) return null
+  const match = VERSIONED_CLAUDE_MODEL_RE.exec(normalized)
+  if (!match) return null
+  const family = match[1] as ClaudeFamily
+  if (restrictFamily && family !== restrictFamily) return null
+  return {
+    family,
+    major: Number(match[2]),
+    minor: match[3] !== undefined ? Number(match[3]) : 0,
+  }
+}
+
+function modelVersionedIdentity(model: ClaudeModelDescriptor): ClaudeVersionedIdentity | null {
+  const aliasFamily = aliasFamilyOf(model.value)
+  return (
+    claudeVersionedIdentity(model.resolvedModel) ??
+    claudeVersionedIdentity(model.value) ??
+    claudeVersionedIdentity(model.displayName, aliasFamily ?? undefined) ??
+    (model.value === DEFAULT_MODEL || aliasFamily !== null
+      ? claudeVersionedIdentity(model.description, aliasFamily ?? undefined)
+      : null)
+  )
+}
+
+function compareClaudeVersions(
+  a: ClaudeVersionedIdentity | null,
+  b: ClaudeVersionedIdentity | null,
+): number {
+  if (a && b) return a.major - b.major || a.minor - b.minor
+  if (a) return 1
+  if (b) return -1
+  return 0
+}
+
 function sanitizeEffortLevels(levels: readonly string[] | undefined): string[] {
   if (!Array.isArray(levels) || levels.length === 0) return []
   const out: string[] = []
@@ -160,6 +339,21 @@ function sanitizeEffortLevels(levels: readonly string[] | undefined): string[] {
     if (trimmed && !out.includes(trimmed)) out.push(trimmed)
   }
   return out
+}
+
+function directAliasFamilyOf(value: string): ClaudeFamily | null {
+  switch (canonicalClaudeModel(value)) {
+    case 'fable':
+      return 'fable'
+    case 'opus':
+      return 'opus'
+    case 'sonnet':
+      return 'sonnet'
+    case 'haiku':
+      return 'haiku'
+    default:
+      return null
+  }
 }
 
 function aliasFamilyOf(value: string): ClaudeFamily | null {
@@ -478,11 +672,24 @@ export function buildConfig(
     const aliases = models.filter(
       (m) => m.value !== DEFAULT_MODEL && m.resolvedModel && m.resolvedModel !== m.value,
     )
-    const aliasOf = (value: string) => aliases.find((a) => a.resolvedModel === value)
+    const aliasOf = (value: string): ModelInfo | undefined => {
+      const exact = aliases.find((a) => a.resolvedModel === value)
+      if (exact) return exact
+      const target = canonicalClaudeModel(value)
+      const suffix = contextSuffixOf(value)
+      const canonical = aliases.filter((a) => canonicalClaudeModel(a.resolvedModel!) === target)
+      if (canonical.length === 0) return undefined
+      return (
+        canonical.find((a) => contextSuffixOf(a.resolvedModel!) === suffix) ??
+        (suffix === '' ? canonical[0] : undefined)
+      )
+    }
     const listed: NonNullable<ConfigOption['choices']> = models.map((model) => {
       const same =
         model.value === DEFAULT_MODEL
-          ? aliases.find((a) => a.resolvedModel === model.resolvedModel)
+          ? model.resolvedModel
+            ? aliasOf(model.resolvedModel)
+            : undefined
           : aliasOf(model.value)
       const modelId =
         model.resolvedModel ?? (model.value === DEFAULT_MODEL ? undefined : model.value)
@@ -496,12 +703,20 @@ export function buildConfig(
     })
     // A model the settings name that the list leaves out still shows as the one in use.
     if (!listed.some((choice) => choice.value === choices.model)) {
-      const same = aliasOf(choices.model)
+      const same = resolveListedModel(models, choices.model) ?? aliasOf(choices.model)
+      const sameChoice = same ? listed.find((choice) => choice.value === same.value) : undefined
+      const shownAs = sameChoice?.shownAs ?? same?.value
+      const visible = shownAs ? listed.find((choice) => choice.value === shownAs) : undefined
+      const fallbackModelId =
+        choices.model !== DEFAULT_MODEL
+          ? (same?.resolvedModel ??
+            (same && same.value !== DEFAULT_MODEL ? same.value : choices.model))
+          : undefined
       listed.push({
         value: choices.model,
-        name: same?.displayName ?? choices.model,
-        ...(choices.model !== DEFAULT_MODEL ? { modelId: choices.model } : {}),
-        ...(same ? { shownAs: same.value } : {}),
+        name: visible?.name ?? same?.displayName ?? choices.model,
+        ...(fallbackModelId ? { modelId: fallbackModelId } : {}),
+        ...(shownAs ? { shownAs } : {}),
       })
     }
     options.push({
@@ -542,8 +757,8 @@ export function buildConfig(
   return options
 }
 
-/** The settings' model, as the model option's value. */
+/** The settings' model, normalized to a listed model option value when one matches. */
 export function settingsModel(models: readonly ModelInfo[], model: unknown): string {
   if (typeof model !== 'string' || model === '') return DEFAULT_MODEL
-  return models.find((item) => item.value === model)?.value ?? model
+  return resolveListedModel(models, model, { allowDefault: true })?.value ?? model
 }

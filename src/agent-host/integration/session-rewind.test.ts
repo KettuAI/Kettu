@@ -2500,3 +2500,340 @@ it('clears bad Claude rewind state and lets subsequent messages succeed when jso
   expect(said(window.entries(id))).toContain('three continues')
   expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toHaveLength(1)
 })
+
+it('preserves Claude Code Fable 5.2 model and effort across rewind instead of reverting to Haiku 5.5 / Xhigh (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  // User settings default to Haiku 5.5 + Xhigh; session explicitly uses Fable 5.2 + medium.
+  claude.sdk.settings = { model: 'haiku', effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+    options: { model: 'fable', effort: 'medium' },
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const modelOf = () => window.thread(id).session.config.find((o) => o.id === 'model')
+  const effortOf = () => window.thread(id).session.config.find((o) => o.id === 'effort')
+  expect(modelOf()?.value).toBe('fable')
+  expect(effortOf()?.value).toBe('medium')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('first prompt')
+  await send('second prompt')
+
+  // Simulate Claude CLI reopening with full model id `claude-fable-5-2` instead of alias `fable`.
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  // 1. Rewind to prompt #2 (forked resume) and resend: must preserve Fable 5.2 + medium.
+  const second = entryOf(window, id, 'second prompt')
+  await window.request('sessions.rewind', { sessionId: id, entryId: second.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  await send('second edited')
+
+  expect(modelOf()?.value).toBe('claude-fable-5-2')
+  expect(modelOf()?.choices?.find((c) => c.value === 'claude-fable-5-2')?.name).toBe('Fable 5.2')
+  expect(modelOf()?.choices?.some((c) => c.name === 'fable')).toBe(false)
+  expect(effortOf()?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+
+  // 2. Rewind to prompt #1 (renewed fresh session) and resend: must also preserve Fable 5.2 + medium.
+  const first = entryOf(window, id, 'first prompt')
+  await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 2)
+  await send('first edited')
+
+  expect(modelOf()?.value).toBe('claude-fable-5-2')
+  expect(effortOf()?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})
+
+it('resolves first click on alias fable while closed/rewound to Fable 5.2 immediately without lowercase fable (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  claude.sdk.settings = { model: 'haiku', effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'initial turn' }],
+  })
+  await window.until(
+    () =>
+      said(window.entries(id)).includes('initial turn') && window.summary(id)?.status === 'ready',
+  )
+
+  const initial = entryOf(window, id, 'initial turn')
+  await window.request('sessions.rewind', { sessionId: id, entryId: initial.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+
+  // Reopened process now lists `claude-fable-5-2` instead of alias `fable`, while the closed
+  // composer menu still displays pre-attach choice `fable` (Fable 5.2).
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  // First click sends pre-attach value 'fable'; host must resolve to 'claude-fable-5-2' immediately.
+  await window.request('sessions.setConfigOption', {
+    sessionId: id,
+    optionId: 'model',
+    value: 'fable',
+  })
+  await window.until(
+    () =>
+      window.thread(id).session.config.find((o) => o.id === 'model')?.value === 'claude-fable-5-2',
+  )
+  const modelOpt = window.thread(id).session.config.find((o) => o.id === 'model')
+  expect(modelOpt?.value).toBe('claude-fable-5-2')
+  expect(modelOpt?.choices?.find((c) => c.value === 'claude-fable-5-2')?.name).toBe('Fable 5.2')
+  expect(modelOpt?.choices?.some((c) => c.value === 'fable' || c.name === 'fable')).toBe(false)
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})
+
+it('preserves concrete Fable 5.2 across rewind when default drifted to Haiku 5.5 (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  // Initially default resolves to Fable 5.2 (medium).
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Default (recommended)',
+        description: 'Fable 5.2',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('turn one')
+  await send('turn two')
+
+  // Before rewind re-attaches, default drifts to Haiku 5.5 + Xhigh.
+  claude.sdk.settings = { effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  const second = entryOf(window, id, 'turn two')
+  await window.request('sessions.rewind', { sessionId: id, entryId: second.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  await send('turn two edited')
+
+  const modelOpt = window.thread(id).session.config.find((o) => o.id === 'model')
+  const effortOpt = window.thread(id).session.config.find((o) => o.id === 'effort')
+  expect(modelOpt?.value).toBe('claude-fable-5-2')
+  expect(effortOpt?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})

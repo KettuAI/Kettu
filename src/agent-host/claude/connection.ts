@@ -79,6 +79,7 @@ import {
   defaultModeFromSettings,
   effortLevelsForModel,
   OPTION_IDS,
+  resolveListedModel,
   settingsModel,
   type InheritedEffort,
   type SessionChoices,
@@ -2694,14 +2695,18 @@ export class ClaudeConnection implements AgentConnection {
         return
       case OPTION_IDS.model: {
         if (typeof value !== 'string') break
-        await query.setModel(value === DEFAULT_MODEL ? undefined : value)
-        session.choices.model = value
+        const resolved =
+          value === DEFAULT_MODEL
+            ? DEFAULT_MODEL
+            : (resolveListedModel(session.models, value, { allowDefault: true })?.value ?? value)
+        await query.setModel(resolved === DEFAULT_MODEL ? undefined : resolved)
+        session.choices.model = resolved
         // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
         // nearest lower level it offers, else to its default.
         const levels =
           session.customEffortLevels !== undefined
             ? [...session.customEffortLevels]
-            : effortLevelsForModel(session.models, value)
+            : effortLevelsForModel(session.models, resolved)
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)
