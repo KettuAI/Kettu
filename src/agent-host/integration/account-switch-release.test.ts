@@ -25,6 +25,16 @@ vi.setConfig({ testTimeout: 30_000 })
 
 const USAGE = { inputTokens: 10, outputTokens: 2, totalTokens: 12 }
 const SECOND_PROFILE: AgentId = 'antigravity~work'
+const HEALTHY_CONFIG_OPTIONS = [
+  {
+    id: 'model',
+    name: 'Model',
+    category: 'model' as const,
+    type: 'select' as const,
+    currentValue: 'gemini-3-flash',
+    options: [{ value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+  },
+]
 
 const hosts: TestHost[] = []
 
@@ -152,6 +162,7 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
       fixture.openedSessions.push({ sessionId, generation, account: fixture.account })
       return {
         sessionId,
+        configOptions: HEALTHY_CONFIG_OPTIONS,
         _meta: {
           antigravity: {
             tier: { name: 'Google AI Pro', id: 'g1-pro-tier', upgradeUri: '' },
@@ -167,6 +178,7 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
       fixture.sessionAccount.set(sessionId, fixture.account)
       fixture.resumedSessions.push({ sessionId, generation, account: fixture.account })
       return {
+        configOptions: HEALTHY_CONFIG_OPTIONS,
         _meta: {
           antigravity: {
             tier: { name: 'Google AI Pro', id: 'g1-pro-tier', upgradeUri: '' },
@@ -181,6 +193,7 @@ function buildAgentApp(fixture: ProfileFixture, options?: { authStatus?: boolean
       fixture.sessionAccount.set(sessionId, fixture.account)
       fixture.resumedSessions.push({ sessionId, generation, account: fixture.account })
       return {
+        configOptions: HEALTHY_CONFIG_OPTIONS,
         _meta: {
           antigravity: {
             tier: { name: 'Google AI Pro', id: 'g1-pro-tier', upgradeUri: '' },
