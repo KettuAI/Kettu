@@ -182,6 +182,7 @@ export function revealSession(
     noProjects: projectsState.noProjects,
     projectGroups: projectsState.projectGroups,
     hosts,
+    globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
     draftedIds: draftedIds(),
     shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     fallbackTitle: i18n.t('app:newSession'),

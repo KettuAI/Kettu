@@ -13840,6 +13840,20 @@ button.kettu-ctx__part-row:focus-visible {
 .ui-as-side__group + .kettu-side-hosts {
   margin-top: 10px;
 }
+.kettu-side-list .ui-as-chat-pinned + .kettu-side-hosts {
+  position: relative;
+  margin-top: 22px;
+}
+.kettu-side-list .ui-as-chat-pinned + .kettu-side-hosts::before {
+  content: '';
+  position: absolute;
+  top: -11px;
+  right: 0;
+  left: 0;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  pointer-events: none;
+}
 
 /* Sidebar Pinned section header with hover-revealed sort menu button. */
 .kettu-pinned-head {

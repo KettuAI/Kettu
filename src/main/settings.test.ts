@@ -2275,6 +2275,38 @@ describe('what this computer is called', () => {
   })
 })
 
+describe('multi-computer sidebar pin placement', () => {
+  it('defaults to byHost and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
+    await save({ version: 1, appearance: { sidebarPins: 'global' } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+    for (const bad of ['top', true, null, {}]) {
+      await save({ version: 1, appearance: { sidebarPins: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { sidebarPins: 'global' } })
+    expect(patch).toEqual({ appearance: { sidebarPins: 'global' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.sidebarPins).toBe('global')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarPins).toBe(
+      'global',
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+
+    for (const bad of ['top', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { sidebarPins: bad } })).toThrow()
+    }
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
