@@ -448,6 +448,88 @@ const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   together: 'Together AI',
   fireworks: 'Fireworks',
   groq: 'Groq',
+  ai2: 'AllenAI',
+  ai21: 'AI21',
+  ai302: '302.AI',
+  ai360: '360 AI',
+  aihubmix: 'AiHubMix',
+  alibaba: 'Alibaba',
+  arcee: 'Arcee',
+  baai: 'BAAI',
+  baseten: 'Baseten',
+  cerebras: 'Cerebras',
+  chutes: 'Chutes',
+  cloudflare: 'Cloudflare',
+  codegeex: 'CodeGeeX',
+  cogvideo: 'CogVideo',
+  cogview: 'CogView',
+  cometapi: 'CometAPI',
+  dalle: 'DALL-E',
+  dbrx: 'Databricks',
+  deepcogito: 'Deep Cogito',
+  deepinfra: 'DeepInfra',
+  dolphin: 'Dolphin',
+  elevenlabs: 'ElevenLabs',
+  fal: 'fal',
+  fishaudio: 'Fish Audio',
+  flux: 'Flux',
+  hailuo: 'Hailuo',
+  huawei: 'Huawei',
+  huggingface: 'Hugging Face',
+  hyperbolic: 'Hyperbolic',
+  ibm: 'IBM',
+  ideogram: 'Ideogram',
+  inception: 'Inception',
+  inflection: 'Inflection',
+  internlm: 'InternLM',
+  jimeng: 'Jimeng',
+  jina: 'Jina AI',
+  kling: 'Kling',
+  kolors: 'Kolors',
+  kwaikat: 'KwaiKAT',
+  leptonai: 'Lepton AI',
+  lg: 'LG AI',
+  ling: 'Ling',
+  liquid: 'Liquid AI',
+  llava: 'LLaVA',
+  luma: 'Luma',
+  meshy: 'Meshy',
+  midjourney: 'Midjourney',
+  morph: 'Morph',
+  muse: 'Muse',
+  nanobanana: 'Nano Banana',
+  nebius: 'Nebius',
+  newapi: 'NewAPI',
+  nousresearch: 'Nous Research',
+  nova: 'Amazon Nova',
+  omlx: 'oMLX',
+  openchat: 'OpenChat',
+  phind: 'Phind',
+  pika: 'Pika',
+  pixverse: 'PixVerse',
+  recraft: 'Recraft',
+  reka: 'Reka',
+  relace: 'Relace',
+  replicate: 'Replicate',
+  runway: 'Runway',
+  rwkv: 'RWKV',
+  sambanova: 'SambaNova',
+  skywork: 'Skywork',
+  snowflake: 'Snowflake',
+  sora: 'Sora',
+  stability: 'Stability AI',
+  sub2api: 'Sub2API',
+  suno: 'Suno',
+  tii: 'TII',
+  tripo: 'Tripo',
+  typesafe: 'TypeSafe AI',
+  udio: 'Udio',
+  upstage: 'Upstage',
+  v0: 'v0',
+  vercel: 'Vercel',
+  vidu: 'Vidu',
+  voyage: 'Voyage AI',
+  zenmux: 'ZenMux',
 }
 
 function titleSegment(raw: string): string {
@@ -500,12 +582,15 @@ export function parseModelFamilyAndVariant(
     bareId = parts[parts.length - 1]!
   }
 
-  // Strip AWS Bedrock prefixes like `anthropic.claude-...-v1:0`
-  const bedrockMatch = /^([a-z0-9-]+)\.(.+?)(?:-v\d+:\d+)?$/i.exec(bareId)
+  // Strip AWS Bedrock prefixes like `anthropic.claude-...-v1:0` and cross-region `us.anthropic.claude-...`
+  const bedrockMatch =
+    /^(?:(?:us|eu|apac|global|au|jp)\.)?([a-z0-9-]+)\.(.+?)(?:-v\d+:\d+)?$/i.exec(bareId)
   if (
     !vendorRaw &&
     bedrockMatch &&
-    ['anthropic', 'amazon', 'meta', 'mistral', 'deepseek'].includes(bedrockMatch[1]!.toLowerCase())
+    ['anthropic', 'amazon', 'meta', 'mistral', 'deepseek', 'cohere', 'ai21', 'stability'].includes(
+      bedrockMatch[1]!.toLowerCase(),
+    )
   ) {
     vendorRaw = bedrockMatch[1]!.toLowerCase()
     bareId = bedrockMatch[2]!

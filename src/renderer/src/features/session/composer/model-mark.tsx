@@ -4,6 +4,7 @@ import type { AgentColor } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
+import { brandKeyForModelFamily } from '@renderer/components/providers/brand-icons'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { cn } from '@renderer/lib/utils'
 import type { ModelRead } from './model-list'
@@ -87,6 +88,19 @@ export function ModelMark({
       />
     )
   }
+  if (resolution.kind === 'neutral' && read) {
+    const fallbackBrand =
+      (read.choice.canonicalId ? brandKeyForModelFamily(read.choice.canonicalId) : null) ??
+      (read.choice.modelId ? brandKeyForModelFamily(read.choice.modelId) : null) ??
+      brandKeyForModelFamily(read.value)
+    if (fallbackBrand) {
+      return (
+        <AgentDotWrap color={dot} size={size} className={className}>
+          <ProviderMark id={fallbackBrand} size={size} boxSize={size} />
+        </AgentDotWrap>
+      )
+    }
+  }
   const mark =
     resolution.kind === 'vendor' ? MODEL_VENDOR_MARKS[resolution.vendor] : NEUTRAL_MODEL_MARK
   return renderStandaloneMark({ mark, size, mono, dot, className })
@@ -151,14 +165,25 @@ export function ProviderModelMark({
       className,
     })
   }
+  const modelBrand =
+    brandKeyForModelFamily(modelId) ?? (modelName ? brandKeyForModelFamily(modelName) : null)
+  if (modelBrand) {
+    return (
+      <AgentDotWrap color={dot} size={size} className={className}>
+        <ProviderMark id={modelBrand} size={size} boxSize={size} />
+      </AgentDotWrap>
+    )
+  }
   return (
-    <ProviderMark
-      name={providerName}
-      icon={providerIcon}
-      presetId={presetId}
-      local={isLocal}
-      size={size}
-      boxSize={size}
-    />
+    <AgentDotWrap color={dot} size={size} className={className}>
+      <ProviderMark
+        name={providerName}
+        icon={providerIcon}
+        presetId={presetId}
+        local={isLocal}
+        size={size}
+        boxSize={size}
+      />
+    </AgentDotWrap>
   )
 }
