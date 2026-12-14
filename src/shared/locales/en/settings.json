@@ -4812,9 +4812,11 @@
       "legendInMenu": "Shown in model menu",
       "legendNew": "New on sync",
       "legendUnknownContext": "Context length unknown",
+      "legendEditModel": "Edit context & pricing",
       "tipClickAdd": "Click to add to model menu",
       "tipClickRemove": "Click to remove from model menu",
-      "tipRightClickEdit": "Right-click to edit or delete"
+      "tipRightClickEdit": "Right-click to edit or delete",
+      "tipEditAction": "Click edit or right-click to edit context & pricing"
     },
     "empty": {
       "title": "No model providers yet",
@@ -4922,7 +4924,10 @@
         "sourceSynced": "Synced",
         "sourceCustom": "Custom",
         "reasoning": "Reasoning",
-        "fillContext": "Set context"
+        "edit": "Edit",
+        "editModel": "Edit context and pricing for {{model}}",
+        "fillContext": "Set context",
+        "fillContextModel": "Set context and pricing for {{model}}"
       },
       "usedBy": {
         "group": "Used in",

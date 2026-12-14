@@ -705,7 +705,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
               disabled={sending}
               onOpenModels={refreshOtherAgents}
             />
-            <div className="kc-box__send">
+            <div className="kc-box__send" data-ready={canSubmitDraft ? '' : undefined}>
               {answering && canSubmitDraft ? (
                 <QueueButton
                   steering={canSteer}
@@ -719,6 +719,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
                 <SendButton
                   disabled={!canSubmitDraft}
                   busy={sending}
+                  className="kc-send"
                   label={
                     addingImages
                       ? tComposer('attachments.adding')

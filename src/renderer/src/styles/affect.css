@@ -16928,13 +16928,20 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 }
 .k-ef-morph__full {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(var(--ef-n, 4), minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   width: 100%;
   height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
   opacity: 0;
   pointer-events: none;
   transition: opacity 180ms ease 40ms;
+}
+.k-ef-morph__full::-webkit-scrollbar {
+  display: none;
 }
 .k-ef-morph[data-expanded] .k-ef-morph__full {
   opacity: 1;
@@ -16945,18 +16952,25 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   top: 0;
   bottom: 0;
   left: 0;
-  width: calc(100% / var(--ef-n, 4));
+  width: var(--ef-thumb-w, calc(100% / var(--ef-n, 4)));
   border-radius: 4.5px;
   background: var(--composer-thumb);
   box-shadow: var(--composer-thumb-shadow);
-  transform: translateX(calc(var(--ef-idx, 0) * 100%));
-  transition: transform 230ms var(--ui-mdpc-glide);
+  transform: translateX(var(--ef-thumb-x, calc(var(--ef-idx, 0) * 100%)));
+  transition:
+    transform 230ms var(--ui-mdpc-glide),
+    width 230ms var(--ui-mdpc-glide);
   pointer-events: none;
+}
+.k-ef-morph__capsule[data-dragging='true'] .k-ef-morph__thumb,
+.k-ef-morph__thumb[data-snap] {
+  transition: none;
 }
 .k-ef-morph__btn {
   position: relative;
   z-index: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 24px;
   height: 20px;
   padding: 0 3px;
   overflow: hidden;
@@ -17451,10 +17465,16 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   .k-ef-spec__sheen {
     animation: none !important;
   }
+  .k-ef-morph__thumb {
+    transition: none;
+  }
 }
 :root[data-reduce-motion='always'] .k-ef-glow__orb,
 :root[data-reduce-motion='always'] .k-ef-spec__sheen {
   animation: none !important;
+}
+:root[data-reduce-motion='always'] .k-ef-morph__thumb {
+  transition: none !important;
 }
 
 /* ==================== Settings > Appearance > Model Picker Customizer ==================== */
