@@ -23,7 +23,10 @@
     },
     "remoteDesktop": {
       "controlling": "<b>{{device}}</b> 正在远程控制此电脑",
-      "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）"
+      "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）",
+      "collapse": "收起至屏幕顶边",
+      "tuckedControlling": "{{device}} 正在远程控制此电脑",
+      "tuckedViewing": "{{device}} 正在查看此屏幕（只读）"
     }
   },
   "target": {

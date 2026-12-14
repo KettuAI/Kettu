@@ -145,6 +145,8 @@ export interface RemoteDesktopDisplay {
 export type RemoteDesktopRouteKind =
   'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay'
 
+export type RemoteDesktopTransportHint = 'direct' | 'p2p' | 'relay'
+
 export interface RemoteDesktopControllerInfo {
   viewerId: string
   deviceId: string
@@ -160,6 +162,7 @@ export interface RemoteDesktopAgentOperator {
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
 export interface RemoteDesktopIndicatorState {
   mode: RemoteDesktopMode
+  deviceId?: string
   deviceName: string
   viewerCount: number
 }
@@ -279,6 +282,7 @@ export type RemoteDesktopHostToPluginControl =
       displayIndex: number
       mapPrimaryModifier: boolean
       localCursor?: boolean
+      transportHint?: RemoteDesktopTransportHint
     }
   | { type: 'session.setMode'; mode: RemoteDesktopMode }
   | { type: 'session.setQuality'; quality: RemoteDesktopQuality }
