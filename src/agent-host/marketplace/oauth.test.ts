@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import { MarketConnectionsService } from './connections'
 import {
   browserLogin,
   clientAuthMethod,
@@ -576,6 +577,158 @@ describe('renew', () => {
     expect(unread).toBeInstanceOf(Error)
     expect(unread).not.toBeInstanceOf(RenewalRefused)
     expect(calls.some((call) => call.method === 'POST')).toBe(false)
+  })
+
+  it('treats HTTP 200 OAuth error payloads as RenewalRefused with the real error details', async () => {
+    const githubSign: SignIn = {
+      v: 1,
+      url: 'https://api.githubcopilot.com/mcp/',
+      savedAt: 1,
+      kind: 'device',
+      account: 'octocat',
+      issuer: 'https://github.com/login/oauth',
+      resource: 'https://api.githubcopilot.com/mcp/',
+      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      tokens: { access: 'ghu_old', refresh: 'ghr_old', type: 'Bearer', expiresAt: 10 },
+    }
+    const { fetcher } = fakeFetch({
+      'GET https://github.com/.well-known/oauth-authorization-server/login/oauth': () =>
+        json({
+          issuer: 'https://github.com/login/oauth',
+          authorization_endpoint: 'https://github.com/login/oauth/authorize',
+          token_endpoint: 'https://github.com/login/oauth/access_token',
+          device_authorization_endpoint: 'https://github.com/login/device/code',
+          response_types_supported: ['code'],
+        }),
+      'POST https://github.com/login/oauth/access_token': () =>
+        json(
+          {
+            error: 'incorrect_client_credentials',
+            error_description: 'The client_id and/or client_secret passed are incorrect.',
+          },
+          200,
+        ),
+    })
+
+    const error = await renew(githubSign, fetcher, () => 5_000).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(RenewalRefused)
+    expect((error as RenewalRefused).log).toContain('incorrect_client_credentials')
+    expect((error as RenewalRefused).log).toContain(
+      'The client_id and/or client_secret passed are incorrect.',
+    )
+
+    const { fetcher: noDesc } = authorizationServer()
+    const badRefresh = (async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(String(input)).pathname === '/token'
+        ? json({ error: 'bad_refresh_token' }, 200)
+        : noDesc(input, init)) as typeof fetch
+    const noDescError = await renew(sign, badRefresh, () => 0).catch((reason: unknown) => reason)
+    expect(noDescError).toBeInstanceOf(RenewalRefused)
+    expect((noDescError as RenewalRefused).log).toContain('bad_refresh_token')
+  })
+
+  it('treats non-standard OAuth error codes on HTTP 400 as RenewalRefused rather than server_error', async () => {
+    const { fetcher } = authorizationServer()
+    const nonStandard = (async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(String(input)).pathname === '/token'
+        ? json({ error: 'bad_refresh_token', error_description: 'Refresh token revoked' }, 400)
+        : fetcher(input, init)) as typeof fetch
+    const error = await renew(sign, nonStandard, () => 0).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(RenewalRefused)
+    expect((error as RenewalRefused).log).toContain('bad_refresh_token (Refresh token revoked)')
+  })
+
+  it('keeps transient OAuth errors returned on HTTP 200 retryable while preserving error details', async () => {
+    const { fetcher } = authorizationServer()
+    const transient = (async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(String(input)).pathname === '/token'
+        ? json({ error: 'temporarily_unavailable', error_description: 'Maintenance window' }, 200)
+        : fetcher(input, init)) as typeof fetch
+    const error = await renew(sign, transient, () => 0).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(RenewalRefused)
+    expect((error as Error).message).toBe('temporarily_unavailable (Maintenance window)')
+  })
+
+  it('transitions MarketConnectionsService to needs-reconnect and stops retrying on HTTP 200 refusal', async () => {
+    const githubUrl = 'https://api.githubcopilot.com/mcp/'
+    let now = 100_000
+    const logs: string[] = []
+    const kept: Record<string, string | null> = {}
+    const { fetcher, calls } = fakeFetch({
+      'GET https://github.com/.well-known/oauth-authorization-server/login/oauth': () =>
+        json({
+          issuer: 'https://github.com/login/oauth',
+          authorization_endpoint: 'https://github.com/login/oauth/authorize',
+          token_endpoint: 'https://github.com/login/oauth/access_token',
+          device_authorization_endpoint: 'https://github.com/login/device/code',
+          response_types_supported: ['code'],
+        }),
+      'POST https://github.com/login/oauth/access_token': () =>
+        json(
+          {
+            error: 'incorrect_client_credentials',
+            error_description: 'The client_id and/or client_secret passed are incorrect.',
+          },
+          200,
+        ),
+    })
+
+    const service = new MarketConnectionsService({
+      log: (_level, message) => logs.push(message),
+      servers: () => [
+        {
+          id: 'github-mcp',
+          name: 'github',
+          title: 'GitHub',
+          source: 'registry',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+          spec: {
+            type: 'http',
+            transport: 'streamable-http',
+            url: githubUrl,
+            headers: [],
+            oauth: { flow: 'device' },
+          },
+        },
+      ],
+      headers: () => ({}),
+      keep: (id, state) => {
+        kept[id] = state
+      },
+      changed: () => {},
+      fetch: fetcher,
+      now: () => now,
+    })
+
+    const initial: SignIn = {
+      v: 1,
+      url: githubUrl,
+      savedAt: 1,
+      kind: 'device',
+      account: 'octocat',
+      issuer: 'https://github.com/login/oauth',
+      resource: githubUrl,
+      client: { client_id: 'Ov23liLvsqnYGSdgcs3U' },
+      tokens: { access: 'ghu_old', refresh: 'ghr_old', type: 'Bearer', expiresAt: now - 1_000 },
+    }
+    service.load({ 'github-mcp': JSON.stringify(initial) })
+
+    expect(await service.token('github-mcp')).toBeNull()
+    expect(service.view()['github-mcp']).toMatchObject({
+      state: 'needs-reconnect',
+      reason: expect.stringContaining('incorrect_client_credentials'),
+    })
+    expect(logs.some((line) => line.includes('incorrect_client_credentials'))).toBe(true)
+    expect(logs.some((line) => line.includes('trying again'))).toBe(false)
+    expect(kept['github-mcp']).toBeTruthy()
+
+    // Advancing past the 30s retry window must not trigger further refresh attempts.
+    now += 60_000
+    expect(await service.token('github-mcp')).toBeNull()
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
   })
 })
 

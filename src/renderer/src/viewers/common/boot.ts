@@ -2,6 +2,7 @@
 // artifact's content, read through the `content` capability where the page has it, else from the
 // served file, which shows it but cannot change it.
 
+import '@shared/url-parse-polyfill'
 import i18next from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import {

@@ -2,6 +2,7 @@
 // that holds the channel, and lets every other request through untouched; and it shows the hosts'
 // Web Push.
 
+import '@shared/url-parse-polyfill'
 import { mediaToken, respondMedia, type Part, type PartAsk } from './media-ranges'
 import { handlePush, type PushWorkerScope } from './push-worker'
 
