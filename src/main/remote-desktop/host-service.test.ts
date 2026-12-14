@@ -1035,6 +1035,279 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(Date.now() - t0).toBeLessThan(500)
     await bridge.dispose()
   })
+
+  it('auto-probes initial permissions once across concurrent startup sync and remote status on macOS', async () => {
+    const socketDir = await makeTempDir()
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+    })
+    // Preserve the real bridge initial emptyPluginState() (`version: null`, permissions false).
+    expect(realBridge.state.version).toBeNull()
+    expect(realBridge.state.permissions).toEqual({
+      screenRecording: false,
+      accessibility: false,
+    })
+
+    const grantedState: RemoteDesktopPluginState = {
+      version: '1.0.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: structuredClone(TEST_DISPLAYS),
+    }
+
+    let starts = 0
+    let probes = 0
+    let releaseStart!: () => void
+    const startGate = new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    realBridge.ensureStarted = async () => {
+      starts++
+      await startGate
+      return structuredClone(grantedState)
+    }
+    realBridge.probe = async () => {
+      probes++
+      return structuredClone(grantedState)
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/mock/bin',
+        version: '1.0.0',
+      }),
+      bridge: realBridge,
+    })
+
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: '99999999999999999999999999999999', deviceName: 'iPad Pro', via: 'direct' },
+      remotePort.host,
+    )
+
+    const driver = service.createNativePluginDriver()
+    const syncPromise = driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    const statusPromise = remotePort.rpc('remoteDesktop.status', {}) as Promise<{
+      installed: boolean
+      enabled: boolean
+      permissionsReady: boolean
+      displays: RemoteDesktopDisplay[]
+    }>
+
+    releaseStart()
+    const [, firstStatus] = await Promise.all([syncPromise, statusPromise])
+
+    expect(starts).toBe(1)
+    expect(probes).toBe(0)
+    expect(firstStatus.installed).toBe(true)
+    expect(firstStatus.enabled).toBe(true)
+    expect(firstStatus.permissionsReady).toBe(true)
+    expect(firstStatus.displays).toEqual(TEST_DISPLAYS)
+
+    // Subsequent status reads reuse the probed cache without restarting the helper.
+    const secondStatus = (await remotePort.rpc('remoteDesktop.status', {})) as {
+      permissionsReady: boolean
+    }
+    expect(secondStatus.permissionsReady).toBe(true)
+    expect(starts).toBe(1)
+
+    await service.dispose()
+    await realBridge.dispose()
+  })
+
+  it('falls back to bridge.probe() on first remoteDesktop.status when ensureStarted returns unprobed state', async () => {
+    const socketDir = await makeTempDir()
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+    })
+
+    let starts = 0
+    let probes = 0
+    realBridge.ensureStarted = async () => {
+      starts++
+      return realBridge.state
+    }
+    realBridge.probe = async () => {
+      probes++
+      return {
+        version: '1.0.0',
+        hardwareEncoder: true,
+        permissions: { screenRecording: true, accessibility: true },
+        displays: structuredClone(TEST_DISPLAYS),
+      }
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/mock/bin',
+        version: '1.0.0',
+      }),
+      bridge: realBridge,
+    })
+
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', deviceName: 'MacBook', via: 'direct' },
+      remotePort.host,
+    )
+
+    const status = (await remotePort.rpc('remoteDesktop.status', {})) as {
+      installed: boolean
+      enabled: boolean
+      permissionsReady: boolean
+    }
+    expect(starts).toBe(1)
+    expect(probes).toBe(1)
+    expect(status).toMatchObject({ installed: true, enabled: true, permissionsReady: true })
+    expect(
+      remotePort.clientEvents.some(
+        (e) => e.type === 'remoteDesktop.status' && e.status.permissionsReady === true,
+      ),
+    ).toBe(true)
+
+    await service.dispose()
+    await realBridge.dispose()
+  })
+
+  it('does not start the helper when remoteDesktop.enabled is false, and probes once when enabled via settings', async () => {
+    const socketDir = await makeTempDir()
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+    })
+
+    let starts = 0
+    realBridge.ensureStarted = async () => {
+      starts++
+      return {
+        version: '1.0.0',
+        hardwareEncoder: true,
+        permissions: { screenRecording: true, accessibility: true },
+        displays: structuredClone(TEST_DISPLAYS),
+      }
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: false }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/mock/bin',
+        version: '1.0.0',
+      }),
+      bridge: realBridge,
+    })
+
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', deviceName: 'iPhone', via: 'relay' },
+      remotePort.host,
+    )
+
+    const driver = service.createNativePluginDriver()
+    await driver.sync({ installed: true, enabled: true, binaryPath: '/mock/bin' })
+    const disabledStatus = (await remotePort.rpc('remoteDesktop.status', {})) as {
+      installed: boolean
+      enabled: boolean
+      permissionsReady: boolean
+    }
+    expect(starts).toBe(0)
+    expect(disabledStatus).toMatchObject({
+      installed: true,
+      enabled: false,
+      permissionsReady: false,
+    })
+
+    // Turning remoteDesktop.enabled on triggers an asynchronous probe and broadcasts ready status.
+    settings.enabled = true
+    service.onSettingsChanged(settings)
+    const deadline = Date.now() + 1_000
+    while (
+      !remotePort.clientEvents.some(
+        (e) =>
+          e.type === 'remoteDesktop.status' &&
+          e.status.enabled === true &&
+          e.status.permissionsReady === true,
+      ) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    expect(starts).toBe(1)
+    expect(service.getStatus().permissionsReady).toBe(true)
+
+    await service.dispose()
+    await realBridge.dispose()
+  })
+
+  it('swallows startup errors during initial auto-probe so sync and remoteDesktop.status never reject', async () => {
+    const socketDir = await makeTempDir()
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+    })
+    realBridge.ensureStarted = async () => {
+      throw new Error('binary damaged')
+    }
+
+    const warnings: string[] = []
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/mock/broken-bin',
+        version: '1.0.0',
+      }),
+      bridge: realBridge,
+      log: {
+        info: () => {},
+        warn: (msg) => warnings.push(msg),
+        error: () => {},
+      },
+    })
+
+    const driver = service.createNativePluginDriver()
+    await expect(
+      driver.sync({ installed: true, enabled: true, binaryPath: '/mock/broken-bin' }),
+    ).resolves.toBeUndefined()
+
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'cccccccccccccccccccccccccccccccc', deviceName: 'Web', via: 'relay' },
+      remotePort.host,
+    )
+    await expect(remotePort.rpc('remoteDesktop.status', {})).resolves.toMatchObject({
+      installed: true,
+      enabled: true,
+      permissionsReady: false,
+    })
+    expect(warnings.length).toBeGreaterThanOrEqual(1)
+
+    await service.dispose()
+    await realBridge.dispose()
+  })
 })
 
 const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''

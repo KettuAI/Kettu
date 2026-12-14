@@ -9,6 +9,7 @@ import {
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
   isRemoteDesktopRemoteMethod,
+  planRemoteDesktopKeyEvent,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
@@ -419,5 +420,91 @@ describe('remote-desktop protocol codecs & validators', () => {
       if (e.type === 'remoteDesktop.closed') closedMidReplay.clear()
     })
     expect(seen).toEqual(['remoteDesktop.closed'])
+  })
+
+  it('plans viewer keydown/keyup forwarding with shortcut capture, paste/window bypass, and IME guards', () => {
+    const plainKey = {
+      code: 'KeyA',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 65,
+    }
+
+    // Ordinary key press without captureShortcuts forwards once without intercepting default handling.
+    expect(
+      planRemoteDesktopKeyEvent('down', plainKey, { mode: 'control', captureShortcuts: false }),
+    ).toEqual({
+      event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+      intercept: false,
+    })
+    expect(planRemoteDesktopKeyEvent('up', plainKey, { mode: 'control' })).toEqual({
+      event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] },
+      intercept: false,
+    })
+
+    // With captureShortcuts enabled, keydown intercepts default/propagation while still forwarding key.
+    expect(
+      planRemoteDesktopKeyEvent('down', plainKey, { mode: 'control', captureShortcuts: true }),
+    ).toEqual({
+      event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+      intercept: true,
+    })
+
+    // Cmd+W / Cmd+Q / Cmd+V bypass forwarding when captureShortcuts is off, but forward when on.
+    const cmdV = { ...plainKey, code: 'KeyV', metaKey: true, keyCode: 86 }
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdV, { mode: 'control', captureShortcuts: false }),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdV, { mode: 'control', captureShortcuts: true }),
+    ).toEqual({
+      event: { kind: 'key', code: 'KeyV', action: 'down', modifiers: ['meta'] },
+      intercept: true,
+    })
+
+    const cmdW = { ...plainKey, code: 'KeyW', metaKey: true, keyCode: 87 }
+    expect(
+      planRemoteDesktopKeyEvent('down', cmdW, { mode: 'control', captureShortcuts: false }),
+    ).toEqual({ event: null, intercept: false })
+
+    // Bypass keys (e.g. Tab) and other system modifiers (e.g. Cmd+C) always intercept on keydown.
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...plainKey, code: 'Tab', keyCode: 9 },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'Tab', action: 'down', modifiers: [] },
+      intercept: true,
+    })
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...plainKey, code: 'KeyC', metaKey: true, keyCode: 67 },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'KeyC', action: 'down', modifiers: ['meta'] },
+      intercept: true,
+    })
+
+    // IME composition and read-only view mode never forward key events.
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...plainKey, isComposing: true },
+        { mode: 'control', captureShortcuts: true },
+      ),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent('up', { ...plainKey, keyCode: 229 }, { mode: 'control' }),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent('down', plainKey, { mode: 'view', captureShortcuts: true }),
+    ).toEqual({ event: null, intercept: false })
   })
 })

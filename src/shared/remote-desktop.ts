@@ -1017,3 +1017,102 @@ export class RemoteDesktopOpenEventBuffer {
     return this.buffered.length
   }
 }
+
+/** Key codes intercepted on the viewer stage even when full shortcut capture is off. */
+export const REMOTE_DESKTOP_CAPTURE_BYPASS_CODES: ReadonlySet<string> = new Set([
+  'Tab',
+  'Escape',
+  'F1',
+  'F2',
+  'F3',
+  'F4',
+  'F5',
+  'F6',
+  'F7',
+  'F8',
+  'F9',
+  'F10',
+  'F11',
+  'F12',
+  'Space',
+  'Backspace',
+  'Delete',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+])
+
+export interface RemoteDesktopKeyboardInputLike {
+  code: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+  keyCode?: number
+}
+
+export interface RemoteDesktopKeyPlan {
+  event: Extract<RemoteDesktopInputEvent, { kind: 'key' }> | null
+  intercept: boolean
+}
+
+function keyModifiersOf(key: RemoteDesktopKeyboardInputLike): RemoteDesktopModifier[] {
+  const modifiers: RemoteDesktopModifier[] = []
+  if (key.metaKey) modifiers.push('meta')
+  if (key.ctrlKey) modifiers.push('ctrl')
+  if (key.altKey) modifiers.push('alt')
+  if (key.shiftKey) modifiers.push('shift')
+  return modifiers
+}
+
+/**
+ * Decides whether a viewer keyboard event should be intercepted locally and forwarded to the
+ * remote host as a `key` input event.
+ */
+export function planRemoteDesktopKeyEvent(
+  action: 'down' | 'up',
+  key: RemoteDesktopKeyboardInputLike,
+  options: { mode: RemoteDesktopMode; captureShortcuts?: boolean },
+): RemoteDesktopKeyPlan {
+  if (options.mode !== 'control') return { event: null, intercept: false }
+  if (key.isComposing || key.keyCode === 229) return { event: null, intercept: false }
+
+  if (action === 'down') {
+    const captureShortcuts = options.captureShortcuts === true
+    const hasSystemMod = key.metaKey || key.ctrlKey || key.altKey
+    if (!captureShortcuts && hasSystemMod && (key.code === 'KeyW' || key.code === 'KeyQ')) {
+      return { event: null, intercept: false }
+    }
+    // Allow native paste handler to forward full clipboard text on Cmd/Ctrl+V when not capturing all shortcuts.
+    if (!captureShortcuts && (key.metaKey || key.ctrlKey) && key.code === 'KeyV') {
+      return { event: null, intercept: false }
+    }
+    const intercept =
+      captureShortcuts || REMOTE_DESKTOP_CAPTURE_BYPASS_CODES.has(key.code) || hasSystemMod
+    const event = key.code
+      ? {
+          kind: 'key' as const,
+          code: key.code,
+          action: 'down' as const,
+          modifiers: keyModifiersOf(key),
+        }
+      : null
+    return { event, intercept }
+  }
+
+  const event = key.code
+    ? {
+        kind: 'key' as const,
+        code: key.code,
+        action: 'up' as const,
+        modifiers: keyModifiersOf(key),
+      }
+    : null
+  return { event, intercept: false }
+}
