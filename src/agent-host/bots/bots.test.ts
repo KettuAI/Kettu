@@ -21,6 +21,7 @@ import {
   type BotRequest,
   type BotWorkSessionState,
 } from '@shared/bots'
+import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import { MemoryService } from '../memory/service'
@@ -10941,6 +10942,317 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Bot read-only mode worktree bypass and handoff full-access preservation (#5701, #5780)', () => {
+  it('treats explicit mode="read-only" as non-writing without forcing worktrees or writer serialization (#5701)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-ro-mode-'))
+    const userDataDir = path.join(dir, 'user-data')
+    const homeDir = path.join(dir, 'home')
+    const extraDir = path.join(dir, 'shared-notes')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(extraDir, { recursive: true })
+
+    const sessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    sessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      projects: () => [
+        { path: '/Users/dev/monorepo', name: 'monorepo', missing: false, lastOpenedAt: 0 },
+      ],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/monorepo', name: 'monorepo' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: {
+              sessionId: `remote-work-${remoteSeq++}`,
+              branch: call.worktree ? 'kettu/remote' : null,
+            },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'AuditBot',
+        handle: 'auditbot',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/monorepo', level: 'full' },
+          { kind: 'folder', hostId: null, path: extraDir, level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/monorepo', level: 'full' },
+        ],
+      })
+      const mainId = await manager.ensureMainSession(bot.id)
+      ranks.set(mainId, 4)
+
+      // 1. Local project dispatch with explicit mode="read-only" narrows to level="read" and skips worktree.
+      const roLocal = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/monorepo',
+        title: 'Read-only audit',
+        prompt: 'Audit files',
+        mode: 'read-only',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(roLocal.status).toBe('running')
+      expect(roLocal.level).toBe('read')
+      expect(roLocal.scope).toEqual({ level: 'read', web: true })
+      expect(roLocal.worktree).toBe(false)
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        level: 'read',
+        mode: 'read-only',
+        worktree: false,
+      })
+
+      // 2. Remote project dispatch with mode="read-only" omits permissionMode and requests worktree: false.
+      const roRemote = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/monorepo',
+        title: 'Remote read-only audit',
+        prompt: 'Audit remote files',
+        mode: 'READ_ONLY',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(roRemote.level).toBe('read')
+      expect(roRemote.worktree).toBe(false)
+      const remoteRoCall = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Remote read-only audit',
+      )
+      expect(remoteRoCall).toMatchObject({
+        worktree: false,
+        scope: { level: 'read', web: true },
+        mode: 'READ_ONLY',
+      })
+      expect(remoteRoCall?.permissionMode).toBeUndefined()
+
+      // 3. Extra folder: an active in-place writer does NOT block a concurrent mode="read-only" audit.
+      const writerTask = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: 'Write notes',
+        prompt: 'Edit notes',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(writerTask.status).toBe('running')
+      expect(writerTask.inPlace).toBe(true)
+
+      const concurrentRo = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: 'Read notes concurrently',
+        prompt: 'Inspect notes',
+        mode: 'read-only',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(concurrentRo.status).toBe('running')
+      expect(concurrentRo.level).toBe('read')
+      expect(concurrentRo.inPlace).toBeUndefined()
+      expect(concurrentRo.waitsFor).toBeUndefined()
+
+      // 4. Writable project dispatch (without read-only mode) still enforces mandatory worktree isolation.
+      const writable = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/monorepo',
+        title: 'Fix bug',
+        prompt: 'Edit code',
+        worktree: false,
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      expect(writable.level).toBe('full')
+      expect(writable.worktree).toBe(true)
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        level: 'full',
+        worktree: true,
+      })
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves full-access on Bot-to-Bot handoff when both Bots and Agent Full access setting authorize it (#5780)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-handoff-full-'))
+    const userDataDir = path.join(dir, 'user-data')
+    const homeDir = path.join(dir, 'home')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+
+    const sessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    sessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () =>
+        makeHostSettings({
+          startModes: { codex: 'agent-full-access' },
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: sessions.bridge,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: `remote-handoff-${remoteSeq++}`, branch: 'kettu/dev' },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      const fullGrants = [
+        { kind: 'computer' as const, hostId: null, level: 'full' as const },
+        { kind: 'computer' as const, hostId: 'host-linux', level: 'full' as const },
+      ]
+      const pm = await manager.create({
+        name: 'PM',
+        handle: 'pm',
+        agentId: 'codex',
+        chatLevel: 'full',
+        grants: fullGrants,
+      })
+      // Target Bot relies on Agent Full access start mode (chatLevel unset, main chat never opened).
+      const dev = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'codex',
+        grants: fullGrants,
+      })
+      // Narrowed target Bot explicitly sets chatLevel: 'write' and must stay capped even with startModes full-access.
+      const narrow = await manager.create({
+        name: 'Narrow',
+        handle: 'narrow',
+        agentId: 'codex',
+        chatLevel: 'write',
+        grants: fullGrants,
+      })
+
+      const pmMain = await manager.ensureMainSession(pm.id)
+      ranks.set(pmMain, 4)
+
+      const handed = await manager.handoff({
+        botId: dev.id,
+        sessionId: pmMain,
+        text: 'Fix build and commit in worktree',
+        title: 'Fix build',
+      })
+      const devWsWork = (await manager.workOf(dev.id)).find((r) => r.id === handed.requestId)
+      expect(devWsWork).toMatchObject({ workspace: true, level: 'full' })
+
+      // Local project work dispatched from Dev's handoff workspace preserves full access.
+      const localChild = await manager.dispatch({
+        botId: dev.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Local handoff fix',
+        prompt: 'Commit fix locally',
+        parentSessionId: handed.botSessionId!,
+      })
+      expect(localChild.level).toBe('full')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        level: 'full',
+        bot: expect.objectContaining({ sourceKind: 'handoff' }),
+      })
+
+      // Remote project work dispatched from Dev's handoff workspace forwards permissionMode: 'full-access'.
+      const remoteChild = await manager.dispatch({
+        botId: dev.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app',
+        title: 'Remote handoff fix',
+        prompt: 'Commit fix remotely',
+        parentSessionId: handed.botSessionId!,
+      })
+      expect(remoteChild.level).toBe('full')
+      expect(
+        remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Remote handoff fix',
+        ),
+      ).toMatchObject({
+        permissionMode: 'full-access',
+        bot: expect.objectContaining({ sourceKind: 'handoff' }),
+      })
+
+      // Explicit chatLevel: 'write' on target Bot still caps handoff to 'write' (never escalates).
+      const capped = await manager.handoff({
+        botId: narrow.id,
+        sessionId: pmMain,
+        text: 'Edit docs only',
+      })
+      const narrowWork = (await manager.workOf(narrow.id)).find((r) => r.id === capped.requestId)
+      expect(narrowWork).toMatchObject({ workspace: true, level: 'write' })
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

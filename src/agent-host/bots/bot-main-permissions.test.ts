@@ -108,6 +108,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     agentId?: Bot['agentId']
     startModes?: Partial<Record<Bot['agentId'], string>>
     offersFullAccess?: (agentId: Bot['agentId']) => boolean
+    worktrees?: ConstructorParameters<typeof SessionManager>[0]['worktrees']
     releaseHiddenMs?: number
     strictPermissions?: () => boolean
   }) {
@@ -171,6 +172,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       platform: 'darwin',
       agents: {
         has: () => true,
+        isDisabled: () => false,
         assertEnabled: () => {},
         runningConfig: () => null,
         sessionsChanged: () => {},
@@ -215,6 +217,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
       ...(options?.botReadRoots ? { botReadRoots: options.botReadRoots } : {}),
       ...(options?.botWriteRoots ? { botWriteRoots: options.botWriteRoots } : {}),
+      ...(options?.worktrees ? { worktrees: options.worktrees } : {}),
     })
     managers.push(sessions)
     return {
@@ -1502,6 +1505,225 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(sessions.summary(sessionId).permissionCount).toBe(1)
     destructiveAbort.abort(new Error('cleanup'))
     await destructivePromise
+  })
+
+  it('skips worktree creation and enforces read-only scope when Bot work explicitly passes mode="read-only" (#5701)', async () => {
+    const codexMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'workspace-write',
+      choices: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace write' },
+        { value: 'agent', name: 'Auto' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    }
+    const wtDir = path.join(tmpDir, 'wt-1')
+    await mkdir(wtDir, { recursive: true })
+    const createDefault = vi.fn(async () => ({
+      path: wtDir,
+      branch: 'kettu/wt-1',
+      base: 'main',
+      baseOid: 'a'.repeat(40),
+    }))
+    const h = createHarness({
+      agentId: 'codex',
+      initialConfig: [codexMode],
+      worktrees: {
+        createDefault,
+        settings: () => ({ waitForSetup: false }),
+        prepare: (_p: string, _w: unknown, onState: (state: { state: 'ready' }) => void) =>
+          onState({ state: 'ready' }),
+        stop: vi.fn(),
+        recreate: vi.fn(),
+      } as never,
+    })
+    await h.sessions.load()
+
+    // Local Bot work with level: 'full' and explicit mode: 'read-only' must not create a worktree.
+    const localRo = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Audit repository',
+      title: 'Read-only audit',
+      level: 'full',
+      mode: 'read-only',
+      worktree: true,
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-ro-local',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(localRo.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
+    expect(h.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'read-only' })
+
+    // Remote sessions.create with permissionMode: 'full-access' + options.mode: 'read-only' also stays read-only with no worktree.
+    const remoteRo = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Audit remote repository' }],
+      title: 'Remote read-only audit',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'read-only' },
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-ro-remote',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(remoteRo.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
+    expect(h.newSessionCalls[1]?.fullAccess).not.toBe(true)
+
+    // Writable Bot work without read-only mode still creates an isolated worktree.
+    const writable = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Implement fix',
+      title: 'Writable task',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-rw-local',
+        homeHostId: null,
+        botName: 'Builder',
+        botHandle: 'builder',
+        sourceKind: 'main',
+      },
+    })
+    expect(writable.branch).toBe('kettu/wt-1')
+    expect(createDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves full-access permissionPolicy on remote handoff Codex sessions and respects host allowsAgentFullAccess (#5780)', async () => {
+    const codexMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'workspace-write',
+      choices: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace write' },
+        { value: 'agent', name: 'Auto' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    }
+
+    const hFull = createHarness({
+      agentId: 'codex',
+      initialConfig: [codexMode],
+      offersFullAccess: () => true,
+    })
+    await hFull.sessions.load()
+    const created = await hFull.sessions.create({
+      agentId: 'codex',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Implement fix in worktree' }],
+      title: 'Handoff full-access task',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      bot: {
+        botId: 'bot-dev',
+        role: 'work',
+        requestId: 'req-handoff-full',
+        homeHostId: null,
+        botName: 'Dev',
+        botHandle: 'dev',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hFull.newSessionCalls[0]?.fullAccess).toBe(true)
+    expect(hFull.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'agent-full-access' })
+    expect(hFull.sessions.starterRank(created.id)).toBe(4)
+
+    // When the host disallows Full access for Codex, remote handoff clamps safely below agent-full-access.
+    const hCapped = createHarness({
+      agentId: 'codex',
+      initialConfig: [codexMode],
+      offersFullAccess: () => false,
+    })
+    await hCapped.sessions.load()
+    await hCapped.sessions.create({
+      agentId: 'codex',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Implement fix without full access' }],
+      title: 'Handoff capped task',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      bot: {
+        botId: 'bot-dev',
+        role: 'work',
+        requestId: 'req-handoff-capped',
+        homeHostId: null,
+        botName: 'Dev',
+        botHandle: 'dev',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hCapped.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hCapped.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'agent-full-access',
+    })
+
+    // Closed bot_main with persisted record.config lacking a mode key falls back to botChatLevel ('full' -> rank 4).
+    const hClosed = createHarness({
+      agentId: 'codex',
+      initialConfig: [codexMode],
+      botChatLevel: () => 'full',
+      releaseHiddenMs: 20,
+    })
+    await hClosed.sessions.load()
+    const { sessionId: mainId } = await hClosed.sessions.createBotMainSession({
+      bot: {
+        id: 'bot-pm',
+        name: 'PM',
+        handle: 'pm',
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        chatLevel: 'full',
+        grants: [],
+        limits: { maxConcurrent: null, maxDaily: null },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      } as unknown as Bot,
+      workspaceDir,
+      workspaceScoped: false,
+      title: 'PM',
+      level: 'full',
+      inheritAgentMode: false,
+    })
+    await vi.waitFor(() => expect(hClosed.sessions.summary(mainId).status).toBe('closed'))
+    const internalRecords = (
+      hClosed.sessions as unknown as {
+        records: Map<string, { config?: Record<string, string | boolean> }>
+      }
+    ).records
+    internalRecords.get(mainId)!.config = { model: 'o3' }
+    expect(hClosed.sessions.starterRank(mainId)).toBe(4)
   })
 })
 

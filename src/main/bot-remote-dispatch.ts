@@ -23,7 +23,9 @@ import {
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
+  scopeOfLevel,
 } from '@shared/bot-grants'
+import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -120,8 +122,18 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
-  const ownerTier = call.bot.sourceKind === 'main' ? (call.permissionMode ?? null) : null
-  const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(call.scope)
+  const explicitReadOnly =
+    (call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff') &&
+    isReadOnlyModeValue(call.mode)
+  const ownerTier = explicitReadOnly
+    ? null
+    : call.bot.sourceKind === 'main'
+      ? (call.permissionMode ?? null)
+      : call.bot.sourceKind === 'handoff' && call.permissionMode === 'full-access'
+        ? 'full-access'
+        : null
+  const effectiveScope = explicitReadOnly ? scopeOfLevel('read') : call.scope
+  const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(effectiveScope)
   if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {
       ok: false,
@@ -135,10 +147,11 @@ export async function dispatchRemoteBotSession(params: {
   if (call.effort) options.thought_level = call.effort
   if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
   if (call.serviceTier) options.service_tier = call.serviceTier
-  const effectiveLevel =
-    ownerTier !== null
+  const effectiveLevel = explicitReadOnly
+    ? 'read'
+    : ownerTier !== null
       ? grantLevelOfWorkflowPermission(ownerTier)
-      : grantLevelOfScope(call.scope.level)
+      : grantLevelOfScope(effectiveScope.level)
   const useWorktree = botWorktreeForLevel(effectiveLevel, { extraFolder: call.extraFolder })
   const targetPlatform: Platform = host?.platform ?? 'linux'
   const resolvedRepositories =
@@ -157,7 +170,7 @@ export async function dispatchRemoteBotSession(params: {
       projectPath: call.projectPath,
       prompt: [{ type: 'text', text: call.prompt }],
       title: call.title,
-      scope: call.scope,
+      scope: effectiveScope,
       ...(ownerTier ? { permissionMode: ownerTier } : {}),
       bot: call.bot,
       // Hosts before it ignore it, and their work just has no delivery card.

@@ -1071,6 +1071,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /** Every non-empty commit on `head` since `target` has an equivalent patch-id in `target`. */
   async function cherryPickedInto(cwd: string, target: string, head: string): Promise<boolean> {
+    // `git cherry` skips merge commits, so decline this fallback if `target..head` contains any
+    // merge commit whose changes were not already proven contained in `target` above.
+    const merges = await git(cwd, ['rev-list', '--merges', '--max-count=1', `${target}..${head}`])
+    if (!ok(merges) || merges.stdout.trim() !== '') return false
     const result = await git(cwd, ['cherry', target, head])
     if (!ok(result)) return false
     const lines = result.stdout
