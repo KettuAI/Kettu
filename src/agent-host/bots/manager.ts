@@ -6162,10 +6162,24 @@ export class BotManager {
       return remote
     })
     this.remoteTargetsCache = remotes
-    if (markFresh) {
-      this.remoteTargetsCacheAt = this.now()
-    }
+    this.remoteTargetsCacheAt = markFresh ? this.now() : 0
     return remotes
+  }
+
+  /**
+   * Preserves previously discovered paired hosts on bridge discovery timeout/error (marked offline
+   * with cleared load and stale cache timestamp) so callers distinguish temporarily unreachable
+   * paired hosts from unpaired hosts.
+   */
+  private degradeCachedRemoteTargets(): BotHostTarget[] {
+    const degraded = this.remoteTargetsCache.map((target) => ({
+      ...target,
+      online: false,
+      load: null,
+    }))
+    this.remoteTargetsCache = degraded
+    this.remoteTargetsCacheAt = 0
+    return degraded
   }
 
   /** Discovers the local Home Host and every paired remote host. */
@@ -6174,6 +6188,15 @@ export class BotManager {
     allowCached?: boolean
     remoteTimeoutMs?: number
   }): Promise<BotHostTarget[]> {
+    const { targets } = await this.discoverAllTargetsWithStatus(options)
+    return targets
+  }
+
+  private async discoverAllTargetsWithStatus(options?: {
+    skipRemote?: boolean
+    allowCached?: boolean
+    remoteTimeoutMs?: number
+  }): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
     await this.load()
     // Count all listed active sessions on this host so local and remote `load.workingSessions`
     // share the same definition (starting, running, or awaiting_permission sessions).
@@ -6204,14 +6227,14 @@ export class BotManager {
       load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
     }
     if (options?.skipRemote) {
-      return [selfTarget]
+      return { targets: [selfTarget], remoteOk: true }
     }
     if (
       options?.allowCached &&
       this.remoteTargetsCacheAt > 0 &&
       this.now() - this.remoteTargetsCacheAt < REMOTE_TARGETS_TTL_MS
     ) {
-      return [selfTarget, ...this.remoteTargetsCache]
+      return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: true }
     }
     const remoteCall = this.callRemote({ kind: 'list_targets' })
     let remoteRes: BotRemoteAnswer | null
@@ -6230,19 +6253,21 @@ export class BotManager {
         void remoteCall
           .then((late) => {
             if (late.ok && Array.isArray(late.data)) {
-              this.applyRemoteTargets(late.data as BotHostTarget[])
+              this.applyRemoteTargets(late.data as BotHostTarget[], true)
             }
           })
           .catch(() => {})
-        return [selfTarget, ...this.remoteTargetsCache]
+        return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: false }
       }
     } else {
       remoteRes = await remoteCall
     }
-    const rawRemotes =
-      remoteRes.ok && Array.isArray(remoteRes.data) ? (remoteRes.data as BotHostTarget[]) : []
-    const remotes = this.applyRemoteTargets(rawRemotes, remoteRes.ok)
-    return [selfTarget, ...remotes]
+    if (!remoteRes.ok || !Array.isArray(remoteRes.data)) {
+      const remotes = this.degradeCachedRemoteTargets()
+      return { targets: [selfTarget, ...remotes], remoteOk: false }
+    }
+    const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true)
+    return { targets: [selfTarget, ...remotes], remoteOk: true }
   }
 
   /**
@@ -7480,37 +7505,6 @@ export class BotManager {
       ok: true,
       path: payload.path,
       name: payload.name || botProjectBasename(payload.path, remoteHost.platform),
-    }
-  }
-
-  /** Asserts that `(targetHostId, projectPath)` is authorized (registered project or safe extra folder) for `bot`. */
-  private assertAuthorizedTarget(
-    bot: Bot,
-    targetHostId: string | null,
-    projectPath: string,
-    allTargets: readonly BotHostTarget[],
-    grants?: readonly BotTemporaryGrant[],
-  ): {
-    host: BotHostTarget
-    project: { path: string; name: string }
-    source: 'project' | 'extra_folder'
-    folderAccess?: BotFolderAccess
-  } {
-    const verdict = resolveAuthorizedTarget(
-      targetPolicy(bot),
-      targetHostId,
-      projectPath,
-      allTargets,
-      grants,
-    )
-    if (!verdict.ok) {
-      throw new HostError('forbidden', verdict.reason)
-    }
-    return {
-      host: verdict.host,
-      project: verdict.project,
-      source: verdict.source,
-      folderAccess: verdict.folderAccess,
     }
   }
 
@@ -10597,16 +10591,39 @@ export class BotManager {
       }
       return this.launchRequest(bot, request)
     }
-    const allTargets = await this.discoverAllTargets()
+    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus()
     const freshBot = this.bots.get(bot.id) ?? bot
     const temporary = this.requestTemporaryGrants(freshBot, request)
-    const authorized = this.assertAuthorizedTarget(
-      freshBot,
+    const verdict = resolveAuthorizedTarget(
+      targetPolicy(freshBot),
       request.targetHostId,
       request.projectPath,
       allTargets,
       temporary,
     )
+    if (!verdict.ok) {
+      const transientRemoteUnavailable =
+        options.keepWaiting &&
+        request.targetHostId !== null &&
+        (verdict.code === 'host_offline_unknown' ||
+          (verdict.code === 'host_not_found' && Boolean(this.deps.remote) && !remoteOk))
+      if (transientRemoteUnavailable) {
+        if (request.status !== 'waiting_host') {
+          this.holdForHost(request)
+          await this.persistRequests()
+          this.syncMainDispatchCard(bot, request)
+          this.emitRequest(request)
+        }
+        return request
+      }
+      throw new HostError('forbidden', verdict.reason)
+    }
+    const authorized = {
+      host: verdict.host,
+      project: verdict.project,
+      source: verdict.source,
+      folderAccess: verdict.folderAccess,
+    }
     if (request.targetHostId !== null && !authorized.host.online) {
       if (!options.keepWaiting) {
         throw new HostError('conflict', `${request.targetHostName} is still offline.`)
@@ -15999,7 +16016,7 @@ export class BotManager {
       .filter((r) => r.botId === botId && r.status === 'queued')
       .sort(compareBotQueue)
     if (queued.length === 0) return
-    const allTargets = await this.discoverAllTargets()
+    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus()
     if (this.disposed) return
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
@@ -16050,6 +16067,19 @@ export class BotManager {
         temporary,
       )
       if (!verdict.ok) {
+        const transientRemoteUnavailable =
+          next.targetHostId !== null &&
+          (verdict.code === 'host_offline_unknown' ||
+            (verdict.code === 'host_not_found' && Boolean(this.deps.remote) && !remoteOk))
+        if (transientRemoteUnavailable) {
+          this.holdForHost(next)
+          await this.persistRequests()
+          this.syncMainDispatchCard(bot, next)
+          this.emitRequest(next)
+          await this.emitBotChanged(bot)
+          await this.reconcileHandoffsForRequest(next, { allowSettle: false })
+          continue
+        }
         next.status = 'failed'
         next.error = verdict.reason
         next.endedAt = this.now()

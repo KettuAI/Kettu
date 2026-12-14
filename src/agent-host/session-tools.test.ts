@@ -6539,4 +6539,219 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(extToggle.isError).toBe(true)
     expect(extToggle.structuredContent).toMatchObject({ code: 'not_allowed' })
   })
+
+  it('preserves cached paired hosts in SessionDispatcher on bridge timeout and falls back to Bot targets on cold miss (#5862)', async () => {
+    let bridgeMode: 'ok' | 'timeout' | 'offline_empty_projects' | 'empty' = 'ok'
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      agents: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          ready: true,
+          status: 'ready',
+          mcp: true,
+        },
+      ],
+      load: { cpuPct: null, memPct: null, workingSessions: 2 },
+    }
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/kettu-dispatcher-5862',
+      platform: 'darwin',
+      hostId: () => 'host-local',
+      hostName: () => 'MacBook',
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          if (bridgeMode === 'timeout') {
+            return {
+              ok: false,
+              code: 'offline',
+              message: 'Remote host bridge timed out after 10000 ms (list_targets).',
+            }
+          }
+          if (bridgeMode === 'offline_empty_projects') {
+            return {
+              ok: true,
+              data: [{ ...remoteHost, online: false, projects: [], agents: [], load: null }],
+            }
+          }
+          if (bridgeMode === 'empty') {
+            return { ok: true, data: [] }
+          }
+          return { ok: true, data: [remoteHost] }
+        }
+        return { ok: false, code: 'offline', message: 'offline' }
+      },
+      sessionTitle: () => 'Session',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unexpected local session')
+      },
+      log: () => {},
+    })
+
+    // 1. Warm SessionDispatcher cache with paired remote host.
+    const initial = await dispatcher.listTargets()
+    expect(initial.find((t) => t.hostId === 'host-linux')).toMatchObject({
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      online: true,
+      projects: [{ path: '/srv/api', name: 'api' }],
+    })
+
+    // 2. Bridge timeout preserves cached paired hosts marked offline with preserved projects.
+    bridgeMode = 'timeout'
+    const degraded = await dispatcher.listTargets()
+    expect(degraded.find((t) => t.hostId === 'host-linux')).toMatchObject({
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      online: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      load: null,
+    })
+
+    // resolveHost still identifies the paired host by name instead of throwing Unknown host.
+    const resolvedByName = await dispatcher.resolveHost('Office Linux')
+    expect(resolvedByName).toMatchObject({
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      online: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+    })
+
+    // 3. A live discovery response marking the host offline with empty projects preserves known projects.
+    bridgeMode = 'offline_empty_projects'
+    const offlineLive = await dispatcher.listTargets()
+    expect(offlineLive.find((t) => t.hostId === 'host-linux')).toMatchObject({
+      hostId: 'host-linux',
+      online: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+    })
+
+    // 4. A genuine empty discovery response clears unpaired hosts.
+    bridgeMode = 'empty'
+    expect(await dispatcher.listTargets()).toHaveLength(1)
+
+    // 5. Cold SessionDispatcher bridge timeout for a Bot caller falls back to Bot targets instead
+    //    of misreporting a paired host as Unknown host.
+    const coldDispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/kettu-dispatcher-5862-cold',
+      platform: 'darwin',
+      hostId: () => 'host-local',
+      hostName: () => 'MacBook',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      bridge: async () => ({
+        ok: false,
+        code: 'offline',
+        message: 'Remote host bridge timed out after 10000 ms (list_targets).',
+      }),
+      sessionTitle: () => 'Session',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unexpected local session')
+      },
+      log: () => {},
+    })
+    const botDispatch = vi.fn(async () => ({
+      requestId: 'req-1',
+      sessionId: null,
+      status: 'waiting_host' as const,
+      targetHostName: 'Office Linux',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const botTargets: BotHostTarget[] = [
+      {
+        hostId: null,
+        name: 'MacBook',
+        platform: 'darwin',
+        online: true,
+        self: true,
+        projects: [],
+        agents: [],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      },
+      {
+        hostId: 'host-linux',
+        name: 'Office Linux',
+        platform: 'linux',
+        online: false,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const botMain: ToolSession = {
+      ...session('bot-main-5862', null),
+      origin: 'bot_main',
+      botId: 'bot-1',
+    }
+    const tools = new SessionTools({
+      list: () => [botMain],
+      listAll: () => [botMain],
+      info: (id: string) => (id === botMain.id ? botMain : null),
+      agents: () => [],
+      agentOptions: () => null,
+      agentName: () => 'Claude Code',
+      role: async () => null,
+      roles: async () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      carried: () => ({}),
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      start: async () => 'unused',
+      send: async () => ({ delivered: 'started' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      rename: () => {},
+      archive: async () => {},
+      history: async () => [],
+      reply: async () => null,
+      botIdOfSession: (id: string) => (id === botMain.id ? 'bot-1' : null),
+      botTargets: async () => botTargets,
+      botDispatch,
+      dispatcher: coldDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: botMain.id, project: '/bot' }
+    // start_session resolves Office Linux via Bot fallback and queues waiting_host cleanly.
+    const started = await tools.call(botCaller, 'start_session', {
+      host: 'Office Linux',
+      project: 'api',
+      prompt: 'Check logs',
+    })
+    expect(started.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: 'host-linux', projectPath: '/srv/api' }),
+    )
+
+    // list_sessions requires an online host and reports offline (not Unknown host).
+    const listedOffline = await tools.call(botCaller, 'list_sessions', { host: 'Office Linux' })
+    expect(listedOffline.isError).toBe(true)
+    expect(listedOffline.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(JSON.stringify(listedOffline.content)).toContain('currently offline')
+  })
 })

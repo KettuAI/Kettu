@@ -11493,4 +11493,259 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('preserves cached paired hosts as offline on bridge discovery timeout and recovers without losing writer-queue work (#5862)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5862-'))
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 50_000
+    let listTargetsMode: 'ok' | 'timeout' | 'empty' = 'ok'
+    let dispatchMode: 'ok' | 'offline' = 'ok'
+    let listTargetsCalls = 0
+    let remoteSeq = 1
+    const remoteTargets: BotHostTarget[] = [
+      {
+        hostId: 'remote-linux',
+        name: 'Office Linux',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 2 },
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: false } }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          listTargetsCalls += 1
+          if (listTargetsMode === 'timeout') {
+            return {
+              ok: false,
+              code: 'offline',
+              message: 'Remote Bot bridge timed out after 10000 ms (list_targets).',
+            }
+          }
+          if (listTargetsMode === 'empty') {
+            return { ok: true, data: [] }
+          }
+          return { ok: true, data: remoteTargets }
+        }
+        if (call.kind === 'dispatch_session') {
+          if (dispatchMode === 'offline') {
+            return { ok: false, code: 'offline', message: 'Host remote-linux is offline.' }
+          }
+          return { ok: true, data: { sessionId: `remote-sess-${remoteSeq++}`, branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => nowMs,
+    })
+
+    try {
+      const bot = await mgr.create({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'commands' },
+          { kind: 'computer', hostId: 'remote-linux', level: 'commands' },
+          { kind: 'folder', hostId: 'remote-linux', path: '/data/notes', level: 'write' },
+        ],
+      })
+
+      // 1. Initial discovery warms remoteTargetsCache with the paired remote host.
+      const initial = await mgr.listTargets()
+      expect(initial.find((t) => t.hostId === 'remote-linux')).toMatchObject({
+        hostId: 'remote-linux',
+        name: 'Office Linux',
+        online: true,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        load: { workingSessions: 2 },
+      })
+
+      // 2. When bridge list_targets times out (ok: false), preserve cached paired hosts as offline
+      //    with preserved projects and cleared load, and do NOT mark the cache fresh.
+      listTargetsMode = 'timeout'
+      const degraded = await mgr.listTargets()
+      expect(degraded.find((t) => t.hostId === 'remote-linux')).toMatchObject({
+        hostId: 'remote-linux',
+        name: 'Office Linux',
+        online: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        load: null,
+      })
+
+      // Bot-filtered discovery also retains the paired host instead of erasing it.
+      const degradedForBot = await mgr.listTargetsForBot(bot.id)
+      expect(degradedForBot.authorized.find((t) => t.hostId === 'remote-linux')).toMatchObject({
+        hostId: 'remote-linux',
+        online: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+      })
+
+      // Because timeout cleared cache freshness, an allowCached call still probes and recovers.
+      listTargetsMode = 'ok'
+      const callsBeforeRecovery = listTargetsCalls
+      nowMs += 1_000
+      const recovered = await mgr.listTargetsForBot(bot.id, undefined, { allowCached: true })
+      expect(listTargetsCalls).toBe(callsBeforeRecovery + 1)
+      expect(recovered.authorized.find((t) => t.hostId === 'remote-linux')).toMatchObject({
+        hostId: 'remote-linux',
+        online: true,
+        projects: [{ path: '/srv/api', name: 'api' }],
+      })
+
+      // 3. Writer-queue wait finishing during a transient bridge timeout must NOT fail the queued
+      //    work as "not a paired host".
+      const writer1 = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'remote-linux',
+        projectPath: '/data/notes',
+        title: 'Writer 1',
+        prompt: 'First edit',
+      })
+      expect(writer1.status).toBe('running')
+      expect(writer1.inPlace).toBe(true)
+
+      const writer2 = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'remote-linux',
+        projectPath: '/data/notes',
+        title: 'Writer 2',
+        prompt: 'Second edit',
+      })
+      expect(writer2.status).toBe('queued')
+      expect(writer2.waitsFor).toBe(writer1.id)
+
+      // Trigger bridge discovery timeout right as Writer 1 completes and drainQueueOnce runs.
+      listTargetsMode = 'timeout'
+      dispatchMode = 'ok'
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-linux',
+        sessionId: writer1.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: nowMs + 100,
+        lastTurnReason: 'end_turn',
+      })
+
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === writer2.id)
+        expect(current?.status).toBe('running')
+      })
+      const startedWriter2 = (await mgr.workOf(bot.id)).find((r) => r.id === writer2.id)
+      expect(startedWriter2?.status).toBe('running')
+      expect(startedWriter2?.error).toBeNull()
+
+      // 4. If Writer 3 queues behind Writer 2 and both discovery and dispatch report offline,
+      //    Writer 3 transitions cleanly to waiting_host instead of failing as unpaired.
+      listTargetsMode = 'ok'
+      const writer3 = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'remote-linux',
+        projectPath: '/data/notes',
+        title: 'Writer 3',
+        prompt: 'Third edit',
+      })
+      expect(writer3.status).toBe('queued')
+      expect(writer3.waitsFor).toBe(writer2.id)
+
+      listTargetsMode = 'timeout'
+      dispatchMode = 'offline'
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-linux',
+        sessionId: startedWriter2!.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: nowMs + 200,
+        lastTurnReason: 'end_turn',
+      })
+
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === writer3.id)
+        expect(current?.status).toBe('waiting_host')
+      })
+
+      // 5. A successful empty response ({ ok: true, data: [] }) still clears unpaired hosts.
+      listTargetsMode = 'empty'
+      const unpaired = await mgr.listTargets()
+      expect(unpaired).toHaveLength(1)
+      expect(unpaired[0]?.self).toBe(true)
+
+      // 6. After a restart (cold remoteTargetsCache), a transient bridge discovery timeout while
+      //    a waiting_host request wakes up keeps it waiting_host instead of failing as unpaired.
+      await mgr.dispose()
+      listTargetsMode = 'timeout'
+      dispatchMode = 'ok'
+      const reloaded = new BotManager({
+        userDataPath: tmp,
+        platform: 'darwin',
+        hostName: () => 'MacBook',
+        settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: false } }),
+        projects: () => [
+          { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+        ],
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        sessions: localSessions.bridge,
+        remote: async (call) => {
+          if (call.kind === 'list_targets') {
+            if (listTargetsMode === 'timeout') {
+              return {
+                ok: false,
+                code: 'offline',
+                message: 'Remote Bot bridge timed out after 10000 ms (list_targets).',
+              }
+            }
+            return { ok: true, data: remoteTargets }
+          }
+          if (call.kind === 'dispatch_session') {
+            return { ok: true, data: { sessionId: `remote-sess-${remoteSeq++}`, branch: null } }
+          }
+          return { ok: true, data: null }
+        },
+        emit: () => {},
+        log: () => {},
+        now: () => nowMs + 500,
+      })
+      try {
+        await reloaded.onRemoteEvent({
+          kind: 'host_online',
+          hostId: 'remote-linux',
+          hostName: 'Office Linux',
+        })
+        const stillWaiting = (await reloaded.workOf(bot.id)).find((r) => r.id === writer3.id)
+        expect(stillWaiting?.status).toBe('waiting_host')
+        expect(stillWaiting?.error).toBeNull()
+
+        // Once discovery recovers, the waiting_host request launches cleanly.
+        listTargetsMode = 'ok'
+        await reloaded.onRemoteEvent({
+          kind: 'host_online',
+          hostId: 'remote-linux',
+          hostName: 'Office Linux',
+        })
+        const launchedAfterRecovery = (await reloaded.workOf(bot.id)).find(
+          (r) => r.id === writer3.id,
+        )
+        expect(launchedAfterRecovery?.status).toBe('running')
+      } finally {
+        await reloaded.dispose()
+      }
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

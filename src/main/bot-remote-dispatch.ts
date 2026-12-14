@@ -37,6 +37,68 @@ export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_ses
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
 
 /**
+ * Per-host probe timeout for remote target discovery (well under the 10s bridge timeout) so one
+ * hung or reconnecting peer degrades only itself without dropping healthy paired hosts.
+ */
+export const REMOTE_HOST_DISCOVERY_TIMEOUT_MS = 3_500
+
+function settleWithinTimeout<T extends readonly unknown[]>(
+  tasks: { [K in keyof T]: () => Promise<T[K]> },
+  timeoutMs: number,
+): Promise<{ [K in keyof T]: PromiseSettledResult<T[K]> }> {
+  const count = tasks.length
+  if (count === 0) {
+    return Promise.resolve([] as unknown as { [K in keyof T]: PromiseSettledResult<T[K]> })
+  }
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_HOST_DISCOVERY_TIMEOUT_MS
+  return new Promise((resolve) => {
+    const timeoutError = new Error(`Remote host discovery timed out after ${effectiveTimeoutMs} ms`)
+    const results: PromiseSettledResult<unknown>[] = Array.from({ length: count }, () => ({
+      status: 'rejected' as const,
+      reason: timeoutError,
+    }))
+    let remaining = count
+    let finished = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const finish = (): void => {
+      if (finished) return
+      finished = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolve(results as { [K in keyof T]: PromiseSettledResult<T[K]> })
+    }
+    timer = setTimeout(finish, effectiveTimeoutMs)
+    timer.unref?.()
+
+    for (let i = 0; i < count; i++) {
+      let promise: Promise<unknown>
+      try {
+        promise = Promise.resolve(tasks[i]!())
+      } catch (error) {
+        promise = Promise.reject(error)
+      }
+      promise.then(
+        (value) => {
+          if (finished) return
+          results[i] = { status: 'fulfilled', value }
+          remaining -= 1
+          if (remaining === 0) finish()
+        },
+        (reason: unknown) => {
+          if (finished) return
+          results[i] = { status: 'rejected', reason }
+          remaining -= 1
+          if (remaining === 0) finish()
+        },
+      )
+    }
+  })
+}
+
+/**
  * Builds live `BotHostTarget` snapshots for paired remote hosts. `load.workingSessions` uses
  * `countHostWorkingSessions` so local and remote hosts report the same active session count
  * (listed non-routine/non-task sessions in starting, running, or awaiting_permission status).
@@ -45,8 +107,15 @@ export async function listRemoteBotTargets(params: {
   hosts: readonly HostStatus[]
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  /** Per-host timeout (ms) for discovery probes; defaults to `REMOTE_HOST_DISCOVERY_TIMEOUT_MS`. */
+  perHostTimeoutMs?: number
 }): Promise<BotHostTarget[]> {
-  const { hosts, openHostIds, callHost } = params
+  const {
+    hosts,
+    openHostIds,
+    callHost,
+    perHostTimeoutMs = REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+  } = params
   const known = hosts.filter((h) => !h.removed)
   return Promise.all(
     known.map(async (h): Promise<BotHostTarget> => {
@@ -63,11 +132,30 @@ export async function listRemoteBotTargets(params: {
           load: null,
         }
       }
-      const [projRes, agentRes, sessRes] = await Promise.allSettled([
-        callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
-        callHost(h.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
-        callHost(h.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
-      ])
+      const [projRes, agentRes, sessRes] = await settleWithinTimeout(
+        [
+          () => callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
+          () => callHost(h.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
+          () => callHost(h.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
+        ] as const,
+        perHostTimeoutMs,
+      )
+      const anyProbeSucceeded =
+        projRes.status === 'fulfilled' ||
+        agentRes.status === 'fulfilled' ||
+        sessRes.status === 'fulfilled'
+      if (!anyProbeSucceeded) {
+        return {
+          hostId: h.id,
+          name: hostDisplayName(h),
+          platform: h.platform,
+          online: false,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        }
+      }
       const projects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
           ? projRes.value.filter((p) => !p.missing).map((p) => ({ path: p.path, name: p.name }))
@@ -608,14 +696,16 @@ export async function handleBotRemoteCall(params: {
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  /** Optional per-host discovery timeout override (ms) forwarded to `listRemoteBotTargets`. */
+  perHostTimeoutMs?: number
 }): Promise<BotRemoteAnswer> {
-  const { call, hosts, openHostIds, getAccountContext, callHost } = params
+  const { call, hosts, openHostIds, getAccountContext, callHost, perHostTimeoutMs } = params
   try {
     if (call.kind === 'account_context') {
       return { ok: true, data: await getAccountContext() }
     }
     if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost })
+      const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
     }
     if (!openHostIds.has(call.hostId)) {
