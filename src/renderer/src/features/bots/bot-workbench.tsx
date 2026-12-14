@@ -32,6 +32,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
+import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
   BOT_WORKING_STATUSES,
   botChatCeiling,
@@ -336,7 +337,17 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   )
   const rightDrawerOpen = browserOpen || swarmOpen
   const showProfileArea = showColumnArea && !rightDrawerOpen
-  useToastArea('content', chatColRef, rightDrawerOpen)
+  useToastArea(
+    'content',
+    chatColRef,
+    shouldAnchorBotToastToChatColumn({
+      hasChatCol: Boolean(chatColEl),
+      rightDrawerOpen,
+      showProfileArea,
+      floating,
+      dockedOpen,
+    }),
+  )
 
   // 使用纯 GPU 合成器动画驱动展开/收起，避免逐帧 width 过渡引发左侧会话区全量重排；
   // 收起后保留已打开过的列实例（隐藏且 inert），再次展开时零重挂载、零重复拉取。

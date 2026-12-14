@@ -33,7 +33,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import type { FileSearch } from '@shared/files'
+import {
+  initialFilesNarrowDrawerOpen,
+  nextFilesDrawerOpenOnWidthChange,
+  type FileSearch,
+} from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
@@ -227,20 +231,35 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const hasOpenFiles = fileTabs.length > 0
 
   const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(() => initialFilesNarrowDrawerOpen(hasOpenFiles))
+  const [prevHasOpenFiles, setPrevHasOpenFiles] = useState(hasOpenFiles)
 
   const wsRef = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
   const prevWideRef = useRef<boolean | null>(null)
 
+  if (prevHasOpenFiles !== hasOpenFiles) {
+    setPrevHasOpenFiles(hasOpenFiles)
+    if (hasOpenFiles && drawerOpen) setDrawerOpen(false)
+  }
+
+  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
+
   const syncWidth = useEffectEvent((nextWide: boolean) => {
     const prevWide = prevWideRef.current
     prevWideRef.current = nextWide
     setWide(nextWide)
+    const nextDrawerOpen = nextFilesDrawerOpenOnWidthChange({
+      prevWide,
+      nextWide,
+      drawerOpen,
+      railOpen,
+      hasOpenFiles,
+    })
+    if (nextDrawerOpen !== drawerOpen) setDrawerOpen(nextDrawerOpen)
     if (prevWide === null || prevWide === nextWide) return
     if (nextWide) {
       if (drawerOpen) {
-        setDrawerOpen(false)
         setRailPref(true)
         saveColumn(columnKey, { railOpen: true })
       } else if (hasOpenFiles && railPref === true) {
@@ -249,8 +268,6 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
         setRailPref(null)
         saveColumn(columnKey, { railOpen: null })
       }
-    } else {
-      setDrawerOpen(false)
     }
   })
 
@@ -273,8 +290,6 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       observer.disconnect()
     }
   }, [])
-
-  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
 
   const toggleRail = () => {
     if (wide) {

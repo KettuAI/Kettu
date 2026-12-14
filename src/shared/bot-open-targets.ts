@@ -377,3 +377,31 @@ export function shouldAutoCloseBotBrowserOnState(
   if (externalEngine !== undefined && externalEngine !== 'builtin') return false
   return (prev?.tabs.length ?? 0) > 0 && next.tabs.length === 0
 }
+
+/**
+ * Whether Bot workbench toasts should anchor to the left chat column rather than the full main
+ * area: enabled once the chat column node is mounted and either a right drawer (browser/swarm) or
+ * the docked profile/tasks column occupies the right side.
+ */
+export function shouldAnchorBotToastToChatColumn(input: {
+  hasChatCol: boolean
+  rightDrawerOpen: boolean
+  showProfileArea: boolean
+  floating: boolean
+  dockedOpen: boolean
+}): boolean {
+  return (
+    input.hasChatCol &&
+    (input.rightDrawerOpen || (input.showProfileArea && !input.floating && input.dockedOpen))
+  )
+}
+
+export type BotMemoryDocViewMode = 'edit' | 'preview'
+
+/**
+ * Default body view mode for the Bot memory document page: new memories open in `'edit'` mode for
+ * direct input, while existing entries open in rendered Markdown `'preview'` mode.
+ */
+export function defaultBotMemoryDocMode(targetMode: 'create' | 'edit'): BotMemoryDocViewMode {
+  return targetMode === 'create' ? 'edit' : 'preview'
+}
