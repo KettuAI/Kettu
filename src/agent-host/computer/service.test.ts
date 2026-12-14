@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import {
+  isRefusedScreenShortcut,
+  normalizeScreenKeyCode,
+  parseComputerScreenCall,
+} from '@shared/computer-screen'
 import type {
   ComputerApp,
   ComputerHold,
@@ -695,8 +700,8 @@ describe('cross-host computer use (#5903)', () => {
     }
   }
 
-  it('exposes optional host schema on all 10 computer_* tools and strips host before calling driver', () => {
-    expect(COMPUTER_TOOLS).toHaveLength(10)
+  it('exposes optional host schema on all 12 computer_* tools and strips host before calling driver', () => {
+    expect(COMPUTER_TOOLS).toHaveLength(12)
     for (const tool of COMPUTER_TOOLS) {
       const props = (tool.inputSchema.properties ?? {}) as Record<string, { type?: string }>
       expect(props.host?.type).toBe('string')
@@ -962,5 +967,264 @@ describe('cross-host computer use (#5903)', () => {
       sourceSessionId: 's1',
       action: 'release',
     })
+  })
+
+  it('validates computer_screen_* calls, normalizes keys, and blocks dangerous shortcuts (#5904)', () => {
+    expect(
+      parseComputerScreenCall('computer_screen_snapshot', { display_index: 1 }, 'darwin'),
+    ).toEqual({
+      tool: 'computer_screen_snapshot',
+      displayIndex: 1,
+    })
+    expect(() =>
+      parseComputerScreenCall('computer_screen_snapshot', { display_index: -1 }, 'darwin'),
+    ).toThrow(/display_index/)
+
+    expect(
+      parseComputerScreenCall(
+        'computer_screen_act',
+        {
+          action: 'click',
+          x: 0.25,
+          y: 0.75,
+          button: 'right',
+          modifiers: ['cmd', 'shift'],
+        },
+        'darwin',
+      ),
+    ).toEqual({
+      tool: 'computer_screen_act',
+      action: 'click',
+      events: [
+        {
+          kind: 'mouseButton',
+          button: 'right',
+          action: 'click',
+          x: 0.25,
+          y: 0.75,
+          modifiers: ['meta', 'shift'],
+        },
+      ],
+      actKind: 'click',
+      actPoint: { x: 0.25, y: 0.75 },
+      includeScreenshot: false,
+    })
+    expect(() =>
+      parseComputerScreenCall('computer_screen_act', { action: 'click', x: 1.5, y: 0.2 }, 'darwin'),
+    ).toThrow(/0 to 1/)
+
+    expect(
+      parseComputerScreenCall(
+        'computer_screen_act',
+        {
+          action: 'drag',
+          x: 0.1,
+          y: 0.2,
+          to_x: 0.8,
+          to_y: 0.9,
+        },
+        'darwin',
+      ),
+    ).toMatchObject({
+      action: 'drag',
+      actKind: 'drag',
+      actPoint: { x: 0.8, y: 0.9 },
+      events: [
+        { kind: 'mouseButton', button: 'left', action: 'down', x: 0.1, y: 0.2 },
+        { kind: 'mouseMove', x: 0.8, y: 0.9 },
+        { kind: 'mouseButton', button: 'left', action: 'up', x: 0.8, y: 0.9 },
+      ],
+    })
+
+    expect(normalizeScreenKeyCode('enter')).toBe('Enter')
+    expect(normalizeScreenKeyCode('a')).toBe('KeyA')
+    expect(normalizeScreenKeyCode('5')).toBe('Digit5')
+    expect(normalizeScreenKeyCode('ArrowDown')).toBe('ArrowDown')
+
+    expect(
+      parseComputerScreenCall(
+        'computer_screen_act',
+        {
+          action: 'key',
+          key: 'c',
+          modifiers: ['cmd'],
+        },
+        'darwin',
+      ),
+    ).toMatchObject({
+      tool: 'computer_screen_act',
+      action: 'key',
+      actKind: 'key',
+      events: [{ kind: 'key', code: 'KeyC', action: 'press', modifiers: ['meta'] }],
+    })
+
+    // Dangerous system shortcuts must be refused before reaching input injection.
+    expect(isRefusedScreenShortcut('KeyQ', ['meta'], 'darwin')).toBe(true)
+    expect(isRefusedScreenShortcut('KeyQ', ['meta', 'ctrl'], 'darwin')).toBe(true)
+    expect(isRefusedScreenShortcut('F4', ['alt'], 'win32')).toBe(true)
+    expect(isRefusedScreenShortcut('Delete', ['ctrl', 'alt'], 'win32')).toBe(true)
+    expect(() =>
+      parseComputerScreenCall(
+        'computer_screen_act',
+        { action: 'key', key: 'q', modifiers: ['cmd'] },
+        'darwin',
+      ),
+    ).toThrow(/quits an app/i)
+    expect(() =>
+      parseComputerScreenCall(
+        'computer_screen_act',
+        { action: 'key', key: 'f4', modifiers: ['alt'] },
+        'win32',
+      ),
+    ).toThrow(/quits an app/i)
+
+    expect(
+      parseComputerScreenCall(
+        'computer_screen_act',
+        { action: 'type', text: '你好 Kettu!' },
+        'darwin',
+      ),
+    ).toMatchObject({
+      tool: 'computer_screen_act',
+      action: 'type',
+      actKind: 'type',
+      events: [{ kind: 'text', text: '你好 Kettu!' }],
+    })
+
+    expect(
+      parseComputerScreenCall(
+        'computer_screen_act',
+        {
+          action: 'ask_user',
+          step: 'sign_in',
+          reason: 'Please enter your Apple ID password.',
+          target: 'System Settings',
+        },
+        'darwin',
+      ),
+    ).toEqual({
+      tool: 'computer_screen_act',
+      action: 'ask_user',
+      step: 'sign_in',
+      reason: 'Please enter your Apple ID password.',
+      target: 'System Settings',
+    })
+  })
+
+  it('routes local & remote computer_screen_* tools, syncs ask/surface, and publishes calling-host targetHostName hold (#5904)', async () => {
+    const localH = remoteHarness({ allowRemote: false })
+    const bridgeCalls: HostBridgeCall[] = []
+    const syncedViews: { sessionId: string; view: ComputerUseView | null }[] = []
+    const outgoingHolds: (ComputerHold | null)[] = []
+    const router = new ComputerToolsRouter({
+      local: localH.service,
+      resolveHost: async () => ({
+        hostId: 'h-studio',
+        name: 'Studio Mac',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      }),
+      bridge: async (call) => {
+        bridgeCalls.push(call)
+        if (call.kind === 'remote_desktop_agent_call') {
+          return {
+            ok: true,
+            data: {
+              content: [{ type: 'text', text: 'local screen ok' }],
+              hold: {
+                app: 'Built-in Retina Display',
+                appPath: null,
+                action: 'read',
+                control: 'agent',
+                surface: 'screen',
+                window: null,
+                act: null,
+                ask: { step: 'sign_in', reason: 'Sign in locally', target: 'Safari' },
+              },
+            },
+          }
+        }
+        if (call.kind === 'computer_call') {
+          return {
+            ok: true,
+            data: {
+              content: [{ type: 'text', text: 'remote screen ok' }],
+              hold: {
+                app: 'Studio Display',
+                appPath: null,
+                action: 'act',
+                control: 'agent',
+                surface: 'screen',
+                window: null,
+                act: { seq: 1, kind: 'click', x: 0.4, y: 0.5 },
+              },
+            },
+          }
+        }
+        if (call.kind === 'remote_desktop_agent_control' || call.kind === 'computer_control') {
+          return { ok: true, data: { hold: null } }
+        }
+        return { ok: false, code: 'failed', message: 'unexpected' }
+      },
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Vision Task',
+      agent: () => ({ id: 'claude-code', name: 'Claude Code' }),
+      using: (sessionId, view) => syncedViews.push({ sessionId, view }),
+      stopped: () => {},
+      held: (hold) => outgoingHolds.push(hold),
+      log: () => {},
+    })
+
+    // 1. Local computer_screen_snapshot routes through remote_desktop_agent_call and syncs surface + ask.
+    const localSnap = await router.call('s-local', 'computer_screen_snapshot', {})
+    expect(localSnap.isError).toBeUndefined()
+    expect(bridgeCalls[0]).toMatchObject({
+      kind: 'remote_desktop_agent_call',
+      deviceId: 'local',
+      tool: 'computer_screen_snapshot',
+    })
+    expect(syncedViews.at(-1)?.view).toMatchObject({
+      app: 'Built-in Retina Display',
+      surface: 'screen',
+      ask: { step: 'sign_in', reason: 'Sign in locally', target: 'Safari' },
+    })
+
+    router.control('s-local', 'stop')
+    expect(bridgeCalls.at(-1)).toMatchObject({
+      kind: 'remote_desktop_agent_control',
+      deviceId: 'local',
+      sourceSessionId: 's-local',
+      action: 'stop',
+    })
+    expect(code(await router.call('s-local', 'computer_screen_snapshot', {}))).toBe('stopped')
+    router.turnEnded('s-local')
+
+    // 2. Cross-host computer_screen_act publishes outgoing targetHostName hold for calling-host emergency stop.
+    const remoteAct = await router.call('s-remote', 'computer_screen_act', {
+      host: 'Studio Mac',
+      action: 'click',
+      x: 0.4,
+      y: 0.5,
+    })
+    expect(remoteAct.isError).toBeUndefined()
+    expect(syncedViews.at(-1)?.view).toMatchObject({
+      surface: 'screen',
+      remoteHost: { hostId: 'h-studio', hostName: 'Studio Mac' },
+      act: { seq: 1, kind: 'click', x: 0.4, y: 0.5 },
+    })
+    expect(outgoingHolds.at(-1)).toMatchObject({
+      sessionId: 's-remote',
+      agentName: 'Claude Code',
+      targetHostName: 'Studio Mac',
+    })
+
+    // Stopping clears the outgoing hold immediately.
+    router.control('s-remote', 'stop')
+    expect(outgoingHolds.at(-1)).toBeNull()
   })
 })

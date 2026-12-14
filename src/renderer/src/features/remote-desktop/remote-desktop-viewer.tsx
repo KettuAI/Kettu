@@ -358,10 +358,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   useEffect(() => {
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
-    attachRemoteDesktopViewer(hostId, displayName, {
+    const sink = {
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
-    })
+    }
+    attachRemoteDesktopViewer(hostId, displayName, sink)
 
     return () => {
       if (moveRafRef.current !== null) {
@@ -373,7 +374,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         wheelRafRef.current = null
       }
       const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
-      detachRemoteDesktopViewer(hostId, thumbnail)
+      detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
 

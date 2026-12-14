@@ -215,6 +215,7 @@ describe('the servers a session attaches with', () => {
       'terminal_stop',
       'computer_list_windows',
       'computer_get_window_state',
+      'computer_screen_snapshot',
     ]
     const guarded = [
       'delete_artifact',
@@ -228,6 +229,7 @@ describe('the servers a session attaches with', () => {
       'computer_scroll',
       'computer_drag',
       'computer_invoke_menu',
+      'computer_screen_act',
     ]
     for (const server of [
       ...service.servers('s1', '/repo'),

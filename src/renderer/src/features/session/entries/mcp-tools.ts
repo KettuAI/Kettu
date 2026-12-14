@@ -116,6 +116,8 @@ const TARGETS = {
   computer_scroll: [],
   computer_drag: [],
   computer_invoke_menu: [{ list: 'path', separator: ' › ' }],
+  computer_screen_snapshot: ['host'],
+  computer_screen_act: ['action', 'host'],
   list_memories: ['query'],
   read_memory: ['id'],
   remember: ['title'],

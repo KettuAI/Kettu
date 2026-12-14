@@ -419,7 +419,14 @@ function useSingleItems(
     swarmApprovals,
     swarm.badge,
   )
-  const computer = useSessionView(sessionId ?? '')?.computer?.control
+  const computerView = useSessionView(sessionId ?? '')?.computer
+  const computerControlKind: SurfaceItem['control'] = !computerView
+    ? null
+    : computerView.ask
+      ? 'asks'
+      : computerView.control === 'you'
+        ? 'you'
+        : 'agent'
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const sessionAgent = summary?.agentId ?? null
 
@@ -441,8 +448,7 @@ function useSingleItems(
                     label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
                   }
                 : null
-        const control: SurfaceItem['control'] =
-          kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
+        const control: SurfaceItem['control'] = kind === 'computer' ? computerControlKind : null
         const needs =
           kind === 'board' && !selected
             ? activity.needs
@@ -486,7 +492,7 @@ function useSingleItems(
     activity.needs,
     boardNews,
     chatNews,
-    computer,
+    computerControlKind,
     sessionAgent,
     hostId,
   ])

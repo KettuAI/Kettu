@@ -17,6 +17,8 @@ export interface ComputerOverlayState {
   agentName: string
   /** When held by an Agent on another paired computer, that computer's display name. */
   sourceHostName?: string | null
+  /** When a local Agent on this computer is controlling a paired remote computer, its display name. */
+  targetHostName?: string | null
   /** The app it uses; null before its first. */
   app: string | null
   /** The app's icon as a data URL; null until main has read it, or when it has none. */

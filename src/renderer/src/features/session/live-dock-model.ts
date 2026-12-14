@@ -98,6 +98,15 @@ export type DockEntry =
     }
   | {
       key: string
+      kind: 'computer-asks'
+      priority: 1
+      tone: 'asks'
+      app: string | null
+      ask: ControlAsk
+      remoteHost: { hostId: string; hostName: string } | null
+    }
+  | {
+      key: string
       kind: 'computer-stopping'
       priority: 2
       tone: 'computer'
@@ -358,7 +367,17 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         app: computerWaitingApp,
       })
     } else if (hasAgent) {
-      if (computer.control === 'you') {
+      if (computer.ask) {
+        p1.push({
+          key: 'computer:asks',
+          kind: 'computer-asks',
+          priority: 1,
+          tone: 'asks',
+          app: computer.app,
+          ask: computer.ask,
+          remoteHost: computer.remoteHost ?? null,
+        })
+      } else if (computer.control === 'you') {
         p3.push({
           key: 'computer:you',
           kind: 'computer-you',

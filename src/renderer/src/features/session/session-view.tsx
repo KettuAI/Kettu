@@ -224,7 +224,8 @@ function SessionBody({
   const paneShown = useViewStore(
     (s) => shownPanel(s) === sessionId && s.sidePane[sessionId] === 'computer',
   )
-  const lit = computer && session?.computer?.control !== 'you' && !paneShown
+  const lit =
+    computer && session?.computer?.control !== 'you' && !session?.computer?.ask && !paneShown
   // The Computer tab joins the side panel's row by itself once the session uses this computer.
   const isBotMain = summary.origin === 'bot_main'
   const computerTab = computer && !isWeb && hostId === null && !isBotMain

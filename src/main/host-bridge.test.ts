@@ -728,4 +728,82 @@ describe('main host-bridge', () => {
     expect(oldCallRes.ok).toBe(false)
     if (!oldCallRes.ok) expect(oldCallRes.message).toMatch(/newer version of Kettu/i)
   })
+
+  it('routes remote_desktop_agent_call and remote_desktop_agent_control hooks locally and fails cleanly when unavailable (#5904)', async () => {
+    const caller = {
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 's-vision',
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      sessionTitle: 'Vision',
+    }
+    const callHook = vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: 'snapshot ok' }],
+      hold: null,
+    }))
+    const controlHook = vi.fn(() => ({ hold: null }))
+
+    const okCall = await handleHostBridgeCall({
+      hosts: [],
+      openHostIds: new Set(),
+      callHost: vi.fn(),
+      remoteDesktopAgentCall: callHook,
+      remoteDesktopAgentControl: controlHook,
+      call: {
+        kind: 'remote_desktop_agent_call',
+        deviceId: 'dev-1',
+        caller,
+        tool: 'computer_screen_snapshot',
+        input: {},
+      },
+    })
+    expect(okCall).toEqual({
+      ok: true,
+      data: { content: [{ type: 'text', text: 'snapshot ok' }], hold: null },
+    })
+    expect(callHook).toHaveBeenCalledWith({
+      kind: 'remote_desktop_agent_call',
+      deviceId: 'dev-1',
+      caller,
+      tool: 'computer_screen_snapshot',
+      input: {},
+    })
+
+    const okControl = await handleHostBridgeCall({
+      hosts: [],
+      openHostIds: new Set(),
+      callHost: vi.fn(),
+      remoteDesktopAgentCall: callHook,
+      remoteDesktopAgentControl: controlHook,
+      call: {
+        kind: 'remote_desktop_agent_control',
+        deviceId: 'dev-1',
+        sourceSessionId: 's-vision',
+        action: 'hand-back',
+      },
+    })
+    expect(okControl).toEqual({ ok: true, data: { hold: null } })
+    expect(controlHook).toHaveBeenCalledWith({
+      kind: 'remote_desktop_agent_control',
+      deviceId: 'dev-1',
+      sourceSessionId: 's-vision',
+      action: 'hand-back',
+    })
+
+    // Headless daemon without Remote Desktop desktop hooks fails cleanly.
+    const noHook = await handleHostBridgeCall({
+      hosts: [],
+      openHostIds: new Set(),
+      callHost: vi.fn(),
+      call: {
+        kind: 'remote_desktop_agent_call',
+        deviceId: 'local',
+        caller,
+        tool: 'computer_screen_snapshot',
+        input: {},
+      },
+    })
+    expect(noHook.ok).toBe(false)
+    if (!noHook.ok) expect(noHook.code).toBe('failed')
+  })
 })

@@ -281,14 +281,61 @@ function RemoteDesktopFloatingLabel({
           <span key={`rd-${rd.mode}`} className="kco-float__in">
             <Glyph icon={ComputerIcon} size={15} />
             <span className="kco-float__text">
-              <Trans
-                t={t}
-                i18nKey={
-                  isControl ? 'label.remoteDesktop.controlling' : 'label.remoteDesktop.viewing'
-                }
-                values={{ device: rd.deviceName }}
-                components={{ b }}
-              />
+              {rd.agentName ? (
+                rd.sourceHostName ? (
+                  isControl ? (
+                    <Trans
+                      t={t}
+                      i18nKey="label.computer.remoteAgent"
+                      values={{
+                        agent: rd.agentName,
+                        host: rd.sourceHostName,
+                        target: t('target.computer'),
+                      }}
+                      components={{ b }}
+                    />
+                  ) : (
+                    <Trans
+                      t={t}
+                      i18nKey="label.computer.remoteYou"
+                      values={{
+                        agent: rd.agentName,
+                        host: rd.sourceHostName,
+                        held: t('held.computer'),
+                      }}
+                      components={{ b, i: <i aria-hidden /> }}
+                    />
+                  )
+                ) : isControl ? (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.agent"
+                    values={{ agent: rd.agentName, target: t('target.computer') }}
+                    components={{ b }}
+                  />
+                ) : (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.you"
+                    values={{ agent: rd.agentName, held: t('held.computer') }}
+                    components={{ b, i: <i aria-hidden /> }}
+                  />
+                )
+              ) : isControl ? (
+                <Trans
+                  t={t}
+                  i18nKey="label.remoteDesktop.controlling"
+                  values={{ device: rd.deviceName }}
+                  components={{ b }}
+                />
+              ) : (
+                <Trans
+                  t={t}
+                  i18nKey="label.remoteDesktop.viewing"
+                  values={{ device: rd.deviceName }}
+                  components={{ b }}
+                />
+              )}
             </span>
             {isControl ? (
               <>
@@ -365,6 +412,7 @@ function ComputerUseFloatingLabel({
   const b = <b dir="auto" />
   const agent = state.agentName
   const sourceHost = state.sourceHostName?.trim() || null
+  const targetHost = state.targetHostName?.trim() || null
   const theirs = state.control === 'you'
   return (
     <div className="kco-float-room" style={{ padding: `${MARGIN.top}px ${MARGIN.x}px 0` }}>
@@ -381,6 +429,17 @@ function ComputerUseFloatingLabel({
                     values={{
                       agent,
                       host: sourceHost,
+                      held: state.app ?? t('held.computer'),
+                    }}
+                    components={{ b, i: <i aria-hidden /> }}
+                  />
+                ) : targetHost ? (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.remoteHostYou"
+                    values={{
+                      agent,
+                      host: targetHost,
                       held: state.app ?? t('held.computer'),
                     }}
                     components={{ b, i: <i aria-hidden /> }}
@@ -417,6 +476,17 @@ function ComputerUseFloatingLabel({
                     values={{
                       agent,
                       host: sourceHost,
+                      target: state.app ?? t('target.computer'),
+                    }}
+                    components={{ b }}
+                  />
+                ) : targetHost ? (
+                  <Trans
+                    t={t}
+                    i18nKey="label.computer.remoteHostAgent"
+                    values={{
+                      agent,
+                      host: targetHost,
                       target: state.app ?? t('target.computer'),
                     }}
                     components={{ b }}

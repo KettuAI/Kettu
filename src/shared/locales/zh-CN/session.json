@@ -182,6 +182,8 @@
     "computer_scroll": "在应用中滚动",
     "computer_drag": "在应用中拖动",
     "computer_invoke_menu": "选择菜单项",
+    "computer_screen_snapshot": "截取整屏画面",
+    "computer_screen_act": "整屏键鼠操作",
     "list_memories": "列出记忆",
     "read_memory": "读取记忆",
     "remember": "记住",
@@ -590,7 +592,12 @@
     "elsewhere": "只有在智能体使用其应用的那台电脑上才能显示窗口。",
     "remoteTitle": "{{agent}} 正在操作 {{host}}",
     "remoteHint": "打开远程桌面即可实时观看或接管 {{host}} 的屏幕。",
-    "openRemoteDesktop": "打开远程桌面"
+    "openRemoteDesktop": "打开远程桌面",
+    "remoteConnecting": "正在连接 {{host}} 的实时画面…",
+    "remoteRelayBlocked": "远程桌面视频流禁走官方免费中继；请通过局域网/VPN、P2P 或自建中继以实时旁观 {{host}}。",
+    "remoteWatchNote": "正在实时旁观 {{host}}；点击「接管」即可直接在画面中操作。",
+    "remoteInteractiveNote": "你正在直接操控 {{host}}；完成后点击「交回」或「完成」即可继续。",
+    "remoteDisplayLabel": "显示器 {{index}}"
   },
   "computerSetup": {
     "label": "设置 Computer use",

@@ -42,6 +42,7 @@ import {
   isControlOutcome,
   isControlStep,
   isControlSurface,
+  type ControlAsk,
   type ControlOutcome,
   type ControlStep,
   type ControlSurface,
@@ -509,6 +510,10 @@ export interface ComputerUseView {
   action?: 'read' | 'act' | null
   /** The agent, or the user once they took the app over: the agent's calls then wait. */
   control?: ComputerControl
+  /** Set when the agent asked the user to do a human-only step (sign-in, 2FA, approval). */
+  ask?: ControlAsk | null
+  /** Whether the active hold uses window-level AX tree or full-screen Remote Desktop vision. */
+  surface?: 'window' | 'screen'
   /** The window it last read or drove, for the Computer pane; null before its first. */
   window?: { id: number; title: string | null } | null
   /** Its latest action in that window, where the pane draws its pointer. */
