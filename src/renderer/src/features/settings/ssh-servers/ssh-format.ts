@@ -3,9 +3,11 @@
 import type { TFunction } from 'i18next'
 import {
   isConfigSshServer,
+  MAX_SSH_ALIAS_CHARS,
   serverSignInMode,
   type ManagedSshServer,
   type SshCredentialMeta,
+  type SshManualServerValidationError,
   type SshRemoteOsFamily,
   type SshServerCheckStatus,
 } from '@shared/ssh-vault'
@@ -159,4 +161,27 @@ export function formatSignInFailureReason(
 /** True when a server can offer "SSH config" as a sign-in option. */
 export function canUseSshConfigSignIn(server: ManagedSshServer): boolean {
   return isConfigSshServer(server)
+}
+
+/** Maps a structured manual SSH server validation error to a localized message. */
+export function formatManualSshValidationError(
+  error: SshManualServerValidationError,
+  alias: string,
+  t: TFunction<'settings'>,
+): string {
+  switch (error.field) {
+    case 'alias':
+      if (error.code === 'duplicate') {
+        return t('sshServers.aliasError.duplicate', { alias: alias.trim() })
+      }
+      return t(`sshServers.aliasError.${error.code}`, { max: MAX_SSH_ALIAS_CHARS })
+    case 'host':
+      return t('sshServers.validation.invalidHost')
+    case 'username':
+      return t('sshServers.validation.invalidUsername')
+    case 'port':
+      return t('sshServers.validation.invalidPort')
+    case 'jump':
+      return error.message
+  }
 }

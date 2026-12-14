@@ -657,3 +657,16 @@
   gap: 6px;
   margin-left: auto;
 }
+
+.ss-form-error {
+  padding: 9px 12px;
+}
+
+.ss-form-error .k-alert__body {
+  min-height: 0;
+}
+
+.ss-form-error .k-alert__body > small {
+  line-height: 18px;
+  color: var(--shell-ink);
+}

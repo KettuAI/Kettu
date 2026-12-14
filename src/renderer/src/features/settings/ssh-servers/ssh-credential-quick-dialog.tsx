@@ -3,9 +3,10 @@
 // to the server, and immediately triggers a connection check.
 
 import { useState, type ChangeEvent, type FormEvent } from 'react'
-import { SquareLock02Icon, Upload01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, SquareLock02Icon, Upload01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  formatSshDialogError,
   isConfigSshServer,
   type ManagedSshServer,
   type SshCredentialUpsertInput,
@@ -18,7 +19,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { toast } from '@renderer/components/ui/toast'
 import { isMac } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from '../controls'
@@ -86,14 +86,17 @@ function SshCredentialQuickDialogBody({
   const [privateKey, setPrivateKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [saving, setSaving] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const handleFileImport = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0]
     if (!file) return
     if (file.size > 64 * 1024) {
-      toast(t('sshServers.credentials.keyTooLarge'))
+      setSubmitError(t('sshServers.credentials.keyTooLarge'))
+      event.target.value = ''
       return
     }
+    setSubmitError(null)
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -113,6 +116,7 @@ function SshCredentialQuickDialogBody({
   const handleSubmit = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault()
     if (!canSubmit) return
+    setSubmitError(null)
     setSaving(true)
     try {
       const credInput: SshCredentialUpsertInput =
@@ -148,7 +152,7 @@ function SshCredentialQuickDialogBody({
       onOpenChange(false)
       onSaved(server.id, created.id)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setSubmitError(formatSshDialogError(error))
     } finally {
       setSaving(false)
     }
@@ -183,7 +187,10 @@ function SshCredentialQuickDialogBody({
             <input
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value)
+                if (submitError) setSubmitError(null)
+              }}
               className={inputClass}
               disabled={saving}
             />
@@ -194,7 +201,10 @@ function SshCredentialQuickDialogBody({
             <input
               type="text"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value)
+                if (submitError) setSubmitError(null)
+              }}
               className={inputClass}
               disabled={fromConfig || saving}
             />
@@ -208,7 +218,10 @@ function SshCredentialQuickDialogBody({
                 autoFocus
                 autoComplete="current-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  if (submitError) setSubmitError(null)
+                }}
                 className={inputClass}
                 disabled={saving}
               />
@@ -235,7 +248,10 @@ function SshCredentialQuickDialogBody({
                   rows={4}
                   autoFocus
                   value={privateKey}
-                  onChange={(e) => setPrivateKey(e.target.value)}
+                  onChange={(e) => {
+                    setPrivateKey(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
                   placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                   disabled={saving}
                   className="w-full min-w-0 rounded-lg border border-input bg-card p-2.5 font-mono text-[11.5px] text-foreground shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)]"
@@ -246,7 +262,10 @@ function SshCredentialQuickDialogBody({
                 <input
                   type="password"
                   value={passphrase}
-                  onChange={(e) => setPassphrase(e.target.value)}
+                  onChange={(e) => {
+                    setPassphrase(e.target.value)
+                    if (submitError) setSubmitError(null)
+                  }}
                   placeholder={t('sshServers.credentials.optional')}
                   className={inputClass}
                   disabled={saving}
@@ -260,6 +279,15 @@ function SshCredentialQuickDialogBody({
           <Icon icon={SquareLock02Icon} size={14} />
           <span>{keepNote}</span>
         </p>
+
+        {submitError && (
+          <div className="k-alert ss-form-error" data-tone="red" role="alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <span className="k-alert__body">
+              <small>{submitError}</small>
+            </span>
+          </div>
+        )}
 
         <div className="ss-dialog-footer">
           <div className="ss-dialog-btns">

@@ -4497,6 +4497,11 @@
       "tooLong": "服务器别名不能超过 {{max}} 个字符。",
       "duplicate": "已存在名为“{{alias}}”的服务器。"
     },
+    "validation": {
+      "invalidHost": "请输入有效的主机名或 IP 地址（不能包含空格、斜杠或以“-”开头）。",
+      "invalidUsername": "请输入有效的 SSH 用户名（不能包含空格、“@”或以“-”开头）。",
+      "invalidPort": "端口必须为 1 到 65535 之间的整数。"
+    },
     "dialog": {
       "addTitle": "添加服务器",
       "editTitle": "编辑服务器",

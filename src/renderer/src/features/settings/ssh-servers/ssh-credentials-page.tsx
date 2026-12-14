@@ -17,11 +17,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type {
-  SshAgentProvider,
-  SshAuthType,
-  SshCredentialMeta,
-  SshCredentialUpsertInput,
+import {
+  formatSshDialogError,
+  type SshAgentProvider,
+  type SshAuthType,
+  type SshCredentialMeta,
+  type SshCredentialUpsertInput,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -70,6 +71,7 @@ export function SshCredentialsPage() {
   const [agentSocketPath, setAgentSocketPath] = useState('')
   const [agentPublicKey, setAgentPublicKey] = useState('')
   const [saving, setSaving] = useState(false)
+  const [dialogError, setDialogError] = useState<string | null>(null)
 
   const openNew = (): void => {
     setEditing(null)
@@ -82,6 +84,7 @@ export function SshCredentialsPage() {
     setAgentProvider('system')
     setAgentSocketPath('')
     setAgentPublicKey('')
+    setDialogError(null)
     setDialogOpen(true)
   }
 
@@ -96,6 +99,7 @@ export function SshCredentialsPage() {
     setAgentProvider(cred.agentProvider ?? 'system')
     setAgentSocketPath(cred.agentSocketPath ?? '')
     setAgentPublicKey(cred.agentPublicKey ?? '')
+    setDialogError(null)
     setDialogOpen(true)
   }
 
@@ -103,9 +107,11 @@ export function SshCredentialsPage() {
     const file = event.target.files?.[0]
     if (!file) return
     if (file.size > 64 * 1024) {
-      toast(t('sshServers.credentials.keyTooLarge'))
+      setDialogError(t('sshServers.credentials.keyTooLarge'))
+      event.target.value = ''
       return
     }
+    setDialogError(null)
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -118,6 +124,7 @@ export function SshCredentialsPage() {
   }
 
   const handleSave = async (): Promise<void> => {
+    setDialogError(null)
     setSaving(true)
     try {
       const input: SshCredentialUpsertInput = {
@@ -150,7 +157,7 @@ export function SshCredentialsPage() {
       )
       setDialogOpen(false)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setDialogError(formatSshDialogError(error))
     } finally {
       setSaving(false)
     }
@@ -358,7 +365,10 @@ export function SshCredentialsPage() {
               <input
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (dialogError) setDialogError(null)
+                }}
                 placeholder={
                   authType === 'ssh_agent'
                     ? agentProvider === '1password'
@@ -376,7 +386,10 @@ export function SshCredentialsPage() {
                   key={kind}
                   type="button"
                   aria-pressed={authType === kind}
-                  onClick={() => setAuthType(kind)}
+                  onClick={() => {
+                    setAuthType(kind)
+                    if (dialogError) setDialogError(null)
+                  }}
                   className={cn(
                     'whitespace-nowrap rounded-lg px-2 py-1.5 transition-colors',
                     authType === kind
@@ -405,7 +418,10 @@ export function SshCredentialsPage() {
                   <textarea
                     rows={5}
                     value={privateKey}
-                    onChange={(e) => setPrivateKey(e.target.value)}
+                    onChange={(e) => {
+                      setPrivateKey(e.target.value)
+                      if (dialogError) setDialogError(null)
+                    }}
                     placeholder={
                       editing?.authType === authType
                         ? t('sshServers.credentials.keepExistingPlaceholder')
@@ -437,7 +453,10 @@ export function SshCredentialsPage() {
                 <input
                   type="password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (dialogError) setDialogError(null)
+                  }}
                   placeholder={
                     editing?.authType === authType
                       ? t('sshServers.credentials.keepExistingPlaceholder')
@@ -466,7 +485,10 @@ export function SshCredentialsPage() {
                   <input
                     type="text"
                     value={keyFilePath}
-                    onChange={(e) => setKeyFilePath(e.target.value)}
+                    onChange={(e) => {
+                      setKeyFilePath(e.target.value)
+                      if (dialogError) setDialogError(null)
+                    }}
                     placeholder="~/.ssh/id_ed25519"
                     className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
                   />
@@ -557,6 +579,15 @@ export function SshCredentialsPage() {
               </>
             )}
           </div>
+
+          {dialogError && (
+            <div className="k-alert ss-form-error" data-tone="red" role="alert">
+              <Icon icon={Alert02Icon} size={16} />
+              <span className="k-alert__body">
+                <small>{dialogError}</small>
+              </span>
+            </div>
+          )}
 
           <DialogFooter>
             <Button

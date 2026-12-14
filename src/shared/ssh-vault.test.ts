@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   detectHighRiskSshCommand,
+  formatSshDialogError,
   isLikelySecretFile,
   isValidSshAgentProvider,
   isValidSshAlias,
@@ -13,6 +14,7 @@ import {
   resolveSshTargets,
   sshAliasErrorMessage,
   validateJumpChain,
+  validateManualSshServerInput,
   validateSshAlias,
   validateSshCommand,
   validateSshForwardLocalPort,
@@ -318,5 +320,108 @@ describe('ssh-vault shared helpers', () => {
     expect(validateSshForwardLocalPort(-1)).toMatch(/1024/)
     expect(validateSshForwardLocalPort(65536)).toMatch(/65535/)
     expect(validateSshForwardLocalPort(3000.5)).toMatch(/integer/i)
+  })
+
+  it('validates manual SSH server form drafts with field-level errors before IPC submission', () => {
+    const existing = [
+      server({ id: 'srv-1', alias: 'prod-web-01' }),
+      server({ id: 'srv-2', alias: 'bastion', jumpServerId: 'srv-1' }),
+      server({ id: 'srv-deleted', alias: 'old-box', deletedAt: 100 }),
+    ]
+
+    expect(
+      validateManualSshServerInput(
+        { alias: '  edge-01 ', host: ' 10.0.1.9 ', username: ' deploy ', port: '' },
+        existing,
+      ),
+    ).toEqual({
+      ok: true,
+      alias: 'edge-01',
+      host: '10.0.1.9',
+      username: 'deploy',
+      port: 22,
+      jumpServerId: null,
+    })
+
+    // Allows reusing an alias owned by a soft-deleted record or the server currently being edited.
+    expect(
+      validateManualSshServerInput(
+        { alias: 'old-box', host: '10.0.1.9', username: 'deploy', port: '2222' },
+        existing,
+      ),
+    ).toMatchObject({ ok: true, alias: 'old-box', port: 2222 })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'prod-web-01', host: '10.0.1.9', username: 'deploy', port: '22' },
+        existing,
+        { editingServerId: 'srv-1' },
+      ),
+    ).toMatchObject({ ok: true, alias: 'prod-web-01' })
+
+    // Alias errors (non-ASCII, duplicate case-insensitive).
+    expect(
+      validateManualSshServerInput(
+        { alias: '生产主机', host: '10.0.1.9', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'alias', code: 'nonAscii' } })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'PROD-WEB-01', host: '10.0.1.9', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'alias', code: 'duplicate' } })
+
+    // Host, username, and strict port validation.
+    expect(
+      validateManualSshServerInput(
+        { alias: 'app-1', host: '-bad.host', username: 'root', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'host', code: 'invalidHost' } })
+    expect(
+      validateManualSshServerInput(
+        { alias: 'app-1', host: '10.0.1.9', username: 'user@host', port: '22' },
+        existing,
+      ),
+    ).toEqual({ ok: false, error: { field: 'username', code: 'invalidUsername' } })
+    for (const badPort of ['0', '65536', '-22', '22.5', 'abc', '22px']) {
+      expect(
+        validateManualSshServerInput(
+          { alias: 'app-1', host: '10.0.1.9', username: 'root', port: badPort },
+          existing,
+        ),
+        `port: ${badPort}`,
+      ).toEqual({ ok: false, error: { field: 'port', code: 'invalidPort' } })
+    }
+
+    // Jump host validation (self-reference or cycle when editing).
+    expect(
+      validateManualSshServerInput(
+        {
+          alias: 'prod-web-01',
+          host: '10.0.1.9',
+          username: 'root',
+          port: '22',
+          jumpServerId: 'srv-2',
+        },
+        existing,
+        { editingServerId: 'srv-1' },
+      ),
+    ).toMatchObject({ ok: false, error: { field: 'jump', code: 'invalidJump' } })
+  })
+
+  it('strips Electron IPC wrapper prefixes when formatting SSH dialog errors', () => {
+    expect(
+      formatSshDialogError(
+        new Error("Error invoking remote method 'ssh-vault:upsert-server': Error: Invalid port"),
+      ),
+    ).toBe('Invalid port')
+    expect(
+      formatSshDialogError(
+        'Error invoking remote method "ssh-vault:upsert-credential": TypeError: Private key is empty',
+      ),
+    ).toBe('Private key is empty')
+    expect(formatSshDialogError(new Error('Host already exists'))).toBe('Host already exists')
   })
 })
