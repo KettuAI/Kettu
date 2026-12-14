@@ -11,6 +11,7 @@ import {
   PackageIcon,
   PaintBoardIcon,
   PieChartIcon,
+  RefreshIcon,
   ServerStack02Icon,
   Settings02Icon,
   Share08Icon,
@@ -57,6 +58,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import {
   openAgentSettings,
@@ -68,6 +70,7 @@ import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/too
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
+  AboutUpdatesSummaryRow,
   AutomaticUpdates,
   ContactEmailText,
   CopyContactEmail,
@@ -75,10 +78,9 @@ import {
   FollowOnX,
   JoinWeChat,
   NewIssue,
-  NoUpdates,
   RefreshWebCache,
-  UpdateRow,
 } from './about-section'
+import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
 import { TrayIconSection } from './tray-icon-section'
@@ -203,6 +205,7 @@ import {
   ShellPicker,
   SidebarAutoFollow,
   SidebarHover,
+  SidebarPins,
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
   WebNotificationsNote,
@@ -213,6 +216,7 @@ import {
   Zoom,
 } from './sections'
 import { useAllowedSites } from './allowed-sites'
+import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
 import { ThemeRow } from './theme-section'
@@ -555,6 +559,10 @@ export function useAppearanceSection(): SectionDef {
     card: (rows) => <SidebarCard rows={rows} />,
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
+  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const visibleSidebarOrder = remoteDesktopAvailable
+    ? sidebarOrder
+    : sidebarOrder.filter((page) => page !== 'remoteDesktop')
   const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const appIconDescription = t(
@@ -749,8 +757,14 @@ export function useAppearanceSection(): SectionDef {
           <CloseSidePanelWithLastTab label={t('appearance.closeSidePanelWithLastTab.name')} />
         ),
       },
+      {
+        id: 'sidebar-pins',
+        setting: 'appearance.sidebar-pins',
+        group: sidebar,
+        render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
+      },
       // Drawn by the group's card, which puts them in the sidebar's order.
-      ...sidebarOrder.map((page) => ({
+      ...visibleSidebarOrder.map((page) => ({
         id: pageRow(page),
         setting: `appearance.sidebar-${page}` as const,
         group: sidebar,
@@ -820,6 +834,12 @@ export function useNotificationsSection(): SectionDef {
       setting: 'notifications.error',
       group: when,
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
+    },
+    {
+      id: 'bot-work',
+      setting: 'notifications.bot-work',
+      group: when,
+      render: () => <NotificationSwitch field="botWork" label={t('notifications.botWork.name')} />,
     },
     // Kettu's own update and the agents' plan limits are the desktop app's to say.
     ...(isWeb
@@ -1507,14 +1527,90 @@ export function useBrowserSection(): SectionDef {
   }
 }
 
+export function useUpdatesSection(): SectionDef {
+  const { t } = useTranslation(['settings', 'updates'])
+  const status = useUpdatesStore((s) => s.status)
+  const fleet = useFleetCombinedView()
+  const updatable = useHostHas('updates')
+  const githubOnly = useGitHubOnly()
+  const cloudOffHere = useCloudOffHere()
+  const onHost = useHostContext()
+
+  const attentionCount = !isWeb
+    ? fleet.combined.totalAttention +
+      fleet.harnesses.counts.manual +
+      fleet.summary.skippedNodes.filter(
+        (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+      ).length
+    : 0
+  const availableCount = !isWeb
+    ? fleet.combined.totalTriggerable
+    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+      ? 1
+      : 0
+  const badge =
+    attentionCount > 0 ? attentionCount : availableCount > 0 ? availableCount : undefined
+  const badgeTone: 'attention' | 'info' | undefined =
+    attentionCount > 0 ? 'attention' : availableCount > 0 ? 'info' : undefined
+
+  const overview = group('updates-overview', t('settings:about.groups.updates'), {
+    unlabeled: true,
+    plain: true,
+  })
+  const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+
+  return {
+    id: 'updates',
+    title: t('settings:sections.updates'),
+    description: t('settings:pages.updates', onHost),
+    icon: RefreshIcon,
+    hero: <UpdatesHero />,
+    ...(badge !== undefined ? { badge, badgeTone } : {}),
+    ...(badge !== undefined
+      ? {
+          mark:
+            attentionCount > 0
+              ? t('settings:about.updates.summaryAttention', { count: attentionCount })
+              : t('settings:about.updates.summaryAvailable', { count: availableCount }),
+        }
+      : {}),
+    rows: [
+      {
+        id: 'update',
+        setting: 'about.update',
+        group: overview,
+        layout: 'custom',
+        render: () => <UpdatesOverview />,
+      },
+      ...(updatable === false || status?.state.kind === 'off'
+        ? []
+        : ([
+            {
+              id: 'automatic',
+              setting: 'about.automatic',
+              group: preferences,
+              render: () => <AutomaticUpdates />,
+            },
+            {
+              id: 'source',
+              setting: 'about.source',
+              description: cloudOffHere
+                ? t('settings:about.source.local')
+                : githubOnly
+                  ? t('settings:about.source.githubDetail')
+                  : t('settings:about.source.autoDetail'),
+              group: preferences,
+              render: () => <DownloadSource />,
+            },
+          ] satisfies RowDef[])),
+    ],
+  }
+}
+
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  // A host whose Kettu Settings cannot update, as the daemon's, says so in the row.
-  const updatable = useHostHas('updates')
-  const githubOnly = useGitHubOnly()
-  const cloudOffHere = useCloudOffHere()
   const web = group('web', t('about.groups.web'))
   const updates = group('updates', t('about.groups.updates'))
   const contact = group('contact', t('about.groups.contact'))
@@ -1536,33 +1632,13 @@ export function useAboutSection(): SectionDef {
           ] satisfies RowDef[])
         : []),
       {
-        id: 'update',
+        id: 'about-updates-summary',
         setting: 'about.update',
         group: updates,
         layout: 'block',
-        render: () => (updatable === false ? <NoUpdates /> : <UpdateRow status={status} />),
+        unsearched: true,
+        render: () => <AboutUpdatesSummaryRow status={status} />,
       },
-      ...(updatable === false || status?.state.kind === 'off'
-        ? []
-        : ([
-            {
-              id: 'automatic',
-              setting: 'about.automatic',
-              group: updates,
-              render: () => <AutomaticUpdates />,
-            },
-            {
-              id: 'source',
-              setting: 'about.source',
-              description: cloudOffHere
-                ? t('about.source.local')
-                : githubOnly
-                  ? t('about.source.githubDetail')
-                  : t('about.source.autoDetail'),
-              group: updates,
-              render: () => <DownloadSource />,
-            },
-          ] satisfies RowDef[])),
       { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
       {
         id: 'email',
@@ -1712,8 +1788,10 @@ function useDesktopHostsSection(): SectionDef {
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
-  const ownRelayActive = useSettingsStore(
-    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+  const ownRelayActive = useSettingsStore((s) =>
+    s.settings.remote.ownRelays.length > 0
+      ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
+      : s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
   )
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
@@ -1769,7 +1847,7 @@ function useDesktopHostsSection(): SectionDef {
       setting: 'hosts.hosts',
       item: {
         name: hostDisplayName(host),
-        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
+        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes), status?.relayNodes),
       },
       group: list,
       layout: 'custom',
@@ -2033,7 +2111,7 @@ export function useSharingSection(): SectionDef {
 /** What the user allowed the artifacts' pages on the host, read again whenever it changes. */
 function useConsents() {
   const { request } = useHostScope()
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [rows, setRows] = useState<ArtifactConsentRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)

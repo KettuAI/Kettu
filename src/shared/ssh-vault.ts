@@ -9,7 +9,63 @@ export type SshRemoteOsFamily = 'linux' | 'darwin' | 'windows' | 'other'
 export type SshServerCheckStatus =
   'ready' | 'signin_failed' | 'new_host_key' | 'host_key_changed' | 'unreachable' | 'git_only'
 export type SshAuthFailureReason =
-  'password_required' | 'publickey_rejected' | 'too_many_failures' | 'no_credential' | 'other'
+  | 'password_required'
+  | 'publickey_rejected'
+  | 'too_many_failures'
+  | 'no_credential'
+  | 'unsupported_key_format'
+  | 'key_file_missing'
+  | 'key_file_unreadable'
+  | 'passphrase_required'
+  | 'passphrase_invalid'
+  | 'agent_unavailable'
+  | 'other'
+export type SshProbeErrorCode =
+  | 'unsupported_key_format'
+  | 'key_file_missing'
+  | 'key_file_unreadable'
+  | 'passphrase_required'
+  | 'passphrase_invalid'
+  | 'auth_failed'
+  | 'password_required'
+  | 'publickey_rejected'
+  | 'too_many_failures'
+  | 'no_credential'
+  | 'agent_unavailable'
+  | 'host_key_untrusted'
+  | 'host_key_changed'
+  | 'timeout'
+  | 'dns_failed'
+  | 'connection_refused'
+  | 'no_route'
+  | 'network_unreachable'
+  | 'jump_host_failed'
+  | 'connection_closed'
+  | 'ssh_config_missing'
+  | 'ssh_client_missing'
+  | 'unknown'
+export type SshKeyFileValidationStatus =
+  | 'valid'
+  | 'invalid_path'
+  | 'not_found'
+  | 'unreadable'
+  | 'is_directory'
+  | 'not_regular_file'
+  | 'empty'
+  | 'too_large'
+  | 'unsupported_ppk'
+  | 'public_key'
+  | 'unsupported_format'
+export type SshKeyFileFormat = 'openssh' | 'pem'
+export interface SshKeyFileInspection {
+  status: SshKeyFileValidationStatus
+  /** Detected private key format when `status === 'valid'`. */
+  format?: SshKeyFileFormat
+  /** True when the private key header indicates encryption requiring a passphrase. */
+  encrypted?: boolean
+  /** Key algorithm parsed from unencrypted header metadata when available. */
+  algorithm?: string
+}
 export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file' | 'ssh_agent'
 /** SSH agent source preset: system SSH_AUTH_SOCK (default), 1Password, or a custom socket path. */
 export type SshAgentProvider = '1password' | 'system' | 'custom'
@@ -79,6 +135,8 @@ export interface SshServerCheckState {
   /** Short cause for `unreachable` taken from ssh's output (e.g. `timed out`). */
   unreachableCause?: string
   authReason?: SshAuthFailureReason
+  /** Structured failure classification preserved across probe backends. */
+  errorCode?: SshProbeErrorCode
   error?: string
   offeredKey?: SshOfferedHostKey
   expectedKey?: SshExpectedHostKey
@@ -265,6 +323,8 @@ export interface SshTestResult {
   remoteOsLabel?: string
   unreachableCause?: string
   authReason?: SshAuthFailureReason
+  /** Structured failure classification preserved across probe backends. */
+  errorCode?: SshProbeErrorCode
   /** Refreshed values resolved from `ssh -G <alias>` during a system-ssh check. */
   resolvedHost?: string
   resolvedPort?: number
@@ -428,6 +488,316 @@ export function isValidSshUsername(username: string): boolean {
 
 export function isValidSshPort(port: number): boolean {
   return Number.isSafeInteger(port) && port >= 1 && port <= MAX_SSH_PORT_NUMBER
+}
+
+export type SshManualServerField = 'alias' | 'host' | 'username' | 'port' | 'jump'
+
+export type SshManualServerValidationError =
+  | { field: 'alias'; code: SshAliasError | 'duplicate' }
+  | { field: 'host'; code: 'invalidHost' }
+  | { field: 'username'; code: 'invalidUsername' }
+  | { field: 'port'; code: 'invalidPort' }
+  | { field: 'jump'; code: 'invalidJump'; message: string }
+
+export interface SshManualServerDraft {
+  alias: string
+  host: string
+  username: string
+  port: string
+  jumpServerId?: string | null
+}
+
+export type SshManualServerValidationResult =
+  | {
+      ok: true
+      alias: string
+      host: string
+      username: string
+      port: number
+      jumpServerId: string | null
+    }
+  | {
+      ok: false
+      error: SshManualServerValidationError
+    }
+
+const DIGITS_ONLY_RE = /^\d+$/
+const ELECTRON_IPC_ERROR_PREFIX_RE =
+  /^Error invoking remote method ['"][^'"]+['"]:\s*(?:[A-Za-z]*Error:\s*)?/
+
+/**
+ * Validates manually entered SSH server fields before invoking IPC so dialog forms can display
+ * field-specific inline errors rather than failing opaquely after submission.
+ */
+export function validateManualSshServerInput(
+  draft: SshManualServerDraft,
+  existingServers: readonly ManagedSshServer[],
+  options?: { editingServerId?: string },
+): SshManualServerValidationResult {
+  const alias = draft.alias.trim()
+  const aliasError = validateSshAlias(alias)
+  if (aliasError) {
+    return { ok: false, error: { field: 'alias', code: aliasError } }
+  }
+
+  const editingServerId = options?.editingServerId
+  const lowerAlias = alias.toLowerCase()
+  const duplicate = existingServers.some(
+    (s) => !s.deletedAt && s.id !== editingServerId && s.alias.toLowerCase() === lowerAlias,
+  )
+  if (duplicate) {
+    return { ok: false, error: { field: 'alias', code: 'duplicate' } }
+  }
+
+  const host = draft.host.trim()
+  if (!isValidSshHost(host)) {
+    return { ok: false, error: { field: 'host', code: 'invalidHost' } }
+  }
+
+  const username = draft.username.trim()
+  if (!isValidSshUsername(username)) {
+    return { ok: false, error: { field: 'username', code: 'invalidUsername' } }
+  }
+
+  const rawPort = draft.port.trim()
+  let port = 22
+  if (rawPort.length > 0) {
+    if (!DIGITS_ONLY_RE.test(rawPort)) {
+      return { ok: false, error: { field: 'port', code: 'invalidPort' } }
+    }
+    const parsedPort = Number(rawPort)
+    if (!isValidSshPort(parsedPort)) {
+      return { ok: false, error: { field: 'port', code: 'invalidPort' } }
+    }
+    port = parsedPort
+  }
+
+  const jumpServerId = draft.jumpServerId?.trim() || null
+  if (jumpServerId) {
+    const jumpError = validateJumpChain(existingServers, editingServerId, jumpServerId)
+    if (jumpError) {
+      return { ok: false, error: { field: 'jump', code: 'invalidJump', message: jumpError } }
+    }
+  }
+
+  return { ok: true, alias, host, username, port, jumpServerId }
+}
+
+/** Formats an IPC or validation failure into a clean user-facing error message inside SSH dialogs. */
+export function formatSshDialogError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const cleaned = raw.replace(ELECTRON_IPC_ERROR_PREFIX_RE, '').trim()
+  return cleaned || raw.trim()
+}
+
+const MAX_RAW_SSH_ERROR_CHARS = 1024
+const PEM_PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi
+const PUTTY_KEY_BODY_RE = /(?:Public|Private)-Lines:\s*\d+[\s\S]*?(?:Private-MAC:\s*\S+|$)/gi
+const INLINE_SECRET_ASSIGN_RE =
+  /\b(passphrase|password|passwd|secret|private[_-]?key)\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi
+const JSON_SECRET_FIELD_RE =
+  /(["'])(passphrase|password|passwd|secret|private[_-]?key)\1\s*:\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,}\]]+)/gi
+// eslint-disable-next-line no-control-regex
+const RAW_ERROR_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g
+
+/**
+ * Strips any private key material, passphrases, passwords, and unsafe control characters from raw
+ * SSH error text before storing or showing it for troubleshooting.
+ */
+export function sanitizeSshRawError(raw: string): string {
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(PEM_PRIVATE_KEY_BLOCK_RE, '[REDACTED PRIVATE KEY]')
+    .replace(PUTTY_KEY_BODY_RE, '[REDACTED KEY MATERIAL]')
+    .replace(INLINE_SECRET_ASSIGN_RE, '$1=[REDACTED]')
+    .replace(JSON_SECRET_FIELD_RE, '$1$2$1:"[REDACTED]"')
+    .replace(RAW_ERROR_CONTROL_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (normalized.length <= MAX_RAW_SSH_ERROR_CHARS) return normalized
+  return `${normalized.slice(0, MAX_RAW_SSH_ERROR_CHARS - 1).trimEnd()}…`
+}
+
+const SSH_CREDENTIAL_ERROR_CODES: ReadonlySet<SshProbeErrorCode> = new Set([
+  'unsupported_key_format',
+  'key_file_missing',
+  'key_file_unreadable',
+  'passphrase_required',
+  'passphrase_invalid',
+  'auth_failed',
+  'password_required',
+  'publickey_rejected',
+  'too_many_failures',
+  'no_credential',
+  'agent_unavailable',
+])
+
+/** True when a classified probe error belongs to credential loading or SSH authentication. */
+export function isSshCredentialErrorCode(code: SshProbeErrorCode): boolean {
+  return SSH_CREDENTIAL_ERROR_CODES.has(code)
+}
+
+/**
+ * Classifies an SSH probe error from ssh2, OpenSSH stderr, or local key loading into a stable
+ * error code so the UI can explain the failure clearly and consistently.
+ */
+export function classifySshProbeError(
+  message: string,
+  options?: { errnoCode?: string; status?: SshTestResult['status'] | SshServerCheckStatus },
+): SshProbeErrorCode {
+  const text = message.trim()
+  const errno = options?.errnoCode?.toUpperCase()
+  const status = options?.status
+
+  if (
+    status === 'mismatch' ||
+    status === 'host_key_changed' ||
+    /REMOTE HOST IDENTIFICATION HAS CHANGED|host key for .+ has changed|fingerprint mismatch/i.test(
+      text,
+    )
+  ) {
+    return 'host_key_changed'
+  }
+  if (
+    status === 'new_fingerprint' ||
+    status === 'new_host_key' ||
+    /Host key verification failed|No \S+ host key is known|has no trusted host fingerprint/i.test(
+      text,
+    )
+  ) {
+    return 'host_key_untrusted'
+  }
+  if (/OpenSSH client \(ssh\) is not installed|spawn ssh ENOENT/i.test(text)) {
+    return 'ssh_client_missing'
+  }
+  if (/not in SSH config|Could not resolve .+ from ~\/\.ssh\/config/i.test(text)) {
+    return 'ssh_config_missing'
+  }
+
+  // Local key file existence and permission failures.
+  if (
+    errno === 'ENOENT' ||
+    /\bENOENT\b|no such file or directory|no such identity:|Identity file .+ not accessible/i.test(
+      text,
+    )
+  ) {
+    return 'key_file_missing'
+  }
+  if (
+    errno === 'EACCES' ||
+    errno === 'EPERM' ||
+    errno === 'EISDIR' ||
+    /\b(?:EACCES|EPERM|EISDIR)\b|UNPROTECTED PRIVATE KEY FILE|bad permissions|Permissions \d+ for .+ are too open|is a directory|not a regular file|Key file is empty|Key file exceeds|permission denied, open/i.test(
+      text,
+    )
+  ) {
+    return 'key_file_unreadable'
+  }
+
+  // Passphrase errors must match before generic private-key parse errors.
+  if (
+    /bad passphrase|incorrect passphrase|wrong passphrase|bad decrypt|failed to decrypt|decryption failed|integrity check failed|EVP_DecryptFinal|cipher final failed/i.test(
+      text,
+    )
+  ) {
+    return 'passphrase_invalid'
+  }
+  if (
+    /Encrypted (?:private )?OpenSSH (?:private )?key detected.*no passphrase|no passphrase given|passphrase (?:is )?required|Enter passphrase for key|key is encrypted/i.test(
+      text,
+    )
+  ) {
+    return 'passphrase_required'
+  }
+
+  // Unsupported or malformed private key formats (including PuTTY .ppk and public keys).
+  if (
+    /Unsupported key format|PuTTY-User-Key-File|\.ppk\b|Cannot parse privateKey|privateKey value does not contain|Malformed (?:encrypted )?(?:OpenSSH |PPK )?private key|No private key available|Load key .*: invalid format|error in libcrypto|Invalid private key|Unsupported cipher for OpenSSH key|Unsupported OpenSSH (?:key magic|private key type)/i.test(
+      text,
+    )
+  ) {
+    return 'unsupported_key_format'
+  }
+
+  // Credential binding and SSH agent errors.
+  if (
+    /No credential bound|Credential for server .+ was not found|missing from the secret store|Key file path for credential .+ is missing/i.test(
+      text,
+    )
+  ) {
+    return 'no_credential'
+  }
+  if (
+    /SSH_AUTH_SOCK is not set|Could not connect to the (?:1Password )?SSH agent|SSH agent authentication failed|Pinned public key .+ was not found in the SSH agent|failed to connect to agent|agent socket path .+ is missing/i.test(
+      text,
+    )
+  ) {
+    return 'agent_unavailable'
+  }
+
+  // Server authentication rejections.
+  if (/Too many authentication failures/i.test(text)) {
+    return 'too_many_failures'
+  }
+  if (
+    /Permission denied \([^)]*(?:password|keyboard-interactive)[^)]*\)|No more authentication methods to try/i.test(
+      text,
+    )
+  ) {
+    return 'password_required'
+  }
+  if (/Permission denied \(publickey\)/i.test(text)) {
+    return 'publickey_rejected'
+  }
+  if (
+    /All configured authentication methods failed|Permission denied|Authentication failed/i.test(
+      text,
+    )
+  ) {
+    return 'auth_failed'
+  }
+
+  // Network and transport reachability failures.
+  if (/timed out|\bETIMEDOUT\b|timeout|client-timeout/i.test(text)) {
+    return 'timeout'
+  }
+  if (
+    /Could not resolve hostname|Temporary failure in name resolution|Name or service not known|nodename nor servname|\bENOTFOUND\b|\bEAI_AGAIN\b/i.test(
+      text,
+    )
+  ) {
+    return 'dns_failed'
+  }
+  if (/Connection refused|\bECONNREFUSED\b/i.test(text)) {
+    return 'connection_refused'
+  }
+  if (/No route to host|\bEHOSTUNREACH\b/i.test(text)) {
+    return 'no_route'
+  }
+  if (/Network is unreachable|\bENETUNREACH\b/i.test(text)) {
+    return 'network_unreachable'
+  }
+  if (/ProxyCommand|stdio forwarding failed|Jump host|Jump chain/i.test(text)) {
+    return 'jump_host_failed'
+  }
+  if (
+    /Connection reset|Connection closed|kex_exchange_identification|ssh_exchange_identification|banner exchange|\bECONNRESET\b|\bEPIPE\b/i.test(
+      text,
+    )
+  ) {
+    return 'connection_closed'
+  }
+
+  if (status === 'auth_failed' || status === 'signin_failed') {
+    return 'auth_failed'
+  }
+  return 'unknown'
+}
+
+/** Strips outer whitespace and paired quotes from a pasted local SSH key file path. */
+export function normalizeSshKeyFilePath(raw: string): string {
+  return normalizeSshAgentSocketPath(raw)
 }
 
 /** 允许转发的远端回环主机白名单，严格防止通过 SSH 端口转发穿透远端内网其他主机。 */

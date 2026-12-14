@@ -44,6 +44,7 @@
     "sentTitle": "已发送，它会接着做",
     "sentKeptDefault": "已保持默认",
     "sentArchived": "已归档",
+    "sentDeclined": "已拒绝",
     "replySentToast": "已发送补充说明到会话",
     "movedToEnd": "已移到列表末尾",
     "nudgeWriteAnswer": "请先写下回答",

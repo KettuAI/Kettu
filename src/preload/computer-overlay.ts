@@ -67,7 +67,9 @@ const api: ComputerOverlayApi = {
     }
   },
   act: (action) => ipcRenderer.send(CHANNELS.action, action),
-  resize: (width, height) => ipcRenderer.send(CHANNELS.resize, width, height),
+  resize: (width, height, tucked) => ipcRenderer.send(CHANNELS.resize, width, height, tucked),
+  dragX: (deltaX) => ipcRenderer.send(CHANNELS.dragX, deltaX),
+  resetPosition: () => ipcRenderer.send(CHANNELS.resetPosition),
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

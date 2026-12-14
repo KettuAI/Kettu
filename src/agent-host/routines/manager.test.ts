@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { PlanLimit, SessionSummary } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
@@ -145,6 +146,8 @@ function setup(overrides?: {
   timings?: { minuteMs: number }
   limits?: () => readonly PlanLimit[]
   limitView?: () => LimitView
+  isOfficialDisabled?: (agentId: string) => boolean
+  readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
   sessionSummary?: (
@@ -210,8 +213,13 @@ function setup(overrides?: {
     agents: {
       limits: () => overrides?.limits?.() ?? [],
       modelOption: () => undefined,
-      readLimits: async () => {},
+      readLimits: async (agentId) => {
+        await overrides?.readLimits?.(agentId)
+      },
       name: () => 'Claude Code',
+      ...(overrides?.isOfficialDisabled
+        ? { isOfficialDisabled: overrides.isOfficialDisabled }
+        : {}),
     },
     ...(overrides?.bots ? { bots: overrides.bots } : {}),
     ...(overrides?.platform ? { platform: overrides.platform } : {}),
@@ -886,5 +894,64 @@ describe('RoutinesManager', () => {
     await settle()
     expect(hCancel.shown.get(ID)?.activeRun).toBeNull()
     expect(hCancel.shown.get(ID)?.lastRun?.status).toBe('cancelled')
+  })
+
+  it('bypasses official plan-limit pauses for provider-model routines and officialDisabled agents (#5870)', async () => {
+    const reachedLimit: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: NOW + 3_600_000,
+      state: 'reached',
+      observedAt: NOW,
+    }
+    const encodedModel = encodeProviderModelChoice('p-deepseek', 'deepseek-chat')
+    const dueAt = nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at
+
+    // 1) Provider-model routine (even without cached modelOption) skips official plan-limit pauses.
+    const readLimitsProvider = vi.fn(async () => {})
+    const providerRoutine: Routine = {
+      ...ROUTINE,
+      options: [{ id: 'model', value: encodedModel }],
+    }
+    const hProvider = setup({
+      initialRoutines: [providerRoutine],
+      limits: () => [reachedLimit],
+      readLimits: readLimitsProvider,
+    })
+    await hProvider.manager.load()
+    hProvider.manager.start()
+    hProvider.manager.limitsChanged('claude-code')
+    expect(hProvider.paused).toHaveLength(0)
+    const providerView = (await hProvider.manager.list()).routines.find((r) => r.id === ID)
+    expect(providerView?.state).toBe('on')
+    expect(providerView?.pause).toBeNull()
+
+    hProvider.advance(dueAt)
+    await settle()
+    expect(readLimitsProvider).not.toHaveBeenCalled()
+    expect(hProvider.createdRuns).toHaveLength(1)
+    expect(hProvider.createdRuns[0]?.options).toEqual({ model: encodedModel })
+
+    // 2) Routine on an officialDisabled agent skips official plan-limit pauses even with default options.
+    const readLimitsDisabled = vi.fn(async () => {})
+    const hDisabled = setup({
+      initialRoutines: [ROUTINE],
+      limits: () => [reachedLimit],
+      isOfficialDisabled: () => true,
+      readLimits: readLimitsDisabled,
+    })
+    await hDisabled.manager.load()
+    hDisabled.manager.start()
+    hDisabled.manager.limitsChanged('claude-code')
+    expect(hDisabled.paused).toHaveLength(0)
+    const disabledView = (await hDisabled.manager.list()).routines.find((r) => r.id === ID)
+    expect(disabledView?.state).toBe('on')
+    expect(disabledView?.pause).toBeNull()
+
+    hDisabled.advance(dueAt)
+    await settle()
+    expect(readLimitsDisabled).not.toHaveBeenCalled()
+    expect(hDisabled.createdRuns).toHaveLength(1)
   })
 })

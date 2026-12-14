@@ -452,3 +452,445 @@ export function computeClippedViewportRect(
     visible: true,
   }
 }
+
+// Controlled Top Layer tiers enforce: Protected Modal > Modal > Toaster > Popover/Menu > ElevatedInlineSurface.
+export type TopLayerTier = 'elevated-inline' | 'popover' | 'toast' | 'modal' | 'protected-modal'
+
+export const TOP_LAYER_TIER_RANK: Readonly<Record<TopLayerTier, number>> = {
+  'elevated-inline': 10,
+  popover: 20,
+  toast: 30,
+  modal: 40,
+  'protected-modal': 50,
+}
+
+export interface TopLayerEntrySpec<T = unknown> {
+  id: string
+  handle: T
+  tier: TopLayerTier
+  /** Owning modal entry id when an inline surface or popover belongs inside a modal dialog. */
+  ownerId?: string | null
+}
+
+interface ActiveTopLayerEntry<T> {
+  id: string
+  handle: T
+  tier: TopLayerTier
+  ownerId: string | null
+  order: number
+}
+
+export interface TopLayerAdapter<T> {
+  isConnected(handle: T): boolean
+  isOpen(handle: T): boolean
+  show(handle: T): void
+  hide(handle: T): void
+  repromote?(handle: T): void
+}
+
+export interface TopLayerCoordinator<T> {
+  activate(entry: TopLayerEntrySpec<T>): void
+  deactivate(id: string): void
+  reconcile(): void
+  orderedIds(): string[]
+  isActive(id: string): boolean
+  subscribe(listener: () => void): () => void
+}
+
+function subTierRank(tier: TopLayerTier): number {
+  if (tier === 'elevated-inline') return 1
+  if (tier === 'popover') return 2
+  return 0
+}
+
+function resolveModalAnchor<T>(
+  entry: ActiveTopLayerEntry<T>,
+  entries: ReadonlyMap<string, ActiveTopLayerEntry<T>>,
+): ActiveTopLayerEntry<T> | null {
+  if (!entry.ownerId || (entry.tier !== 'elevated-inline' && entry.tier !== 'popover')) {
+    return null
+  }
+  const seen = new Set<string>([entry.id])
+  let current = entries.get(entry.ownerId) ?? null
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    if (current.tier === 'modal' || current.tier === 'protected-modal') return current
+    current = current.ownerId ? (entries.get(current.ownerId) ?? null) : null
+  }
+  return null
+}
+
+// Resolves a 4-tuple sort key so modal-owned inline trust surfaces and popovers stay above their
+// owning modal without jumping over newer sibling modals or protected modals.
+export function resolveTopLayerSortKey<T>(
+  entry: ActiveTopLayerEntry<T>,
+  entries: ReadonlyMap<string, ActiveTopLayerEntry<T>>,
+): readonly [number, number, number, number] {
+  const modal = resolveModalAnchor(entry, entries)
+  if (modal) {
+    return [TOP_LAYER_TIER_RANK[modal.tier], modal.order, subTierRank(entry.tier), entry.order]
+  }
+  return [TOP_LAYER_TIER_RANK[entry.tier], entry.order, 0, entry.order]
+}
+
+export function compareTopLayerEntries<T>(
+  a: ActiveTopLayerEntry<T>,
+  b: ActiveTopLayerEntry<T>,
+  entries: ReadonlyMap<string, ActiveTopLayerEntry<T>>,
+): number {
+  const ka = resolveTopLayerSortKey(a, entries)
+  const kb = resolveTopLayerSortKey(b, entries)
+  for (let i = 0; i < 4; i++) {
+    if (ka[i] !== kb[i]) return ka[i]! - kb[i]!
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+// Reconciles native Top Layer stack order with minimal re-promotions so lower layers never paint
+// over higher tiers and higher layers are only re-promoted when overtaken.
+export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLayerCoordinator<T> {
+  const entries = new Map<string, ActiveTopLayerEntry<T>>()
+  const listeners = new Set<() => void>()
+  let actualStack: string[] = []
+  let nextOrder = 1
+
+  const notify = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
+
+  const computeDesired = (): ActiveTopLayerEntry<T>[] => {
+    const list: ActiveTopLayerEntry<T>[] = []
+    for (const entry of entries.values()) {
+      if (adapter.isConnected(entry.handle)) list.push(entry)
+    }
+    list.sort((a, b) => compareTopLayerEntries(a, b, entries))
+    return list
+  }
+
+  const reconcile = (): void => {
+    const desired = computeDesired()
+    const desiredIds = new Set(desired.map((entry) => entry.id))
+
+    // Drop stale ids or elements closed outside the coordinator.
+    const surviving: string[] = []
+    for (const id of actualStack) {
+      const entry = entries.get(id)
+      if (!entry || !desiredIds.has(id)) {
+        if (entry && adapter.isOpen(entry.handle)) adapter.hide(entry.handle)
+        continue
+      }
+      if (adapter.isOpen(entry.handle)) surviving.push(id)
+    }
+
+    let prefix = 0
+    while (
+      prefix < surviving.length &&
+      prefix < desired.length &&
+      surviving[prefix] === desired[prefix]!.id
+    ) {
+      prefix++
+    }
+
+    if (prefix === desired.length && surviving.length === desired.length) {
+      actualStack = surviving
+      return
+    }
+
+    const openSet = new Set(surviving)
+    for (let i = prefix; i < desired.length; i++) {
+      const entry = desired[i]!
+      if (openSet.has(entry.id)) {
+        if (adapter.repromote) {
+          adapter.repromote(entry.handle)
+        } else {
+          adapter.hide(entry.handle)
+          adapter.show(entry.handle)
+        }
+      } else {
+        adapter.show(entry.handle)
+      }
+    }
+
+    actualStack = desired.filter((entry) => adapter.isOpen(entry.handle)).map((entry) => entry.id)
+  }
+
+  return {
+    activate(spec) {
+      const existing = entries.get(spec.id)
+      const ownerId = spec.ownerId ?? null
+      if (existing) {
+        const changed =
+          existing.handle !== spec.handle ||
+          existing.tier !== spec.tier ||
+          existing.ownerId !== ownerId
+        if (changed) {
+          if (existing.handle !== spec.handle && adapter.isOpen(existing.handle)) {
+            adapter.hide(existing.handle)
+          }
+          existing.handle = spec.handle
+          existing.tier = spec.tier
+          existing.ownerId = ownerId
+          existing.order = nextOrder++
+        }
+        reconcile()
+        if (changed) notify()
+        return
+      }
+      entries.set(spec.id, {
+        id: spec.id,
+        handle: spec.handle,
+        tier: spec.tier,
+        ownerId,
+        order: nextOrder++,
+      })
+      reconcile()
+      notify()
+    },
+
+    deactivate(id) {
+      const existing = entries.get(id)
+      if (!existing) return
+      entries.delete(id)
+      if (adapter.isOpen(existing.handle)) adapter.hide(existing.handle)
+      actualStack = actualStack.filter((item) => item !== id)
+      reconcile()
+      notify()
+    },
+
+    reconcile,
+
+    orderedIds() {
+      return computeDesired().map((entry) => entry.id)
+    },
+
+    isActive(id) {
+      return entries.has(id)
+    },
+
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+export interface ToastFloorCandidate {
+  /** Current viewport top edge of the floor element. */
+  top: number
+  /** Active element height; zero or negative values are ignored. */
+  height: number
+  /**
+   * Untransformed resting viewport top when the floor element enters via CSS transforms (such as
+   * the scroll-to-bottom pill sliding in from translate-y-full), so toasts clear its resting
+   * bounds immediately without waiting for the enter transition to complete.
+   */
+  restingTop?: number | null
+}
+
+export interface ToastFloorStore<Slot extends string, T> {
+  set(slot: Slot, value: T | null): void
+  release(slot: Slot, expected: T | null): void
+  snapshot(): readonly T[]
+  subscribe(listener: () => void): () => void
+}
+
+// Tracks active bottom floor elements per slot with reference-stable snapshots for React
+// external-store subscriptions and owner-checked cleanup across split-pane focus switches.
+export function createToastFloorStore<Slot extends string, T>(
+  slots: readonly Slot[],
+): ToastFloorStore<Slot, T> {
+  const entries = new Map<Slot, T | null>(slots.map((slot) => [slot, null]))
+  const listeners = new Set<() => void>()
+  let current: readonly T[] = []
+
+  const rebuild = () => {
+    const next: T[] = []
+    for (const value of entries.values()) {
+      if (value !== null) next.push(value)
+    }
+    current = next
+    for (const listener of [...listeners]) listener()
+  }
+
+  return {
+    set(slot, value) {
+      if (entries.get(slot) === value) return
+      entries.set(slot, value)
+      rebuild()
+    },
+    release(slot, expected) {
+      if (entries.get(slot) !== expected || expected === null) return
+      entries.set(slot, null)
+      rebuild()
+    },
+    snapshot() {
+      return current
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+// Resolves the highest (smallest Y) bottom floor boundary across all active floor elements
+// (composer, open tray, visible scroll-to-bottom button) within the active content area.
+export function resolveToastFloorTop(
+  areaBottom: number,
+  candidates: readonly ToastFloorCandidate[],
+): number {
+  let floorTop = areaBottom
+  for (const candidate of candidates) {
+    if (!(candidate.height > 0)) continue
+    const effectiveTop =
+      candidate.restingTop !== null &&
+      candidate.restingTop !== undefined &&
+      Number.isFinite(candidate.restingTop)
+        ? Math.min(candidate.top, candidate.restingTop)
+        : candidate.top
+    if (Number.isFinite(effectiveTop) && effectiveTop < floorTop) {
+      floorTop = effectiveTop
+    }
+  }
+  return floorTop
+}
+
+export interface ToastAnchorInput {
+  area: RectBox
+  floorTop: number
+  elevatedRects: readonly RectBox[]
+  /** Offset from `area.top` to the top-center anchor strip when avoiding bottom approval cards. */
+  topAnchorOffset?: number
+  /** Approximate vertical band reserved for the bottom toast stack and close-button safety margin. */
+  bottomReserve?: number
+  /** Approximate horizontal footprint of the toast stack plus safety padding. */
+  toastWidth?: number
+  /** Extra horizontal safety margin so close `x` buttons never sit beside approval buttons. */
+  safetyGap?: number
+}
+
+export interface ToastAnchorLayout {
+  placement: 'bottom' | 'top'
+  anchorTop: number
+  left: number
+  width: number
+}
+
+function boxesOverlap(a: RectBox, b: RectBox): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false
+  return !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
+}
+
+function expandBox(box: RectBox, padX: number, padY: number): RectBox {
+  const left = box.left - padX
+  const top = box.top - padY
+  const right = box.right + padX
+  const bottom = box.bottom + padY
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  }
+}
+
+// Places toasts in the bottom-center by default, shifting to a top-center safe zone whenever an
+// elevated inline trust card overlaps the bottom toast zone inside the active content area.
+export function resolveToastAnchorLayout({
+  area,
+  floorTop,
+  elevatedRects,
+  topAnchorOffset = 36,
+  bottomReserve = 128,
+  toastWidth = 356,
+  safetyGap = 24,
+}: ToastAnchorInput): ToastAnchorLayout {
+  const clearance = Math.max(0, area.bottom - floorTop)
+  const minHeight = Math.min(area.height, 160)
+  const boxHeight = Math.max(minHeight, area.height - clearance)
+  const bottomAnchorTop = area.top + boxHeight
+  const clampedTopOffset = Math.min(topAnchorOffset, Math.max(0, area.height - 64))
+  const topAnchorTop = area.top + clampedTopOffset
+
+  const effectiveWidth = Math.max(0, Math.min(toastWidth, area.width - 24))
+  const centerX = area.left + area.width / 2
+  const toastLeft = centerX - effectiveWidth / 2
+  const toastRight = centerX + effectiveWidth / 2
+
+  const bottomZone: RectBox = {
+    left: toastLeft,
+    right: toastRight,
+    top: Math.max(area.top, bottomAnchorTop - bottomReserve),
+    bottom: bottomAnchorTop,
+    width: effectiveWidth,
+    height: Math.max(0, bottomAnchorTop - Math.max(area.top, bottomAnchorTop - bottomReserve)),
+  }
+  const topZone: RectBox = {
+    left: toastLeft,
+    right: toastRight,
+    top: topAnchorTop,
+    bottom: Math.min(area.bottom, topAnchorTop + bottomReserve),
+    width: effectiveWidth,
+    height: Math.max(0, Math.min(area.bottom, topAnchorTop + bottomReserve) - topAnchorTop),
+  }
+
+  const guardedBottom = expandBox(bottomZone, safetyGap, safetyGap)
+  const guardedTop = expandBox(topZone, safetyGap, safetyGap)
+
+  let bottomBlocked = false
+  let topBlocked = false
+  for (const rect of elevatedRects) {
+    if (!boxesOverlap(rect, area)) continue
+    if (boxesOverlap(rect, guardedBottom)) bottomBlocked = true
+    if (boxesOverlap(rect, guardedTop)) topBlocked = true
+  }
+
+  if (bottomBlocked && (!topBlocked || area.height >= bottomReserve * 1.5)) {
+    return {
+      placement: 'top',
+      anchorTop: topAnchorTop,
+      left: area.left,
+      width: area.width,
+    }
+  }
+
+  return {
+    placement: 'bottom',
+    anchorTop: bottomAnchorTop,
+    left: area.left,
+    width: area.width,
+  }
+}
+
+// Base UI focus-managed overlays rendered inside an ElevatedInlineSurface's own shadow root
+// (Popover, Menu, Select, Combobox, Dialog) mark `#root` with `data-base-ui-inert`.
+// Tooltips and hover cards do not invoke FloatingFocusManager and are excluded.
+export const OWN_BASE_UI_OVERLAY_SELECTOR =
+  '[data-overlay-layer]:not([hidden]):not([data-slot="tooltip-content"]):not([data-slot="hover-card-content"])'
+
+export interface PlaceholderSuppressionSignals {
+  /** False when the flow placeholder is detached from the document. */
+  connected: boolean
+  /** True when an ancestor carries native `inert`, `[data-closed]`, or `aria-hidden="true"`. */
+  hardSuppressed: boolean
+  /** True when an ancestor carries Base UI's `[data-base-ui-inert]` marker. */
+  baseUiInert: boolean
+  /** True when this surface's own top-layer shadow root hosts an active focus-managed overlay. */
+  hasOwnOverlay: boolean
+}
+
+/**
+ * Decides whether an ElevatedInlineSurface should suppress (hide) its Top Layer.
+ * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, or modal
+ * `aria-hidden="true"`) always hide the surface. Base UI's `data-base-ui-inert` alone is ignored
+ * while this surface itself hosts an open overlay in its own shadow root, preventing a card from
+ * hiding itself and its own Popover when Base UI marks `#root` inert.
+ */
+export function shouldSuppressElevatedPlaceholder(signals: PlaceholderSuppressionSignals): boolean {
+  if (!signals.connected) return true
+  if (signals.hardSuppressed) return true
+  if (signals.baseUiInert) return !signals.hasOwnOverlay
+  return false
+}

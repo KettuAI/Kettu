@@ -82,8 +82,13 @@ import type {
   RemoteTransferItem,
   UploadRemoteFileInput,
 } from './remote/transfers'
-import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
-import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from './remote/own-relay'
+import type { AgentColor, RelayRoutingMode, SettingsFile, SettingsPatch } from './settings'
 import type {
   BroughtSite,
   SignInChoice,
@@ -110,6 +115,7 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
@@ -124,7 +130,11 @@ import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
-import type { RemoteDesktopApi, RemoteDesktopRemoteMethod } from './remote-desktop'
+import type {
+  RemoteDesktopApi,
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopRemoteMethod,
+} from './remote-desktop'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -676,6 +686,8 @@ export interface IpcInvokeContract {
   'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
   'ssh-vault:export-audit': { args: []; result: string }
   'ssh-vault:open-config': { args: [serverId?: string]; result: void }
+  'ssh-vault:choose-key-file': { args: [defaultPath?: string]; result: string | null }
+  'ssh-vault:inspect-key-file': { args: [filePath: string]; result: SshKeyFileInspection }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
@@ -711,6 +723,11 @@ export interface IpcInvokeContract {
   // Measures latency to every official relay region and refreshes host region status.
   'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
+  'remote:add-own-relay': { args: [input: AddOwnRelayInput]; result: OwnRelayCheck }
+  'remote:update-own-relay': { args: [input: UpdateOwnRelayInput]; result: OwnRelayCheck }
+  'remote:remove-own-relay': { args: [id: string]; result: void }
+  'remote:reorder-relays': { args: [order: string[]]; result: void }
+  'remote:set-relay-mode': { args: [mode: RelayRoutingMode]; result: void }
   /** 查询本机受控回环端口转发实时状态与活跃隧道列表。 */
   'remote:user-forwards-status': { args: []; result: UserForwardsStatus }
   /** 一键断开本机当前所有活跃的受控回环端口转发隧道。 */
@@ -960,6 +977,11 @@ export interface IpcInvokeContract {
     args: [sessionId: string, engine: SessionBrowserEngine]
     result: ExternalBrowserSessionState
   }
+  /** Switches a session directly to a specific connected browser extension profile. */
+  'browser:set-session-extension-instance': {
+    args: [sessionId: string, instanceId: string]
+    result: ExternalBrowserSessionState
+  }
   /** Lists open Chrome tabs for the user's own share-tab picker UI (never exposed to agents). */
   'browser:external-chrome-tabs': {
     args: [sessionId: string]
@@ -1108,6 +1130,12 @@ export interface IpcSendContract {
   'terminal-host:connect': []
   'device-host:connect': []
   'remote-desktop:connect': []
+  /** Opens a zero-base64 binary Data Lane viewer MessagePort to a paired remote host. */
+  'remote-desktop:open-viewer': [
+    sessionId: number,
+    hostId: string,
+    params?: RemoteDesktopBinaryViewerOpenParams,
+  ]
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
@@ -1154,6 +1182,7 @@ export interface PreloadEventContract {
   'device-host:port': []
   'device-host:reset': HostResetEvent
   'remote-desktop:port': []
+  'remote-desktop:viewer-port': [sessionId: number]
   'remote-desktop:reset': HostResetEvent
   'host-sessions:port': []
   /** remote-host 到渲染窗口的高频远端事件直连端口。 */
@@ -1363,6 +1392,8 @@ export interface KettuApi {
     queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
     exportAudit(): Promise<string>
     openConfig(serverId?: string): Promise<void>
+    chooseKeyFile(defaultPath?: string): Promise<string | null>
+    inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
     onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
   }
   /** Remote access: devices paired with this computer, and pairing more. */
@@ -1416,6 +1447,16 @@ export interface KettuApi {
      * key is written to the host alone and never read back.
      */
     useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+    /** Validates and adds a new self-hosted relay entry, storing its access key under its own ID. */
+    addOwnRelay(input: AddOwnRelayInput): Promise<OwnRelayCheck>
+    /** Updates an existing self-hosted relay entry (name, URL, pin, key, or enabled toggle). */
+    updateOwnRelay(input: UpdateOwnRelayInput): Promise<OwnRelayCheck>
+    /** Removes a saved self-hosted relay entry and immediately purges its access key. */
+    removeOwnRelay(id: string): Promise<void>
+    /** Updates the host's priority order across `'official'`, `'community'`, and `'own:<id>'` slots. */
+    reorderRelays(order: string[]): Promise<void>
+    /** Switches the host's relay routing mode between `'priority'` and `'auto'`. */
+    setRelayMode(mode: RelayRoutingMode): Promise<void>
     /** 读取本机端口隧道开关与当前活跃隧道列表。 */
     userForwardsStatus(): Promise<UserForwardsStatus>
     /** 一键断开本机全部活跃端口隧道。 */
@@ -1859,6 +1900,11 @@ export interface KettuApi {
     setSessionEngine(
       sessionId: string,
       engine: SessionBrowserEngine,
+    ): Promise<ExternalBrowserSessionState>
+    /** Switches a session directly to a specific connected browser extension profile. */
+    setSessionExtensionInstance(
+      sessionId: string,
+      instanceId: string,
     ): Promise<ExternalBrowserSessionState>
     /** Lists open user Chrome tabs strictly for the user's share-tab picker UI. */
     externalChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]>

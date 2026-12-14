@@ -62,7 +62,7 @@ export const INBOX_TOOLS: Tool[] = [
         renderKind: {
           type: 'string',
           enum: [...AGENT_INBOX_RENDER_KINDS],
-          description: 'Optional card style: question, pick, approval, or decision.',
+          description: 'Optional card style: question, pick, approval, decision, or report.',
         },
         context: {
           type: 'string',

@@ -50,7 +50,7 @@ export function HostAwayAction({
       )
     case 'update':
       return (
-        <Button {...props} onClick={() => openSettings('about')}>
+        <Button {...props} onClick={() => openSettings('updates')}>
           {t('about.updates.update')}
         </Button>
       )

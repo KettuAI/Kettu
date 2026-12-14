@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { canTriggerMarkdownPreviewFind } from '@shared/markdown-find'
 import {
   canTriggerPromptStashPanelShortcut,
   isPromptStashPanelShortcutEvent,
@@ -590,6 +591,35 @@ export function useKeyboardShortcuts(): void {
       ) {
         return run(event, () => emitAppEvent({ kind: 'find-in-browser' }))
       }
+      // Finding in the Files pane's Markdown preview when Files holds focus or was used last.
+      // Edit mode (`editing`) stays untouched so CodeMirror handles its own search panel.
+      if (key === 'f') {
+        const lastPane = usedPane()
+        const focusedFilesPanel =
+          closestElement(event.target, '[data-files-panel]') ??
+          closestElement(document.activeElement, '[data-files-panel]')
+        const filesPanel =
+          focusedFilesPanel ??
+          (lastPane?.kind === 'files' ? visibleFilesPanel(lastPane.projectPath) : null)
+        const markdownReader = filesPanel ? visibleMarkdownReader(filesPanel) : null
+        const target = markdownReader?.dataset.markdownReader ?? ''
+        if (
+          target !== '' &&
+          canTriggerMarkdownPreviewFind({
+            shiftKey: event.shiftKey,
+            inCodeEditor: editing,
+            inTerminal,
+            inBrowser,
+            settingsOpen: view.settings.open,
+            layerOpen: layerOpen(),
+            inFilesPanel: focusedFilesPanel !== null,
+            usedFilesPane: lastPane?.kind === 'files',
+            hasVisibleMarkdownReader: markdownReader !== null,
+          })
+        ) {
+          return run(event, () => emitAppEvent({ kind: 'find-in-file', target }))
+        }
+      }
       // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
       // the key when they were used last, and Settings has its own search.
       if (
@@ -787,6 +817,21 @@ function inCodeEditor(target: EventTarget | null): boolean {
   return closestMatch(target, '[data-code-editor]')
 }
 
+function visibleFilesPanel(projectPath: string): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>('[data-files-panel]')) {
+    if (el.dataset.filesPanel !== projectPath) continue
+    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+  }
+  return null
+}
+
+function visibleMarkdownReader(filesPanel: Element): HTMLElement | null {
+  for (const el of filesPanel.querySelectorAll<HTMLElement>('[data-markdown-reader]')) {
+    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+  }
+  return null
+}
+
 /**
  * The panel key of the Files workspace currently shown in the active side panel, or null when
  * another page or side pane is shown.
@@ -870,6 +915,7 @@ function stepSession(delta: -1 | 1): void {
       ...view,
       hosts: sidebarHosts(),
       away: awayHosts(),
+      globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
       shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     },
     byId,

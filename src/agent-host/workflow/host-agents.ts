@@ -3,10 +3,20 @@
 // Marketplace; and the option values a pick starts a session with.
 
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  providerEffortOptionId,
+  providerModelEffortLevels,
+  resolveProviderRoute,
+  supportsModelProviders,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import type { ModelProvider } from '@shared/providers'
 import type { CustomModelTier, StepPick } from '@shared/workflow'
 import { applyFastOption, explicitFastFromValues } from '@shared/workflow-fast'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
@@ -82,9 +92,14 @@ export interface WorkflowAgentSources {
   customModels?: Partial<Record<AgentId, string[]>>
   /** 用户给自定义模型标注的能力档位（键格式：`${agentId}:${model}`）。 */
   customModelTiers?: Record<string, CustomModelTier>
+  /** Per-agent Model API bindings and official-source toggle. */
+  agentProviders?: (agentId: AgentId) => AgentProvidersConfig | null | undefined
+  /** Configured Model API providers on this host. */
+  providers?: readonly ModelProvider[]
 }
 
 export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
+  const providersById = new Map((sources.providers ?? []).map((p) => [p.id, p]))
   return sources.statuses
     .filter((status) => status.registered !== false)
     .map((status) => {
@@ -93,25 +108,85 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
       const notes = sources.catalog.find((def) => def.id === status.harnessId)?.modelNotes
       const genericEfforts = choicesOf(genericLevelOption(options))
       const tiers = sources.customModelTiers ?? {}
-      const listedModels: WorkflowModel[] = model?.choices?.length
-        ? model.choices.map((choice) => {
-            const tier = tiers[`${status.id}:${choice.value}`]
-            return {
-              value: choice.value,
-              name: choice.name,
-              ...(choice.modelId ? { modelId: choice.modelId } : {}),
-              note: modelNoteOf(notes, choice),
-              efforts: modelHasNoLevels(options?.noLevels, choice.value)
-                ? []
-                : choicesOf(options?.levels[choice.value]),
+      const providerCapable = supportsModelProviders(status.harnessId)
+      const providerCfg = providerCapable ? sources.agentProviders?.(status.id) : undefined
+      const officialDisabled = Boolean(providerCapable && providerCfg?.officialDisabled === true)
+
+      const listedModels: WorkflowModel[] =
+        !officialDisabled && model?.choices?.length
+          ? model.choices
+              .filter((choice) => !choice.value.startsWith('kettu_'))
+              .map((choice) => {
+                const tier = tiers[`${status.id}:${choice.value}`]
+                return {
+                  value: choice.value,
+                  name: choice.name,
+                  ...(choice.modelId ? { modelId: choice.modelId } : {}),
+                  note: modelNoteOf(notes, choice),
+                  efforts: modelHasNoLevels(options?.noLevels, choice.value)
+                    ? []
+                    : choicesOf(options?.levels[choice.value]),
+                  ...(tier ? { tier } : {}),
+                }
+              })
+          : []
+
+      const providerModels: WorkflowModel[] = []
+      const seenProviderChoices = new Set<string>()
+      if (providerCapable && providerCfg?.bindings.length) {
+        for (const binding of providerCfg.bindings) {
+          const provider = providersById.get(binding.providerId)
+          if (!provider) continue
+          if (resolveProviderRoute(status.harnessId, provider, binding).kind === 'unavailable') {
+            continue
+          }
+          const available = provider.models.filter((m) => !m.missingUpstream)
+          const enabled = available.filter((m) => m.enabled)
+          const candidates = enabled.length > 0 ? enabled : available
+          const list =
+            candidates.length > 0
+              ? candidates
+              : binding.mainModel?.trim()
+                ? [
+                    {
+                      id: binding.mainModel.trim(),
+                      name: binding.mainModel.trim(),
+                      reasoning: undefined,
+                      reasoningLevels: undefined,
+                    },
+                  ]
+                : []
+          for (const entry of list) {
+            const encoded = encodeProviderModelChoice(provider.id, entry.id)
+            if (seenProviderChoices.has(encoded)) continue
+            seenProviderChoices.add(encoded)
+            const rawName = entry.name?.trim()
+            const display = rawName && rawName !== entry.id ? rawName : entry.id
+            const levels = providerModelEffortLevels(status.harnessId, entry)
+            const tier = tiers[`${status.id}:${encoded}`] ?? tiers[`${status.id}:${entry.id}`]
+            providerModels.push({
+              value: encoded,
+              name: `${provider.name} · ${display}`,
+              modelId: entry.id,
+              note: null,
+              efforts: levels,
               ...(tier ? { tier } : {}),
-            }
-          })
-        : []
+            })
+          }
+        }
+      }
+
       // 合并用户为该 Agent 保存的自定义/中转模型 ID，并附带可选能力档位。
-      const savedCustom = (sources.customModels?.[status.id] ?? [])
-        .map((id) => id.trim())
-        .filter((id) => id.length > 0 && !listedModels.some((m) => m.value === id))
+      const savedCustom = officialDisabled
+        ? []
+        : (sources.customModels?.[status.id] ?? [])
+            .map((id) => id.trim())
+            .filter(
+              (id) =>
+                id.length > 0 &&
+                !listedModels.some((m) => m.value === id) &&
+                !seenProviderChoices.has(id),
+            )
       const customEntries: WorkflowModel[] = [...new Set(savedCustom)].map((value) => {
         const tier = tiers[`${status.id}:${value}`]
         return {
@@ -123,17 +198,54 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
           ...(tier ? { tier } : {}),
         }
       })
-      const models: WorkflowModel[] | null =
-        listedModels.length > 0 || customEntries.length > 0
-          ? [...listedModels, ...customEntries]
-          : null
+      const combined = [...listedModels, ...providerModels, ...customEntries]
+      const models: WorkflowModel[] | null = combined.length > 0 ? combined : null
+
+      const resolveDefaultProviderModel = (): string | null => {
+        const def = providerCfg?.defaultSelection
+        if (def?.kind === 'provider') {
+          const binding = providerCfg?.bindings.find((b) => b.providerId === def.providerId)
+          const provider = binding ? providersById.get(binding.providerId) : undefined
+          if (
+            provider &&
+            binding &&
+            resolveProviderRoute(status.harnessId, provider, binding).kind !== 'unavailable'
+          ) {
+            const preferred =
+              def.model?.trim() ||
+              binding.mainModel?.trim() ||
+              provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
+              provider.models.find((m) => !m.missingUpstream)?.id ||
+              ''
+            if (preferred) {
+              const encoded = encodeProviderModelChoice(provider.id, preferred)
+              if (seenProviderChoices.has(encoded)) return encoded
+            }
+            const firstOfProvider = providerModels.find(
+              (m) => decodeProviderModelChoice(m.value)?.providerId === provider.id,
+            )
+            if (firstOfProvider) return firstOfProvider.value
+          }
+        }
+        return providerModels[0]?.value ?? null
+      }
+
       const rememberedModel = model ? options?.remembered[model.id] : undefined
       const validRememberedModel =
-        model && typeof rememberedModel === 'string' && isConfigValue(model, rememberedModel)
+        !officialDisabled &&
+        model &&
+        typeof rememberedModel === 'string' &&
+        isConfigValue(model, rememberedModel)
           ? rememberedModel
           : null
-      const defaultModel =
-        validRememberedModel ?? (typeof model?.value === 'string' ? model.value : null)
+      const defaultProviderModel = resolveDefaultProviderModel()
+      const defaultModel = officialDisabled
+        ? defaultProviderModel
+        : providerCfg?.defaultSelection?.kind === 'provider' && defaultProviderModel
+          ? defaultProviderModel
+          : (validRememberedModel ??
+            (typeof model?.value === 'string' ? model.value : null) ??
+            defaultProviderModel)
       const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
       return {
         id: status.id,
@@ -152,8 +264,10 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
         kettu: status.kettuServer?.runs !== false && status.capabilities?.mcpHttp !== false,
         models,
         defaultModel,
-        efforts: choicesOf(genericLevelOption(options)),
+        efforts: officialDisabled ? null : choicesOf(genericLevelOption(options)),
         limits: (value: string | null) => {
+          if (officialDisabled) return []
+          if (value !== null && decodeProviderModelChoice(value) !== null) return []
           const selected = modelOptionForValue(model, value)
           return selected ? limitsForModel(status.limits, selected) : [...status.limits]
         },
@@ -206,15 +320,23 @@ export function optionsOfPick(
     Object.assign(out, configuredFallbackOptions(options))
   }
   if (pick.effort !== null) {
-    const outModel = model ? out[model.id] : undefined
+    const outModel = model ? out[model.id] : out[fallback.model]
     const targetModel = pick.model ?? (typeof outModel === 'string' ? outModel : null)
-    const ownLevel = ownLevelOption(options, targetModel)
-    if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
-      const carried = carriedLevel(ownLevel, pick.effort)
-      if (carried !== null) out[ownLevel.id] = carried
-    } else {
-      const levelId = levelOptionId(options, pick.agentId, targetModel)
+    const isProviderModel = targetModel !== null && decodeProviderModelChoice(targetModel) !== null
+    if (isProviderModel) {
+      const levelId =
+        providerEffortOptionId(harnessOf(pick.agentId)) ??
+        levelOptionId(options, pick.agentId, targetModel)
       if (levelId !== null) out[levelId] = pick.effort
+    } else {
+      const ownLevel = ownLevelOption(options, targetModel)
+      if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
+        const carried = carriedLevel(ownLevel, pick.effort)
+        if (carried !== null) out[ownLevel.id] = carried
+      } else {
+        const levelId = levelOptionId(options, pick.agentId, targetModel)
+        if (levelId !== null) out[levelId] = pick.effort
+      }
     }
   }
   applyFastOption(out, options?.config, pick.fast, fallback.fast)
@@ -311,7 +433,9 @@ export function workflowOptionsFromConfig(
   const targetModelOpt = modelOption(targetOptions)
 
   if (targetAgentId === sourceAgentId) {
+    const isProviderSource = sourceModel !== null && decodeProviderModelChoice(sourceModel) !== null
     if (
+      !isProviderSource &&
       sourceModel !== null &&
       targetModelOpt?.choices &&
       targetModelOpt.choices.length > 0 &&
@@ -326,14 +450,22 @@ export function workflowOptionsFromConfig(
       out[modelId] = sourceModel
     }
     if (sourceEffort !== null) {
-      const targetLevel = ownLevelOption(targetOptions, sourceModel)
-      if (targetLevel?.choices && targetLevel.choices.length > 0) {
-        const carried = carriedLevel(targetLevel, sourceEffort)
-        if (carried !== null) out[targetLevel.id] = carried
-      } else {
+      if (isProviderSource) {
         const levelId =
-          sourceLevelOpt?.id ?? levelOptionId(targetOptions, targetAgentId, sourceModel)
+          providerEffortOptionId(harnessOf(targetAgentId)) ??
+          sourceLevelOpt?.id ??
+          levelOptionId(targetOptions, targetAgentId, sourceModel)
         if (levelId !== null) out[levelId] = sourceEffort
+      } else {
+        const targetLevel = ownLevelOption(targetOptions, sourceModel)
+        if (targetLevel?.choices && targetLevel.choices.length > 0) {
+          const carried = carriedLevel(targetLevel, sourceEffort)
+          if (carried !== null) out[targetLevel.id] = carried
+        } else {
+          const levelId =
+            sourceLevelOpt?.id ?? levelOptionId(targetOptions, targetAgentId, sourceModel)
+          if (levelId !== null) out[levelId] = sourceEffort
+        }
       }
     }
     return out

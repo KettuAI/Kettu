@@ -30,7 +30,12 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
 import { ActivityLog } from './activity'
-import { HostClient, disallowsMainOfficialRelay, type ClientRegions } from './client'
+import {
+  HostClient,
+  dataLaneRelayPolicy,
+  disallowsMainOfficialRelay,
+  type ClientRegions,
+} from './client'
 import { ClientDataLane, DataLaneRouter } from './data-lane'
 import { DeviceDevices } from './device-devices'
 import { DeviceRemoteDesktop, bridgeRemoteDesktopDataLane } from './device-remote-desktop'
@@ -120,9 +125,15 @@ async function openRawDataLane(
     hostId: 'host-1',
     channel,
     via:
-      via === 'direct'
+      via === 'direct' || via === 'lan-direct' || via === 'ssh'
         ? { address: { host: '127.0.0.1', port: 47821 } }
-        : { relay: 'https://relay.kettu.sh' },
+        : via === 'p2p'
+          ? { peer: true }
+          : via === 'own-relay'
+            ? { relay: 'https://own.example.test', own: true }
+            : { relay: 'https://relay.kettu.sh' },
+    viaOfficialRelay: via === 'official-relay' || via === 'community-relay' || via === 'main-relay',
+    viaCommunityRelay: via === 'community-relay',
     viaMainRelay: via === 'main-relay',
     welcome,
     rateLimited: false,
@@ -166,7 +177,7 @@ async function setupServer() {
     })
   })
 
-  const rdLaneOpens: Array<{ via: 'direct' | 'relay'; channel: string }> = []
+  const rdLaneOpens: Array<{ via: 'direct' | 'p2p' | 'relay'; channel: string }> = []
   const offRdLane = bridgeRemoteDesktopDataLane(
     router,
     async ({ via, channel }) => {
@@ -367,8 +378,70 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
     expect(env.rdLaneOpens).toHaveLength(0)
   })
 
-  it('allows remoteDesktop.open, devices.watch, and RD Data Lanes over direct and non-main relay connections', async () => {
-    for (const via of ['direct', 'relay'] as const) {
+  it('blocks remoteDesktop.open and RD Data Lanes on community-relay while keeping remoteDesktop.status and devices.watch allowed', async () => {
+    const env = await setupServer()
+    const device = await env.connect('community-relay')
+    await device.first
+
+    // Session control, remoteDesktop.status, and devices.watch stay allowed over community-relay.
+    await expect(rpcCall(device, 'sessions.list', {})).resolves.toEqual({
+      ok: true,
+      method: 'sessions.list',
+    })
+    await expect(rpcCall(device, 'remoteDesktop.status', {})).resolves.toMatchObject({
+      supported: true,
+      installed: true,
+      enabled: true,
+    })
+    await expect(
+      rpcCall(device, 'devices.watch', { deviceId: 'ios-sim:1', sessionId: 's1' }),
+    ).resolves.toMatchObject({ screen: { width: 390, height: 844 } })
+
+    // Remote Desktop open is blocked over free community-relay and main-relay.
+    await expect(rpcCall(device, 'remoteDesktop.open', { mode: 'control' })).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    expect(env.rdPortEnds[0]?.methods).toEqual(['remoteDesktop.status'])
+
+    // Data Lane over community-relay allows `core:sync` while rejecting `rd/video` and `rd/control`.
+    const lane = await openRawDataLane(
+      env.server,
+      env.hostKey.publicKey,
+      env.deviceKey,
+      'community-relay',
+    )
+    const syncStream = await lane.openStream({ kind: 'core', service: 'sync' })
+    const syncRead = readStreamAll(syncStream)
+    await syncStream.write(new TextEncoder().encode('community-sync'))
+    await syncStream.end()
+    expect(new TextDecoder().decode(await syncRead)).toBe('community-sync')
+
+    await expect(
+      lane.openStream({
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await expect(
+      lane.openStream({
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    expect(env.rdLaneOpens).toHaveLength(0)
+  })
+
+  it('allows remoteDesktop.open, devices.watch, and RD Data Lanes over all 6 allowed paths (lan-direct, direct, ssh, p2p, own-relay, official-relay)', async () => {
+    for (const via of [
+      'lan-direct',
+      'direct',
+      'ssh',
+      'p2p',
+      'own-relay',
+      'official-relay',
+    ] as const) {
       const env = await setupServer()
       const device = await env.connect(via)
       await device.first
@@ -398,7 +471,53 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
       })
       await controlStream.end()
       expect(env.rdLaneOpens).toHaveLength(2)
+      if (via === 'p2p') {
+        expect(env.rdLaneOpens.every((entry) => entry.via === 'p2p')).toBe(true)
+      } else if (via === 'official-relay' || via === 'own-relay') {
+        expect(env.rdLaneOpens.every((entry) => entry.via === 'relay')).toBe(true)
+      } else {
+        expect(env.rdLaneOpens.every((entry) => entry.via === 'direct')).toBe(true)
+      }
     }
+  })
+
+  it('immediately closes active Remote Desktop port (while keeping devices.watch open) when session.resume moves onto community-relay', async () => {
+    const env = await setupServer()
+    const directDevice = await env.connect('direct')
+    const welcome = (await directDevice.first) as Welcome
+
+    await expect(
+      rpcCall(directDevice, 'remoteDesktop.open', { mode: 'control' }),
+    ).resolves.toMatchObject({ viewerId: 'v1' })
+    await expect(
+      rpcCall(directDevice, 'devices.watch', { deviceId: 'ios-sim:1', sessionId: 's1' }),
+    ).resolves.toMatchObject({ screen: { width: 390, height: 844 } })
+
+    const activeRdPort = env.rdPortEnds[0]!
+    const activeDevPort = env.devicePortEnds[0]!
+    await directDevice.ack()
+    const receivedBeforeSwitch = directDevice.received()
+
+    // Dynamically resume onto `community-relay`: Remote Desktop closes, devices stays open.
+    const resumedDevice = await env.connect(
+      'community-relay',
+      { resume: { token: welcome.resume!, received: receivedBeforeSwitch } },
+      { received: receivedBeforeSwitch },
+    )
+    const resumedWelcome = (await resumedDevice.first) as Welcome
+    expect(resumedWelcome.resumed).toBeDefined()
+
+    await vi.waitFor(() => {
+      expect(activeRdPort.closed).toBe(true)
+    })
+    expect(activeDevPort.closed).toBe(false)
+
+    await expect(
+      rpcCall(resumedDevice, 'remoteDesktop.open', { mode: 'control' }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await expect(rpcCall(resumedDevice, 'remoteDesktop.status', {})).resolves.toMatchObject({
+      supported: true,
+    })
   })
 
   it('immediately closes active Remote Desktop and Device ports when session.resume falls back to main-relay', async () => {
@@ -560,6 +679,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
 
   async function setupRelayClient(options: {
     hasRegional?: boolean
+    regionalGroup?: 'official' | 'community'
     regionalOnline?: boolean
     hasOwn?: boolean
     rankedIncludesRegional?: boolean
@@ -643,11 +763,12 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     })
 
     const mainOrigin = relayOrigin(MAIN)
+    const regionalGroup = options.regionalGroup ?? 'community'
     const officialPlan =
       options.hasRegional && options.regionalOnline !== false
         ? [
             { id: 'main', url: MAIN },
-            { id: 'sg', url: REGIONAL, bulk: true },
+            { id: 'sg', url: REGIONAL, bulk: true, group: regionalGroup },
           ]
         : [{ id: 'main', url: MAIN }]
 
@@ -659,7 +780,11 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket, origin) => {
         const via: AcceptVia =
-          mainOrigin !== null && relayOrigin(origin) === mainOrigin ? 'main-relay' : 'relay'
+          mainOrigin !== null && relayOrigin(origin) === mainOrigin
+            ? 'main-relay'
+            : regionalGroup === 'official'
+              ? 'official-relay'
+              : 'community-relay'
         void webSocketTransport(socket, true).then((transport) => server.accept(transport, via))
       },
       changed: () => {},
@@ -680,7 +805,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
         fetchInfo: relays.fetchInfo,
         accepted: (socket) => {
           void webSocketTransport(socket, true).then((transport) =>
-            server.accept(transport, 'relay'),
+            server.accept(transport, 'own-relay'),
           )
         },
         changed: () => {},
@@ -702,7 +827,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     let rankedList: RankedRegion[] =
       options.rankedIncludesRegional && options.hasRegional
         ? [
-            { id: 'sg', url: REGIONAL, rtt: 30, bulk: true },
+            { id: 'sg', url: REGIONAL, rtt: 30, bulk: true, group: regionalGroup },
             { id: 'main', url: MAIN, rtt: 80 },
           ]
         : [{ id: 'main', url: MAIN, rtt: 80 }]
@@ -715,6 +840,8 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
         fallbackRateLimited: !rankedList.some((r) => r.bulk),
       }),
       regionBulk: (url) => rankedList.some((r) => r.url === url && r.bulk === true),
+      regionGroup: (url) =>
+        url === MAIN ? 'main' : (rankedList.find((r) => r.url === url)?.group ?? 'community'),
       preferMessage: () => null,
       dialed: () => {},
       drained: () => {},
@@ -773,19 +900,27 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     }
   }
 
-  it('classifies sh.kettu.remote-desktop targets as disallowing main relay while allowing core:sync', () => {
+  it('classifies sh.kettu.remote-desktop targets as no-community while allowing core:sync', () => {
+    expect(
+      dataLaneRelayPolicy({
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+      }),
+    ).toBe('no-community')
+    expect(
+      dataLaneRelayPolicy({
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+      }),
+    ).toBe('no-community')
+    expect(dataLaneRelayPolicy({ kind: 'core', service: 'sync' })).toBe('any')
     expect(
       disallowsMainOfficialRelay({
         kind: 'plugin',
         pluginId: REMOTE_DESKTOP_PLUGIN_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
-      }),
-    ).toBe(true)
-    expect(
-      disallowsMainOfficialRelay({
-        kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }),
     ).toBe(true)
     expect(disallowsMainOfficialRelay({ kind: 'core', service: 'sync' })).toBe(false)
@@ -830,71 +965,58 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     expect(new TextDecoder().decode(await syncRead)).toBe('still-alive')
   })
 
-  it('bypasses an active client.main lane and promotes a regional relay lane for remote-desktop', async () => {
+  it('excludes community and main relays for remote-desktop while allowing core:sync over community relay', async () => {
     const env = await setupRelayClient({
       hasRegional: true,
+      regionalGroup: 'community',
       regionalOnline: true,
-      rankedIncludesRegional: false,
+      rankedIncludesRegional: true,
     })
 
-    // First, core:sync connects via MAIN (only MAIN in ranked list initially).
+    // 1) core:sync connects via the community regional relay as usual.
     const syncStream = await env.client.openDataStream(env.knownHost.id, {
       kind: 'core',
       service: 'sync',
     })
-    expect(env.client.dataLane(env.knownHost.id)?.via).toMatchObject({ relay: MAIN })
-    expect(env.client.dataLane(env.knownHost.id)?.viaMainRelay).toBe(true)
+    const syncLane = env.client.dataLane(env.knownHost.id)!
+    expect(syncLane.via).toMatchObject({ relay: REGIONAL })
+    expect(syncLane.viaCommunityRelay).toBe(true)
+    expect(syncLane.viaMainRelay).toBe(false)
+    expect(syncLane.routeKind).toBe('community-relay')
 
-    // Regional node becomes available; remote-desktop dials REGIONAL and promotes it.
-    env.setRanked([
-      { id: 'sg', url: REGIONAL, rtt: 30, bulk: true },
-      { id: 'main', url: MAIN, rtt: 80 },
-    ])
     const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
-    const videoStream = await env.client.openDataStream(env.knownHost.id, {
-      kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
-    })
+    const regionalSocketsBefore = env.relays.relay(REGIONAL).sockets.length
+
+    // 2) sh.kettu.remote-desktop MUST NOT reuse the community lane and MUST NOT dial MAIN or COMMUNITY!
+    let caught: unknown = null
+    try {
+      await env.client.openDataStream(env.knownHost.id, {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(PortRequestError)
+    expect((caught as PortRequestError).code).toBe('restricted')
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+    expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
 
-    const activeLane = env.client.dataLane(env.knownHost.id)!
-    expect(activeLane.via).toMatchObject({ relay: REGIONAL })
-    expect(activeLane.viaMainRelay).toBe(false)
-
-    const videoRead = readStreamAll(videoStream)
-    await videoStream.write(Uint8Array.of(5, 6, 7))
-    await videoStream.end()
-    expect(Array.from(await videoRead)).toEqual([5, 6, 7])
-
-    // Previous core:sync stream drains and finishes cleanly.
+    // 3) Existing core:sync stream over community REGIONAL continues working uninterrupted.
     const syncRead = readStreamAll(syncStream)
     await syncStream.write(new TextEncoder().encode('drain-ok'))
     await syncStream.end()
     expect(new TextDecoder().decode(await syncRead)).toBe('drain-ok')
   })
 
-  it('never falls back to client.main for remote-desktop when a regional relay is unreachable', async () => {
+  it('allows remote-desktop over paid official-relay while never dialing main-relay', async () => {
     const env = await setupRelayClient({
       hasRegional: true,
-      regionalOnline: false,
+      regionalGroup: 'official',
+      regionalOnline: true,
       rankedIncludesRegional: true,
     })
-    const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
-
-    await expect(
-      env.client.openDataStream(env.knownHost.id, {
-        kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
-        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
-      }),
-    ).rejects.toBeInstanceOf(PortRequestError)
-
-    expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
-  })
-
-  it('allows remote-desktop over a self-hosted own-relay even when client.main is the only official relay', async () => {
-    const env = await setupRelayClient({ hasRegional: false, hasOwn: true })
     const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
 
     const videoStream = await env.client.openDataStream(env.knownHost.id, {
@@ -903,9 +1025,63 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     })
     const lane = env.client.dataLane(env.knownHost.id)!
-    expect(lane.via).toMatchObject({ relay: OWN, own: true })
+    expect(lane.via).toMatchObject({ relay: REGIONAL })
+    expect(lane.viaOfficialRelay).toBe(true)
+    expect(lane.viaCommunityRelay).toBe(false)
     expect(lane.viaMainRelay).toBe(false)
+    expect(lane.routeKind).toBe('official-relay')
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+
+    const read = readStreamAll(videoStream)
+    await videoStream.write(Uint8Array.of(7, 8, 9))
+    await videoStream.end()
+    expect(Array.from(await read)).toEqual([7, 8, 9])
+  })
+
+  it('never falls back to community or main relay for remote-desktop when an official relay is unreachable', async () => {
+    const env = await setupRelayClient({
+      hasRegional: true,
+      regionalGroup: 'community',
+      regionalOnline: false,
+      rankedIncludesRegional: true,
+    })
+    const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
+    const regionalSocketsBefore = env.relays.relay(REGIONAL).sockets.length
+
+    await expect(
+      env.client.openDataStream(env.knownHost.id, {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+
+    expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+    expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
+  })
+
+  it('allows remote-desktop over a self-hosted own-relay even when official relays are present', async () => {
+    const env = await setupRelayClient({
+      hasRegional: true,
+      regionalOnline: true,
+      rankedIncludesRegional: true,
+      hasOwn: true,
+    })
+    const mainSocketsBefore = env.relays.relay(MAIN).sockets.length
+    const regionalSocketsBefore = env.relays.relay(REGIONAL).sockets.length
+
+    const videoStream = await env.client.openDataStream(env.knownHost.id, {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
+    })
+    const lane = env.client.dataLane(env.knownHost.id)!
+    expect(lane.via).toMatchObject({ relay: OWN, own: true })
+    expect(lane.viaOfficialRelay).toBe(false)
+    expect(lane.viaMainRelay).toBe(false)
+    expect(lane.routeKind).toBe('own-relay')
+    expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+    expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
 
     const read = readStreamAll(videoStream)
     await videoStream.write(Uint8Array.of(10, 20, 30))

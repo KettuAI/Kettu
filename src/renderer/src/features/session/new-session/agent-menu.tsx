@@ -14,6 +14,16 @@ import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  providerEffortOptionId,
+  resolveProviderEffortOption,
+  supportsModelProviders,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import type { ModelProvider } from '@shared/providers'
 import { booleanConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -47,13 +57,15 @@ import {
 } from '@renderer/features/session/composer/levels'
 import {
   defaultUses,
+  modelLists,
+  resolveProviderModelName,
   shownChoice,
   shownValue,
   splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
-import { ModelMark } from '@renderer/features/session/composer/model-mark'
+import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { SwitchRows } from '@renderer/features/session/composer/switch-rows'
-import { harnessProblem, shortLabel } from '@renderer/features/agents/harness-problem'
+import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
 import { fixAction } from '@renderer/features/agents/problem-fix'
 import { listedInstalled } from '@renderer/features/agents/readiness'
@@ -79,6 +91,11 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import {
+  usableBoundProvidersFor,
+  useHostModelProviders,
+  type UsableBoundProvider,
+} from '@renderer/stores/agent-providers'
+import {
   agentName,
   agentsOn,
   usableAgents,
@@ -98,13 +115,16 @@ import {
   menuAgents,
   menuGroups,
   moreKey,
+  officialAgentLists,
   parseItemKey,
   preparedConfig,
+  resolveProviderChoiceEffortLabel,
+  resolveProviderChoiceLabel,
   startConfig,
   type MenuAgent,
   type MenuGroup,
 } from './start-options'
-import { limitsOf } from './agent-tag'
+import { agentTag, limitsOf } from './agent-tag'
 import { readFirstOptions, refreshOnMenu, retryPrepare, setOption } from './prepared'
 import { useStartConfig } from './use-start-config'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -172,7 +192,13 @@ export function AgentMenu({
   hostId?: string | null
 }) {
   const { t } = useTranslation('session')
+  const { t: tc } = useTranslation('composer')
   const hostLabel = useHostLabel(hostId)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const providerById = useMemo(
+    () => new Map(hostProviders.map((provider) => [provider.id, provider])),
+    [hostProviders],
+  )
   const statuses = useAgentsStore(
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
@@ -208,16 +234,52 @@ export function AgentMenu({
   const [size, setSize] = useState<{ rail: number; height: number } | null>(null)
 
   const liveOwn = liveConfig && liveConfig.length > 0 ? liveConfig : undefined
+  const providerInfoById = useMemo(() => {
+    const map = new Map<
+      AgentId,
+      {
+        providerCapable: boolean
+        config: AgentProvidersConfig | undefined
+        officialDisabled: boolean
+        usableBound: UsableBoundProvider[]
+        hasBoundProvider: boolean
+        noModelSources: boolean
+      }
+    >()
+    for (const status of statuses) {
+      const providerCapable = supportsModelProviders(status.harnessId)
+      const cfg = providerCapable ? hostProviderConfigs[status.id] : undefined
+      const officialDisabled = Boolean(providerCapable && cfg?.officialDisabled === true)
+      const usableBound = providerCapable
+        ? usableBoundProvidersFor(status.harnessId, cfg, hostProviders)
+        : []
+      const hasBoundProvider = usableBound.length > 0
+      map.set(status.id, {
+        providerCapable,
+        config: cfg,
+        officialDisabled,
+        usableBound,
+        hasBoundProvider,
+        noModelSources: officialDisabled && !hasBoundProvider,
+      })
+    }
+    return map
+  }, [statuses, hostProviderConfigs, hostProviders])
+
   const configs = useMemo(() => {
     const map = new Map<AgentId, ConfigOption[]>()
     for (const status of statuses) {
+      const info = providerInfoById.get(status.id)
+      const officialDisabled = info?.officialDisabled === true
+      const usableBound = info?.usableBound ?? []
+      const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
+
       let base: ConfigOption[] | null = null
       if (liveOwn && status.id === agentId) {
         base = [...liveOwn]
       } else {
         const entry = entries[status.id]
         const live = preparedFor({ prepared }, hostId, status.id)?.summary?.prepared
-        const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
         if (live) {
           base = preparedConfig(
             live.config,
@@ -231,24 +293,163 @@ export function AgentMenu({
           base = startConfig(entry, own)
         }
       }
-      if (!base) continue
-      // 将用户保存的自定义/中转模型 ID（及当前已选中的未列出模型）合并进统一选择器。
-      const saved = customModelsByAgent?.[status.id] ?? []
-      const own = values && status.id === agentId ? values : picksOf({ picks }, hostId, status.id)
-      const enriched = base.map((opt) => {
+
+      const rawModelOpt = base?.find((o) => o.category === 'model' && o.type === 'select')
+      const rawOfficialChoices = (rawModelOpt?.choices ?? []).filter(
+        (c) => !c.value.startsWith('kettu_'),
+      )
+      const officialReads =
+        rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
+
+      const providerChoices: NonNullable<ConfigOption['choices']> = []
+      for (const { provider, binding } of usableBound) {
+        const available = provider.models.filter((m) => !m.missingUpstream)
+        const enabled = available.filter((m) => m.enabled)
+        const candidates = enabled.length > 0 ? enabled : available
+        const list =
+          candidates.length > 0
+            ? candidates
+            : binding.mainModel?.trim()
+              ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
+              : []
+        for (const m of list) {
+          const encoded = encodeProviderModelChoice(provider.id, m.id)
+          if (providerChoices.some((c) => c.value === encoded)) continue
+          providerChoices.push({
+            value: encoded,
+            name: resolveProviderModelName(m.id, m.name, officialReads),
+            group: provider.name,
+            modelId: m.id,
+          })
+        }
+      }
+
+      const modelOptId = rawModelOpt?.id ?? 'model'
+      const rawOwnModel =
+        typeof own?.[modelOptId] === 'string'
+          ? (own[modelOptId] as string)
+          : modelOptId !== 'model' && typeof own?.model === 'string'
+            ? (own.model as string)
+            : null
+      const activeVal =
+        rawOwnModel ??
+        (liveOwn && status.id === agentId && typeof rawModelOpt?.value === 'string'
+          ? rawModelOpt.value
+          : null)
+
+      const decodedActive = activeVal ? decodeProviderModelChoice(activeVal) : null
+      if (decodedActive && !providerChoices.some((c) => c.value === activeVal)) {
+        const resolved = resolveProviderChoiceLabel(activeVal, hostProviders, officialReads)
+        if (resolved) {
+          providerChoices.push({
+            value: activeVal!,
+            name: resolved.modelName,
+            ...(resolved.providerName ? { group: resolved.providerName } : {}),
+            modelId: resolved.modelId,
+          })
+        }
+      }
+
+      const defaultProviderValue = (() => {
+        const def = info?.config?.defaultSelection
+        if (def?.kind === 'provider') {
+          const bound = usableBound.find((item) => item.provider.id === def.providerId)
+          if (bound) {
+            const preferredModel =
+              def.model?.trim() ||
+              bound.binding.mainModel?.trim() ||
+              bound.provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
+              bound.provider.models.find((m) => !m.missingUpstream)?.id ||
+              ''
+            if (preferredModel) {
+              const encoded = encodeProviderModelChoice(bound.provider.id, preferredModel)
+              if (providerChoices.some((c) => c.value === encoded)) return encoded
+            }
+            const firstOfDefault = providerChoices.find(
+              (c) => decodeProviderModelChoice(c.value)?.providerId === bound.provider.id,
+            )
+            if (firstOfDefault) return firstOfDefault.value
+          }
+        }
+        return providerChoices[0]?.value ?? null
+      })()
+
+      if (info?.noModelSources) {
+        if (activeVal && !decodedActive && rawModelOpt) {
+          map.set(status.id, [
+            {
+              ...rawModelOpt,
+              value: activeVal,
+              choices: [],
+            },
+          ])
+        }
+        continue
+      }
+
+      if (!base) {
+        if (providerChoices.length === 0) continue
+        base = [
+          {
+            id: 'model',
+            name: tc('controls.model'),
+            category: 'model',
+            type: 'select',
+            value: activeVal ?? defaultProviderValue ?? '',
+            choices: [],
+          },
+        ]
+      } else if (!rawModelOpt && providerChoices.length > 0) {
+        base = [
+          {
+            id: 'model',
+            name: tc('controls.model'),
+            category: 'model',
+            type: 'select',
+            value: activeVal ?? defaultProviderValue ?? '',
+            choices: [],
+          },
+          ...base,
+        ]
+      }
+
+      const saved = officialDisabled ? [] : (customModelsByAgent?.[status.id] ?? [])
+      let enriched = base.map((opt) => {
         if (opt.category !== 'model' || opt.type !== 'select') return opt
-        const existing = opt.choices ?? []
-        const activeVal = typeof own?.[opt.id] === 'string' ? (own[opt.id] as string) : null
-        const extraIds = [...saved, ...(activeVal ? [activeVal] : [])].filter(
-          (id, idx, arr) =>
-            id.trim() !== '' && arr.indexOf(id) === idx && !existing.some((c) => c.value === id),
-        )
-        if (extraIds.length === 0) return opt
+        const keptOfficial = officialDisabled
+          ? []
+          : (opt.choices ?? []).filter((c) => !c.value.startsWith('kettu_'))
+        const existingValues = new Set([
+          ...keptOfficial.map((c) => c.value),
+          ...providerChoices.map((c) => c.value),
+        ])
+        const extraIds = [
+          ...saved,
+          ...(!officialDisabled && !decodedActive && activeVal ? [activeVal] : []),
+        ].filter((id, idx, arr) => {
+          const trimmed = id.trim()
+          return (
+            trimmed !== '' &&
+            decodeProviderModelChoice(trimmed) === null &&
+            arr.indexOf(id) === idx &&
+            !existingValues.has(id)
+          )
+        })
+        const nextValue =
+          activeVal ??
+          (officialDisabled
+            ? (defaultProviderValue ?? '')
+            : !liveOwn &&
+                info?.config?.defaultSelection?.kind === 'provider' &&
+                defaultProviderValue
+              ? defaultProviderValue
+              : opt.value)
         return {
           ...opt,
-          ...(activeVal && extraIds.includes(activeVal) ? { value: activeVal } : {}),
+          value: nextValue,
           choices: [
-            ...existing,
+            ...keptOfficial,
+            ...providerChoices,
             ...extraIds.map((id) => ({
               value: id,
               name: `Custom/${id}`,
@@ -258,19 +459,74 @@ export function AgentMenu({
           ],
         }
       })
+
+      const finalModelOpt = enriched.find((o) => o.category === 'model' && o.type === 'select')
+      const finalModelVal = typeof finalModelOpt?.value === 'string' ? finalModelOpt.value : null
+      const decodedFinal = finalModelVal ? decodeProviderModelChoice(finalModelVal) : null
+      if (decodedFinal) {
+        const provider = providerById.get(decodedFinal.providerId)
+        const effortOptId = providerEffortOptionId(status.harnessId)
+        const existingEffort = enriched.find(
+          (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+        )
+        const pickedEffort =
+          (effortOptId && typeof own?.[effortOptId] === 'string'
+            ? (own[effortOptId] as string)
+            : undefined) ??
+          (existingEffort && typeof own?.[existingEffort.id] === 'string'
+            ? (own[existingEffort.id] as string)
+            : undefined)
+        const providerEffort = resolveProviderEffortOption({
+          harnessId: status.harnessId,
+          providerView: { providerId: decodedFinal.providerId, model: decodedFinal.modelId },
+          providerRecord: provider,
+          knownLevels: entries[status.id]?.levels,
+          fallbackOption: existingEffort,
+          pickedValue: pickedEffort,
+        })
+        enriched = enriched.filter((o) => o.category !== 'thought_level')
+        if (providerEffort) {
+          const modelIndex = enriched.findIndex((o) => o.category === 'model')
+          enriched.splice(modelIndex >= 0 ? modelIndex + 1 : enriched.length, 0, providerEffort)
+        }
+      } else if (officialDisabled) {
+        enriched = enriched.filter(
+          (o) =>
+            o.category === 'model' ||
+            (o.category !== 'thought_level' &&
+              o.category !== 'model_config' &&
+              o.type !== 'boolean'),
+        )
+      }
+
       map.set(status.id, enriched)
     }
     return map
-  }, [statuses, entries, picks, prepared, values, liveOwn, agentId, hostId, customModelsByAgent])
+  }, [
+    statuses,
+    providerInfoById,
+    entries,
+    picks,
+    prepared,
+    values,
+    liveOwn,
+    agentId,
+    hostId,
+    customModelsByAgent,
+    hostProviders,
+    providerById,
+    tc,
+  ])
   const agents: MenuAgent[] = statuses.map((status) => {
+    const info = providerInfoById.get(status.id)
     const model = configs.get(status.id)?.find((o) => o.category === 'model')
     const entry = entries[status.id]
     return {
       agentId: status.id,
       name: status.name,
-      model: isSelect(model) ? model : null,
+      model: !info?.noModelSources && isSelect(model) ? model : null,
       kept: { pinned: entry?.pinned, recent: entry?.recent },
-      choosable: canStart(status),
+      choosable: canStart(status) && !info?.noModelSources,
     }
   })
   const groups = menuGroups(agents, shown, query, contains, expanded)
@@ -279,21 +535,22 @@ export function AgentMenu({
     () =>
       agents.map((a) => {
         const lists = agentLists(a)
+        const official = officialAgentLists(a)
         if (!lists) return { agentId: a.agentId, items: [itemKey(a.agentId, null)] }
         return {
           agentId: a.agentId,
           items: [
             ...lists.all.map((r) => itemKey(a.agentId, r.value)),
-            ...(lists.more.length > 0 ? [moreKey(a.agentId)] : []),
+            ...(official && official.more.length > 0 ? [moreKey(a.agentId)] : []),
           ],
         }
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- agents is derived from these
-    [statuses, configs],
+    [statuses, configs, providerInfoById],
   )
   const chosenAgent = agentId ? agents.find((a) => a.agentId === agentId) : undefined
   const chosenModel = chosenAgent?.model
-  const chosenLists = chosenAgent ? agentLists(chosenAgent) : null
+  const chosenOfficialLists = chosenAgent ? officialAgentLists(chosenAgent) : null
   const value = agentId
     ? itemKey(
         agentId,
@@ -308,17 +565,23 @@ export function AgentMenu({
     : statuses
 
   const shownStatus = statuses.find((s) => s.id === shown)
+  const shownInfo = shownStatus ? providerInfoById.get(shownStatus.id) : undefined
   const shownNeed = shownStatus ? agentNeed(shownStatus) : null
   useEffect(() => {
     // Only this computer's agents are read without a folder.
     if (!open || !folderless || hostId !== null || !shown || !loaded) return
+    if (shownInfo?.officialDisabled) return
     if (shownNeed === 'sign-in' || shownNeed === 'failed' || shownNeed === 'update') return
     if (shownNeed === 'blocked') return
     void readFirstOptions(hostId, shown)
-  }, [open, folderless, hostId, shown, loaded, shownNeed])
+  }, [open, folderless, hostId, shown, loaded, shownNeed, shownInfo?.officialDisabled])
 
   const label = (key: string) => {
     const { agentId: id, model } = parseItemKey(key)
+    if (model !== null) {
+      const providerResolved = resolveProviderChoiceLabel(model, hostProviders)
+      if (providerResolved) return `${agentName(id, hostId)} ${providerResolved.modelName}`
+    }
     const choices = agents.find((a) => a.agentId === id)?.model?.choices
     const choice = choices && model !== null ? shownChoice(choices, model) : undefined
     return choice ? `${agentName(id, hostId)} ${choice.name}` : agentName(id, hostId)
@@ -334,17 +597,22 @@ export function AgentMenu({
     }
     setShown(agentsRead ? firstShown(statuses, agentId) : null)
     // A chosen model the main list leaves out shows under More models, opened.
-    const hidden = !!chosenLists?.chosen && !chosenLists.main.includes(chosenLists.chosen)
+    const hidden =
+      !!chosenOfficialLists?.chosen &&
+      !chosenOfficialLists.main.includes(chosenOfficialLists.chosen)
     setExpanded(hidden ? agentId : null)
     for (const status of statuses) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
+      if (providerInfoById.get(status.id)?.officialDisabled) continue
       refreshLimits(status.id, hostId).catch((error: unknown) =>
         console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
       )
     }
     refreshOnMenu(
       hostId,
-      statuses.filter((s) => s.state === 'ready').map((s) => s.id),
+      statuses
+        .filter((s) => s.state === 'ready' && !providerInfoById.get(s.id)?.officialDisabled)
+        .map((s) => s.id),
     )
   }
 
@@ -422,6 +690,8 @@ export function AgentMenu({
               agentId={agentId}
               values={values}
               liveConfig={liveOwn}
+              resolvedConfig={agentId ? configs.get(agentId) : undefined}
+              providers={hostProviders}
               hostId={hostId}
             />
           </ComboboxTrigger>
@@ -443,6 +713,8 @@ export function AgentMenu({
               agentId={agentId}
               values={values}
               liveConfig={liveOwn}
+              resolvedConfig={agentId ? configs.get(agentId) : undefined}
+              providers={hostProviders}
               hostId={hostId}
               emptyLabel={emptyLabel}
             />
@@ -520,13 +792,18 @@ export function AgentMenu({
                     aria-label={t('newSession.agentMenu.agents')}
                     className="max-h-[min(--spacing(96),calc(var(--available-height)---spacing(12)))] w-auto min-w-49 shrink-0 scroll-fade-y justify-start overflow-y-auto overscroll-contain pr-1.5"
                   >
-                    {visibleRail.map((status) => (
-                      <RailRow
-                        key={status.id}
-                        status={status}
-                        model={agents.find((a) => a.agentId === status.id)?.model ?? undefined}
-                      />
-                    ))}
+                    {visibleRail.map((status) => {
+                      const info = providerInfoById.get(status.id)
+                      return (
+                        <RailRow
+                          key={status.id}
+                          status={status}
+                          model={agents.find((a) => a.agentId === status.id)?.model ?? undefined}
+                          officialDisabled={info?.officialDisabled === true}
+                          hasBoundProvider={info?.hasBoundProvider === true}
+                        />
+                      )
+                    })}
                   </TabsList>
                 )}
                 {!modelOnly && <Separator orientation="vertical" className="bg-border-soft" />}
@@ -541,21 +818,25 @@ export function AgentMenu({
                     hostId={hostId}
                     hostLabel={hostLabel}
                     config={shown ? (configs.get(shown) ?? null) : null}
+                    officialDisabled={shownInfo?.officialDisabled === true}
+                    hasBoundProvider={shownInfo?.hasBoundProvider === true}
+                    providerById={providerById}
                     agentSupportsEffort={Boolean(
                       shownStatus &&
                       (shownStatus.harnessId === 'claude-code' ||
+                        providerEffortOptionId(shownStatus.harnessId) !== null ||
                         Object.keys(entries[shownStatus.id]?.levels ?? {}).length > 0),
                     )}
                     loaded={loaded}
                     opening={
-                      liveOwn && shown === agentId
+                      (liveOwn && shown === agentId) || shownInfo?.officialDisabled
                         ? false
                         : shownPrepared
                           ? shownPrepared.opening
                           : (firstRead?.reading ?? false)
                     }
                     failure={
-                      liveOwn && shown === agentId
+                      (liveOwn && shown === agentId) || shownInfo?.officialDisabled
                         ? null
                         : shownPrepared
                           ? shownPrepared.error
@@ -581,6 +862,7 @@ export function AgentMenu({
           {searching &&
             shownStatus &&
             canStart(shownStatus) &&
+            !shownInfo?.officialDisabled &&
             !agents
               .find((a) => a.agentId === shownStatus.id)
               ?.model?.choices?.some((c) => c.value === query.trim()) && (
@@ -673,23 +955,86 @@ function firstShown(statuses: AgentStatus[], agentId: AgentId | null): AgentId |
     : ((statuses.find(listedInstalled) ?? statuses[0])?.id ?? null)
 }
 
+/** Resolves friendly model and effort trigger text, decoding Model API choices cleanly. */
+function resolveButtonLabels({
+  agentId,
+  config,
+  fallbackConfig,
+  values,
+  providers,
+}: {
+  agentId: AgentId | null
+  config: readonly ConfigOption[] | null | undefined
+  fallbackConfig: readonly ConfigOption[] | null | undefined
+  values?: OptionValues
+  providers: readonly ModelProvider[]
+}): { modelName: string | null; shownModelName: string | null; levelName: string | null } {
+  const activeConfig = config ?? fallbackConfig
+  const model = activeConfig?.find((o) => o.category === 'model')
+  const fallbackModel = fallbackConfig?.find((o) => o.category === 'model')
+  const effort = activeConfig?.find((o) => o.category === 'thought_level')
+
+  const rawModelVal =
+    typeof model?.value === 'string' && model.value !== ''
+      ? model.value
+      : typeof values?.[model?.id ?? 'model'] === 'string'
+        ? (values[model?.id ?? 'model'] as string)
+        : typeof values?.model === 'string'
+          ? (values.model as string)
+          : null
+
+  const providerLabel = resolveProviderChoiceLabel(rawModelVal, providers)
+  let modelName: string | null = null
+  let shownModelName: string | null = null
+  if (providerLabel) {
+    modelName = providerLabel.fullName
+    shownModelName = providerLabel.modelName
+  } else if (rawModelVal) {
+    const choices = isSelect(model)
+      ? model.choices
+      : isSelect(fallbackModel)
+        ? fallbackModel.choices
+        : undefined
+    const modelChoice = choices ? shownChoice(choices, rawModelVal) : undefined
+    const rawChoices = !modelChoice && isSelect(fallbackModel) ? fallbackModel.choices : undefined
+    const compatChoice = rawChoices ? shownChoice(rawChoices, rawModelVal) : undefined
+    const resolvedChoice = modelChoice ?? compatChoice
+    modelName = resolvedChoice?.name ?? rawModelVal
+    shownModelName = resolvedChoice ? splitChoiceName(resolvedChoice)[1] : modelName
+  }
+
+  let levelName = isSelect(effort) ? shownLevel(effort, String(effort.value)) : null
+  if (!levelName && agentId && rawModelVal && providerLabel) {
+    const effortId = providerEffortOptionId(harnessOf(agentId))
+    const rawEffort =
+      effortId && typeof values?.[effortId] === 'string' ? (values[effortId] as string) : null
+    if (rawEffort) {
+      levelName = resolveProviderChoiceEffortLabel(agentId, rawModelVal, rawEffort, providers)
+    }
+  }
+  return { modelName, shownModelName, levelName }
+}
+
 /** What the composer's button shows: the agent, the model it starts with and the level. */
 function AgentButtonLabel({
   agentId,
   values,
   liveConfig,
+  resolvedConfig,
+  providers,
   hostId,
   emptyLabel,
 }: {
   agentId: AgentId | null
   values?: OptionValues
   liveConfig?: readonly ConfigOption[]
+  resolvedConfig?: readonly ConfigOption[]
+  providers: readonly ModelProvider[]
   hostId: string | null
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
   const start = useStartConfig(agentId, values, hostId)
-  const config = liveConfig ?? start
   if (!agentId) {
     return (
       emptyLabel ?? (
@@ -697,12 +1042,13 @@ function AgentButtonLabel({
       )
     )
   }
-  const model = config?.find((o) => o.category === 'model')
-  const effort = config?.find((o) => o.category === 'thought_level')
-  const modelChoice = isSelect(model) ? shownChoice(model.choices, String(model.value)) : undefined
-  const modelName = isSelect(model) ? (modelChoice?.name ?? String(model.value)) : null
-  const shownModelName = modelChoice ? splitChoiceName(modelChoice)[1] : modelName
-  const levelName = isSelect(effort) ? shownLevel(effort, String(effort.value)) : null
+  const { modelName, shownModelName, levelName } = resolveButtonLabels({
+    agentId,
+    config: resolvedConfig ?? liveConfig,
+    fallbackConfig: liveConfig ?? start,
+    values,
+    providers,
+  })
   return (
     <>
       <AgentMark agent={agentId} size={14} />
@@ -725,22 +1071,26 @@ function ModelButtonLabel({
   agentId,
   values,
   liveConfig,
+  resolvedConfig,
+  providers,
   hostId,
 }: {
   agentId: AgentId | null
   values?: OptionValues
   liveConfig?: readonly ConfigOption[]
+  resolvedConfig?: readonly ConfigOption[]
+  providers: readonly ModelProvider[]
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
   const start = useStartConfig(agentId, values, hostId)
-  const config = liveConfig ?? start
-  const model = config?.find((o) => o.category === 'model')
-  const effort = config?.find((o) => o.category === 'thought_level')
-  const modelChoice = isSelect(model) ? shownChoice(model.choices, String(model.value)) : undefined
-  const modelName = isSelect(model) ? (modelChoice?.name ?? String(model.value)) : null
-  const shownModelName = modelChoice ? splitChoiceName(modelChoice)[1] : modelName
-  const levelName = isSelect(effort) ? shownLevel(effort, String(effort.value)) : null
+  const { modelName, shownModelName, levelName } = resolveButtonLabels({
+    agentId,
+    config: resolvedConfig ?? liveConfig,
+    fallbackConfig: liveConfig ?? start,
+    values,
+    providers,
+  })
   return (
     <>
       <span className="min-w-0 truncate text-secondary" title={modelName ?? undefined}>
@@ -756,30 +1106,34 @@ function ModelButtonLabel({
  * windows that hold back `model`, the one the menu has the agent on, count; every window does
  * while it is not known.
  */
-function RailRow({ status, model }: { status: AgentStatus; model: ConfigOption | undefined }) {
-  const { t } = useTranslation('session')
+function RailRow({
+  status,
+  model,
+  officialDisabled,
+  hasBoundProvider,
+}: {
+  status: AgentStatus
+  model: ConfigOption | undefined
+  officialDisabled: boolean
+  hasBoundProvider: boolean
+}) {
   const now = useNow()
+  const limitView = useLimitView()
   const readings = usePlanReadings()
-  const limits = limitsForModel(limitsOf(status, newestLimits(readings, status), model), model)
+  const isProviderModel =
+    typeof model?.value === 'string' && decodeProviderModelChoice(model.value) !== null
+  const rawLimits = officialDisabled || isProviderModel ? [] : newestLimits(readings, status)
+  const limits = limitsForModel(limitsOf(status, rawLimits, model), model)
   const limit = tightestLimit(limits, now)
-  const need = agentNeed(status)
-  const reason = need === 'update' || need === 'blocked' ? harnessProblem(status)?.reason : null
-  const trailing =
-    need === 'setup'
-      ? t('newSession.agentMenu.setsUp')
-      : reason
-        ? shortLabel(reason)
-        : need === 'installing'
-          ? t('newSession.agentMenu.installing')
-          : need === 'failed'
-            ? t('newSession.agentMenu.failed')
-            : need === 'sign-in'
-              ? t(
-                  usesModelProviders(status)
-                    ? 'newSession.agentMenu.addProvider'
-                    : 'newSession.agentMenu.signIn',
-                )
-              : null
+  const tag = agentTag(status, {
+    now,
+    view: limitView,
+    limits: rawLimits,
+    model,
+    officialDisabled,
+    hasBoundProvider,
+  })
+  const nonLimitTag = tag && tag.compact === null ? tag : null
 
   return (
     <TabsTrigger
@@ -789,18 +1143,19 @@ function RailRow({ status, model }: { status: AgentStatus; model: ConfigOption |
     >
       <AgentMark agent={status.id} size={14} />
       <span className="min-w-0 flex-1 truncate text-left">{status.name}</span>
-      {trailing ? (
+      {nonLimitTag ? (
         <span
+          title={nonLimitTag.title ?? undefined}
           className={cn(
             'shrink-0 pl-2 text-xs',
-            need === 'sign-in' || need === 'update'
+            nonLimitTag.tone === 'attention'
               ? 'text-warning'
-              : need === 'failed' || need === 'blocked'
+              : nonLimitTag.tone === 'danger'
                 ? 'text-danger'
                 : 'text-muted-foreground',
           )}
         >
-          {trailing}
+          {nonLimitTag.text}
         </span>
       ) : (
         limit && <UsageNote limits={limits} now={now} />
@@ -871,6 +1226,9 @@ function Pane({
   hostId,
   hostLabel,
   config,
+  officialDisabled,
+  hasBoundProvider,
+  providerById,
   agentSupportsEffort,
   loaded,
   opening,
@@ -888,6 +1246,9 @@ function Pane({
   hostId: string | null
   hostLabel: string
   config: ConfigOption[] | null
+  officialDisabled: boolean
+  hasBoundProvider: boolean
+  providerById: ReadonlyMap<string, ModelProvider>
   /** Whether the agent supports adjustable effort on at least some models. */
   agentSupportsEffort: boolean
   loaded: boolean
@@ -910,13 +1271,20 @@ function Pane({
   if (!status) return null
   const name = status.name
   const need = agentNeed(status)
+  const noModelSources = officialDisabled && !hasBoundProvider
   // The options load with the list, and with a start until the agent has reported them.
-  const startingUp = loaded && !config && (opening || status.state === 'starting')
-  const loading = !loaded || startingUp
+  const startingUp =
+    loaded &&
+    !config &&
+    !noModelSources &&
+    !officialDisabled &&
+    (opening || status.state === 'starting')
+  const loading = (!loaded && !config && !noModelSources) || startingUp
   const model = config?.find((o) => o.category === 'model')
   const effort = config?.find((o) => o.category === 'thought_level')
   const effortUnsupported = Boolean(
     !loading &&
+    !noModelSources &&
     isSelect(model) &&
     model.choices.length > 0 &&
     !isSelect(effort) &&
@@ -985,7 +1353,34 @@ function Pane({
           </Button>
         </Notice>
       )
-    } else if (need === 'sign-in' && hostId !== null) {
+    } else if (noModelSources) {
+      notice = (
+        <div className="mx-0.5 mt-0.5 mb-1.5 flex flex-col gap-2 rounded-md bg-subtle px-2.5 py-2.5 text-small text-foreground">
+          <div className="flex flex-col gap-0.5">
+            <p className="font-medium text-foreground">
+              {tc('agentPicker.noModelSourcesTitle', { agent: name })}
+            </p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {tc('agentPicker.noModelSourcesDesc')}
+            </p>
+          </div>
+          {hostId === null && (
+            <div className="flex">
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  onLeave()
+                  openAgentSettings(status.id)
+                }}
+              >
+                {tc('agentPicker.openAgentSettings')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )
+    } else if (need === 'sign-in' && !officialDisabled && !hasBoundProvider && hostId !== null) {
       notice = (
         <Notice
           text={t(
@@ -997,7 +1392,7 @@ function Pane({
           tone="warning"
         />
       )
-    } else if (need === 'sign-in') {
+    } else if (need === 'sign-in' && !officialDisabled && !hasBoundProvider) {
       const modelProviders = usesModelProviders(status)
       notice = (
         <Notice
@@ -1025,7 +1420,7 @@ function Pane({
           </Button>
         </Notice>
       )
-    } else if (failure && !opening) {
+    } else if (failure && !opening && !config) {
       notice = (
         <Notice
           text={t('newSession.agentMenu.prepareFailed', { agent: name, error: failure })}
@@ -1092,6 +1487,7 @@ function Pane({
               key={group.agentId}
               group={group}
               agent={agents.find((a) => a.agentId === group.agentId)}
+              providerById={providerById}
               searching={searching}
               expanded={expanded === group.agentId}
             />
@@ -1210,11 +1606,13 @@ function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: 
 export function ModelGroup({
   group,
   agent,
+  providerById,
   searching,
   expanded,
 }: {
   group: MenuGroup
   agent: MenuAgent | undefined
+  providerById?: ReadonlyMap<string, ModelProvider>
   searching: boolean
   /** Whether the models the main list leaves out are shown under More models. */
   expanded: boolean
@@ -1223,6 +1621,7 @@ export function ModelGroup({
   const { t: tc } = useTranslation('composer')
   if (!agent) return null
   const lists = agentLists(agent)
+  const officialLists = officialAgentLists(agent)
   const moreIndex = !searching && expanded ? group.items.findIndex(isMoreKey) : -1
   return (
     <ComboboxGroup items={group.items}>
@@ -1238,7 +1637,12 @@ export function ModelGroup({
         {(key: string, index: number) => {
           if (isMoreKey(key)) {
             return (
-              <MoreRow key={key} value={key} count={lists?.more.length ?? 0} expanded={expanded} />
+              <MoreRow
+                key={key}
+                value={key}
+                count={officialLists?.more.length ?? 0}
+                expanded={expanded}
+              />
             )
           }
           const { model } = parseItemKey(key)
@@ -1252,21 +1656,47 @@ export function ModelGroup({
               </ComboboxItem>
             )
           }
+          const decoded = decodeProviderModelChoice(read.value)
+          const provider = decoded ? providerById?.get(decoded.providerId) : undefined
           const uses = read.isDefault ? defaultUses(read, lists.all) : null
           const tip = uses ? tc('controls.defaultUses', { model: uses }) : read.choice.description
+          const prevKey = index > 0 ? group.items[index - 1] : undefined
+          const prevRead =
+            prevKey && !isMoreKey(prevKey)
+              ? lists.all.find((r) => r.value === parseItemKey(prevKey).model)
+              : undefined
           // Expanded More models group by provider when the agent lists several, matching ModelMenu.
-          const groupedMore = moreIndex >= 0 && index > moreIndex && lists.several
-          const prevKey = groupedMore && index > moreIndex + 1 ? group.items[index - 1] : undefined
-          const prevRead = prevKey
-            ? lists.all.find((r) => r.value === parseItemKey(prevKey).model)
-            : undefined
-          const showProviderHeading =
-            groupedMore && Boolean(read.provider) && read.provider !== prevRead?.provider
-          const [prefix, rest] = groupedMore ? ['', read.name] : splitChoiceName(read.choice)
+          const groupedMore =
+            !decoded && moreIndex >= 0 && index > moreIndex && Boolean(officialLists?.several)
+          const showProviderHeading = decoded
+            ? !searching &&
+              Boolean(read.provider) &&
+              (!prevRead ||
+                decodeProviderModelChoice(prevRead.value) === null ||
+                prevRead.provider !== read.provider)
+            : groupedMore && Boolean(read.provider) && read.provider !== prevRead?.provider
+          const [prefix, rest] = decoded
+            ? [searching && read.provider ? `${read.provider} · ` : '', read.name]
+            : groupedMore
+              ? ['', read.name]
+              : splitChoiceName(read.choice)
           const item = (
             <Tooltip key={showProviderHeading ? undefined : key}>
               <TooltipTrigger render={<ComboboxItem value={key} className="items-center" />}>
-                <ModelMark read={read} agentId={agent.agentId} size={14} />
+                {decoded ? (
+                  <ProviderModelMark
+                    modelId={decoded.modelId}
+                    modelName={read.name}
+                    providerName={provider?.name ?? read.provider}
+                    providerIcon={provider?.icon}
+                    presetId={provider?.presetId}
+                    isLocal={provider?.isLocal}
+                    agentId={agent.agentId}
+                    size={14}
+                  />
+                ) : (
+                  <ModelMark read={read} agentId={agent.agentId} size={14} />
+                )}
                 <ChoiceName name={rest} prefix={prefix} className="flex-1 font-normal" />
                 {read.value === lists.defaultValue && (
                   <span className="kettu-model-tag">{tc('controls.defaultTag')}</span>

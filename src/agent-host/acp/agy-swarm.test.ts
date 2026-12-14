@@ -234,6 +234,106 @@ describe('agy-swarm 只读观测与降级引擎', () => {
         state: 'killed',
       })
     })
+
+    it('resolves waiting workers from phase WAITING or unanswered wait_since even when subagent runtime reports stale running (#5773)', async () => {
+      const coordId = 'coord-waiting-5773'
+      const verifierConv = 'worker-verifier-5773'
+      const sleeperConv = 'worker-sleeper-5773'
+      const wokenConv = 'worker-woken-5773'
+      const dmConv = 'worker-dm-5773'
+      const dir = await setupSwarmDir(coordId)
+
+      await writeFile(
+        path.join(dir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: coordId, created_at: '2026-12-14T05:00:00Z' }),
+      )
+      await writeFile(
+        path.join(dir, 'members.json'),
+        JSON.stringify({
+          title: 'Waiting Resolution',
+          members: {
+            coordinator: {
+              conversation_id: coordId,
+              role: 'coordinator',
+              phase: 'RUNNING',
+              wait_since: 43,
+              last_read_seq: 43,
+              killed: false,
+            },
+            verifier: {
+              conversation_id: verifierConv,
+              role: 'worker',
+              phase: 'WAITING',
+              wait_since: 42,
+              last_read_seq: 42,
+              killed: false,
+            },
+            sleeper: {
+              conversation_id: sleeperConv,
+              role: 'worker',
+              phase: 'RUNNING',
+              wait_since: 42,
+              last_read_seq: 42,
+              killed: false,
+            },
+            woken: {
+              conversation_id: wokenConv,
+              role: 'worker',
+              phase: 'RUNNING',
+              wait_since: 42,
+              last_read_seq: 42,
+              killed: false,
+            },
+            dm_target: {
+              conversation_id: dmConv,
+              role: 'worker',
+              phase: 'WAITING',
+              wait_since: 42,
+              last_read_seq: 42,
+              killed: false,
+            },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 42,
+            agent: 'verifier',
+            text: '@coordinator [done] Verified build',
+            time: '2026-12-14T05:31:02Z',
+          }),
+          JSON.stringify({
+            seq: 43,
+            agent: 'coordinator',
+            text: '@woken please address the review comment',
+            time: '2026-12-14T05:35:00Z',
+          }),
+        ].join('\n'),
+      )
+
+      const snapshot = await readAgySwarmFromDisk(coordId, {
+        home: tempHome,
+        memberRuntimeState: (conv) => {
+          if (conv === coordId) return { running: false }
+          if (conv === dmConv) return { running: true, directPrompting: true }
+          // Simulate stale SQLite CASCADE_RUN_STATUS_RUNNING on all workers.
+          return { running: true }
+        },
+      })
+
+      expect(snapshot).not.toBeNull()
+      const byName = new Map(snapshot!.members.map((m) => [m.name, m]))
+      // phase: WAITING overrides stale non-direct runtime.running.
+      expect(byName.get('verifier')?.state).toBe('waiting')
+      // wait_since: 42 stays waiting even after post #43 that only mentions @woken.
+      expect(byName.get('sleeper')?.state).toBe('waiting')
+      // Post #43 (> wait_since 42) mentions @woken, so woken is working.
+      expect(byName.get('woken')?.state).toBe('working')
+      // Direct DM prompt from Kettu overrides disk WAITING while the prompt is in flight.
+      expect(byName.get('dm_target')?.state).toBe('working')
+    })
   })
 
   describe('board.jsonl naive timestamp UTC normalization', () => {

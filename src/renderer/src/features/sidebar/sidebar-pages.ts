@@ -1,4 +1,5 @@
 import {
+  ComputerIcon,
   KanbanIcon,
   PieChartIcon,
   StackStarIcon,
@@ -14,6 +15,7 @@ import {
   openArtifacts,
   openMarketplace,
   openOverview,
+  openRemoteDesktopHub,
   openRoutines,
   openSettingsRow,
   openUsage,
@@ -26,6 +28,7 @@ export const PAGE_ICON: Record<SidebarPage, IconSvgElement> = {
   routines: TimeScheduleIcon,
   marketplace: Store01Icon,
   usage: PieChartIcon,
+  remoteDesktop: ComputerIcon,
 }
 
 export const OPEN_PAGE: Record<SidebarPage, () => void> = {
@@ -34,6 +37,7 @@ export const OPEN_PAGE: Record<SidebarPage, () => void> = {
   routines: openRoutines,
   marketplace: openMarketplace,
   usage: openUsage,
+  remoteDesktop: () => openRemoteDesktopHub(),
 }
 
 /** The page's row in Settings › Appearance, as its catalog entry names it. */

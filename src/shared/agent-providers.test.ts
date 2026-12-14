@@ -1,11 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildProviderEffortOption,
   classifyProviderSwitch,
+  encodeProviderModelChoice,
+  hasUsableBoundProvider,
+  hasUsableEffortChoices,
+  hasUsableEffortLevels,
   isProviderConversionEnabled,
+  isProviderKeyQuota,
+  providerModelEffortLevels,
+  resolveAgentDefaultProviderView,
+  resolveBotActiveProvider,
+  resolveBotPickedProviderEffort,
   resolveConvertedProtocolProbe,
+  resolvePickerEffortOption,
+  resolveProviderEffortOption,
   resolveProviderRoute,
   routeUpstreamProtocol,
+  type SelectConfigOption,
 } from './agent-providers'
+import type { ConfigOption } from './thread'
 
 describe('isProviderConversionEnabled', () => {
   it('defaults to true when binding or convert flag is absent', () => {
@@ -481,5 +495,678 @@ describe('classifyProviderSwitch (D7 next-turn cross-protocol policy)', () => {
         next: { kind: 'official' },
       }),
     ).toEqual({ kind: 'same-protocol' })
+  })
+})
+
+describe('providerModelEffortLevels and buildProviderEffortOption', () => {
+  it('resolves configured and default reasoning levels for OpenCode custom provider models', () => {
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-v4.1-flash:1017',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual(['low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-chat',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-chat',
+      }),
+    ).toEqual([])
+
+    const option = buildProviderEffortOption(
+      'opencode',
+      {
+        id: 'deepseek-v4.1-flash:1017',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      },
+      'max',
+    )
+    expect(option).toEqual({
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+  })
+
+  it('preserves configured max and xhigh levels for Pi without remapping max to xhigh', () => {
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual(['low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'xhigh', 'max'],
+      }),
+    ).toEqual(['off', 'low', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      }),
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'deepseek-chat',
+        reasoning: false,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual([])
+
+    const option = buildProviderEffortOption(
+      'pi',
+      {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      },
+      'max',
+    )
+    expect(option).toEqual({
+      id: 'thought_level',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'low', name: 'Thinking: low' },
+        { value: 'high', name: 'Thinking: high' },
+        { value: 'max', name: 'Thinking: max' },
+      ],
+    })
+  })
+})
+
+describe('hasUsableBoundProvider', () => {
+  it('returns true only when at least one bound provider resolves a direct or converted route', () => {
+    const anthropicProvider = {
+      id: 'p-anth',
+      endpoints: { anthropic: 'https://anth.example/v1' },
+      status: { protocols: {} },
+    }
+    const chatOnlyProvider = {
+      id: 'p-chat',
+      endpoints: { chat: 'https://chat.example/v1' },
+      status: { protocols: {} },
+    }
+
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'p-anth' }] }, [
+        anthropicProvider,
+      ]),
+    ).toBe(true)
+
+    // Conversion enabled by default makes chat-only provider usable on Claude Code.
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'p-chat' }] }, [
+        chatOnlyProvider,
+      ]),
+    ).toBe(true)
+
+    // Disabling conversion on an incompatible protocol makes the binding unusable.
+    expect(
+      hasUsableBoundProvider(
+        'claude-code',
+        { bindings: [{ providerId: 'p-chat', convert: false }] },
+        [chatOnlyProvider],
+      ),
+    ).toBe(false)
+
+    // Missing provider or unsupported harness returns false.
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'missing' }] }, []),
+    ).toBe(false)
+    expect(
+      hasUsableBoundProvider('antigravity', { bindings: [{ providerId: 'p-anth' }] }, [
+        anthropicProvider,
+      ]),
+    ).toBe(false)
+  })
+})
+
+describe('isProviderKeyQuota', () => {
+  it('distinguishes account balances from API key quotas across new and legacy entries', () => {
+    expect(
+      isProviderKeyQuota(
+        { total: 25, currency: 'CNY', scope: 'account', fetchedAt: 1, error: null },
+        { reader: 'deepseek' },
+      ),
+    ).toBe(false)
+    expect(
+      isProviderKeyQuota(
+        { total: 50, currency: 'USD', scope: 'key', fetchedAt: 1, error: null },
+        { reader: 'new-api' },
+      ),
+    ).toBe(true)
+    // Legacy cached entries without `scope` fall back to `unlimited` or gateway readers.
+    expect(
+      isProviderKeyQuota(
+        { total: null, currency: 'USD', unlimited: true, fetchedAt: 1, error: null },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'new-api' },
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'sub2api' },
+      ),
+    ).toBe(true)
+    expect(
+      isProviderKeyQuota(
+        { total: 10, currency: 'USD', fetchedAt: 1, error: null },
+        { reader: 'custom' },
+      ),
+    ).toBe(false)
+  })
+})
+
+function makeEffortOption(
+  id: string,
+  value: string,
+  choices: readonly string[],
+): SelectConfigOption {
+  return {
+    id,
+    name: 'Reasoning effort',
+    category: 'thought_level',
+    type: 'select',
+    value,
+    choices: choices.map((c) => ({ value: c, name: c.charAt(0).toUpperCase() + c.slice(1) })),
+  }
+}
+
+describe('hasUsableEffortLevels and hasUsableEffortChoices', () => {
+  it('rejects empty and non-tunable placeholder options while keeping multi-level options', () => {
+    expect(hasUsableEffortLevels(undefined)).toBe(false)
+    expect(hasUsableEffortLevels([])).toBe(false)
+    expect(hasUsableEffortLevels(['none'])).toBe(false)
+    expect(hasUsableEffortLevels(['None'])).toBe(false)
+    expect(hasUsableEffortLevels(['off'])).toBe(false)
+    expect(hasUsableEffortLevels(['default'])).toBe(false)
+    expect(hasUsableEffortLevels(['none', 'default'])).toBe(false)
+    expect(hasUsableEffortLevels(['none', 'low', 'high'])).toBe(true)
+    expect(hasUsableEffortLevels(['medium'])).toBe(true)
+
+    expect(hasUsableEffortChoices(undefined)).toBe(false)
+    expect(hasUsableEffortChoices(makeEffortOption('reasoning_effort', 'none', []))).toBe(false)
+    expect(hasUsableEffortChoices(makeEffortOption('reasoning_effort', 'none', ['none']))).toBe(
+      false,
+    )
+    expect(hasUsableEffortChoices(makeEffortOption('thought_level', 'off', ['off']))).toBe(false)
+    expect(
+      hasUsableEffortChoices(makeEffortOption('reasoning_effort', 'none', ['none', 'default'])),
+    ).toBe(false)
+    expect(
+      hasUsableEffortChoices({
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'boolean',
+        value: true,
+      }),
+    ).toBe(false)
+    expect(
+      hasUsableEffortChoices(
+        makeEffortOption('reasoning_effort', 'medium', ['none', 'low', 'medium', 'high']),
+      ),
+    ).toBe(true)
+  })
+})
+
+describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
+  const customProvider = {
+    id: 'p-custom',
+    endpoints: { responses: 'https://proxy.example/v1' },
+    models: [
+      {
+        id: 'gpt-6.3-astra',
+        name: '6.3 Astra',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+      },
+      {
+        id: 'gpt-6.3-explicit',
+        name: '6.3 Explicit',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'] as const,
+      },
+      {
+        id: 'gpt-non-reasoning',
+        name: 'Plain Chat',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: false,
+      },
+      {
+        id: 'reasoner-opencode',
+        name: 'Reasoner',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+      },
+    ],
+  }
+
+  it('falls back to synthesized provider levels when cached levels only contain none or are empty', () => {
+    const noneOnly = makeEffortOption('reasoning_effort', 'none', ['none'])
+    const emptyCached = makeEffortOption('reasoning_effort', 'none', [])
+
+    for (const cached of [noneOnly, emptyCached]) {
+      const resolved = resolveProviderEffortOption({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: customProvider,
+        knownLevels: { 'gpt-6.3-astra': cached },
+        fallbackOption: noneOnly,
+        pickedValue: undefined,
+      })
+      expect(resolved?.id).toBe('reasoning_effort')
+      expect(resolved?.value).toBe('medium')
+      expect(resolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+    }
+
+    // Claude Code also falls back to its default levels when cached levels only contain none.
+    const claudeResolved = resolveProviderEffortOption({
+      harnessId: 'claude-code',
+      providerView: { providerId: 'p-custom', protocol: 'anthropic', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': makeEffortOption('effort', 'none', ['none']) },
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(claudeResolved?.value).toBe('high')
+    expect(claudeResolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+
+    // Pi reasoning model falls back without letting a degenerate off placeholder override default.
+    const piResolved = resolveProviderEffortOption({
+      harnessId: 'pi',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'reasoner-opencode' },
+      providerRecord: customProvider,
+      knownLevels: { 'reasoner-opencode': makeEffortOption('thought_level', 'off', ['off']) },
+      fallbackOption: makeEffortOption('thought_level', 'off', ['off']),
+      pickedValue: undefined,
+    })
+    expect(piResolved?.value).toBe('medium')
+    expect(piResolved?.choices.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+  })
+
+  it('routes Bot mode (isBotMode: true) through resolveProviderEffortOption for custom provider models', () => {
+    const noneOnly = makeEffortOption('reasoning_effort', 'none', ['none'])
+    const officialFallback = makeEffortOption('reasoning_effort', 'high', [
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+
+    // Bot mode with unset effort does not leak an unrelated official default ('high') and ignores none-only cache.
+    const botDefault = resolvePickerEffortOption({
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': noneOnly },
+      fallbackOption: officialFallback,
+      pickedValue: undefined,
+    })
+    expect(botDefault?.value).toBe('medium')
+    expect(botDefault?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+
+    // Bot mode carries an explicit saved effort value onto synthesized choices.
+    const botExplicit = resolvePickerEffortOption({
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': noneOnly },
+      fallbackOption: officialFallback,
+      pickedValue: 'xhigh',
+    })
+    expect(botExplicit?.value).toBe('xhigh')
+    expect(botExplicit?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+
+    // Standard session mode preserves a live usable fallback value when pickedValue is undefined.
+    const sessionResolved = resolvePickerEffortOption({
+      isBotMode: false,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': noneOnly },
+      fallbackOption: officialFallback,
+      pickedValue: undefined,
+    })
+    expect(sessionResolved?.value).toBe('high')
+    expect(sessionResolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+  })
+
+  it('preserves explicit reasoningLevels, usable cached levels, non-reasoning models, and built-in models', () => {
+    const usableCached = makeEffortOption('reasoning_effort', 'medium', [
+      'none',
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+
+    // Explicit model reasoningLevels take precedence over cached levels.
+    const explicit = resolvePickerEffortOption({
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-explicit' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-explicit': makeEffortOption('reasoning_effort', 'none', ['none']) },
+      fallbackOption: undefined,
+      pickedValue: 'max',
+    })
+    expect(explicit?.value).toBe('max')
+    expect(explicit?.choices.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    // Usable cached levels (with real tiers alongside none) are preserved and carry picked values.
+    const fromUsableCache = resolveProviderEffortOption({
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': usableCached },
+      fallbackOption: undefined,
+      pickedValue: 'ultra',
+    })
+    expect(fromUsableCache?.value).toBe('max')
+    expect(fromUsableCache?.choices.map((c) => c.value)).toEqual([
+      'none',
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+
+    // Non-reasoning custom provider model (reasoning: false) always returns undefined.
+    const nonReasoning = resolvePickerEffortOption({
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-non-reasoning' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-non-reasoning': usableCached },
+      fallbackOption: usableCached,
+      pickedValue: 'high',
+    })
+    expect(nonReasoning).toBeUndefined()
+
+    // OpenCode custom model without reasoning: true or reasoningLevels stays non-reasoning.
+    const opencodePlain = resolveProviderEffortOption({
+      harnessId: 'opencode',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': makeEffortOption('effort', 'none', ['none']) },
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(opencodePlain).toBeUndefined()
+
+    // Official built-in models (providerView: null) return fallbackOption untouched in both modes.
+    const officialBuiltIn = makeEffortOption('reasoning_effort', 'medium', [
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(
+      resolvePickerEffortOption({
+        isBotMode: true,
+        harnessId: 'codex',
+        providerView: null,
+        providerRecord: undefined,
+        knownLevels: undefined,
+        fallbackOption: officialBuiltIn,
+        pickedValue: 'high',
+      }),
+    ).toBe(officialBuiltIn)
+    expect(
+      resolvePickerEffortOption({
+        isBotMode: false,
+        harnessId: 'codex',
+        providerView: null,
+        providerRecord: undefined,
+        knownLevels: undefined,
+        fallbackOption: undefined,
+        pickedValue: undefined,
+      }),
+    ).toBeUndefined()
+
+    // Official-disabled Bot without a provider never surfaces stale official levels.
+    expect(
+      resolvePickerEffortOption({
+        isBotMode: true,
+        harnessId: 'codex',
+        providerView: null,
+        providerRecord: undefined,
+        knownLevels: undefined,
+        fallbackOption: officialBuiltIn,
+        pickedValue: undefined,
+        officialDisabled: true,
+      }),
+    ).toBeUndefined()
+  })
+
+  it('carries or clears effort accurately when picking a provider model in Bot mode', () => {
+    const noneOnly: Record<string, ConfigOption> = {
+      'gpt-6.3-astra': makeEffortOption('reasoning_effort', 'none', ['none']),
+    }
+    const usableWithMax: Record<string, ConfigOption> = {
+      'gpt-6.3-astra': makeEffortOption('reasoning_effort', 'medium', [
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ]),
+    }
+
+    // Ignores none-only cache and keeps supported effort.
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: customProvider,
+        knownLevels: noneOnly,
+        wantedEffort: 'high',
+      }),
+    ).toBe('high')
+
+    // Carries down 'max' to 'xhigh' on default Codex provider levels.
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: customProvider,
+        knownLevels: noneOnly,
+        wantedEffort: 'max',
+      }),
+    ).toBe('xhigh')
+
+    // Preserves 'max' when explicit reasoningLevels or usable cached levels offer it.
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-explicit' },
+        providerRecord: customProvider,
+        knownLevels: noneOnly,
+        wantedEffort: 'max',
+      }),
+    ).toBe('max')
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: customProvider,
+        knownLevels: usableWithMax,
+        wantedEffort: 'max',
+      }),
+    ).toBe('max')
+
+    // Clears effort on non-reasoning models and keeps null when wantedEffort is null.
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-non-reasoning' },
+        providerRecord: customProvider,
+        knownLevels: usableWithMax,
+        wantedEffort: 'high',
+      }),
+    ).toBeNull()
+    expect(
+      resolveBotPickedProviderEffort({
+        harnessId: 'codex',
+        providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+        providerRecord: customProvider,
+        knownLevels: noneOnly,
+        wantedEffort: null,
+      }),
+    ).toBeNull()
+  })
+
+  it('resolves default and Bot active providers across encoded, default, unsigned-in, and bare models', () => {
+    const providers = [customProvider]
+
+    // Encoded provider model decodes directly with resolved protocol.
+    expect(
+      resolveBotActiveProvider({
+        harnessId: 'codex',
+        botModel: encodeProviderModelChoice('p-custom', 'gpt-6.3-astra'),
+        providerConfig: { bindings: [{ providerId: 'p-custom' }] },
+        providers,
+      }),
+    ).toEqual({
+      providerId: 'p-custom',
+      protocol: 'responses',
+      model: 'gpt-6.3-astra',
+    })
+
+    // Unset botModel inherits default provider or unsigned-in bound provider.
+    expect(
+      resolveAgentDefaultProviderView({
+        harnessId: 'codex',
+        providerConfig: {
+          bindings: [{ providerId: 'p-custom', mainModel: 'gpt-6.3-astra' }],
+        },
+        providers,
+        missingNativeSignIn: true,
+      }),
+    ).toEqual({
+      providerId: 'p-custom',
+      protocol: 'responses',
+      model: 'gpt-6.3-astra',
+    })
+
+    // Signed-in official agent with no provider default stays official (returns null).
+    expect(
+      resolveBotActiveProvider({
+        harnessId: 'codex',
+        botModel: null,
+        providerConfig: {
+          bindings: [{ providerId: 'p-custom', mainModel: 'gpt-6.3-astra' }],
+        },
+        providers,
+        missingNativeSignIn: false,
+      }),
+    ).toBeNull()
+
+    // Bare official model stays official when listed in official choices.
+    expect(
+      resolveBotActiveProvider({
+        harnessId: 'codex',
+        botModel: 'gpt-5.4',
+        providerConfig: {
+          bindings: [{ providerId: 'p-custom', mainModel: 'gpt-6.3-astra' }],
+        },
+        providers,
+        officialModelValues: ['gpt-5.4'],
+      }),
+    ).toBeNull()
+
+    // Bare unlisted custom model resolves to the matching bound provider.
+    expect(
+      resolveBotActiveProvider({
+        harnessId: 'codex',
+        botModel: 'gpt-6.3-astra',
+        providerConfig: {
+          bindings: [{ providerId: 'p-custom' }],
+        },
+        providers,
+        officialModelValues: ['gpt-5.4'],
+      }),
+    ).toEqual({
+      providerId: 'p-custom',
+      protocol: 'responses',
+      model: 'gpt-6.3-astra',
+    })
+
+    // Bare model when official is disabled resolves via bound provider.
+    expect(
+      resolveBotActiveProvider({
+        harnessId: 'codex',
+        botModel: 'gpt-6.3-astra',
+        providerConfig: {
+          bindings: [{ providerId: 'p-custom' }],
+          officialDisabled: true,
+        },
+        providers,
+      }),
+    ).toEqual({
+      providerId: 'p-custom',
+      protocol: 'responses',
+      model: 'gpt-6.3-astra',
+    })
   })
 })

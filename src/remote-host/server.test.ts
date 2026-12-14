@@ -279,7 +279,7 @@ async function setup(
       secret,
     )
   /** A device of the account asking to be added: its channel once the host answered, or a refusal. */
-  const discover = async (key: KeyPair, via: 'relay' | 'direct' = 'relay') => {
+  const discover = async (key: KeyPair, via: 'official-relay' | 'direct' = 'official-relay') => {
     const [deviceEnd, hostEnd] = memoryTransports()
     server.accept(hostEnd, via)
     const { opened } = await startDeviceChannel({

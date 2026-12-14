@@ -10,7 +10,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { WORKING_RUNS } from '@shared/routines'
 import type { RoutineAction, RoutineCardFields, RoutineChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'

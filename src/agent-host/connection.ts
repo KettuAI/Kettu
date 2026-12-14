@@ -133,8 +133,6 @@ export interface ConnectionHooks {
   account(account: AgentAccount): void
   /** The account's balances read alongside its plan limits (such as Codex credits). */
   balances?(balances: ProviderBalance[]): void
-  /** When the agent's stored subscription sign-in ends at the latest, as a turn's result says. */
-  signInEnds?(at: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
   /**
@@ -239,6 +237,21 @@ export interface SessionSetup {
    * listed model (e.g. Codex's `model/list`); `null` marks a model known to offer no speed tiers.
    */
   modelSpeeds?: Record<string, ConfigOption | null>
+  /**
+   * Model provider key reported by the agent for this session (for example, Codex's
+   * `modelProvider`, such as `'openai'` or `'kettu_<id>'`).
+   */
+  modelProvider?: string
+  /**
+   * Set when loading or resuming a session whose recorded model was deleted fell back to another
+   * model or a local history replay without attaching a live remote session.
+   */
+  modelFallback?: {
+    missingModel: string
+    fallbackModel: string | null
+    /** True when history was loaded locally without attaching a live remote session. */
+    detached?: true
+  }
 }
 
 /** A session the agent opened, with its own id for it. */
@@ -292,6 +305,8 @@ export interface SideQuestionOverrides {
   effort?: string | null
   /** Optional fast-mode override (unset follows the session's fast mode or target default). */
   fast?: boolean | null
+  /** Optional Model API provider launch spec injected for hidden/forked side-chat sessions. */
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /** A side question as a connection answers it. */
@@ -367,6 +382,14 @@ export interface RewindPoint {
   text: string
   /** 1-based, among the session's user messages up to it whose text holds the same. */
   occurrence: number
+  /** True when this prompt is the first user turn in the current underlying agent session. */
+  isFirst?: boolean
+  /**
+   * Native fork point of the latest completed agent reply before this prompt, for agents that
+   * rewind via per-turn `session/fork` (e.g. Antigravity 1.5.28+). Null when prior turns exist in
+   * the current underlying session without a native message anchor.
+   */
+  previousForkPoint?: ForkPoint | null
 }
 
 /** The agent's session an edit from a message carries on in. */
@@ -631,8 +654,21 @@ export interface SessionOptions {
    * 默认透传会话严禁设置此项。
    */
   officialProviderIsolation?: boolean
+  /**
+   * Explicit Codex `model_provider` override when launching or resuming without a full Kettu
+   * `providerLaunch` (for example, pinning official `'openai'` or preserving an existing thread's
+   * original non-Kettu provider across external `config.toml` changes).
+   */
+  codexModelProvider?: string
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
+  /** Preferred available model to use when a stored session's recorded model was deleted. */
+  fallbackModel?: string
+  /**
+   * When true, allow loading/opening a session whose recorded model was deleted in a detached
+   * readable state if the harness cannot reattach live on a fallback model.
+   */
+  allowDetachedModelFallback?: boolean
 }
 
 /** Kettu's memory as a session starts with it. */
@@ -712,6 +748,13 @@ export interface AgentConnection {
   ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /**
+   * Reads a persisted session's native model provider metadata without loading its runtime config
+   * (for example, Codex `thread/read`). Returns null when unavailable.
+   */
+  readSessionProvider?(
+    sessionId: string,
+  ): Promise<{ modelProvider: string; model?: string | null } | null>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */
   forkSession(
     sessionId: string,

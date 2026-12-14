@@ -15,11 +15,11 @@ import {
   type SubagentState,
 } from '../session-updates'
 import { readPiSessionEntries } from './branches'
-import { activeBranch, blockText } from './mapper'
+import { activeBranch, blockText, isMachineSubagentTitle } from './mapper'
 import { SUBAGENT_NOTIFY_CUSTOM_TYPE, type PiEntry, type PiUiRequest } from './protocol'
 import { validateSubagentSessionFile } from './session-files'
 
-export { SUBAGENT_NOTIFY_CUSTOM_TYPE }
+export { isMachineSubagentTitle, SUBAGENT_NOTIFY_CUSTOM_TYPE }
 export const SUBAGENT_ASYNC_WIDGET_KEY = 'subagent-async'
 export const SUBAGENT_INSPECT_WIDGET_KEY = 'subagent-inspect'
 export const SUBAGENT_ASYNC_PREFIX = 'PI_SUBAGENT_ASYNC_JSON:'
@@ -596,10 +596,12 @@ function pickTitle(
   agent: string | undefined,
   fallbackId: string,
 ): string {
-  if (label && !isGenericLabel(label)) return oneLine(label, MAX_TITLE_CHARS)
-  if (agent && !isGenericLabel(agent)) return oneLine(agent, MAX_TITLE_CHARS)
-  if (label) return oneLine(label, MAX_TITLE_CHARS)
-  if (agent) return oneLine(agent, MAX_TITLE_CHARS)
+  const cleanLabel = label && !isMachineSubagentTitle(label) ? label : undefined
+  const cleanAgent = agent && !isMachineSubagentTitle(agent) ? agent : undefined
+  if (cleanLabel && !isGenericLabel(cleanLabel)) return oneLine(cleanLabel, MAX_TITLE_CHARS)
+  if (cleanAgent && !isGenericLabel(cleanAgent)) return oneLine(cleanAgent, MAX_TITLE_CHARS)
+  if (cleanLabel) return oneLine(cleanLabel, MAX_TITLE_CHARS)
+  if (cleanAgent) return oneLine(cleanAgent, MAX_TITLE_CHARS)
   return fallbackId.slice(0, 24)
 }
 
@@ -630,7 +632,12 @@ function describeNode(
       pieces.push(node.agent ? `${node.agent} · paused` : 'Paused')
     } else if (fallbackTask) {
       pieces.push(oneLine(fallbackTask, MAX_DESCRIPTION_CHARS))
-    } else if (node.agent && node.label && node.label.toLowerCase() !== node.agent.toLowerCase()) {
+    } else if (
+      node.agent &&
+      node.label &&
+      !isMachineSubagentTitle(node.label) &&
+      node.label.toLowerCase() !== node.agent.toLowerCase()
+    ) {
       pieces.push(node.agent)
     }
   }
@@ -651,11 +658,13 @@ function collapseSingleSubagent(node: AsyncStatusSnapshotNode): AsyncStatusSnaps
     (node.children[0]!.id === node.id || node.kind === 'subagent')
   ) {
     const step = node.children[0]!
-    const label = !isGenericLabel(step.label)
-      ? step.label
-      : !isGenericLabel(node.label)
-        ? node.label
-        : (step.label ?? node.label)
+    const stepLabel = step.label && !isMachineSubagentTitle(step.label) ? step.label : undefined
+    const nodeLabel = node.label && !isMachineSubagentTitle(node.label) ? node.label : undefined
+    const label = !isGenericLabel(stepLabel)
+      ? stepLabel
+      : !isGenericLabel(nodeLabel)
+        ? nodeLabel
+        : (stepLabel ?? nodeLabel)
     const updatedAt = Math.max(node.updatedAt ?? 0, step.updatedAt ?? 0) || undefined
     return {
       ...node,
@@ -1005,7 +1014,10 @@ export class PiSubagentRegistry {
       const topId = piSubagentSessionId(this.parentSessionId, [run.runId])
       const existingTop = this.nodes.get(topId)
       const topState = mapSubagentState(run.status, run.error)
-      const topTitle = existingTop?.title ?? pickTitle(run.label, run.agent, run.runId)
+      const topTitle =
+        existingTop?.title && !isMachineSubagentTitle(existingTop.title)
+          ? existingTop.title
+          : pickTitle(run.label, run.agent, run.runId)
       const topDescription =
         existingTop?.description ??
         (run.taskInfo ? oneLine(run.taskInfo, MAX_DESCRIPTION_CHARS) : null)
@@ -1032,7 +1044,9 @@ export class PiSubagentRegistry {
         const existingChild = this.nodes.get(childSessionId)
         const childState = mapSubagentState(child.status)
         const childTitle =
-          existingChild?.title ?? pickTitle(child.workflowKey, child.agent, child.runId)
+          existingChild?.title && !isMachineSubagentTitle(existingChild.title)
+            ? existingChild.title
+            : pickTitle(child.workflowKey, child.agent, child.runId)
         const childDiff = this.upsert({
           sessionId: childSessionId,
           parentSessionId: topId,
@@ -1076,7 +1090,9 @@ export class PiSubagentRegistry {
         continue
       }
       const title =
-        existing?.title && !isGenericLabel(existing.title)
+        existing?.title &&
+        !isGenericLabel(existing.title) &&
+        !isMachineSubagentTitle(existing.title)
           ? existing.title
           : pickTitle(run.label, run.agent, run.runId)
       const description = run.progressText
@@ -1115,7 +1131,10 @@ export class PiSubagentRegistry {
           asyncId: run.runId,
           childId: key,
           childRunId: child.runId,
-          title: existingChild?.title ?? pickTitle(child.workflowKey, child.agent, child.runId),
+          title:
+            existingChild?.title && !isMachineSubagentTitle(existingChild.title)
+              ? existingChild.title
+              : pickTitle(child.workflowKey, child.agent, child.runId),
           description: existingChild?.description ?? null,
           model: existingChild?.model ?? null,
           state: childState,
@@ -1275,6 +1294,15 @@ export async function scanParentFileForSubagentMeta(
   const snapshot = await readPiSessionEntries(parentFile).catch(() => null)
   if (!snapshot) return { parentEntryIds }
 
+  const cleanTitle = (
+    primary: string | undefined,
+    secondary: string | undefined,
+  ): string | undefined => {
+    if (primary && !isMachineSubagentTitle(primary)) return primary
+    if (secondary && !isMachineSubagentTitle(secondary)) return secondary
+    return undefined
+  }
+
   const callsById = new Map<string, { name: string; args: unknown }>()
   for (const entry of snapshot.entries) {
     parentEntryIds.add(entry.id)
@@ -1300,14 +1328,14 @@ export async function scanParentFileForSubagentMeta(
         if (run.runId !== asyncId) continue
         if (!childId) {
           sessionFile = run.sessionValue ?? sessionFile
-          title = run.label ?? run.agent ?? title
+          title = cleanTitle(run.label, run.agent) ?? title
           model = formatSubagentModel(run.model, run.thinking) ?? model
         } else {
           const child = run.childRuns.find((c) => c.workflowKey === childId || c.runId === childId)
           if (child) {
             childRunId = child.runId
             sessionFile = child.sessionValue ?? sessionFile
-            title = child.workflowKey ?? child.agent ?? title
+            title = cleanTitle(child.workflowKey, child.agent) ?? title
           }
         }
       }
@@ -1325,13 +1353,13 @@ export async function scanParentFileForSubagentMeta(
         if (run.runId !== asyncId && run.workflowRunId !== asyncId) continue
         if (!childId) {
           sessionFile = run.sessionValue ?? sessionFile
-          title = run.label ?? run.agent ?? title
+          title = cleanTitle(run.label, run.agent) ?? title
         } else {
           const child = run.childRuns.find((c) => c.workflowKey === childId || c.runId === childId)
           if (child) {
             childRunId = child.runId
             sessionFile = child.sessionValue ?? sessionFile
-            title = child.workflowKey ?? child.agent ?? title
+            title = cleanTitle(child.workflowKey, child.agent) ?? title
           }
         }
       }
@@ -1376,8 +1404,9 @@ export async function resolveSubagentSessionFile(options: {
   asyncId: string
   childId?: string
   childRunId?: string
+  segments?: readonly string[]
 }): Promise<{ realFile: string; isFork: boolean } | null> {
-  const { parentFile, platform, knownSessionFile, asyncId, childId, childRunId } = options
+  const { parentFile, platform, knownSessionFile, asyncId, childId, childRunId, segments } = options
   const parentBase =
     parentFile && parentFile.endsWith('.jsonl') ? parentFile.slice(0, -'.jsonl'.length) : null
   const roots = [...new Set([...options.trustedRoots, ...(parentBase ? [parentBase] : [])])]
@@ -1392,26 +1421,14 @@ export async function resolveSubagentSessionFile(options: {
     return { realFile: validated.realFile, isFork }
   }
 
-  // 1. Explicit session path recorded by `subagent-notify` or tool details.
-  if (knownSessionFile) {
-    const hit = await check(knownSessionFile)
-    if (hit) return hit
-  }
-
-  if (!parentBase) return null
-
-  const runIds = [
-    ...new Set([childRunId, childId, asyncId].filter((id): id is string => Boolean(id))),
-  ]
-
-  // 2. Fresh subagent deterministic layout: `<parentBase>/<id>/run-0/session.jsonl` (and `run-*`).
-  for (const id of runIds) {
-    const direct = path.join(parentBase, id, 'run-0', 'session.jsonl')
+  const checkRunDir = async (
+    runDir: string,
+  ): Promise<{ realFile: string; isFork: boolean } | null> => {
+    const direct = path.join(runDir, 'run-0', 'session.jsonl')
     const hit = await check(direct)
     if (hit) return hit
 
-    // Check additional `run-*` subdirs or direct `session.jsonl`.
-    const runDir = path.join(parentBase, id)
+    // Check additional `run-*` subdirs or direct `.jsonl` files.
     const dirEntries = await readdir(runDir, { withFileTypes: true }).catch(() => [])
     for (const entry of dirEntries) {
       if (entry.isDirectory() && entry.name.startsWith('run-') && entry.name !== 'run-0') {
@@ -1422,38 +1439,80 @@ export async function resolveSubagentSessionFile(options: {
         if (fileHit) return fileHit
       }
     }
+    return null
   }
 
+  const checkForksDir = async (
+    forksDir: string,
+    ids: readonly string[],
+  ): Promise<{ realFile: string; isFork: boolean } | null> => {
+    for (const id of ids) {
+      for (const file of await listJsonlInDir(path.join(forksDir, id))) {
+        const hit = await check(file)
+        if (hit) return { realFile: hit.realFile, isFork: true }
+      }
+    }
+
+    const forkEntries = await readdir(forksDir, { withFileTypes: true }).catch(() => [])
+    for (const entry of forkEntries) {
+      if (!entry.isDirectory()) continue
+      if (!ids.some((id) => entry.name === id || entry.name.includes(id))) continue
+      for (const file of await listJsonlInDir(path.join(forksDir, entry.name))) {
+        const hit = await check(file)
+        if (hit) return { realFile: hit.realFile, isFork: true }
+      }
+    }
+    return null
+  }
+
+  // 1. Explicit session path recorded by `subagent-notify` or tool details.
+  if (knownSessionFile) {
+    const hit = await check(knownSessionFile)
+    if (hit) return hit
+  }
+
+  if (!parentBase) return null
+
+  // For nested subagents (`childId` set), prioritize nested paths and the child's own run IDs and
+  // never fall back to the outer task's `asyncId` directory, which holds the outer transcript.
   if (childId) {
-    for (const rel of [
-      path.join(parentBase, asyncId, childId, 'run-0', 'session.jsonl'),
-      path.join(parentBase, asyncId, childId, 'session.jsonl'),
-    ]) {
-      const hit = await check(rel)
+    const childIds = [...new Set([childRunId, childId].filter((id): id is string => Boolean(id)))]
+    const nestedDirs = new Set<string>()
+    if (segments && segments.length > 2) {
+      nestedDirs.add(path.join(parentBase, ...segments))
+    }
+    for (const id of childIds) {
+      nestedDirs.add(path.join(parentBase, asyncId, id))
+    }
+
+    // 2a. Nested fresh layout: `<parentBase>/<asyncId>/<childId>/run-0/session.jsonl` (and `run-*`).
+    for (const dir of nestedDirs) {
+      const hit = await checkRunDir(dir)
       if (hit) return hit
     }
+
+    // 2b. Child's own run directory directly under `<parentBase>/<childRunId|childId>/...`.
+    for (const id of childIds) {
+      const hit = await checkRunDir(path.join(parentBase, id))
+      if (hit) return hit
+    }
+
+    // 3. Fork layout matching only the child's own IDs.
+    const nestedForkHit = await checkForksDir(path.join(parentBase, asyncId, 'forks'), childIds)
+    if (nestedForkHit) return nestedForkHit
+    return checkForksDir(path.join(parentBase, 'forks'), childIds)
+  }
+
+  const runIds = [...new Set([childRunId, asyncId].filter((id): id is string => Boolean(id)))]
+
+  // 2. Fresh subagent deterministic layout: `<parentBase>/<id>/run-0/session.jsonl` (and `run-*`).
+  for (const id of runIds) {
+    const hit = await checkRunDir(path.join(parentBase, id))
+    if (hit) return hit
   }
 
   // 3. Fork subagent deterministic layout: `<parentBase>/forks/<runDirName>/*.jsonl`.
-  const forksDir = path.join(parentBase, 'forks')
-  for (const id of runIds) {
-    for (const file of await listJsonlInDir(path.join(forksDir, id))) {
-      const hit = await check(file)
-      if (hit) return { realFile: hit.realFile, isFork: true }
-    }
-  }
-
-  const forkEntries = await readdir(forksDir, { withFileTypes: true }).catch(() => [])
-  for (const entry of forkEntries) {
-    if (!entry.isDirectory()) continue
-    if (!runIds.some((id) => entry.name === id || entry.name.includes(id))) continue
-    for (const file of await listJsonlInDir(path.join(forksDir, entry.name))) {
-      const hit = await check(file)
-      if (hit) return { realFile: hit.realFile, isFork: true }
-    }
-  }
-
-  return null
+  return checkForksDir(path.join(parentBase, 'forks'), runIds)
 }
 
 function isSubagentInstructionEntry(entry: PiEntry): boolean {
@@ -1467,10 +1526,14 @@ function isSubagentInstructionEntry(entry: PiEntry): boolean {
   return text.includes('<subagent_instructions>')
 }
 
+function stripSubagentSessionInfo(entries: readonly PiEntry[]): PiEntry[] {
+  return entries.filter((entry) => entry.type !== 'session_info')
+}
+
 /**
  * Deduplicates the inherited parent-session prefix copied into a `context: "fork"` subagent's
- * `.jsonl` file (which preserves the parent's `entry.id` values to reuse prompt cache), returning
- * only the entries produced for and by the subagent itself.
+ * `.jsonl` file (which preserves the parent's `entry.id` values to reuse prompt cache), strips
+ * internal `session_info` entries, and returns only the entries produced for and by the subagent.
  */
 export function filterForkedSubagentEntries(
   entries: readonly PiEntry[],
@@ -1486,7 +1549,7 @@ export function filterForkedSubagentEntries(
       split++
     }
     if (split > 0) {
-      return { entries: entries.slice(split), skippedParentCount: split }
+      return { entries: stripSubagentSessionInfo(entries.slice(split)), skippedParentCount: split }
     }
   }
 
@@ -1495,11 +1558,14 @@ export function filterForkedSubagentEntries(
   if (isForkHint || entries.some(isSubagentInstructionEntry)) {
     const markerIdx = entries.findIndex(isSubagentInstructionEntry)
     if (markerIdx > 0) {
-      return { entries: entries.slice(markerIdx), skippedParentCount: markerIdx }
+      return {
+        entries: stripSubagentSessionInfo(entries.slice(markerIdx)),
+        skippedParentCount: markerIdx,
+      }
     }
   }
 
-  return { entries: [...entries], skippedParentCount: 0 }
+  return { entries: stripSubagentSessionInfo(entries), skippedParentCount: 0 }
 }
 
 /** Extracts the active branch of a local subagent `.jsonl` and strips any forked parent prefix. */
@@ -1569,6 +1635,23 @@ export function subagentModelPatch(ctx: MapperContext, model: string): MapperOut
   }
 }
 
+/**
+ * Replaces a previously persisted machine-generated `subagent-<agent>-<uuid>` title with a clean
+ * fallback title from the registry or parent transcript.
+ */
+export function subagentTitleRepairPatch(
+  ctx: MapperContext,
+  fallbackTitle: string | null | undefined,
+): MapperOutput {
+  if (!isMachineSubagentTitle(ctx.thread.session.title)) return { patches: [], effects: [] }
+  const clean = fallbackTitle?.trim()
+  if (!clean || isMachineSubagentTitle(clean)) return { patches: [], effects: [] }
+  return {
+    patches: [{ op: 'session.update', changes: { title: clean } }],
+    effects: [],
+  }
+}
+
 /** Emits an idempotent fallback notice entry when subagent details cannot be retrieved. */
 export function subagentFallbackNoticeOutput(
   ctx: MapperContext,
@@ -1626,6 +1709,107 @@ function upsertEntry(ctx: MapperContext, out: MapperOutput, entry: ThreadEntry):
       })
     }
   }
+}
+
+const WORKFLOW_SUMMARY_HEAD =
+  /^Workflow\b[^\n]*(?:\bchild runs?\b|\bchild run\(s\)|\b(?:completed|failed|stopped|canceled|cancelled|aborted|paused|partial|finished|ended|succeeded)\b)/i
+const WORKFLOW_RETURN_LABEL = /(?:[ \t]+|\n+[ \t]*)Return:\s*(?=[{[])/
+const WORKFLOW_TRAILING_SECTION = /^\s+(?:Emitted|Trace):/i
+
+function fencedJson(value: unknown): string {
+  const body = JSON.stringify(value, null, 2)
+  let fence = '```'
+  for (const [run] of body.matchAll(/`{3,}/g)) {
+    while (run.length >= fence.length) fence += '`'
+  }
+  return `${fence}json\n${body}\n${fence}`
+}
+
+/** Scans from an opening `{` or `[` to the exclusive index past its matching closing token. */
+function scanJsonValueEnd(text: string, start: number): number {
+  const open = text[start]
+  if (open !== '{' && open !== '[') return -1
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      stack.push('}')
+    } else if (ch === '[') {
+      stack.push(']')
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack.pop() !== ch) return -1
+      if (stack.length === 0) return i + 1
+    }
+  }
+  return -1
+}
+
+/**
+ * Formats raw JSON payloads in `InspectReply.finalOutput` as pretty-printed fenced `json` code
+ * blocks (both standalone JSON objects/arrays and `pi-subagents` workflow `Return: <JSON>`
+ * summaries), falling back to the original LF-normalized text when parsing fails or for ordinary
+ * Markdown.
+ */
+export function formatInspectFinalOutput(raw: string): string {
+  const text = toLf(raw)
+  const trimmed = text.trim()
+  if (trimmed === '') return text
+
+  // 1. Standalone JSON object or array.
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (typeof parsed === 'object' && parsed !== null) {
+        return fencedJson(parsed)
+      }
+    } catch {
+      return text
+    }
+  }
+
+  // 2. `pi-subagents` workflow summary (`Workflow ... Return: <JSON>` + optional `Emitted:` / `Trace:`).
+  if (!WORKFLOW_SUMMARY_HEAD.test(trimmed)) return text
+  const match = WORKFLOW_RETURN_LABEL.exec(trimmed)
+  if (!match || match.index === undefined) return text
+  const prefix = trimmed.slice(0, match.index).trim()
+  if (prefix === '' || prefix.includes('```')) return text
+
+  const jsonStart = match.index + match[0].length
+  const jsonEnd = scanJsonValueEnd(trimmed, jsonStart)
+  if (jsonEnd === -1) return text
+
+  const rest = trimmed.slice(jsonEnd)
+  if (rest.trim() !== '' && !WORKFLOW_TRAILING_SECTION.test(rest)) return text
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd))
+  } catch {
+    return text
+  }
+  if (typeof parsed !== 'object' || parsed === null) return text
+
+  const parts = [prefix, 'Return:', fencedJson(parsed)]
+  const tail = rest.trim()
+  if (tail !== '') parts.push(tail)
+  return parts.join('\n\n')
 }
 
 /**
@@ -1750,12 +1934,12 @@ export function mapInspectReplyToOutput(
   if (
     reply.finalOutput &&
     reply.finalOutput.trim() !== '' &&
-    reply.finalOutput.trim() !== lastAgentText
+    toLf(reply.finalOutput).trim() !== lastAgentText
   ) {
     upsertEntry(ctx, out, {
       kind: 'agent',
       id: `pi-inspect-final:${subagentId}`,
-      markdown: toLf(reply.finalOutput),
+      markdown: formatInspectFinalOutput(reply.finalOutput),
       attachments: [],
       streaming: false,
     })

@@ -163,6 +163,8 @@ export class SessionDispatcher {
   private readonly recentSummaries = new Map<string, { summary: SessionSummary; at: number }>()
   /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
   private readonly stoppingRemote = new Map<string, number>()
+  /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
+  private remoteTargetsCache: HostBridgeTarget[] = []
   private loaded = false
   private eventsNeeded = false
   private saveChain: Promise<void> = Promise.resolve()
@@ -227,6 +229,31 @@ export class SessionDispatcher {
     this.syncEventsNeeded()
   }
 
+  private applyRemoteTargets(rawRemotes: HostBridgeTarget[]): HostBridgeTarget[] {
+    const prevById = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
+    const remotes = rawRemotes.map((remote) => {
+      if (!remote.online && remote.projects.length === 0) {
+        const cached = prevById.get(remote.hostId)
+        if (cached && cached.projects.length > 0) {
+          return { ...remote, projects: cached.projects }
+        }
+      }
+      return remote
+    })
+    this.remoteTargetsCache = remotes
+    return remotes
+  }
+
+  private degradeCachedRemoteTargets(): HostBridgeTarget[] {
+    const degraded = this.remoteTargetsCache.map((target) => ({
+      ...target,
+      online: false,
+      load: null,
+    }))
+    this.remoteTargetsCache = degraded
+    return degraded
+  }
+
   /** The local host and every paired host; pairing grants access, so nothing is hidden. */
   async listTargets(): Promise<HostBridgeTarget[]> {
     const localProjects = this.deps
@@ -263,11 +290,16 @@ export class SessionDispatcher {
       },
     }
     if (!this.deps.bridge) return [localTarget]
-    const answer = await this.deps.bridge({ kind: 'list_targets' })
-    if (!answer.ok || !Array.isArray(answer.data)) {
-      return [localTarget]
+    let answer: HostBridgeAnswer
+    try {
+      answer = await this.deps.bridge({ kind: 'list_targets' })
+    } catch {
+      return [localTarget, ...this.degradeCachedRemoteTargets()]
     }
-    const remotes = answer.data as HostBridgeTarget[]
+    if (!answer.ok || !Array.isArray(answer.data)) {
+      return [localTarget, ...this.degradeCachedRemoteTargets()]
+    }
+    const remotes = this.applyRemoteTargets(answer.data as HostBridgeTarget[])
     return [localTarget, ...remotes]
   }
 
@@ -956,7 +988,18 @@ export class SessionDispatcher {
       }
       return
     }
+    if (event.kind === 'host_offline') {
+      this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
+        target.hostId === event.hostId ? { ...target, online: false, load: null } : target,
+      )
+      return
+    }
     if (event.kind === 'host_online') {
+      this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
+        target.hostId === event.hostId
+          ? { ...target, online: true, name: event.hostName.trim() || target.name }
+          : target,
+      )
       // Reconcile open dispatches on reconnect, in case one ended while the host was offline.
       const pending = [...this.dispatches.values()].filter(
         (item) => !item.settled && item.targetHostId === event.hostId,

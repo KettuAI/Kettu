@@ -43,7 +43,9 @@
     "hostOffline": "这台电脑没有连上，等它回来后再试。",
     "hostTimeout": "Kettu 没有及时得到响应，请重试。",
     "terminalNotAllowed": "这台电脑不允许设备使用它的终端。",
-    "windowRevoked": "当前窗口已断开连接，需要重新加载窗口。",
+    "windowRevoked": "当前窗口已断开连接，请重新加载窗口。后台运行中的任务不受影响。",
+    "windowRevokedTitle": "当前窗口已断开连接",
+    "windowRevokedHint": "重新加载窗口即可恢复连接，后台运行中的任务不受影响。",
     "viewCrashedTitle": "当前页面出现了异常",
     "viewCrashedBody": "渲染此页面时发生错误，你可以点击重试，或切换到其他页面。",
     "reloadWindow": "重新加载窗口",
@@ -129,7 +131,9 @@
     "collapseSection": "收起子章节",
     "popMove": "移动",
     "popGo": "跳转",
-    "closesOnPick": "点击后收起"
+    "closesOnPick": "点击后收起",
+    "resize": "调整目录宽度",
+    "resizeHint": "拖动以调整宽度，双击恢复默认。"
   },
   "themeRecovery": {
     "title": "已启用内置主题（安全模式）。",

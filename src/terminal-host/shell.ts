@@ -1,14 +1,35 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { access, constants, lstat, readlink, stat } from 'node:fs/promises'
+import { access, constants, lstat, readFile, readlink, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { ProxySettings } from '@shared/settings'
+import {
+  buildWindowsBashArgs,
+  gitBashCandidatesFromPath,
+  isPosixStyleShellPath,
+  isWindowsBashPath,
+  isWindowsGitBashGuiLauncher,
+  isWslBashPath,
+  normalizeWindowsShellPath,
+  parseWindowsTerminalDefaultProfile,
+  WINDOWS_GIT_BASH_ENV,
+  windowsTerminalSettingsPaths,
+} from '@shared/windows-shell'
 
 export interface ShellSpec {
   file: string
   args: string[]
   name: string // the program name, such as "zsh" or "pwsh"
+  /** Shell-specific environment defaults applied only when unset in the inherited environment. */
+  env?: Record<string, string>
+}
+
+export interface ResolveShellOptions {
+  /** Overrides file existence checks (used in unit tests across platforms). */
+  isFile?: (filePath: string) => Promise<boolean>
+  /** Overrides reading text files such as Windows Terminal settings.json. */
+  readFile?: (filePath: string) => Promise<string | null>
 }
 
 export type Environment = Record<string, string | undefined>
@@ -206,9 +227,210 @@ export async function probeWindowsAppExecutionAlias(
   })
 }
 
+async function defaultIsFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function defaultReadTextFile(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+function windowsGitBashFallbackCandidates(env: Environment): string[] {
+  const candidates: string[] = []
+  const pathVal = readEnv(env, 'PATH', 'win32') ?? ''
+  for (const rawEntry of pathVal.split(';')) {
+    const entry = normalizeWindowsShellPath(rawEntry)
+    if (!entry || !win32.isAbsolute(entry)) continue
+    const lower = entry.toLowerCase()
+    if (lower.includes('git') || lower.includes('msys') || lower.includes('cygwin')) {
+      candidates.push(...gitBashCandidatesFromPath(win32.join(entry, 'git.exe')))
+      candidates.push(win32.join(entry, 'bash.exe'))
+    }
+  }
+  const drive = (readEnv(env, 'SystemDrive', 'win32')?.trim() || 'C:').replace(/\\+$/, '')
+  const roots = [
+    readEnv(env, 'ProgramFiles', 'win32')
+      ? win32.join(normalizeWindowsShellPath(readEnv(env, 'ProgramFiles', 'win32')!), 'Git')
+      : null,
+    readEnv(env, 'ProgramFiles(x86)', 'win32')
+      ? win32.join(normalizeWindowsShellPath(readEnv(env, 'ProgramFiles(x86)', 'win32')!), 'Git')
+      : null,
+    readEnv(env, 'LOCALAPPDATA', 'win32')
+      ? win32.join(
+          normalizeWindowsShellPath(readEnv(env, 'LOCALAPPDATA', 'win32')!),
+          'Programs',
+          'Git',
+        )
+      : null,
+    readEnv(env, 'SCOOP', 'win32')
+      ? win32.join(
+          normalizeWindowsShellPath(readEnv(env, 'SCOOP', 'win32')!),
+          'apps',
+          'git',
+          'current',
+        )
+      : null,
+    readEnv(env, 'USERPROFILE', 'win32')
+      ? win32.join(
+          normalizeWindowsShellPath(readEnv(env, 'USERPROFILE', 'win32')!),
+          'scoop',
+          'apps',
+          'git',
+          'current',
+        )
+      : null,
+    win32.join(`${drive}\\`, 'Git'),
+  ]
+  for (const root of roots) {
+    if (!root) continue
+    candidates.push(win32.join(root, 'bin', 'bash.exe'))
+    candidates.push(win32.join(root, 'usr', 'bin', 'bash.exe'))
+  }
+  const seen = new Set<string>()
+  return candidates.filter((candidate) => {
+    const key = candidate.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+async function firstRunnableFile(
+  candidates: readonly string[],
+  isFile: (filePath: string) => Promise<boolean>,
+): Promise<string | null> {
+  for (const candidate of candidates) {
+    if (await isFile(candidate)) return candidate
+  }
+  return null
+}
+
+function windowsBashShellSpec(file: string): ShellSpec {
+  return {
+    file,
+    args: buildWindowsBashArgs('interactive'),
+    name: programName(file, 'win32'),
+    env: { ...WINDOWS_GIT_BASH_ENV },
+  }
+}
+
+async function resolveWindowsOverride(
+  rawOverride: string,
+  env: Environment,
+  log: ShellLog | undefined,
+  options: ResolveShellOptions,
+): Promise<ShellSpec> {
+  const normalized = normalizeWindowsShellPath(rawOverride)
+  const checkDisk = options.isFile !== undefined || process.platform === 'win32'
+  const isFile = options.isFile ?? defaultIsFile
+
+  if (isWslBashPath(normalized)) {
+    return { file: normalized, args: [], name: programName(normalized, 'win32') }
+  }
+
+  if (isWindowsGitBashGuiLauncher(normalized)) {
+    const candidates = gitBashCandidatesFromPath(normalized, { preferBinWrapper: true })
+    if (!checkDisk && candidates[0]) {
+      return windowsBashShellSpec(candidates[0])
+    }
+    const resolved = await firstRunnableFile(candidates, isFile)
+    if (resolved) {
+      log?.('info', 'Resolved Windows git-bash.exe launcher to console bash.exe', {
+        override: normalized,
+        file: resolved,
+      })
+      return windowsBashShellSpec(resolved)
+    }
+    throw new Error(
+      `Configured Git Bash launcher "${normalized}" opens a separate GUI window and cannot run inside an embedded terminal, and no console bash.exe was found beside it.`,
+    )
+  }
+
+  if (isWindowsBashPath(normalized)) {
+    if (isPosixStyleShellPath(normalized)) {
+      const detected = checkDisk
+        ? await firstRunnableFile(windowsGitBashFallbackCandidates(env), isFile)
+        : null
+      if (detected) {
+        log?.('info', 'Resolved POSIX bash path to installed Windows Git Bash', {
+          override: normalized,
+          file: detected,
+        })
+        return windowsBashShellSpec(detected)
+      }
+      throw new Error(
+        `Configured POSIX shell path "${normalized}" cannot run directly on Windows and no Git Bash installation was found.`,
+      )
+    }
+    if (checkDisk) {
+      if (await isFile(normalized)) {
+        return windowsBashShellSpec(normalized)
+      }
+      throw new Error(`Configured Git Bash executable was not found: "${normalized}".`)
+    }
+    return windowsBashShellSpec(normalized)
+  }
+
+  return { file: normalized, args: [], name: programName(normalized, 'win32') }
+}
+
+async function resolveWindowsTerminalDefaultGitBash(
+  env: Environment,
+  log: ShellLog | undefined,
+  options: ResolveShellOptions,
+): Promise<ShellSpec | null> {
+  const shouldRead = options.readFile !== undefined || process.platform === 'win32'
+  if (!shouldRead) return null
+  const settingsPaths = windowsTerminalSettingsPaths(env)
+  if (settingsPaths.length === 0) return null
+
+  const readText = options.readFile ?? defaultReadTextFile
+  const isFile = options.isFile ?? defaultIsFile
+
+  for (const settingsPath of settingsPaths) {
+    const raw = await readText(settingsPath)
+    if (raw === null) continue
+    const profile = parseWindowsTerminalDefaultProfile(raw, env)
+    if (!profile) continue
+    if (!profile.isGitBash) return null
+
+    const candidates = [
+      ...(profile.executable
+        ? gitBashCandidatesFromPath(profile.executable, { preferBinWrapper: true })
+        : []),
+      ...windowsGitBashFallbackCandidates(env),
+    ]
+    const resolved = await firstRunnableFile(candidates, isFile)
+    if (resolved) {
+      log?.('info', 'Resolved Windows default shell from Windows Terminal Git Bash profile', {
+        settingsPath,
+        profile: profile.profileName,
+        file: resolved,
+      })
+      return windowsBashShellSpec(resolved)
+    }
+    log?.(
+      'warn',
+      'Windows Terminal default profile is Git Bash but no runnable bash.exe was found; falling back to PowerShell',
+      { settingsPath, executable: profile.executable },
+    )
+    return null
+  }
+  return null
+}
+
 /**
  * The shell a new terminal runs: the program picked in Settings, else `$SHELL` as a login shell
- * on macOS and Linux, else pwsh when it is on PATH and Windows PowerShell otherwise.
+ * on macOS and Linux, else Windows Terminal's Git Bash profile when set, else pwsh when it is on
+ * PATH and Windows PowerShell otherwise.
  */
 export async function resolveShell(
   platform: Platform,
@@ -216,10 +438,16 @@ export async function resolveShell(
   override: string | null,
   findOnPath: FindOnPath,
   log?: ShellLog,
+  options: ResolveShellOptions = {},
 ): Promise<ShellSpec> {
   const loginArgs = platform === 'win32' ? [] : ['-l']
-  if (override) return { file: override, args: loginArgs, name: programName(override, platform) }
+  if (override) {
+    if (platform === 'win32') return resolveWindowsOverride(override, env, log, options)
+    return { file: override, args: loginArgs, name: programName(override, platform) }
+  }
   if (platform === 'win32') {
+    const wtGitBash = await resolveWindowsTerminalDefaultGitBash(env, log, options)
+    if (wtGitBash) return wtGitBash
     const pwsh = await findOnPath('pwsh.exe')
     if (pwsh) {
       log?.('info', 'Resolved Windows default shell to pwsh.exe', { file: pwsh })

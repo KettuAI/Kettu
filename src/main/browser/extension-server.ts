@@ -3,8 +3,8 @@
 // loopback TCP on Windows (and tests), and 768 KiB chunked request/event multiplexing.
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises'
-import { createServer, type Server, type Socket } from 'node:net'
+import { chmod, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import {
   normalizeExternalExtensionBrowserId,
@@ -223,6 +223,81 @@ export interface ExtensionServerOptions {
   connectFilePath?: string
 }
 
+const SOCKET_PROBE_TIMEOUT_MS = 500
+
+interface SocketIdentity {
+  dev: number
+  ino: number
+}
+
+function probeUnixSocket(
+  socketPath: string,
+  timeoutMs = SOCKET_PROBE_TIMEOUT_MS,
+): Promise<'live' | 'stale' | 'unknown'> {
+  return new Promise((resolve) => {
+    let settled = false
+    const socket = createConnection({ path: socketPath })
+    const finish = (status: 'live' | 'stale' | 'unknown') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.removeAllListeners()
+      socket.on('error', () => {})
+      socket.destroy()
+      resolve(status)
+    }
+    const timer = setTimeout(() => finish('live'), timeoutMs)
+    socket.once('connect', () => finish('live'))
+    socket.once('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ECONNREFUSED' || err.code === 'ENOENT') {
+        finish('stale')
+        return
+      }
+      finish('unknown')
+    })
+  })
+}
+
+function probeTcpPort(port: number, timeoutMs = SOCKET_PROBE_TIMEOUT_MS): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const socket = createConnection({ host: '127.0.0.1', port })
+    const finish = (live: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.removeAllListeners()
+      socket.on('error', () => {})
+      socket.destroy()
+      resolve(live)
+    }
+    const timer = setTimeout(() => finish(true), timeoutMs)
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+  })
+}
+
+function parseConnectTcpPort(content: string): number | null {
+  const lines = content.split(/\r?\n/)
+  if (lines[0]?.trim() !== 'kettu-browser-host 1') return null
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]?.trim()
+    if (!line?.startsWith('port=')) continue
+    const port = Number(line.slice('port='.length).trim())
+    if (Number.isInteger(port) && port > 0 && port <= 65535) return port
+  }
+  return null
+}
+
+function busyEndpointError(endpoint: string, cause?: unknown): NodeJS.ErrnoException {
+  const err = new Error(
+    `Extension IPC endpoint ${endpoint} is already in use by another running instance`,
+    cause !== undefined ? { cause } : undefined,
+  ) as NodeJS.ErrnoException
+  err.code = 'EADDRINUSE'
+  return err
+}
+
 export class ExtensionServer {
   private readonly appVersion: string
   private readonly env: NativeHostEnv
@@ -234,6 +309,8 @@ export class ExtensionServer {
   private server: Server | null = null
   private activeIpcPath: string | null = null
   private activeConnectFile: string | null = null
+  private writtenConnectContent: string | null = null
+  private ownedSocket: SocketIdentity | null = null
   private tcpPort: number | null = null
   private tcpToken: string | null = null
 
@@ -312,32 +389,93 @@ export class ExtensionServer {
     if (this.mode === 'unix') {
       const socketPath = this.customSocketPath ?? defaultUnixSocketPath(this.env)
       await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 })
-      await unlink(socketPath).catch(() => {})
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(socketPath, () => {
-          server.off('error', reject)
-          resolve()
+      try {
+        await this.listenUnix(server, socketPath)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'EADDRINUSE') throw err
+        const existing = await lstat(socketPath).catch((statErr: NodeJS.ErrnoException) => {
+          if (statErr.code === 'ENOENT') return null
+          throw statErr
         })
-      })
+        if (existing) {
+          if (!existing.isSocket()) {
+            throw new Error(`Extension IPC path ${socketPath} already exists and is not a socket`, {
+              cause: err,
+            })
+          }
+          const state = await probeUnixSocket(socketPath)
+          if (state !== 'stale') {
+            throw busyEndpointError(socketPath, err)
+          }
+          // Only unlink the stale socket if its inode did not change while we probed it.
+          const current = await lstat(socketPath).catch(() => null)
+          if (
+            current &&
+            current.isSocket() &&
+            current.dev === existing.dev &&
+            current.ino === existing.ino
+          ) {
+            await unlink(socketPath).catch((unlinkErr: NodeJS.ErrnoException) => {
+              if (unlinkErr.code !== 'ENOENT') throw unlinkErr
+            })
+          }
+        }
+        await this.listenUnix(server, socketPath)
+      }
       await chmod(socketPath, 0o600).catch(() => {})
+      const boundStat = await lstat(socketPath).catch(() => null)
+      const ownedSocket =
+        boundStat && boundStat.isSocket() ? { dev: boundStat.dev, ino: boundStat.ino } : null
+      try {
+        await this.writeConnectFile(`kettu-browser-host 1\nsocket=${socketPath}\n`)
+      } catch (err) {
+        if (await this.matchesOwnedSocket(socketPath, ownedSocket)) {
+          await new Promise<void>((resolve) => server.close(() => resolve()))
+          await unlink(socketPath).catch(() => {})
+        } else {
+          server.removeAllListeners('connection')
+          server.on('connection', (socket) => socket.destroy())
+          server.unref()
+        }
+        throw err
+      }
+      this.ownedSocket = ownedSocket
       this.activeIpcPath = socketPath
-      await this.writeConnectFile(`kettu-browser-host 1\nsocket=${socketPath}\n`)
     } else {
+      const connectPath = this.customConnectPath ?? connectDescriptorPath(this.env)
+      const existingConnect = await readFile(connectPath, 'utf8').catch(() => null)
+      if (existingConnect) {
+        const existingPort = parseConnectTcpPort(existingConnect)
+        if (existingPort !== null && (await probeTcpPort(existingPort))) {
+          throw busyEndpointError(`127.0.0.1:${existingPort}`)
+        }
+      }
       const token = randomBytes(32).toString('hex')
       await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', () => {
-          server.off('error', reject)
+        const onError = (err: Error) => {
+          server.off('listening', onListening)
+          reject(err)
+        }
+        const onListening = () => {
+          server.off('error', onError)
           resolve()
-        })
+        }
+        server.once('error', onError)
+        server.once('listening', onListening)
+        server.listen(0, '127.0.0.1')
       })
       const addr = server.address()
       const port = typeof addr === 'object' && addr ? addr.port : 0
+      try {
+        await this.writeConnectFile(`kettu-browser-host 1\nport=${port}\ntoken=${token}\n`)
+      } catch (err) {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+        throw err
+      }
       this.tcpPort = port
       this.tcpToken = token
       this.activeIpcPath = `127.0.0.1:${port}`
-      await this.writeConnectFile(`kettu-browser-host 1\nport=${port}\ntoken=${token}\n`)
     }
 
     this.server = server
@@ -353,21 +491,77 @@ export class ExtensionServer {
     this.connections.clear()
     this.defaultInstanceId = null
 
-    if (this.server) {
-      const srv = this.server
-      this.server = null
-      await new Promise<void>((resolve) => srv.close(() => resolve()))
-    }
-    if (this.mode === 'unix' && this.activeIpcPath) {
-      await unlink(this.activeIpcPath).catch(() => {})
-    }
-    if (this.activeConnectFile) {
-      await unlink(this.activeConnectFile).catch(() => {})
-      this.activeConnectFile = null
-    }
+    const srv = this.server
+    const ipcPath = this.activeIpcPath
+    const connectFile = this.activeConnectFile
+    const writtenConnect = this.writtenConnectContent
+    const ownedSocket = this.ownedSocket
+
+    this.server = null
     this.activeIpcPath = null
+    this.activeConnectFile = null
+    this.writtenConnectContent = null
+    this.ownedSocket = null
     this.tcpPort = null
     this.tcpToken = null
+
+    const ownsUnixSocket =
+      this.mode === 'unix' && ipcPath !== null
+        ? await this.matchesOwnedSocket(ipcPath, ownedSocket)
+        : false
+
+    if (srv) {
+      if (this.mode === 'unix' && !ownsUnixSocket) {
+        // Another instance replaced the socket path; calling `srv.close()` would let libuv unlink
+        // the replacement socket file. Stop accepting new clients and unref the orphaned handle.
+        srv.removeAllListeners('connection')
+        srv.on('connection', (socket) => socket.destroy())
+        srv.unref()
+      } else {
+        await new Promise<void>((resolve) => srv.close(() => resolve()))
+      }
+    }
+    if (this.mode === 'unix' && ipcPath && ownsUnixSocket) {
+      if (await this.matchesOwnedSocket(ipcPath, ownedSocket)) {
+        await unlink(ipcPath).catch(() => {})
+      }
+    }
+    if (connectFile && writtenConnect !== null && (this.mode !== 'unix' || ownsUnixSocket)) {
+      const current = await readFile(connectFile, 'utf8').catch(() => null)
+      if (current === writtenConnect) {
+        await unlink(connectFile).catch(() => {})
+      }
+    }
+  }
+
+  private listenUnix(server: Server, socketPath: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => {
+        server.off('listening', onListening)
+        reject(err)
+      }
+      const onListening = () => {
+        server.off('error', onError)
+        resolve()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(socketPath)
+    })
+  }
+
+  private async matchesOwnedSocket(
+    socketPath: string,
+    owned: SocketIdentity | null,
+  ): Promise<boolean> {
+    if (!owned) return false
+    const current = await lstat(socketPath).catch(() => null)
+    return (
+      current !== null &&
+      current.isSocket() &&
+      current.dev === owned.dev &&
+      current.ino === owned.ino
+    )
   }
 
   private async writeConnectFile(content: string): Promise<void> {
@@ -378,6 +572,7 @@ export class ExtensionServer {
       await chmod(filePath, 0o600).catch(() => {})
     }
     this.activeConnectFile = filePath
+    this.writtenConnectContent = content
   }
 
   private verifyTcpToken(candidate: string): boolean {

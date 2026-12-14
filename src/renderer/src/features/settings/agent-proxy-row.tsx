@@ -2,7 +2,8 @@
 // (Follow global / No proxy / Custom).
 
 import { useId, useRef, useState, type KeyboardEvent } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_AGENT_PROXY, DEFAULT_SETTINGS, type AgentProxyMode } from '@shared/settings'
 import {

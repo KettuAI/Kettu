@@ -12,6 +12,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type PatchBatch,
   type StopReason,
   type ThreadEntry,
   type TurnUsage,
@@ -53,6 +54,7 @@ import {
   CONTINUE_STAGGER_MS,
   entryHolds,
   fallbackTitle,
+  forkCut,
   forkSlice,
   isolateCopiedEntries,
   opensWithCommand,
@@ -73,7 +75,7 @@ import {
 import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
-import { historyPage } from './carried-context'
+import { formatHistoryTurn, historyPage } from './carried-context'
 import {
   EMPTY_SESSION,
   type PositionedEntry,
@@ -3015,6 +3017,66 @@ describe('agent-given session titles', () => {
     expect(listed.listSessions).not.toHaveBeenCalled()
     expect(s2.summary(started2).title).toBe('Explicit listed title')
     await s2.flush()
+  })
+
+  it('protects explicit start_session and custom titles from automatic title and self-subagent root overwrites (#5710)', async () => {
+    const sent = titleAgent({ ownTitles: 'sent' })
+    const { sessions } = manager({}, { agents: sent.agents, settings: titleSettings })
+    await sessions.load()
+
+    const caller = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const explicitId = await sessions.startFromTool(caller.id, {
+      prompt: 'Fix multi-agent title preservation',
+      title: 'Explicit Codex Subsession',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(sent.prompt).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(sessions.summary(explicitId).status).toBe('ready'))
+
+    const explicitTarget = sent.targets.get('acp-2')!
+    explicitTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [{ kind: 'title', title: 'root' }],
+    })
+    explicitTarget.apply({
+      patches: [],
+      effects: [{ kind: 'subagent', sessionId: 'acp-2', canCancel: true, title: 'root' }],
+    })
+    expect(sessions.summary(explicitId).title).toBe('Explicit Codex Subsession')
+    expect(sessions.sessionInfo(explicitId)?.title).toBe('Explicit Codex Subsession')
+
+    // After stop + send_message resume, the explicit title remains protected too.
+    await sessions.stopFromTool(explicitId, true)
+    await sessions.sendFromTool(explicitId, 'Continue task', undefined, false)
+    await vi.waitFor(() => expect(sent.prompt).toHaveBeenCalledTimes(2))
+    explicitTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [
+        { kind: 'title', title: 'root' },
+        { kind: 'subagent', sessionId: 'acp-2', canCancel: true, title: 'root' },
+      ],
+    })
+    expect(sessions.summary(explicitId).title).toBe('Explicit Codex Subsession')
+    expect(sessions.sessionInfo(explicitId)?.title).toBe('Explicit Codex Subsession')
+
+    // A user customTitle also blocks automatic title patches from mutating underlying thread title.
+    const manual = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Investigate reconnect issue' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(manual.id).status).toBe('ready'))
+    sessions.rename(manual.id, 'My Custom Title')
+    const manualTarget = sent.targets.get('acp-3')!
+    manualTarget.apply({
+      patches: [{ op: 'session.update', changes: { title: 'root' } }],
+      effects: [{ kind: 'title', title: 'root' }],
+    })
+    expect(sessions.summary(manual.id).title).toBe('My Custom Title')
+    sessions.rename(manual.id, null)
+    expect(sessions.summary(manual.id).title).toBe('Investigate reconnect issue')
+    await sessions.flush()
   })
 
   it('still auto-titles start_session without a title, unless renamed by the agent first', async () => {
@@ -8481,6 +8543,7 @@ describe('SessionManager.usages', () => {
         tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
         entry: async (id, entryId, images) => db.entry(id, entryId, images),
         write: async (id, change) => db.write(id, change),
+        origins: async () => [],
         putOrigin: async () => undefined,
       }
       const { sessions } = manager(
@@ -8540,6 +8603,345 @@ describe('SessionManager.usages', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('replays a completed Pi subagent whose stored thread holds only turn_end after restart while preserving completed state (#5741)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'parent-pi-5741',
+          agentId: 'pi',
+          acpSessionId: 'pi-parent-5741',
+          projectPath: '/repo',
+          title: 'Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await store.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    try {
+      const threads: Partial<ThreadStore> = {
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        origins: async () => [],
+        putOrigin: async () => undefined,
+      }
+
+      // First run: parent opens, subagent starts and finishes without ever being expanded.
+      const run1Targets = new Map<string, SessionTarget>()
+      const run1 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async (acpId: string) => {
+                  run1Targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:parent-1',
+                          markdown: 'Parent running',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => run1Targets.set(id, target),
+                unregister: (id: string) => run1Targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run1.sessions.load()
+      await run1.sessions.open('parent-pi-5741')
+
+      const parentTarget = run1Targets.get('pi-parent-5741')!
+      const childAcpId = 'pi-subagent:pi-parent-5741:run-finished-unopened'
+      parentTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            title: 'Inspect cache',
+            description: 'scout',
+            state: { kind: 'running' },
+          },
+        ],
+      })
+      parentTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          },
+        ],
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await run1.sessions.shutdown()
+      await store.flush()
+
+      const childSummary = run1.sessions
+        .list()
+        .find((item) => item.parentId === 'parent-pi-5741' && item.origin === 'subagent')
+      expect(childSummary).toBeDefined()
+      const childId = childSummary!.id
+
+      const persistedBefore = db.page(childId, null, null, 'refs', false)
+      expect(persistedBefore?.entries.map((entry) => entry.kind)).toEqual(['turn_end'])
+      expect(persistedBefore?.session.subagent?.stateKnown).toBe(true)
+      expect(persistedBefore?.session.subagent?.stopReason).toBe('end_turn')
+
+      // Second run (after restart): opening the never-expanded child replays its body and keeps
+      // its completed state.
+      let parentLoadedAfterRestart = false
+      const standaloneLoads: string[] = []
+      const run2Targets = new Map<string, SessionTarget>()
+      const run2 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => {
+                  parentLoadedAfterRestart = true
+                  return { config: [] }
+                },
+                loadStandaloneSubagent: async (acpId: string) => {
+                  standaloneLoads.push(acpId)
+                  run2Targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:child-body-1',
+                          markdown: 'Replayed subagent answer.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => run2Targets.set(id, target),
+                unregister: (id: string) => run2Targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run2.sessions.load()
+
+      const firstOpen = await run2.sessions.open(childId)
+      expect(standaloneLoads).toEqual([childAcpId])
+      expect(parentLoadedAfterRestart).toBe(false)
+      expect(firstOpen.entries.map((entry) => entry.kind)).toEqual(['agent', 'turn_end'])
+      expect(
+        firstOpen.entries.some(
+          (entry) => entry.kind === 'agent' && entry.markdown === 'Replayed subagent answer.',
+        ),
+      ).toBe(true)
+      expect(firstOpen.session.subagent?.stateKnown).toBe(true)
+      expect(firstOpen.session.subagent?.stopReason).toBe('end_turn')
+
+      // Subsequent open hits the cached thread without invoking loadStandaloneSubagent again.
+      const secondOpen = await run2.sessions.open(childId)
+      expect(standaloneLoads).toEqual([childAcpId])
+      expect(secondOpen.entries.map((entry) => entry.kind)).toEqual(['agent', 'turn_end'])
+      expect(secondOpen.session.subagent?.stopReason).toBe('end_turn')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('opens an imported OMP history gracefully when its recorded model was deleted (#5785)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'omp-imported-native',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-native-5785',
+          projectPath: '/repo',
+          title: 'Imported OMP native recovery',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          imported: true,
+        },
+        {
+          id: 'omp-imported-detached',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-detached-5785',
+          projectPath: '/repo',
+          title: 'Imported OMP detached fallback',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          imported: true,
+        },
+      ],
+    })
+    await store.flush()
+
+    const fallbackModelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'anthropic/claude-sonnet-4',
+      choices: [{ value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    }
+    const targets = new Map<string, SessionTarget>()
+    const closedProbes: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          name: () => 'OMP',
+          signedIn: () => {},
+          status: () => ({ capabilities: null, limits: [] }),
+          ensureReady: async () => ({
+            init: { capabilities: { loadSession: true, closeSession: true } },
+            connection: {
+              newSession: async () => ({
+                sessionId: 'omp-probe-1',
+                config: [fallbackModelOption],
+              }),
+              loadSession: async (acpId: string) => {
+                if (acpId === 'omp-acp-native-5785') {
+                  targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:omp-1',
+                          markdown: 'Recovered OMP conversation history.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return {
+                    config: [fallbackModelOption],
+                    modelFallback: {
+                      missingModel: 'anyrouter(gpt)/gpt-6.1-sol',
+                      fallbackModel: 'anthropic/claude-sonnet-4',
+                    },
+                  }
+                }
+                throw new AgentRequestError(
+                  'agent_error',
+                  'Could not restore model anyrouter(gpt)/gpt-6.1-sol',
+                )
+              },
+              register: (id: string, target: SessionTarget) => targets.set(id, target),
+              unregister: (id: string) => targets.delete(id),
+              closeSession: async (id: string) => {
+                closedProbes.push(id)
+              },
+              isClosed: false,
+            },
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Native recovery via modelFallback keeps the session live and ready on the fallback model.
+    const nativeSnap = await sessions.open('omp-imported-native')
+    expect(nativeSnap.session.status).toBe('ready')
+    expect(nativeSnap.session.error).toBeNull()
+    expect(nativeSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
+    expect(
+      nativeSnap.entries.some(
+        (e) => e.kind === 'agent' && e.markdown === 'Recovered OMP conversation history.',
+      ),
+    ).toBe(true)
+    expect(
+      nativeSnap.entries.some(
+        (e) =>
+          e.kind === 'notice' &&
+          e.severity === 'warning' &&
+          e.description?.includes('anyrouter(gpt)/gpt-6.1-sol') &&
+          e.description?.includes('Claude Sonnet 4'),
+      ),
+    ).toBe(true)
+
+    // 2. Direct `Could not restore model ...` error degrades gracefully without entering `failed`.
+    const detachedSnap = await sessions.open('omp-imported-detached')
+    expect(detachedSnap.session.status).toBe('closed')
+    expect(detachedSnap.session.error).toBeNull()
+    expect(detachedSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
+    expect(
+      detachedSnap.entries.some(
+        (e) =>
+          e.kind === 'notice' &&
+          e.severity === 'warning' &&
+          e.description?.includes('anyrouter(gpt)/gpt-6.1-sol'),
+      ),
+    ).toBe(true)
+    expect(closedProbes).toEqual(['omp-probe-1'])
   })
 })
 
@@ -12124,6 +12526,284 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(JSON.stringify(diagnostics.logEntries())).not.toContain('private-token-9921')
   })
 
+  it('reports suggestionSkippedReason at >= 80k tokens for fork suggestions and clears after context drops (#5295)', async () => {
+    const repo = path.join(dir, 'repo-pi-fork-suggest-80k')
+    await mkdir(repo, { recursive: true })
+    const piConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' }],
+      },
+    ]
+    const targets = new Map<string, SessionTarget>()
+    let nextUsed = 79_999
+    let createdCount = 0
+    const piConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: (acpId: string, next: SessionTarget) => {
+        targets.set(acpId, next)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `pi-80k-${++createdCount}`, config: piConfig }),
+      resumeSession: async () => ({ config: piConfig }),
+      forkSession: vi.fn(async () => ({ sessionId: 'pi-80k-fork', config: piConfig })),
+      setConfigOption: vi.fn(async () => piConfig),
+      collect: vi.fn(async () => ['Run targeted tests']),
+      removeHidden: vi.fn(async () => {}),
+      prompt: async (acpSessionId: string) => {
+        targets.get(acpSessionId)?.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: { usage: { used: nextUsed, size: 272_000, cost: null, tokens: null } },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const piRuntime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.8.0',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: piConnection,
+    }
+    const agents = {
+      has: (id: string) => id === 'pi',
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => piRuntime,
+      ensureReady: vi.fn(async () => piRuntime),
+    }
+
+    const hostSettings = { promptSuggestions: true }
+    const { sessions } = manager({}, { agents, settings: hostSettings })
+    await sessions.load()
+
+    // 1. 79,999 tokens: still allows fork suggestion and sets no skip reason.
+    nextUsed = 79_999
+    const session = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Turn under limit' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason ?? null).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
+
+    // 2. 80,000 tokens: skips fork suggestion and reports context_limit.
+    nextUsed = 80_000
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn at 80k limit' }])
+    await vi.waitFor(async () => {
+      const snap = await sessions.snapshot(session.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.suggestionSkippedReason).toBe('context_limit')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestion).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
+
+    // 3. After context drops below 80k (e.g. compaction), next eligible turn runs fork again and clears skip reason.
+    nextUsed = 24_000
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn after compact' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+
+    // 4. Disabled setting or backgrounded session at >= 80k must not report context_limit.
+    nextUsed = 94_000
+    hostSettings.promptSuggestions = false
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn with feature off' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+
+    hostSettings.promptSuggestions = true
+    const other = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Foreground session' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(other.id)).session.status).toBe('ready')
+    })
+    sessions.show([other.id], 'win-1')
+    await sessions.prompt(session.id, [{ type: 'text', text: 'Background turn over 80k' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
+    })
+    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
+    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('exposes confirmed effective reasoning effort on SessionSummary and clears it for non-reasoning models (#5447)', async () => {
+    const repo = path.join(dir, 'repo-summary-effective-effort')
+    await mkdir(repo, { recursive: true })
+    const reasoningConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-5.3-codex',
+        choices: [
+          { value: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+          { value: 'gpt-4o-mini', name: 'gpt-4o-mini' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Xhigh' },
+        ],
+      },
+    ]
+    const nonReasoningConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-4o-mini',
+        choices: [
+          { value: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+          { value: 'gpt-4o-mini', name: 'gpt-4o-mini' },
+        ],
+      },
+    ]
+    let currentConfig = reasoningConfig
+    let seq = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `codex-eff-${++seq}`, config: currentConfig }),
+      resumeSession: async () => ({ config: currentConfig }),
+      setConfigOption: vi.fn(async (_sid: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'model' && value === 'gpt-4o-mini') {
+          currentConfig = nonReasoningConfig
+          return currentConfig
+        }
+        currentConfig = currentConfig.map((opt) => (opt.id === optionId ? { ...opt, value } : opt))
+        return currentConfig
+      }),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          forkSession: false,
+          resumeSession: true,
+          deleteSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: (id: string) => id === 'codex',
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: vi.fn(async () => runtime),
+    }
+    const pushed: Array<{ id: string; effort: string | null | undefined }> = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        events: {
+          summary: (s: { id: string; effort?: string | null }) =>
+            pushed.push({ id: s.id, effort: s.effort }),
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Confirmed reasoning model exposes its effective effort on SessionSummary.
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Check effort summary' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    })
+    expect(sessions.summary(created.id).effort).toBe('high')
+
+    // 2. Updating effort pushes updated SessionSummary.effort immediately.
+    await sessions.setConfigOption(created.id, 'reasoning_effort', 'xhigh')
+    expect(sessions.summary(created.id).effort).toBe('xhigh')
+    expect(pushed.some((item) => item.id === created.id && item.effort === 'xhigh')).toBe(true)
+
+    // 3. Switching to a model without thought_level clears effort to null.
+    await sessions.setConfigOption(created.id, 'model', 'gpt-4o-mini')
+    expect(sessions.summary(created.id).effort).toBeNull()
+    expect(pushed.at(-1)).toEqual({ id: created.id, effort: null })
+
+    // 4. A session that starts on a non-reasoning model keeps effort as null.
+    currentConfig = nonReasoningConfig
+    const plain = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Plain model session' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(plain.id)).session.status).toBe('ready')
+    })
+    expect(sessions.summary(plain.id).effort).toBeNull()
+  })
+
   it('scopes promptSuggestions to foreground user sessions, skips third-party Claude providers, and pauses backgrounded Claude sessions', async () => {
     const repo = path.join(dir, 'repo-prompt-suggestions-scope')
     await mkdir(repo, { recursive: true })
@@ -13341,6 +14021,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -13496,6 +14177,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       {},
       {
         options: optionsStore,
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -15358,7 +16040,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
     }[] = []
     const fx = await setupAgyFixture({ agyStore: async () => subagents })
     try {
-      // 1. Persistent daemon background command (`stillRunning.commands > 0`).
+      // 1. Persistent daemon background command (kept on session.background, passive in stillRunning).
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'start server' }])
       await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
@@ -15380,10 +16062,19 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.status).toBe('ready')
-        expect(summary?.stillRunning?.commands).toBe(1)
+        expect(summary?.stillRunning).toBeNull()
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.background).toEqual([
+          expect.objectContaining({
+            id: 'bg-daemon-1',
+            kind: 'shell',
+            status: 'running',
+            daemon: true,
+          }),
+        ])
       })
 
       await expect(
@@ -15402,9 +16093,11 @@ describe('Antigravity full-access switching under prompts, background work, and 
           status: 'failed',
         },
       })
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.stillRunning).toBeNull()
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.background?.[0]?.status).toBe('failed')
       })
 
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -28642,6 +29335,7 @@ describe('evict poisoned agy acp subprocess on empty model table or model lookup
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -28717,6 +29411,7 @@ describe('evict poisoned agy acp subprocess on empty model table or model lookup
     const { sessions } = manager(
       {},
       {
+        timings: { agyPoisonRetryBackoffMs: [] },
         agents: {
           name: () => 'Google Antigravity',
           has: () => true,
@@ -29077,6 +29772,347 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       cause: 'turn_failed',
       description: 'stream interrupted mid-reply',
     })
+  })
+})
+
+describe('dismissNotice for recovered turn_failed cards (#5765)', () => {
+  it('validates eligibility, persists dismissal, broadcasts across watchers, and survives cold reopen and replay', async () => {
+    const repo = path.join(dir, 'repo-5765-dismiss')
+    await mkdir(repo, { recursive: true })
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+      putOrigin: async () => {},
+    }
+
+    let registeredTarget: SessionTarget | null = null
+    let shouldFail = true
+    const patchEvents: Array<{ batch: PatchBatch; ports: string[] }> = []
+    const capabilities = {
+      resumeSession: false,
+      loadSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: SessionTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-5765', config: [] }),
+      loadSession: async () => {
+        if (registeredTarget) {
+          registeredTarget.apply({
+            patches: [
+              { op: 'thread.reset' },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'user',
+                  id: 'e:replayed-u1',
+                  content: [{ type: 'text', text: 'do the task' }],
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'e:replayed-a1',
+                  markdown: 'Retry succeeded',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        return { config: [] }
+      },
+      prompt: async () => {
+        if (shouldFail) throw new Error('temporary 503')
+        if (registeredTarget) {
+          const id = registeredTarget.context().nextId()
+          registeredTarget.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id,
+                  markdown: 'Retry succeeded',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const makeManager = () =>
+      manager(
+        {},
+        {
+          threads,
+          timings: { flushMs: 0, checkpointMs: 5 },
+          events: {
+            patches: (batch, ports) => {
+              patchEvents.push({ batch, ports: [...ports] })
+            },
+          },
+          agents: {
+            name: () => 'Claude Code',
+            has: () => true,
+            isDisabled: () => false,
+            status: () => ({ state: 'ready', capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+
+    const first = makeManager()
+    await first.sessions.load()
+
+    const created = await first.sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'do the task' }],
+    })
+    const sid = created.id
+    first.sessions.watch(sid, 'win-desktop')
+    first.sessions.watch(sid, 'paired-phone')
+
+    await vi.waitFor(() => {
+      expect(first.sessions.summary(sid).lastTurn?.reason).toBe('failed')
+    })
+
+    const initialEntries = (await first.sessions.snapshot(sid)).entries
+    const failedNotice = initialEntries.find(
+      (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> =>
+        entry.kind === 'notice' && entry.cause === 'turn_failed',
+    )
+    expect(failedNotice).toBeDefined()
+
+    // 1. Trailing unrecovered turn_failed notice cannot be dismissed; missing entry throws not_found.
+    await expect(first.sessions.dismissNotice(sid, failedNotice!.id)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(first.sessions.dismissNotice(sid, 'e:missing')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+
+    // 2. Retry succeeds -> notice becomes recovered and can be dismissed.
+    shouldFail = false
+    await first.sessions.retry(sid)
+    await vi.waitFor(() => {
+      expect(first.sessions.summary(sid).status).toBe('ready')
+      expect(first.sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+    })
+
+    patchEvents.length = 0
+    await first.sessions.dismissNotice(sid, failedNotice!.id)
+    await vi.waitFor(() => {
+      expect(
+        patchEvents.some(
+          (item) =>
+            item.ports.includes('win-desktop') &&
+            item.ports.includes('paired-phone') &&
+            item.batch.patches.some(
+              (p) =>
+                p.op === 'entry.update' &&
+                p.id === failedNotice!.id &&
+                'dismissed' in p.changes &&
+                p.changes.dismissed === true,
+            ),
+        ),
+      ).toBe(true)
+    })
+
+    // 3. Repeated dismiss is idempotent and emits no duplicate error or patch.
+    const countBeforeRepeat = patchEvents.length
+    await first.sessions.dismissNotice(sid, failedNotice!.id)
+    expect(patchEvents.length).toBe(countBeforeRepeat)
+
+    await first.sessions.flush()
+    first.sessions.shutdown()
+
+    // 4. After restart, reopening the session preserves dismissed: true from storage.
+    const second = makeManager()
+    await second.sessions.load()
+    const reopened = await second.sessions.open(sid)
+    const persistedNotice = reopened.entries.find((entry) => entry.id === failedNotice!.id)
+    expect(persistedNotice).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+
+    // 5. Re-attaching via loadSession replay (ReplayKeeper) keeps the dismissed flag intact.
+    await second.sessions.attachEarly(sid)
+    const afterReplayNotice = (await second.sessions.snapshot(sid)).entries.find(
+      (entry) => entry.id === failedNotice!.id,
+    )
+    expect(afterReplayNotice).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+
+    // 6. Cold-stored (non-live) session supports dismissing a recovered notice and refuses trailing active ones.
+    const coldId = 'sess-cold-5765'
+    const baseNow = Date.now()
+    const coldRecoveredNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:cold-recovered',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'upstream 502',
+      cause: 'turn_failed',
+      after: 'e:cold-u1',
+    }
+    const coldActiveNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:cold-active',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'upstream 503',
+      cause: 'turn_failed',
+      after: 'e:cold-u2',
+    }
+    storedThreads.set(coldId, {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-cold-5765' },
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'e:cold-u1', content: [{ type: 'text', text: 'first' }] },
+        },
+        { pos: 1, entry: coldRecoveredNotice },
+        {
+          pos: 2,
+          entry: {
+            kind: 'agent',
+            id: 'e:cold-a1',
+            markdown: 'Recovered',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 3,
+          entry: { kind: 'user', id: 'e:cold-u2', content: [{ type: 'text', text: 'second' }] },
+        },
+        { pos: 4, entry: coldActiveNotice },
+      ],
+      setAside: [],
+    })
+    const existingIndex = await second.file.load()
+    second.file.save({
+      version: 1,
+      sessions: [
+        ...existingIndex.sessions,
+        {
+          id: coldId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-cold-5765',
+          projectPath: repo,
+          title: 'Cold session',
+          createdAt: baseNow,
+          updatedAt: baseNow,
+          lastViewedAt: baseNow,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await second.file.flush()
+
+    const third = makeManager()
+    await third.sessions.load()
+    const coldSnapBefore = await third.sessions.open(coldId)
+    third.sessions.watch(coldId, 'cold-win')
+    third.sessions.watch(coldId, 'cold-phone')
+
+    await expect(third.sessions.dismissNotice(coldId, 'e:cold-active')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    patchEvents.length = 0
+    await third.sessions.dismissNotice(coldId, 'e:cold-recovered')
+    expect(patchEvents).toContainEqual({
+      batch: {
+        sessionId: coldId,
+        seq: coldSnapBefore.seq + 1,
+        patches: [{ op: 'entry.update', id: 'e:cold-recovered', changes: { dismissed: true } }],
+      },
+      ports: ['cold-win', 'cold-phone'],
+    })
+
+    const coldSnapAfter = await third.sessions.open(coldId)
+    expect(coldSnapAfter.entries.find((e) => e.id === 'e:cold-recovered')).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+    expect(coldSnapAfter.entries.find((e) => e.id === 'e:cold-active')).not.toHaveProperty(
+      'dismissed',
+      true,
+    )
+    third.sessions.shutdown()
+    second.sessions.shutdown()
   })
 })
 
@@ -31768,6 +32804,11 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       effects: [{ kind: 'waitingBackground', waiting: true }],
     })
     expect(sessions.summary(created.id).attention).toBe('none')
+    expect(sessions.summary(created.id).stillRunning).toEqual({
+      commands: 0,
+      subagents: 1,
+      reportsBack: true,
+    })
     expect(attentions).toEqual([])
 
     // Phase 2: Worker finishes (waiting), preview dev server shell runs, coordinator wakes up and delivers summary.
@@ -31784,6 +32825,7 @@ describe('waitingBackground completion notification and unread state (#5478)', (
                 kind: 'shell',
                 title: 'Preview server',
                 status: 'running',
+                daemon: true,
                 startedAt: clock - 2_000,
                 endedAt: null,
                 summary: null,
@@ -31810,8 +32852,9 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       effects: [{ kind: 'waitingBackground', waiting: true }],
     })
 
-    // Session is not in foreground -> marked unread and emits turn-ended attention once.
+    // Session is not in foreground -> marked unread, clears stillRunning so unread blue dot is not hidden, and emits turn-ended attention once.
     expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
     expect(attentions).toHaveLength(1)
     expect(attentions[0]).toMatchObject({
       sessionId: created.id,
@@ -31966,5 +33009,663 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     expect(attentions).toHaveLength(2)
     expect(attentions[1]!.body).toBe('Follow-up summary ready.')
+  })
+
+  it('notifies unread and suppresses background-dots stillRunning for ordinary sessions running only a passive daemon preview server (#5796)', async () => {
+    const repo = path.join(dir, 'repo-daemon-preview')
+    await mkdir(repo, { recursive: true })
+
+    const attentions: Array<{ sessionId: string; kind: string; body: string }> = []
+    const hold = makeHoldAgent()
+    let clock = 1_764_400_200_000
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: hold.agents,
+        now: () => clock,
+        events: {
+          attention: (sessionId, kind, _title, body) => {
+            attentions.push({ sessionId, kind, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Start local preview server' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // Ordinary (non-Swarm) session starts a passive daemon preview server and replies.
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            background: [
+              {
+                id: 'preview-1',
+                kind: 'shell',
+                title: 'npm run preview',
+                command: 'npm run preview',
+                status: 'running',
+                daemon: true,
+                startedAt: clock,
+                endedAt: null,
+                summary: null,
+                stopCapability: 'process_tree',
+                outputReadable: true,
+              },
+            ],
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-preview',
+            markdown: 'Preview server is running at http://127.0.0.1:4179/.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    // Fires turn-ended notification + unread blue dot, with stillRunning === null (no grey 9-dots).
+    expect(attentions).toHaveLength(1)
+    expect(attentions[0]).toMatchObject({
+      sessionId: created.id,
+      kind: 'turn-ended',
+      body: 'Preview server is running at http://127.0.0.1:4179/.',
+    })
+    expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
+
+    // Prompt resolves cleanly while the passive daemon keeps running on session.background.
+    clock += 2_000
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(sessions.summary(created.id).stillRunning).toBeNull()
+    expect(sessions.summary(created.id).attention).toBe('unread')
+    expect(attentions).toHaveLength(1)
+    expect((await sessions.snapshot(created.id))?.session.background).toEqual([
+      expect.objectContaining({ id: 'preview-1', status: 'running', daemon: true }),
+    ])
+  })
+})
+
+describe('reviving stored sessions ignores stale subagent metadata on non-subagent origins (#5839)', () => {
+  it('clears stale persisted subagent metadata when reviving a user session while keeping a real child subagent intact', async () => {
+    const repo = path.join(dir, 'repo-5839')
+    await mkdir(repo, { recursive: true })
+    const log = (): void => {}
+    const parentId = 'codex-user-5839'
+    const childId = 'codex-child-5839'
+    const staleSubagent = {
+      description: null,
+      canCancel: true,
+      stateKnown: true,
+      stopReason: 'end_turn' as const,
+    }
+    const childSubagent = {
+      description: 'Investigate test failure',
+      canCancel: true,
+      stateKnown: true,
+      stopReason: 'end_turn' as const,
+    }
+    const records: SessionRecord[] = [
+      {
+        id: parentId,
+        agentId: 'codex',
+        projectPath: repo,
+        acpSessionId: 'codex-parent-acp-5839',
+        title: 'Parent Codex session',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: 2,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      {
+        id: childId,
+        agentId: 'codex',
+        projectPath: repo,
+        acpSessionId: 'codex-child-acp-5839',
+        title: 'Child worker',
+        createdAt: 1,
+        updatedAt: 2,
+        lastViewedAt: null,
+        parentId,
+        origin: 'subagent',
+        description: 'Investigate test failure',
+        branch: null,
+      },
+    ]
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: records })
+    await file.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, () => Date.UTC(2026, 11, 14))
+    try {
+      db.write(parentId, {
+        head: { agentId: 'codex', acpSessionId: 'codex-parent-acp-5839' },
+        session: {
+          title: 'Parent Codex session',
+          config: [],
+          commands: [],
+          usage: null,
+          subagent: staleSubagent,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+          turnCache: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'user',
+              id: 'u:1',
+              content: [{ type: 'text', text: 'Run two helpers and report back' }],
+            },
+          },
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'a:1',
+              markdown: 'Done.',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+      db.write(childId, {
+        head: { agentId: 'codex', acpSessionId: 'codex-child-acp-5839' },
+        session: {
+          title: 'Child worker',
+          config: [],
+          commands: [],
+          usage: null,
+          subagent: childSubagent,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+          turnCache: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'agent',
+              id: 'a:child-1',
+              markdown: 'Reported back to parent.',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+
+      const threads: Partial<ThreadStore> = {
+        load: async (id) => db.load(id),
+        window: async (id, linkless) => {
+          const encoded = db.windowEncoded(id, linkless ?? false)
+          if (!encoded) return null
+          const read =
+            encoded.kind === 'parsed'
+              ? encoded.thread
+              : await decodeThreadLoad(encoded.payload, () => {})
+          return read as StoredWindow | null
+        },
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        find: async () => ({ matches: [], capped: false, indexing: null }),
+      }
+
+      const { sessions } = manager(
+        {},
+        {
+          agents: { readConfig: async () => [] },
+          threads,
+        },
+      )
+      await sessions.load()
+
+      // Offline stored snapshots already drop stale subagent metadata on non-subagent sessions.
+      const offlineParent = await sessions.open(parentId)
+      expect(offlineParent.session.origin).toBe('user')
+      expect(offlineParent.session.subagent).toBeNull()
+
+      // Reviving the user session through a real host operation (refreshModels -> revive -> fill)
+      // must keep session.subagent null and scrub the stale persisted metadata from SQLite.
+      await sessions.refreshModels(parentId)
+      const liveParent = await sessions.snapshot(parentId)
+      expect(liveParent.session.origin).toBe('user')
+      expect(liveParent.session.subagent).toBeNull()
+
+      // A genuine child subagent revived via fill() must preserve its persisted subagent metadata.
+      const internals = sessions as unknown as {
+        revive(id: string): Promise<{ lastWrite: Promise<boolean> }>
+      }
+      await internals.revive(childId)
+      const liveChild = await sessions.snapshot(childId)
+      expect(liveChild.session.origin).toBe('subagent')
+      expect(liveChild.session.subagent).toEqual(childSubagent)
+
+      await sessions.shutdown()
+      expect(db.load(parentId)?.session.subagent).toBeNull()
+      expect(db.load(childId)?.session.subagent).toEqual(childSubagent)
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('multi-compaction forkCut and empty-answer request_user_input reconciliation', () => {
+  it('forkCut slices pre-compaction replies across multiple auto-compactions and post-turn_end autonomous turns', () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Turn 1' }] },
+      {
+        kind: 'agent',
+        id: 'm:msg_pre_1',
+        markdown: 'Done.',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:1', stopReason: 'end_turn', durationMs: 100 },
+      // Autonomous post-compaction continuation without a user entry between turns.
+      { kind: 'compaction', id: 'c:1', status: 'completed', summary: '' },
+      {
+        kind: 'agent',
+        id: 'm:msg_pre_2',
+        markdown: 'After first compact',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:2', stopReason: 'end_turn', durationMs: 120 },
+      { kind: 'user', id: 'u:2', content: [{ type: 'text', text: 'Turn 3' }] },
+      { kind: 'compaction', id: 'c:2', status: 'completed', summary: '' },
+      {
+        kind: 'agent',
+        id: 'm:msg_mid_3',
+        markdown: 'Working...',
+        attachments: [],
+        streaming: false,
+      },
+      {
+        kind: 'agent',
+        id: 'm:msg_post_3',
+        markdown: 'Done.',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:3', stopReason: 'end_turn', durationMs: 150 },
+    ]
+    const thread = {
+      order: entries.map((e) => e.id),
+      byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+    }
+
+    const firstCut = forkCut(thread, 'm:msg_pre_1')
+    expect(firstCut).not.toBeNull()
+    expect(firstCut!.point).toEqual({ messageId: 'msg_pre_1', text: 'Done.', occurrence: 1 })
+    expect(firstCut!.entries.map((e) => e.id)).toEqual(['u:1', 'm:msg_pre_1', 'e:1'])
+
+    const secondCut = forkCut(thread, 'm:msg_pre_2')
+    expect(secondCut).not.toBeNull()
+    expect(secondCut!.point).toEqual({
+      messageId: 'msg_pre_2',
+      text: 'After first compact',
+      occurrence: 1,
+    })
+    expect(secondCut!.entries.map((e) => e.id)).toEqual([
+      'u:1',
+      'm:msg_pre_1',
+      'e:1',
+      'c:1',
+      'm:msg_pre_2',
+      'e:2',
+    ])
+
+    // True mid-turn intermediate agent message (no turn_end before the next agent message) is still rejected.
+    expect(() => forkCut(thread, 'm:msg_mid_3')).toThrow(HostError)
+    // Latest turn still returns null unless forcePoint is requested.
+    expect(forkCut(thread, 'm:msg_post_3')).toBeNull()
+    expect(forkCut(thread, 'm:msg_post_3', true)?.point).toEqual({
+      messageId: 'msg_post_3',
+      text: 'Done.',
+      occurrence: 2,
+    })
+  })
+
+  it('reconciles completed request_user_input with empty answers out of pendingRequests, awaiting_permission, asking, and history', async () => {
+    const repo = path.join(dir, 'repo-5850-empty-answers')
+    await mkdir(repo, { recursive: true })
+    let sessionTarget: SessionTarget | null = null
+    let finishTurn!: () => void
+    const waitingCalls: Array<[string, boolean]> = []
+    const codexModeConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        category: 'mode',
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'agent', name: 'Agent' },
+        ],
+      },
+    ]
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        close: () => {},
+        newSession: async () => ({ sessionId: 'codex-step-1', config: codexModeConfig }),
+        loadSession: async () => ({ config: codexModeConfig }),
+        resumeSession: async () => ({ config: codexModeConfig }),
+        prompt: async () => {
+          await new Promise<void>((resolve) => {
+            finishTurn = resolve
+          })
+          return { stopReason: 'end_turn' as StopReason }
+        },
+        cancel: async () => {},
+        setConfigOption: async () => codexModeConfig,
+        register: (_id: string, target: SessionTarget) => {
+          sessionTarget = target
+        },
+        unregister: () => {},
+      },
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Codex',
+      isDisabled: () => false,
+      readConfig: async () => [],
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const taskHooks = {
+      current: {
+        sessionCreated: () => {},
+        turnStarted: () => {},
+        turnEnded: () => {},
+        turnLimit: () => {},
+        waiting: (sid: string, waiting: boolean) => {
+          waitingCalls.push([sid, waiting])
+        },
+        sessionGone: () => {},
+        working: () => true,
+      },
+    }
+    const { sessions } = manager({}, { agents, task: taskHooks })
+    await sessions.load()
+    const created = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Step',
+      prompt: 'Ask if needed then report',
+      task: { taskId: 'task-1', roundId: 'round-1', stepId: 'plan' },
+    })
+    await vi.waitFor(() => expect(sessionTarget).not.toBeNull())
+
+    // 1. Live blocking request_user_input puts the session in awaiting_permission and reports pending details.
+    const askEntry: Extract<ThreadEntry, { kind: 'tool' }> = {
+      kind: 'tool',
+      id: 't:ask-1',
+      title: 'request_user_input',
+      toolKind: 'other',
+      status: 'pending',
+      question: 'Confirm target branch?',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const permissionPromise = sessionTarget!.requestPermission(
+      {
+        toolCallId: 'ask-1',
+        toolEntryId: 't:ask-1',
+        output: { patches: [{ op: 'entry.add', entry: askEntry }], effects: [] },
+        options: [
+          { id: 'answer:0', name: 'dev', kind: 'allow_once' },
+          { id: 'other', name: 'Other', kind: 'reject_once' },
+        ],
+        questions: [
+          {
+            header: 'Branch',
+            question: 'Confirm target branch?',
+            multiSelect: false,
+            options: [{ label: 'dev' }],
+            allowsText: true,
+            secret: false,
+          },
+        ],
+      },
+      new AbortController().signal,
+    )
+    expect(sessions.hasPending(created.id)).toBe(true)
+    expect(sessions.pendingRequests(created.id)).toEqual([
+      {
+        id: expect.any(String),
+        entryId: 't:ask-1',
+        summary: 'Confirm target branch?',
+      },
+    ])
+    expect((await sessions.snapshot(created.id)).session.status).toBe('awaiting_permission')
+    expect(waitingCalls).toContainEqual([created.id, true])
+
+    // 2. When the tool settles directly with empty `{ answers: {} }`, pendingRequests/asking/awaiting_permission clear.
+    sessionTarget!.apply({
+      patches: [
+        {
+          op: 'entry.update',
+          id: 't:ask-1',
+          changes: {
+            content: [{ type: 'markdown', markdown: '{"answers":{}}' }],
+          },
+        },
+      ],
+      effects: [],
+    })
+    await expect(permissionPromise).resolves.toEqual({ answers: [] })
+    expect(sessions.hasPending(created.id)).toBe(false)
+    expect(sessions.pendingRequests(created.id)).toEqual([])
+    expect((await sessions.snapshot(created.id)).session.status).toBe('running')
+    expect(waitingCalls.at(-1)).toEqual([created.id, false])
+
+    // 3. Session history must not report the settled empty-answer question as pending.
+    const page = await sessions.historyTurnPage(created.id, undefined, 5)
+    expect(page.turns).toHaveLength(1)
+    const rendered = formatHistoryTurn(page.turns[0]!, 'Codex', 8192)
+    expect(rendered).toContain('[tool: request_user_input (completed)]')
+    expect(rendered).not.toContain('(pending)')
+
+    finishTurn()
+    await sessions.shutdown()
+  })
+
+  it('archiveCompletedSubsessions archives idle direct children while preserving running, excluded, and unrelated sessions (#5825)', async () => {
+    let finishBusy: () => void = () => {}
+    let nextId = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({
+        sessionId: `acp-batch-${++nextId}`,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'agent',
+            choices: [
+              { value: 'read-only', name: 'Read-only' },
+              { value: 'workspace-write', name: 'Workspace write' },
+              { value: 'agent', name: 'Agent' },
+              { value: 'agent-full-access', name: 'Full access' },
+            ],
+          },
+        ],
+      })),
+      setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) => [
+        {
+          id: optionId,
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value,
+          choices: [
+            { value: 'read-only', name: 'Read-only' },
+            { value: 'workspace-write', name: 'Workspace write' },
+            { value: 'agent', name: 'Agent' },
+            { value: 'agent-full-access', name: 'Full access' },
+          ],
+        },
+      ],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: vi.fn(async (_acpId: string, content: { type: string; text?: string }[]) => {
+        const text = content.find((c) => c.type === 'text')?.text ?? ''
+        if (text.includes('stay-busy')) {
+          await new Promise<void>((resolve) => {
+            finishBusy = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const unrelated = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+
+    const doneChild = await sessions.startFromTool(parent.id, {
+      prompt: 'finish fast',
+      title: 'Done child',
+      options: {},
+      report: false,
+    })
+    const excludedChild = await sessions.startFromTool(parent.id, {
+      prompt: 'finish fast too',
+      title: 'Excluded child',
+      options: {},
+      report: false,
+    })
+    const busyChild = await sessions.startFromTool(parent.id, {
+      prompt: 'stay-busy',
+      title: 'Busy child',
+      options: {},
+      report: false,
+    })
+
+    await vi.waitFor(() => {
+      expect(sessions.summary(doneChild).status).toBe('ready')
+      expect(sessions.summary(excludedChild).status).toBe('ready')
+      expect(sessions.summary(busyChild).status).toBe('running')
+    })
+
+    const res = await sessions.archiveCompletedSubsessions(parent.id, {
+      excludeIds: [excludedChild],
+    })
+    expect(res.archived).toEqual([{ id: doneChild, title: 'Done child' }])
+    expect(res.skipped).toEqual(
+      expect.arrayContaining([
+        { id: excludedChild, title: 'Excluded child', reason: 'excluded' },
+        { id: busyChild, title: 'Busy child', reason: 'still running (running)' },
+      ]),
+    )
+    expect(sessions.summary(doneChild).archivedAt).not.toBeNull()
+    expect(sessions.summary(excludedChild).archivedAt).toBeNull()
+    expect(sessions.summary(busyChild).archivedAt).toBeNull()
+    expect(sessions.summary(unrelated.id).archivedAt).toBeNull()
+
+    finishBusy()
+    await sessions.shutdown()
   })
 })

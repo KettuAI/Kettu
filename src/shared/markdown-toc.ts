@@ -8,6 +8,92 @@ import { buildLineStarts, lineNumberAtOffset } from './markdown-scroll-anchor'
 /** Minimum heading count required to show the collapsible Table of Contents entry. */
 export const MIN_TOC_HEADINGS = 2
 
+/** Default width (px) for the docked Table of Contents card. */
+export const DEFAULT_TOC_WIDTH = 248
+
+/** Minimum user-resized width (px) for the docked Table of Contents card. */
+export const MIN_TOC_WIDTH = 180
+
+/** Maximum user-resized width (px) for the docked Table of Contents card. */
+export const MAX_TOC_WIDTH = 380
+
+/** Single keyboard Arrow step (px) when resizing the TOC; Shift moves four times as far. */
+export const TOC_WIDTH_KEY_STEP = 16
+
+/** Local layout storage key persisting the user's docked Table of Contents width. */
+export const TOC_WIDTH_STORAGE_KEY = 'kettu:markdown-toc-width'
+
+/** Minimal storage surface compatible with localStorage and layoutStorage across runtimes. */
+export interface TocWidthStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+/** Clamps a desired docked TOC width (px) into `[MIN_TOC_WIDTH, MAX_TOC_WIDTH]`. */
+export function clampTocWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_TOC_WIDTH
+  return Math.round(Math.min(MAX_TOC_WIDTH, Math.max(MIN_TOC_WIDTH, width)))
+}
+
+/** Resolves a horizontal drag delta (px) on the right edge of the docked TOC into a clamped width. */
+export function dragTocWidth(startWidth: number, deltaX: number): number {
+  if (!Number.isFinite(startWidth) || !Number.isFinite(deltaX)) return clampTocWidth(startWidth)
+  return clampTocWidth(startWidth + deltaX)
+}
+
+/**
+ * Resolves a keyboard press on the docked TOC resizer: `Home` resets to `DEFAULT_TOC_WIDTH`,
+ * `ArrowLeft`/`ArrowRight` step the clamped width, and other keys return `undefined`.
+ */
+export function stepTocWidth(
+  currentWidth: number,
+  key: string,
+  shiftKey = false,
+): number | undefined {
+  if (key === 'Home') return DEFAULT_TOC_WIDTH
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight') return undefined
+  const base = clampTocWidth(currentWidth)
+  const step = (shiftKey ? 4 : 1) * TOC_WIDTH_KEY_STEP
+  return clampTocWidth(base + (key === 'ArrowRight' ? step : -step))
+}
+
+/** Parses and validates a raw persisted docked TOC width string, falling back to `DEFAULT_TOC_WIDTH`. */
+export function parseStoredTocWidth(raw: string | null | undefined): number {
+  if (typeof raw !== 'string') return DEFAULT_TOC_WIDTH
+  const trimmed = raw.trim()
+  if (trimmed === '') return DEFAULT_TOC_WIDTH
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed)) return DEFAULT_TOC_WIDTH
+  return clampTocWidth(parsed)
+}
+
+/** Reads and validates the persisted docked TOC width from storage, guarding unavailable storage. */
+export function readStoredTocWidth(
+  storage: Pick<TocWidthStorage, 'getItem'> | null | undefined,
+): number {
+  if (!storage) return DEFAULT_TOC_WIDTH
+  try {
+    return parseStoredTocWidth(storage.getItem(TOC_WIDTH_STORAGE_KEY))
+  } catch {
+    return DEFAULT_TOC_WIDTH
+  }
+}
+
+/** Clamps and persists the docked TOC width to storage, returning the clamped width. */
+export function writeStoredTocWidth(
+  storage: Pick<TocWidthStorage, 'setItem'> | null | undefined,
+  width: number,
+): number {
+  const clamped = clampTocWidth(width)
+  if (!storage) return clamped
+  try {
+    storage.setItem(TOC_WIDTH_STORAGE_KEY, String(clamped))
+  } catch {
+    // Storage may be full or restricted; keep the clamped in-memory width.
+  }
+  return clamped
+}
+
 export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
 /** A single extracted Markdown heading (H1-H6). */

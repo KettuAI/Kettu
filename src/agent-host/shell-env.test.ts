@@ -12,6 +12,7 @@ import {
   EnvironmentService,
   extractNoProxyHost,
   mergeLoopbackNoProxy,
+  resolveShellEnvironment,
   stripProxyEnv,
 } from './shell-env'
 
@@ -367,5 +368,74 @@ describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => 
 
     service.setOwnRelayUrl(null)
     expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
+
+    service.setOwnRelayUrls(['https://home.relay.internal:4443', 'https://10.20.30.40:8443'])
+    expect(service.agentEnv().NO_PROXY).toBe(
+      '.corp.local,localhost,127.0.0.1,::1,home.relay.internal,10.20.30.40',
+    )
+    expect(service.agentEnv('claude-code').NO_PROXY).toBe(
+      '.ai.local,localhost,127.0.0.1,::1,home.relay.internal,10.20.30.40',
+    )
+    service.setOwnRelayUrls([])
+    expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
+  })
+})
+
+describe('Windows Git Bash propagation through EnvironmentService (#5867)', () => {
+  it('resolves Git Bash env on win32 and updates live when terminalShellPath changes', async () => {
+    const existingFiles = new Set(['c:\\program files\\git\\bin\\bash.exe'])
+    const existingDirs = new Set(['c:\\program files\\git\\cmd', 'c:\\program files\\git\\bin'])
+    const gitBashFs = {
+      isFile: async (filePath: string) => existingFiles.has(filePath.toLowerCase()),
+      isDir: async (dirPath: string) => existingDirs.has(dirPath.toLowerCase()),
+      readFile: async () => null,
+    }
+    const toolchainFs = {
+      isDir: async () => false,
+      isFile: async () => false,
+      readDir: async () => [],
+    }
+
+    const warnings: string[] = []
+    const resolved = await resolveShellEnvironment({
+      platform: 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: 'C:\\Windows\\System32',
+        ProgramFiles: 'C:\\Program Files',
+      },
+      terminalShellPath: 'C:\\Program Files\\Git\\git-bash.exe',
+      toolchainFs,
+      gitBashFs,
+      onGitBashWarning: (warning) => warnings.push(warning),
+    })
+
+    expect(warnings).toEqual([])
+    expect(resolved.env.SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(resolved.env.CLAUDE_CODE_GIT_BASH_PATH).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(resolved.env.CHERE_INVOKING).toBe('1')
+    expect(resolved.env.MSYS2_PATH_TYPE).toBe('inherit')
+
+    const service = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: 'C:\\Windows\\System32',
+        ProgramFiles: 'C:\\Program Files',
+      },
+      gitBashFs,
+      resolve: (opts) => resolveShellEnvironment({ ...opts, toolchainFs }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    await service.ready()
+    expect(service.agentEnv().SHELL).toBeUndefined()
+    expect(service.agentEnv().CLAUDE_CODE_GIT_BASH_PATH).toBe(
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+    )
+
+    await service.setTerminalShellPath('C:\\Program Files\\Git\\git-bash.exe')
+    expect(service.agentEnv().SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(service.agentEnv().CHERE_INVOKING).toBe('1')
   })
 })

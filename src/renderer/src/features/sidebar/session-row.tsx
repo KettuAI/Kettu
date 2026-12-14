@@ -56,6 +56,7 @@ import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
@@ -176,8 +177,9 @@ export const SessionRow = memo(function SessionRow({
   )
   const userExpanded = useViewStore((s) => s.expandedParents[summary.id])
   const hasChildren = children.length > 0 || hasSwarmRows
+  const swarmActive = swarmMembers.some((member) => member.working || member.needsYou)
   const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const expanded = hasChildren && (userExpanded ?? (hasSwarmRows || childActive))
+  const expanded = hasChildren && (userExpanded ?? (swarmActive || childActive))
   const nestedCount = children.length + swarmMembers.length
   // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
   // rows highlight themselves instead of their coordinator.
@@ -395,6 +397,7 @@ export const SessionRow = memo(function SessionRow({
           ...view,
           hosts: sidebarHosts(),
           away: awayHosts(),
+          globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
           shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
         },
         useSessionsStore.getState().byId,
@@ -566,19 +569,7 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && (
-          <SessionIndicator
-            status={status}
-            expiring={expiring}
-            collapseEmpty={
-              hasDraft ||
-              Boolean(botBadgeLabel) ||
-              Boolean(remoteHostPill) ||
-              Boolean(dirTag) ||
-              showProjectPinMark
-            }
-          />
-        )}
+        {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
       </RowEnd>
     </RowBody>
   )

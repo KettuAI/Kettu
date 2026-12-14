@@ -55,6 +55,15 @@ const started = startRemoteHost(
           }
           return
         }
+        if (message?.type === 'remote-host:open-rd-viewer') {
+          const port = ports[0]
+          if (port && typeof message.hostId === 'string' && message.hostId.length > 0) {
+            started.openRemoteDesktopViewer(message.hostId, message.params, channel(port))
+          } else {
+            port?.close()
+          }
+          return
+        }
         if (message?.type !== 'remote-host:port' && message?.type !== 'remote-host:host-port') {
           return listener(message)
         }

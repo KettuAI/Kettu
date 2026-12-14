@@ -121,7 +121,7 @@ export function resolveCodexHome(
   return codexHome ? p.resolve(home, codexHome) : p.join(home, '.codex')
 }
 
-async function readCodexConfig(file: string): Promise<Record<string, unknown>> {
+export async function readCodexConfig(file: string): Promise<Record<string, unknown>> {
   let text: string
   try {
     text = await readFile(file, 'utf8')

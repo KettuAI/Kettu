@@ -1,9 +1,9 @@
 import type { CSSProperties } from 'react'
 import { ComputerIcon, ServerStack01Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { getBrandAsset } from './brand-icons'
 
-const LOCAL_MONOGRAM_IDS = new Set(['magpie'])
 const LOCAL_COMPUTER_IDS = new Set(['cliproxy', 'cliproxyapi', 'local'])
 const CUSTOM_SERVER_IDS = new Set(['custom', 'corp'])
 
@@ -51,13 +51,24 @@ export function ProviderMark({
   const box = boxSize ?? size
   const boxStyle: CSSProperties = { width: box, height: box }
   const isLocalProxy = local || isLocal
-  const candidates = [icon, id, presetId]
+  const candidates = [icon, id, presetId, name]
   const rawKey = (icon ?? id ?? presetId ?? '').trim().toLowerCase()
 
   if (!plain) {
     for (const candidate of candidates) {
       const asset = getBrandAsset(candidate)
       if (!asset) continue
+      if (asset.kind === 'agent') {
+        return (
+          <span
+            aria-hidden
+            className="relative grid shrink-0 place-items-center text-primary"
+            style={boxStyle}
+          >
+            <AgentMark agent={asset.agent} size={size} dot={null} />
+          </span>
+        )
+      }
       if (asset.kind === 'img') {
         return (
           <span
@@ -94,20 +105,6 @@ export function ProviderMark({
 
   const tileStyle = { '--kmp-s': `${size}px` } as CSSProperties
   const iconSize = Math.max(11, Math.round(size * 0.62))
-
-  if (LOCAL_MONOGRAM_IDS.has(rawKey)) {
-    return (
-      <span
-        aria-hidden
-        className="relative grid shrink-0 place-items-center text-primary"
-        style={boxStyle}
-      >
-        <span className="kmp-tile" style={tileStyle}>
-          {monogramOf(name || rawKey)}
-        </span>
-      </span>
-    )
-  }
 
   if (LOCAL_COMPUTER_IDS.has(rawKey) || (isLocalProxy && !name)) {
     return (

@@ -25,9 +25,17 @@ import {
   PROTECTED_TOP_LAYER_CLASS,
   type ProtectedSurfaceKind,
   type ProtectedSurfaceScope,
+  type RectBox,
 } from '@renderer/lib/protected-surface-core'
+import {
+  activateTopLayer,
+  deactivateTopLayer,
+  nextTopLayerId,
+  notifyTopLayerGeometryChange,
+} from '@renderer/lib/top-layer'
 
 import { ProtectedPortalContext, useProtectedContainer } from './protected-surface-context'
+import { useHostModalLayerId } from './top-layer-context'
 
 export { ProtectedPortalContext, useProtectedContainer }
 
@@ -86,6 +94,7 @@ function wrapWithScope(scope: ProtectedSurfaceScope, children: ReactNode): React
 }
 
 interface OverlayHostRecord {
+  layerId: string
   host: HTMLDivElement
   shadowRoot: ShadowRoot
   topLayer: HTMLDivElement
@@ -95,6 +104,7 @@ interface OverlayHostRecord {
 }
 
 function createOverlayHostRecord(surface: ProtectedSurfaceKind): OverlayHostRecord {
+  const layerId = nextTopLayerId('protected-modal')
   const host = document.createElement('div')
   host.setAttribute('data-kettu-protected', 'overlay')
   host.setAttribute('data-protected-surface', surface)
@@ -115,10 +125,11 @@ function createOverlayHostRecord(surface: ProtectedSurfaceKind): OverlayHostReco
     kind: surface,
     mode: 'overlay',
   })
-  return { host, shadowRoot, topLayer, rootEl, cleanupMirror, cleanupRegistry }
+  return { layerId, host, shadowRoot, topLayer, rootEl, cleanupMirror, cleanupRegistry }
 }
 
 function destroyOverlayHostRecord(record: OverlayHostRecord): void {
+  deactivateTopLayer(record.layerId)
   hideTopLayer(record.topLayer)
   record.cleanupRegistry()
   record.cleanupMirror()
@@ -160,7 +171,13 @@ export function useProtectedOverlayContainer(
       record.host.setAttribute('data-protected-surface', surface)
     }
 
-    if (open) showTopLayer(record.topLayer)
+    if (open) {
+      activateTopLayer({
+        id: record.layerId,
+        element: record.topLayer,
+        tier: 'protected-modal',
+      })
+    }
   }, [shouldLive, open, surface])
 
   useEffect(() => {
@@ -333,6 +350,7 @@ function ElevatedInlineSurface({
   className?: string
   children: ReactNode
 }) {
+  const ownerModalId = useHostModalLayerId()
   const slotHostRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const nodesRef = useRef<ElevatedSurfaceNodes | null>(null)
@@ -344,6 +362,7 @@ function ElevatedInlineSurface({
   useLayoutEffect(() => {
     const slotHost = slotHostRef.current
     if (!slotHost || typeof document === 'undefined') return
+    const layerId = nextTopLayerId('protected-elevated')
 
     // Shadow root on the flow placeholder blocks theme CSS from hiding or collapsing the slot.
     const slotShadow = slotHost.shadowRoot ?? slotHost.attachShadow({ mode: 'open' })
@@ -382,14 +401,37 @@ function ElevatedInlineSurface({
       mode: 'inline',
     })
 
+    let visibleRect: RectBox | null = null
+    const readVisibleRect = (): RectBox | null => visibleRect
+    const setVisibleRect = (next: RectBox | null): void => {
+      const prev = visibleRect
+      visibleRect = next
+      if (ownerModalId) return
+      const changed =
+        (prev === null) !== (next === null) ||
+        (prev !== null &&
+          next !== null &&
+          (Math.abs(prev.left - next.left) >= 1 ||
+            Math.abs(prev.top - next.top) >= 1 ||
+            Math.abs(prev.right - next.right) >= 1 ||
+            Math.abs(prev.bottom - next.bottom) >= 1))
+      if (changed) notifyTopLayerGeometryChange()
+    }
+
+    const hideElevated = (): void => {
+      setVisibleRect(null)
+      deactivateTopLayer(layerId)
+      hideTopLayer(topLayer)
+    }
+
     const syncGeometry = (): void => {
-      if (isPlaceholderSuppressed(slotHost)) {
-        hideTopLayer(topLayer)
+      if (isPlaceholderSuppressed(slotHost, root)) {
+        hideElevated()
         return
       }
       const rect = slotHost.getBoundingClientRect()
       if (rect.width <= 0) {
-        hideTopLayer(topLayer)
+        hideElevated()
         return
       }
       frame.style.width = `${rect.width}px`
@@ -406,7 +448,7 @@ function ElevatedInlineSurface({
           }
         }
       }
-      const nextRect =
+      const nextRect: RectBox =
         height !== rect.height
           ? {
               left: rect.left,
@@ -425,15 +467,41 @@ function ElevatedInlineSurface({
               height: rect.height,
             }
       const clips = collectAncestorClipRects(slotHost)
-      const geometry = computeClippedViewportRect(nextRect, clips, {
-        width: window.innerWidth,
-        height: window.innerHeight,
-      })
+      const viewport = { width: window.innerWidth, height: window.innerHeight }
+      const geometry = computeClippedViewportRect(nextRect, clips, viewport)
       if (!geometry.visible) {
-        hideTopLayer(topLayer)
+        hideElevated()
         return
       }
-      showTopLayer(topLayer)
+      let visLeft = 0
+      let visTop = 0
+      let visRight = viewport.width
+      let visBottom = viewport.height
+      for (const clip of clips) {
+        visLeft = Math.max(visLeft, clip.left)
+        visTop = Math.max(visTop, clip.top)
+        visRight = Math.min(visRight, clip.right)
+        visBottom = Math.min(visBottom, clip.bottom)
+      }
+      const interLeft = Math.max(nextRect.left, visLeft)
+      const interTop = Math.max(nextRect.top, visTop)
+      const interRight = Math.min(nextRect.right, visRight)
+      const interBottom = Math.min(nextRect.bottom, visBottom)
+      setVisibleRect({
+        left: interLeft,
+        top: interTop,
+        right: interRight,
+        bottom: interBottom,
+        width: Math.max(0, interRight - interLeft),
+        height: Math.max(0, interBottom - interTop),
+      })
+      activateTopLayer({
+        id: layerId,
+        element: topLayer,
+        tier: 'elevated-inline',
+        ownerId: ownerModalId,
+        getRect: readVisibleRect,
+      })
       frame.style.transform = `translate3d(${geometry.left}px, ${geometry.top}px, 0)`
       frame.style.clipPath = geometry.clipPath
     }
@@ -476,6 +544,10 @@ function ElevatedInlineSurface({
 
     const slotObserver = new ResizeObserver(syncGeometry)
     slotObserver.observe(slotHost)
+    // Re-evaluate suppression when a Base UI portal mounts or unmounts inside this surface's root.
+    const ownOverlayObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(syncGeometry) : null
+    ownOverlayObserver?.observe(root, { childList: true })
 
     nodesRef.current = { topHost, topLayer, root, frame, spacer, syncGeometry }
     setPortalTarget({ frame, root })
@@ -490,15 +562,16 @@ function ElevatedInlineSurface({
       window.removeEventListener('transitionend', syncGeometry, { capture: true })
       unsubscribeSuppression()
       slotObserver.disconnect()
+      ownOverlayObserver?.disconnect()
       nodesRef.current = null
-      hideTopLayer(topLayer)
+      hideElevated()
       cleanupRegistry()
       cleanupTopMirror()
       cleanupSlotMirror()
       topHost.remove()
       setPortalTarget(null)
     }
-  }, [surface])
+  }, [surface, ownerModalId])
 
   useLayoutEffect(() => {
     const content = contentRef.current

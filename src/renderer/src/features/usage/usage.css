@@ -1195,13 +1195,24 @@
 .k-u-trend {
   min-height: 316px;
 }
+.k-u-trend > .k-u-card__head {
+  align-items: flex-start;
+  height: auto;
+  min-height: 40px;
+  padding: 9px 14px;
+}
+.k-u-trend > .k-u-card__head h3 {
+  flex: none;
+  line-height: 22px;
+}
 .k-u-legend {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: calc(2px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
   min-width: 0;
   margin-left: auto;
-  overflow: hidden;
 }
 .k-u-legend__item {
   display: inline-flex;
@@ -1243,6 +1254,7 @@ button.k-u-legend__item:hover {
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
+  height: 22px;
   margin-left: 4px;
   font-size: var(--text-small);
   white-space: nowrap;

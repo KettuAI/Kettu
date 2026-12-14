@@ -3,6 +3,7 @@
 
 import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isProviderKeyQuota } from '@shared/agent-providers'
 import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -142,6 +143,14 @@ export function ProviderListTable({
                 ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
                 : null
             : null
+        const balanceTitle =
+          !provider.isLocal && provider.balance && !provider.balance.error
+            ? provider.balance.unlimited
+              ? t('providers.detail.balance.keyUnlimitedTooltip')
+              : isProviderKeyQuota(provider.balance, provider.balanceSpec)
+                ? t('providers.detail.balance.keyQuotaGroup')
+                : undefined
+            : undefined
 
         return (
           <div
@@ -194,7 +203,9 @@ export function ProviderListTable({
                   {t('providers.list.actionRetry')}
                 </SetButton>
               ) : balance ? (
-                <span className="kmp-num">{balance}</span>
+                <span className="kmp-num" title={balanceTitle}>
+                  {balance}
+                </span>
               ) : (
                 <span className="kmp-faint">—</span>
               )}

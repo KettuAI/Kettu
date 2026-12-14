@@ -164,6 +164,7 @@ import {
   scanParentFileForSubagentMeta,
   subagentFallbackNoticeOutput,
   subagentModelPatch,
+  subagentTitleRepairPatch,
   type InspectReply,
   type SubagentDiffItem,
 } from './subagents'
@@ -221,6 +222,10 @@ interface Proc {
   used: boolean
   /** The end of what it wrote to stderr, which says why a start failed. */
   stderr: string
+  /** Last non-JSON line written to stdout before startup completed, as fallback start context. */
+  stdoutGarbage: string | null
+  /** Last error notification emitted by an extension before the process exited. */
+  lastNotifyError: string | null
 }
 
 /** Outcome emitted by Kettu's Pi extension after invoking `ctx.navigateTree`. */
@@ -759,8 +764,18 @@ export class PiConnection implements AgentConnection {
       if (session.proc === proc) session.proc = null
       const failure = signal?.aborted
         ? (signal.reason ?? new Error('Aborted'))
-        : this.startError(error, proc)
+        : this.startError(error, proc, start)
       void this.stop(session, proc)
+      if (!signal?.aborted && start.kind === 'resume' && session.id) {
+        this.dropPending(session.id)
+        if (
+          error instanceof PiClosed ||
+          (failure instanceof AgentRequestError && failure.code === RESOURCE_NOT_FOUND)
+        ) {
+          this.files.delete(session.id)
+          this.selectedLeaves.delete(session.id)
+        }
+      }
       if (start.kind === 'fork' && session.file && session.file !== start.file) {
         const file = session.file
         session.file = null
@@ -1340,7 +1355,7 @@ export class PiConnection implements AgentConnection {
         offset: 0,
         forkResolved: false,
         skippedParentCount: 0,
-        mapper: new SessionMapper(cwd),
+        mapper: new SessionMapper(cwd, undefined, { ignoreSessionInfo: true }),
         watcher: null,
         debounce: null,
         reading: false,
@@ -1363,6 +1378,7 @@ export class PiConnection implements AgentConnection {
         asyncId: parsed.asyncId,
         childId: parsed.childId,
         childRunId: rec?.childRunId,
+        segments: parsed.segments,
       })
       if (resolved) {
         tail.file = resolved.realFile
@@ -1418,7 +1434,10 @@ export class PiConnection implements AgentConnection {
       asyncId: parsed.asyncId,
       childId: parsed.childId,
       childRunId: registryRec?.childRunId ?? scanned.childRunId,
+      segments: parsed.segments,
     })
+
+    const cleanTitle = registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId
 
     if (resolved) {
       const stored = await readPiSessionEntries(resolved.realFile).catch(() => null)
@@ -1429,9 +1448,10 @@ export class PiConnection implements AgentConnection {
           scanned.parentEntryIds,
           resolved.isFork,
         )
-        const mapper = new SessionMapper(cwd)
+        const mapper = new SessionMapper(cwd, undefined, { ignoreSessionInfo: true })
         let emittedConversation = false
         for (const entry of prepared.entries) {
+          if (entry.type === 'session_info') continue
           const shown = this.deliver(sessionId, (ctx) => mapper.entry(entry, ctx))
           if (shown) emittedConversation = true
         }
@@ -1440,11 +1460,12 @@ export class PiConnection implements AgentConnection {
             subagentFallbackNoticeOutput(
               ctx,
               sessionId,
-              registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId,
+              cleanTitle,
               'Forked from parent session context.',
             ),
           )
         }
+        this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
         const model = prepared.model ?? registryRec?.model ?? scanned.model ?? null
         if (model) {
           this.deliver(sessionId, (ctx) => subagentModelPatch(ctx, model))
@@ -1459,6 +1480,7 @@ export class PiConnection implements AgentConnection {
       const reply = await this.inspectSubagentViaRpc(parent, parsed.asyncId, parsed.childId)
       if (reply) {
         this.deliver(sessionId, (ctx) => mapInspectReplyToOutput(ctx, sessionId, reply).output)
+        this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
         return { config: [], ...this.harness() }
       }
     }
@@ -1468,10 +1490,11 @@ export class PiConnection implements AgentConnection {
       subagentFallbackNoticeOutput(
         ctx,
         sessionId,
-        registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId,
+        cleanTitle,
         'Subagent session details are unavailable offline.',
       ),
     )
+    this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
     return { config: [], ...this.harness() }
   }
 
@@ -1589,6 +1612,8 @@ export class PiConnection implements AgentConnection {
       coldStartMs: null,
       used: false,
       stderr: '',
+      stdoutGarbage: null,
+      lastNotifyError: null,
     }
     child.stderr?.on('data', (chunk: Buffer | string) => {
       proc.stderr = `${proc.stderr}${String(chunk)}`.slice(-STDERR_TAIL)
@@ -1596,8 +1621,13 @@ export class PiConnection implements AgentConnection {
     proc.rpc = new PiRpc(child.stdin!, child.stdout!, {
       event: (event) => this.enqueue(session, proc, event),
       traffic: (direction, message) => this.hooks.traffic(direction, message),
-      garbage: (line) =>
-        this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`),
+      garbage: (line) => {
+        const trimmed = line.trim()
+        if (trimmed !== '' && proc.coldStartMs === null) {
+          proc.stdoutGarbage = trimmed.slice(0, 300)
+        }
+        this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`)
+      },
     })
     void proc.rpc.closed.then(() => this.exited(session, proc))
     proc.ready = this.handshake(session, proc, start).then(() => {
@@ -1656,9 +1686,14 @@ export class PiConnection implements AgentConnection {
             { type: 'set_model', provider: target.provider, modelId: target.id },
             START_TIMEOUT_MS,
           )
-          .then(() => {
+          .then(async () => {
             session.model = target
             session.mapper.setContextWindow(target.contextWindow)
+            await this.refresh(session, proc).catch(() => {})
+            if (!session.model) {
+              session.model = target
+              session.mapper.setContextWindow(target.contextWindow)
+            }
           })
           .catch(() => {})
       }
@@ -1686,7 +1721,16 @@ export class PiConnection implements AgentConnection {
   }
 
   private config(session: Session): ConfigOption[] {
-    return configOptions(session)
+    const piProvider = session.options.providerLaunch?.piProvider
+    const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
+    const isProviderModel = Boolean(
+      piProvider &&
+      wantedModelId &&
+      session.model?.provider === piProvider.providerKey &&
+      session.model?.id === wantedModelId,
+    )
+    const customLevels = isProviderModel ? session.options.providerLaunch?.effortLevels : undefined
+    return configOptions({ ...session, customLevels })
   }
 
   private pushConfig(session: Session): void {
@@ -1723,7 +1767,8 @@ export class PiConnection implements AgentConnection {
       return session.proc
     }
     const file = session.hidden ? null : await this.fileOf(session.id, session.cwd)
-    const proc = await this.launch(session, { kind: 'resume', file })
+    const start: Start = { kind: 'resume', file }
+    const proc = await this.launch(session, start)
     session.proc = proc
     try {
       await proc.ready
@@ -1733,22 +1778,39 @@ export class PiConnection implements AgentConnection {
       }
     } catch (error) {
       if (session.proc === proc) session.proc = null
-      const failure = this.startError(error, proc)
+      const failure = this.startError(error, proc, start)
       void this.stop(session, proc)
+      if (!session.hidden && session.id) {
+        this.dropPending(session.id)
+        if (
+          error instanceof PiClosed ||
+          (failure instanceof AgentRequestError && failure.code === RESOURCE_NOT_FOUND)
+        ) {
+          this.files.delete(session.id)
+          this.selectedLeaves.delete(session.id)
+        }
+      }
       throw failure
     }
     return proc
   }
 
   /** Why a start failed, with what pi wrote about it when it went without answering. */
-  private startError(error: unknown, proc: Proc): Error {
+  private startError(error: unknown, proc: Proc, start?: Start): Error {
     if (error instanceof AgentRequestError) return error
     if (error instanceof PiClosed) {
-      const said = proc.stderr.trim().split('\n').pop()?.trim()
+      const said =
+        proc.stderr.trim().split('\n').pop()?.trim() ||
+        proc.lastNotifyError ||
+        proc.stdoutGarbage ||
+        ''
+      const notFound = /no (?:\w+\s+)?session found/i.test(proc.stderr)
+      const resumeExited = start?.kind === 'resume' && !this.done && !proc.stopping
       return new AgentRequestError(
         'agent_error',
         said ? t('pi.start.failedWith', { reason: said }) : t('pi.start.failed'),
-        /no session found/i.test(proc.stderr) ? RESOURCE_NOT_FOUND : null,
+        notFound ? RESOURCE_NOT_FOUND : null,
+        resumeExited ? { piResumeExited: true } : undefined,
       )
     }
     return commandError(error)
@@ -2317,6 +2379,13 @@ export class PiConnection implements AgentConnection {
         }
         return true
       case 'notify':
+        if (
+          request.notifyType === 'error' &&
+          typeof request.message === 'string' &&
+          request.message.trim() !== ''
+        ) {
+          proc.lastNotifyError = request.message.trim().slice(0, 300)
+        }
         return false
       case 'select':
       case 'confirm':
@@ -2972,6 +3041,7 @@ export class PiConnection implements AgentConnection {
           asyncId: parsed.asyncId,
           childId: parsed.childId,
           childRunId: rec?.childRunId,
+          segments: parsed.segments,
         })
         if (resolved) {
           tail.file = resolved.realFile
@@ -3088,12 +3158,19 @@ export class PiConnection implements AgentConnection {
         const filtered = filterForkedSubagentEntries(result.entries, parentIds, tail.isFork)
         tail.skippedParentCount += filtered.skippedParentCount
         toEmit = filtered.entries
-        if (toEmit.length > 0 || (!tail.isFork && filtered.skippedParentCount === 0)) {
+        if (
+          toEmit.length > 0 ||
+          result.entries.length > filtered.skippedParentCount ||
+          (!tail.isFork && filtered.skippedParentCount === 0)
+        ) {
           tail.forkResolved = true
         }
+      } else {
+        toEmit = result.entries.filter((entry) => entry.type !== 'session_info')
       }
 
       for (const entry of toEmit) {
+        if (entry.type === 'session_info') continue
         this.deliver(tail.sessionId, (ctx) => tail.mapper.entry(entry, ctx))
       }
       const model = extractModelFromEntries(toEmit)

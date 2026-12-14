@@ -1,6 +1,8 @@
 // Keeps the pull requests and issues a window shows current with tiered cadence:
 // active board references refresh within 30s-60s, while non-board references stay heavily cached.
 
+import { classifyReferenceErrorMessage } from '@shared/git'
+
 /** How often an open reference pinned on the board is read again when checks are pending or just shown. */
 export const BOARD_REFERENCE_PENDING_MS = 30_000
 /** How often an open steady-state reference pinned on the board is read again. */
@@ -15,9 +17,38 @@ export const REFERENCE_RESYNC_MS = 30_000
 export const MAX_WATCHED_REFERENCES = 60
 
 const TICK_MS = 15_000
+const TRANSIENT_RETRY_STEPS_MS = [3_000, 10_000, 30_000, 60_000] as const
 const RETRY_BOARD_MS = 30_000
 const RETRY_MS = 60_000
 const RETRY_MAX_MS = 30 * 60_000
+
+function isTransientReferenceError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    if ('data' in error) {
+      const data = (error as { data?: unknown }).data
+      if (typeof data === 'object' && data !== null && 'reason' in data) {
+        const reason = (data as { reason?: unknown }).reason
+        if (typeof reason === 'string') return reason === 'network' || reason === 'timeout'
+      }
+    }
+    if ('code' in error && (error as { code?: unknown }).code === 'timeout') {
+      return true
+    }
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return message !== '' && classifyReferenceErrorMessage(message) === 'network'
+}
+
+function failureBackoffMs(count: number, isBoard: boolean, transient: boolean): number {
+  if (transient) {
+    const step = TRANSIENT_RETRY_STEPS_MS[count - 1]
+    if (step !== undefined) return step
+    const tailBase = TRANSIENT_RETRY_STEPS_MS[TRANSIENT_RETRY_STEPS_MS.length - 1]!
+    return Math.min(tailBase * 2 ** (count - TRANSIENT_RETRY_STEPS_MS.length), RETRY_MAX_MS)
+  }
+  const base = isBoard ? RETRY_BOARD_MS : RETRY_MS
+  return Math.min(base * 2 ** (count - 1), RETRY_MAX_MS)
+}
 
 export interface ReferenceWatchDeps {
   now: () => number
@@ -63,6 +94,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   const subscribers = new Map<string, { all: string[]; board: Set<string> }>()
   const failures = new Map<string, { count: number; retryAt: number }>()
   let timer: ReturnType<typeof setTimeout> | null = null
+  let timerAt = Infinity
   let sweeping = false
   let pendingSweep: SweepRequest | null = null
 
@@ -101,10 +133,9 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     return deps.now() - entry.at >= minAge
   }
 
-  function noteFailure(url: string, isBoard: boolean): void {
+  function noteFailure(url: string, isBoard: boolean, error: unknown): void {
     const count = (failures.get(url)?.count ?? 0) + 1
-    const base = isBoard ? RETRY_BOARD_MS : RETRY_MS
-    const delay = Math.min(base * 2 ** (count - 1), RETRY_MAX_MS)
+    const delay = failureBackoffMs(count, isBoard, isTransientReferenceError(error))
     failures.set(url, { count, retryAt: deps.now() + delay })
   }
 
@@ -140,8 +171,8 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
         try {
           await deps.read(url, isBoard || req.refresh || req.force)
           failures.delete(url)
-        } catch {
-          noteFailure(url, isBoard)
+        } catch (error) {
+          noteFailure(url, isBoard, error)
         }
       }
     } finally {
@@ -157,18 +188,35 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     }
   }
 
+  function nextTickDelayMs(): number {
+    const now = deps.now()
+    let delay = TICK_MS
+    for (const entry of failures.values()) {
+      const untilRetry = entry.retryAt - now
+      if (untilRetry < delay) delay = Math.max(1, untilRetry)
+    }
+    return delay
+  }
+
   function arm(): void {
-    if (timer !== null || subscribers.size === 0) return
+    if (subscribers.size === 0) return
+    const delay = nextTickDelayMs()
+    const targetAt = deps.now() + delay
+    if (timer !== null && timerAt <= targetAt) return
+    if (timer !== null) clearTimeout(timer)
+    timerAt = targetAt
     timer = setTimeout(() => {
       timer = null
+      timerAt = Infinity
       queueSweep({ onShown: false, refresh: false, force: false, targets: null })
-    }, TICK_MS)
+    }, delay)
     timer.unref()
   }
 
   function pausePolling(): void {
     if (timer !== null) clearTimeout(timer)
     timer = null
+    timerAt = Infinity
     pendingSweep = null
     // Drop expired backoff entries while preserving active backoffs across brief 1->0->1 toggles.
     const now = deps.now()
@@ -183,6 +231,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     pendingSweep = null
     if (timer !== null) clearTimeout(timer)
     timer = null
+    timerAt = Infinity
   }
 
   return {

@@ -3,9 +3,16 @@
 // driver, so its file paths, desktop scope, sessions, clipboard and scripts stay out of reach.
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
-import type { ComputerToolErrorCode, ComputerToolName } from '@shared/computer-use'
-import { isComputerToolName } from '@shared/computer-use'
+import { COMPUTER_SCREEN_ACTIONS } from '@shared/computer-screen'
+import type {
+  ComputerScreenToolName,
+  ComputerToolErrorCode,
+  ComputerToolName,
+} from '@shared/computer-use'
+import { isComputerScreenToolName, isComputerToolName } from '@shared/computer-use'
+import { CONTROL_STEPS } from '@shared/control'
 import type { Platform } from '@shared/platform'
+import { REMOTE_DESKTOP_MAX_DISPLAY_INDEX } from '@shared/remote-desktop'
 
 const MAX_TEXT_CHARS = 20_000
 const MAX_KEYS = 6
@@ -46,6 +53,24 @@ const MODIFIERS: Schema = {
   items: { type: 'string', enum: ['cmd', 'ctrl', 'alt', 'shift'] },
   description: 'Modifier keys: cmd (Windows or Super key elsewhere), ctrl, alt (option), shift.',
 }
+const HOST: Schema = {
+  type: 'string',
+  maxLength: 200,
+  description:
+    'Optional paired computer id or display name from list_targets. Omit to use this computer.',
+}
+const UNIT_COORD: Schema = {
+  type: 'number',
+  minimum: 0,
+  maximum: 1,
+  description: 'Normalized display coordinate from 0 (top/left) to 1 (bottom/right).',
+}
+const DISPLAY_INDEX: Schema = {
+  type: 'integer',
+  minimum: 0,
+  maximum: REMOTE_DESKTOP_MAX_DISPLAY_INDEX,
+  description: 'Optional display index (0 for primary display).',
+}
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const
 const ACTS = { readOnlyHint: false, destructiveHint: true, openWorldHint: false } as const
@@ -55,9 +80,9 @@ export const COMPUTER_TOOLS: Tool[] = [
     name: 'computer_list_apps',
     title: 'List apps',
     description:
-      'Lists the apps running on the user’s computer with their process ids, and which of them ' +
-      'computer use cannot use.',
-    inputSchema: object({}),
+      'Lists the apps running on this computer (or a paired desktop computer named by host) ' +
+      'with their process ids, and which of them computer use cannot use.',
+    inputSchema: object({ host: HOST }),
     annotations: READ_ONLY,
   },
   {
@@ -68,6 +93,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'screen. The first use of an app asks the user.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         on_screen_only: {
           type: 'boolean',
@@ -88,6 +114,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'again with since to get only what changed. The first use of an app asks the user.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         query: {
@@ -123,6 +150,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'window to the front for the click, then gives the front back.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         element_token: TOKEN,
@@ -147,6 +175,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Types text into the window’s focused element, or on macOS into the element a token names.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         text: { type: 'string', maxLength: MAX_TEXT_CHARS },
@@ -164,6 +193,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'the window. Shortcuts that quit, log out or lock are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         key: { type: 'string', minLength: 1, maxLength: 30 },
@@ -181,6 +211,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'lock are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         keys: {
@@ -200,6 +231,7 @@ export const COMPUTER_TOOLS: Tool[] = [
     description: 'Scrolls the window at a point of its latest screenshot.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         x: COORD,
@@ -219,6 +251,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Presses, drags and releases between two points of the window’s latest screenshot.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         from_x: COORD,
@@ -242,6 +275,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Items that quit, log out or shut down are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         path: {
@@ -255,6 +289,85 @@ export const COMPUTER_TOOLS: Tool[] = [
     ),
     annotations: ACTS,
   },
+  {
+    name: 'computer_screen_snapshot',
+    title: 'Capture full screen',
+    description:
+      'Full-screen vision fallback via the Remote Desktop engine: captures an on-demand JPEG ' +
+      'screenshot of a display and lists connected displays. Use when an app has no accessibility ' +
+      'tree, or for menu bars, system tray, and multi-display desktop UI. Prefer window-level ' +
+      'computer_get_window_state first when normal windows are available.',
+    inputSchema: object({
+      host: HOST,
+      display_index: DISPLAY_INDEX,
+    }),
+    annotations: READ_ONLY,
+  },
+  {
+    name: 'computer_screen_act',
+    title: 'Act on full screen',
+    description:
+      'Full-screen vision fallback via the Remote Desktop engine: sends normalized [0, 1] mouse, ' +
+      'drag, scroll, keyboard, or Unicode text input to a display, or uses action="ask_user" to ' +
+      'pause and ask the user to complete a human-only step (sign-in, 2FA, approval). Shares the ' +
+      'single-controller lock with human Remote Desktop viewers and refuses quit/lock shortcuts.',
+    inputSchema: object(
+      {
+        host: HOST,
+        display_index: DISPLAY_INDEX,
+        action: {
+          type: 'string',
+          enum: [...COMPUTER_SCREEN_ACTIONS],
+          description:
+            'Action kind: move, click, double_click, mouse_down, mouse_up, drag, scroll, key, ' +
+            'type (Unicode text), or ask_user (pauses for a user step).',
+        },
+        x: UNIT_COORD,
+        y: UNIT_COORD,
+        to_x: { ...UNIT_COORD, description: 'Normalized target X for drag.' },
+        to_y: { ...UNIT_COORD, description: 'Normalized target Y for drag.' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'], default: 'left' },
+        delta_x: { type: 'number', description: 'Horizontal scroll delta for action="scroll".' },
+        delta_y: { type: 'number', description: 'Vertical scroll delta for action="scroll".' },
+        key: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          description:
+            'Key name or DOM code (e.g. Enter, Escape, Tab, ArrowDown, a, F5) for action="key".',
+        },
+        modifiers: MODIFIERS,
+        text: {
+          type: 'string',
+          maxLength: 4_096,
+          description: 'Unicode text to inject directly for action="type".',
+        },
+        step: {
+          type: 'string',
+          enum: [...CONTROL_STEPS],
+          description: 'User step kind for action="ask_user": sign_in, code, check, or other.',
+        },
+        reason: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 400,
+          description: 'Short explanation shown to the user for action="ask_user".',
+        },
+        target: {
+          type: 'string',
+          maxLength: 160,
+          description: 'Optional app or screen label shown for action="ask_user".',
+        },
+        include_screenshot: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true to capture and return a fresh JPEG screenshot right after acting.',
+        },
+      },
+      ['action'],
+    ),
+    annotations: ACTS,
+  },
 ]
 
 /** 仅列出桌面运行中应用的只读工具。 */
@@ -264,6 +377,7 @@ export const COMPUTER_READ_TOOLS: readonly ComputerToolName[] = ['computer_list_
 export const COMPUTER_AUTO_MODE_TOOLS: readonly ComputerToolName[] = [
   'computer_list_windows',
   'computer_get_window_state',
+  'computer_screen_snapshot',
 ]
 
 /** A call that fits its schema, as the driver takes it, with what the checks around it read. */
@@ -303,7 +417,9 @@ function invalid(message: string): ComputerToolError {
 
 type Args = Record<string, unknown>
 
-const ALLOWED: Record<ComputerToolName, readonly string[]> = {
+type WindowComputerToolName = Exclude<ComputerToolName, ComputerScreenToolName>
+
+const ALLOWED: Record<WindowComputerToolName, readonly string[]> = {
   computer_list_apps: [],
   computer_list_windows: ['pid', 'on_screen_only'],
   computer_get_window_state: [
@@ -345,7 +461,7 @@ const ALLOWED: Record<ComputerToolName, readonly string[]> = {
   computer_invoke_menu: ['pid', 'window_id', 'path'],
 }
 
-const DRIVER_TOOL: Record<ComputerToolName, string> = {
+const DRIVER_TOOL: Record<WindowComputerToolName, string> = {
   computer_list_apps: 'list_apps',
   computer_list_windows: 'list_windows',
   computer_get_window_state: 'get_window_state',
@@ -463,19 +579,46 @@ function put(args: Args, key: string, value: unknown): void {
 }
 
 /**
+ * Extracts and validates the optional cross-host `host` argument from a `computer_*` call,
+ * returning the remaining arguments without `host` so `host` never reaches the local driver.
+ */
+export function extractComputerHost(input: unknown): {
+  host: string | null
+  rest: Record<string, unknown>
+} {
+  if (input === undefined || input === null) return { host: null, rest: {} }
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw invalid('The arguments must be an object.')
+  }
+  const o = input as Args
+  const rawHost = o.host
+  if (rawHost === undefined || rawHost === null) {
+    const rest = { ...o }
+    delete rest.host
+    return { host: null, rest }
+  }
+  if (typeof rawHost !== 'string') {
+    throw invalid('host must be a computer id or display name.')
+  }
+  const trimmed = rawHost.trim()
+  if (trimmed.length > 200) {
+    throw invalid('host must be text of at most 200 characters.')
+  }
+  const rest = { ...o }
+  delete rest.host
+  return { host: trimmed.length > 0 ? trimmed : null, rest }
+}
+
+/**
  * Checks a call against its schema and builds the driver's call. Throws `ComputerToolError`
  * with `invalid` for arguments that do not fit, naming what to change.
  */
 export function computerCall(name: string, input: unknown, platform: Platform): ComputerCall {
   if (!isComputerToolName(name)) throw invalid(`Unknown tool ${name}.`)
-  if (
-    input !== undefined &&
-    input !== null &&
-    (typeof input !== 'object' || Array.isArray(input))
-  ) {
-    throw invalid('The arguments must be an object.')
+  if (isComputerScreenToolName(name)) {
+    throw invalid(`${name} uses the Remote Desktop screen vision engine, not the window driver.`)
   }
-  const o = (input ?? {}) as Args
+  const { rest: o } = extractComputerHost(input)
   for (const key of Object.keys(o)) {
     if (!ALLOWED[name].includes(key)) throw invalid(`Unknown argument ${key}.`)
   }

@@ -2,7 +2,7 @@
 // official OpenAI/ChatGPT endpoints and injects CODEX_INTERNAL_ORIGINATOR_OVERRIDE=codex_cli_rs
 // only when a custom model_provider or non-official base_url is active.
 
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -16,7 +16,7 @@ import type { ProcessDriver } from '../driver'
 import type { Env } from '../find-command'
 import { pathKey } from '../paths'
 import { EnvironmentService } from '../shell-env'
-import type { JsonFile } from '../storage'
+import type { AgentsFile, JsonFile } from '../storage'
 import { FakeAppServer } from '../testing/fake-app-server'
 import { tempFolder } from '../testing/temp'
 import type { ConfigOption } from '@shared/thread'
@@ -1441,6 +1441,164 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       expect(apiKeyStatus.limits).toEqual([])
       expect(apiKeyStatus.balances).toBeUndefined()
       expect(apiKeyStatus.limitsError).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('re-evaluates Codex gateway account from config.toml on startup, list reconnect, and terminalConfigChanged (#5791)', async () => {
+    const dir = await tempFolder('kettu-codex-config-auth-')
+    const defaultCodexDir = path.join(dir, '.codex')
+    const addedDirA = path.join(dir, 'agents', 'codex~acct-a')
+    const addedDirB = path.join(dir, 'agents', 'codex~acct-b')
+    await mkdir(defaultCodexDir, { recursive: true })
+    await mkdir(addedDirA, { recursive: true })
+    await mkdir(addedDirB, { recursive: true })
+    const gatewayToml = [
+      'model_provider = "kettu_acct"',
+      'model = "gpt-5.4"',
+      '',
+      '[model_providers.kettu_acct]',
+      'name = "Proxy"',
+      'base_url = "https://proxy.example.com/v1"',
+      'wire_api = "responses"',
+      'requires_openai_auth = false',
+      '',
+    ].join('\n')
+    await writeFile(path.join(defaultCodexDir, 'config.toml'), gatewayToml, 'utf8')
+    await writeFile(path.join(addedDirA, 'config.toml'), gatewayToml, 'utf8')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true } },
+      addedAgents: [
+        { id: 'codex~acct-a', name: 'Codex A', configDir: addedDirA, created: true },
+        { id: 'codex~acct-b', name: 'Codex B', configDir: addedDirB, created: true },
+      ],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: dir } : { HOME: dir }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    envService.setConfigFolders(configFolders([CODEX], settings))
+
+    let launches = 0
+    const rememberedFiles: AgentsFile[] = []
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.71',
+      homeDir: dir,
+      env: envService,
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/usr/local/bin/codex',
+          args: ['app-server'],
+          env: {},
+          shell: false,
+          display: { command: '/usr/local/bin/codex', args: ['app-server'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/usr/local/bin/codex', version: '0.177.4', variable: null, problem: null },
+      }),
+      launcher: {
+        launch: () => {
+          launches++
+          throw new Error('should not launch codex app-server when config.toml confirms gateway')
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': CODEX_DRIVER },
+      probeCli: async () => ({ version: '0.177.4' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+      remember: (file) => {
+        rememberedFiles.push(file)
+      },
+    })
+
+    try {
+      // Simulate stale agents.json restored on daemon restart (account: null).
+      agents.restore({
+        version: 1,
+        agents: {
+          codex: { account: null, limits: [] },
+          'codex~acct-a': { account: null, limits: [] },
+          'codex~acct-b': { account: null, limits: [] },
+        },
+      })
+      agents.authRequired('codex~acct-a')
+      agents.authRequired('codex~acct-b')
+
+      // 1. Daemon startup detectAll() re-evaluates config.toml and updates agents.json without launching.
+      await agents.detectAll()
+      expect(launches).toBe(0)
+      expect(agents.status('codex')).toMatchObject({
+        signIn: 'signed-in',
+        account: { kind: 'gateway', email: null },
+      })
+      expect(agents.status('codex~acct-a')).toMatchObject({
+        signIn: 'signed-in',
+        account: { kind: 'gateway', email: null },
+      })
+      expect(agents.status('codex~acct-b').signIn).toBe('required')
+      expect(rememberedFiles.at(-1)?.agents['codex~acct-a']?.account?.kind).toBe('gateway')
+
+      // 2. Writing config.toml externally and calling list() (client reconnect) refreshes codex~acct-b.
+      await writeFile(path.join(addedDirB, 'config.toml'), gatewayToml, 'utf8')
+      const listed = await agents.list()
+      expect(launches).toBe(0)
+      expect(listed.find((s) => s.id === 'codex~acct-b')).toMatchObject({
+        signIn: 'signed-in',
+        account: { kind: 'gateway', email: null },
+      })
+      expect(rememberedFiles.at(-1)?.agents['codex~acct-b']?.account?.kind).toBe('gateway')
+
+      // 3. Clearing Kettu-managed config.toml resets cached gateway via terminalConfigChanged().
+      await rm(path.join(addedDirB, 'config.toml'))
+      await agents.terminalConfigChanged('codex~acct-b', true)
+      expect(agents.status('codex~acct-b')).toMatchObject({
+        signIn: 'unknown',
+        account: null,
+      })
     } finally {
       await agents.stopAll()
     }

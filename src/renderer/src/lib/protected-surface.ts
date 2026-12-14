@@ -6,12 +6,14 @@ import {
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
   isTrustedBuiltinStylesheet,
+  OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SURFACE_BASE_CSS,
   type ProtectedSurfaceKind,
   type RectBox,
   rewriteBuiltinCssForShadow,
+  shouldSuppressElevatedPlaceholder,
   type StylesheetDescriptor,
 } from './protected-surface-core'
 
@@ -34,6 +36,7 @@ interface MirrorEntry {
 
 const mirrors = new Set<MirrorEntry>()
 const registeredSurfaces = new Set<RegisteredProtectedSurface>()
+const overlayShadowRoots = new Set<ShadowRoot>()
 const overlayListeners = new Set<() => void>()
 
 let headObserver: MutationObserver | null = null
@@ -425,11 +428,26 @@ export function queryProtectedEntryControl(
   return null
 }
 
+// Tracks non-trust overlay shadow roots (such as Toaster) so browser overlay cover checks pierce them.
+export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
+  overlayShadowRoots.add(shadowRoot)
+  notifyOverlayListeners()
+  return () => {
+    overlayShadowRoots.delete(shadowRoot)
+    notifyOverlayListeners()
+  }
+}
+
 export function queryProtectedOverlayLayers(selector: string): Element[] {
   const result: Element[] = []
   for (const surface of registeredSurfaces) {
     if (surface.mode !== 'overlay') continue
     for (const el of surface.shadowRoot.querySelectorAll(selector)) {
+      result.push(el)
+    }
+  }
+  for (const shadowRoot of overlayShadowRoots) {
+    for (const el of shadowRoot.querySelectorAll(selector)) {
       result.push(el)
     }
   }
@@ -498,10 +516,19 @@ export function findScrollableAncestor(element: HTMLElement | null): HTMLElement
   return null
 }
 
-export function isPlaceholderSuppressed(element: HTMLElement): boolean {
-  if (!element.isConnected) return true
-  if (element.closest('[inert], [data-base-ui-inert], [data-closed], [aria-hidden="true"]')) {
-    return true
-  }
-  return false
+export function hasOwnBaseUiOverlay(root: HTMLElement | null | undefined): boolean {
+  if (!root) return false
+  return root.querySelector(OWN_BASE_UI_OVERLAY_SELECTOR) !== null
+}
+
+export function isPlaceholderSuppressed(
+  element: HTMLElement,
+  ownOverlayRoot?: HTMLElement | null,
+): boolean {
+  return shouldSuppressElevatedPlaceholder({
+    connected: element.isConnected,
+    hardSuppressed: element.closest('[inert], [data-closed], [aria-hidden="true"]') !== null,
+    baseUiInert: element.closest('[data-base-ui-inert]') !== null,
+    hasOwnOverlay: hasOwnBaseUiOverlay(ownOverlayRoot),
+  })
 }

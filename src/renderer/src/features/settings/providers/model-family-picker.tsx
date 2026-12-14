@@ -2,9 +2,15 @@
 // folding for large catalogs and multi-vendor aggregators, search + All/Selected/New tabs, hover details.
 
 import { useMemo, useState, type ReactNode } from 'react'
-import { ArrowDown01Icon, ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  PencilEdit02Icon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderModel } from '@shared/providers'
+import { resolveModelRowAction } from '@shared/provider-model-display'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import {
@@ -114,37 +120,105 @@ export function ModelFamilyPicker({
     )
   }
 
+  const showChipTooltip = (item: ModelChipItem, el: HTMLElement) => {
+    const body = el.closest('.kmp-m3-body')
+    if (!body) return
+    const bRect = body.getBoundingClientRect()
+    const cRect = el.getBoundingClientRect()
+    setHovered({
+      item,
+      top: cRect.bottom - bRect.top + 6,
+      left: Math.min(Math.max(8, cRect.left - bRect.left), Math.max(8, bRect.width - 250)),
+    })
+  }
+
   const renderChip = (item: ModelChipItem) => {
     const { model } = item
-    const dot = model.isNew ? 'new' : model.contextWindow === null ? 'unknown' : ''
+    const rowAction = resolveModelRowAction(model, Boolean(onEditModel))
+    const showCtxInline = !compact && rowAction.contextLabel !== null
+    const showPriceInline = rowAction.priceLabel !== null && (!compact || rowAction.showEditAction)
+    const modelLabel = model.name || model.id
+
+    if (!rowAction.showEditAction) {
+      const dot = model.isNew ? 'new' : model.contextWindow === null ? 'unknown' : ''
+      return (
+        <button
+          key={model.id}
+          type="button"
+          className="kmp-chip"
+          aria-pressed={model.enabled}
+          onClick={() => onToggleModel(model.id, !model.enabled)}
+          onMouseEnter={(e) => showChipTooltip(item, e.currentTarget)}
+          onMouseLeave={() =>
+            setHovered((prev) => (prev?.item.model.id === model.id ? null : prev))
+          }
+        >
+          <span>{highlightMatch(item.variant, trimmedQuery)}</span>
+          {showPriceInline && <span className="kmp-chip__price">{rowAction.priceLabel}</span>}
+          {dot && <i data-dot={dot} aria-hidden="true" />}
+        </button>
+      )
+    }
+
+    const isFillCtx = rowAction.editKind === 'fill-context'
+    const editAriaLabel = isFillCtx
+      ? t('providers.detail.models.fillContextModel', { model: modelLabel })
+      : t('providers.detail.models.editModel', { model: modelLabel })
+    const editTitle = isFillCtx
+      ? t('providers.detail.models.fillContext')
+      : t('providers.detail.models.edit')
+
     return (
-      <button
+      <span
         key={model.id}
-        type="button"
-        className="kmp-chip"
-        aria-pressed={model.enabled}
-        onClick={() => onToggleModel(model.id, !model.enabled)}
-        onContextMenu={(e) => {
-          if (!onEditModel) return
-          e.preventDefault()
-          onEditModel(model)
-        }}
-        onMouseEnter={(e) => {
-          const body = e.currentTarget.closest('.kmp-m3-body')
-          if (!body) return
-          const bRect = body.getBoundingClientRect()
-          const cRect = e.currentTarget.getBoundingClientRect()
-          setHovered({
-            item,
-            top: cRect.bottom - bRect.top + 6,
-            left: Math.min(Math.max(8, cRect.left - bRect.left), Math.max(8, bRect.width - 250)),
-          })
-        }}
+        className="kmp-chip-group"
+        data-selected={model.enabled ? '' : undefined}
+        onMouseEnter={(e) => showChipTooltip(item, e.currentTarget)}
         onMouseLeave={() => setHovered((prev) => (prev?.item.model.id === model.id ? null : prev))}
       >
-        <span>{highlightMatch(item.variant, trimmedQuery)}</span>
-        {dot && <i data-dot={dot} aria-hidden="true" />}
-      </button>
+        <button
+          type="button"
+          className="kmp-chip"
+          aria-pressed={model.enabled}
+          onClick={() => onToggleModel(model.id, !model.enabled)}
+          onContextMenu={(e) => {
+            if (!onEditModel) return
+            e.preventDefault()
+            onEditModel(model)
+          }}
+        >
+          <span>{highlightMatch(item.variant, trimmedQuery)}</span>
+          {(showCtxInline || showPriceInline) && (
+            <span className="kmp-chip__meta">
+              {showCtxInline && <span className="kmp-chip__ctx">{rowAction.contextLabel}</span>}
+              {showCtxInline && showPriceInline && (
+                <span className="kmp-chip__sep" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              {showPriceInline && <span className="kmp-chip__price">{rowAction.priceLabel}</span>}
+            </span>
+          )}
+          {model.isNew && <i data-dot="new" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          className="kmp-chip__edit"
+          data-fill-ctx={isFillCtx ? '' : undefined}
+          aria-label={editAriaLabel}
+          title={editTitle}
+          onClick={() => onEditModel?.(model)}
+        >
+          {isFillCtx ? (
+            <>
+              <i data-dot="unknown" aria-hidden="true" />
+              <span>{t('providers.detail.models.fillContext')}</span>
+            </>
+          ) : (
+            <Icon icon={PencilEdit02Icon} size={11} />
+          )}
+        </button>
+      </span>
     )
   }
 
@@ -209,8 +283,8 @@ export function ModelFamilyPicker({
           </span>
         </button>
         {open && (
-          <div className="kmp-vendor__b">
-            {visibleFams.map((fam) => renderFamilyRow(fam, true))}
+          <div className="kmp-vendor__b" data-mixed={!v.brandKey ? '' : undefined}>
+            {visibleFams.map((fam) => renderFamilyRow(fam, Boolean(v.brandKey)))}
             {hiddenFams > 0 && (
               <button
                 type="button"
@@ -401,7 +475,7 @@ export function ModelFamilyPicker({
               {hovered.item.model.enabled
                 ? t('providers.models.tipClickRemove')
                 : t('providers.models.tipClickAdd')}
-              {onEditModel ? ` · ${t('providers.models.tipRightClickEdit')}` : ''}
+              {onEditModel ? ` · ${t('providers.models.tipEditAction')}` : ''}
             </span>
           </div>
         )}
@@ -423,6 +497,12 @@ export function ModelFamilyPicker({
             <i data-dot="unknown" aria-hidden="true" />
             {t('providers.models.legendUnknownContext')}
           </span>
+          {onEditModel && (
+            <span>
+              <Icon icon={PencilEdit02Icon} size={11} />
+              {t('providers.models.legendEditModel')}
+            </span>
+          )}
         </div>
       )}
     </div>

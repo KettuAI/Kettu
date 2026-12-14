@@ -74,16 +74,21 @@ export function signInFolder(input: {
  * Reads what an agent's row and page show: its account and plan limits, starting an agent that
  * reports them, and its details. True while the account and limits are being read.
  */
-export function useAgentReads(status: AgentStatus, options?: { force?: boolean }): boolean {
+export function useAgentReads(
+  status: AgentStatus,
+  options?: { force?: boolean; skipAccount?: boolean },
+): boolean {
   const { request, useAgentsStore } = useHostScope()
   const [done, setDone] = useState<{ id: AgentId; request: HostRequest } | null>(null)
   const force = options?.force === true
+  const skipAccount = options?.skipAccount === true
   // Capture `force` only when opening or switching agent/host so sign-in transitions emitted by
   // `refreshAccount` itself cannot flip `force` and restart a refresh loop.
   const readAccount = useEffectEvent(() =>
     request('agents.refreshAccount', { agentId: status.id, ...(force ? { force: true } : {}) }),
   )
   useEffect(() => {
+    if (skipAccount) return
     let current = true
     readAccount()
       .catch((e: unknown) =>
@@ -95,7 +100,7 @@ export function useAgentReads(status: AgentStatus, options?: { force?: boolean }
     return () => {
       current = false
     }
-  }, [status.id, request])
+  }, [status.id, request, skipAccount])
   // Again on each state or task change, so an adapter installed or updated shows its CLI version.
   const task = status.task?.state ?? null
   useEffect(() => {
@@ -104,7 +109,7 @@ export function useAgentReads(status: AgentStatus, options?: { force?: boolean }
       .loadDetails(status.id)
       .catch((e: unknown) => console.warn(`Could not read the agent details: ${errorMessage(e)}`))
   }, [status.id, status.state, task, status.configDir?.runs, useAgentsStore])
-  return done?.id !== status.id || done.request !== request
+  return !skipAccount && (done?.id !== status.id || done.request !== request)
 }
 
 /**

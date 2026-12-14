@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentOptions } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, PlanLimit } from '@shared/agent-host'
+import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
 import { isStepPick, type StepPick } from '@shared/workflow'
 import { createValidators } from '../validate'
-import { optionsOfPick, pickOfOptions } from './host-agents'
+import {
+  optionsOfPick,
+  pickOfOptions,
+  workflowAgents,
+  workflowOptionsFromConfig,
+} from './host-agents'
 import { resolveStepPick } from './picks'
 import { remoteSessionOptions } from './remote'
 
@@ -293,5 +300,181 @@ describe('workflow fast-mode pin validation, resolution and launch options (#521
       model: '6-luna',
       reasoning_effort: 'high',
     })
+  })
+})
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'p-gateway',
+    name: 'My Gateway',
+    icon: 'openai',
+    kind: 'custom',
+    presetId: null,
+    followPresetUpdates: false,
+    endpoints: {
+      responses: 'https://gateway.example.com/v1',
+      anthropic: 'https://gateway.example.com/anthropic',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: false,
+    key: { set: true, last4: '1234' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'gw-pro',
+        name: 'Gateway Pro',
+        contextWindow: 200_000,
+        reasoning: true,
+        reasoningLevels: ['low', 'high'],
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+      {
+        id: 'gw-fast',
+        name: 'Gateway Fast',
+        contextWindow: 128_000,
+        reasoning: false,
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
+  return {
+    id: 'codex',
+    harnessId: 'codex',
+    harnessName: 'Codex',
+    name: 'Codex',
+    state: 'ready',
+    signIn: 'signed-in',
+    registered: true,
+    limits: [],
+    capabilities: {
+      loadSession: true,
+      closeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    },
+    ...overrides,
+  } as AgentStatus
+}
+
+describe('workflowAgents Model API integration and officialDisabled (#5870)', () => {
+  const officialLimit: PlanLimit = {
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: 95,
+    resetsAt: null,
+    state: 'warning',
+    observedAt: 1,
+  }
+
+  it('merges bound Model API models, tiers, efforts and clears official limits for provider models', () => {
+    const provider = makeProvider()
+    const encodedPro = encodeProviderModelChoice(provider.id, 'gw-pro')
+    const encodedFast = encodeProviderModelChoice(provider.id, 'gw-fast')
+    const cfg: AgentProvidersConfig = {
+      bindings: [{ providerId: provider.id, mainModel: 'gw-pro' }],
+    }
+
+    const [agent] = workflowAgents({
+      statuses: [makeStatus({ limits: [officialLimit] })],
+      options: () => codexOptions(false),
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+      customModelTiers: { [`codex:${encodedPro}`]: 'strong' },
+      agentProviders: () => cfg,
+      providers: [provider],
+    })
+
+    expect(agent).toBeDefined()
+    expect(agent!.models?.map((m) => m.value)).toEqual(['6-luna', encodedPro, encodedFast])
+    const pro = agent!.models?.find((m) => m.value === encodedPro)
+    expect(pro).toMatchObject({
+      value: encodedPro,
+      name: 'My Gateway · Gateway Pro',
+      modelId: 'gw-pro',
+      efforts: ['low', 'high'],
+      tier: 'strong',
+    })
+    const fast = agent!.models?.find((m) => m.value === encodedFast)
+    expect(fast?.efforts).toEqual([])
+
+    // Official model still sees plan limits; encoded provider models bypass official plan limits.
+    expect(agent!.limits('6-luna')).toEqual([officialLimit])
+    expect(agent!.limits(encodedPro)).toEqual([])
+  })
+
+  it('hides official native models, resolves provider defaultModel, and empties limits when officialDisabled is true', () => {
+    const provider = makeProvider()
+    const encodedPro = encodeProviderModelChoice(provider.id, 'gw-pro')
+    const encodedFast = encodeProviderModelChoice(provider.id, 'gw-fast')
+    const cfg: AgentProvidersConfig = {
+      officialDisabled: true,
+      bindings: [{ providerId: provider.id, mainModel: 'gw-pro' }],
+      defaultSelection: { kind: 'provider', providerId: provider.id, model: 'gw-fast' },
+    }
+
+    const [agent] = workflowAgents({
+      statuses: [makeStatus({ limits: [officialLimit] })],
+      options: () => codexOptions(false),
+      catalog: [],
+      marketplace: { mcp: [], skills: [] },
+      customModels: { codex: ['legacy-custom'] },
+      agentProviders: () => cfg,
+      providers: [provider],
+    })
+
+    expect(agent).toBeDefined()
+    expect(agent!.models?.map((m) => m.value)).toEqual([encodedPro, encodedFast])
+    expect(agent!.defaultModel).toBe(encodedFast)
+    expect(agent!.limits('6-luna')).toEqual([])
+    expect(agent!.limits(encodedPro)).toEqual([])
+    expect(agent!.limits(null)).toEqual([])
+  })
+
+  it('preserves encoded provider model and effort through optionsOfPick and workflowOptionsFromConfig', () => {
+    const encoded = encodeProviderModelChoice('p-gateway', 'gw-pro')
+    expect(optionsOfPick(null, { agentId: 'codex', model: encoded, effort: 'high' })).toEqual({
+      model: encoded,
+      reasoning_effort: 'high',
+    })
+
+    const fromConfig = workflowOptionsFromConfig(
+      'codex',
+      [
+        {
+          id: 'model',
+          name: 'Model',
+          type: 'select',
+          category: 'model',
+          value: encoded,
+          choices: [{ value: encoded, name: 'Gateway Pro' }],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Effort',
+          type: 'select',
+          category: 'thought_level',
+          value: 'high',
+          choices: [{ value: 'high', name: 'High' }],
+        },
+      ],
+      encoded,
+      'codex',
+      null,
+    )
+    expect(fromConfig).toEqual({ model: encoded, reasoning_effort: 'high' })
   })
 })

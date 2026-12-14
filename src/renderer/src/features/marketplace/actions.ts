@@ -404,10 +404,14 @@ export async function applyBuiltinMcpPreset(
 /** 跨视图跳转至 Kettu 内置 MCP 详情页并定位到指定能力组的一次性目标。 */
 let pendingBuiltinFocusGroup: KettuBuiltinGroup | null = null
 
-/** 从 Skills 页等入口跳转到 Kettu 内置 MCP 详情页，并自动展开高亮指定能力组。 */
-export function openBuiltinMcpGroup(group: KettuBuiltinGroup): void {
+/** 从 Skills 页、设置页等入口跳转到 Kettu 内置 MCP 详情页，并自动展开高亮指定能力组。 */
+export function openBuiltinMcpGroup(group: KettuBuiltinGroup, hostId?: string | null): void {
   pendingBuiltinFocusGroup = group
-  openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
+  openMarketplace({
+    item: KETTU_ITEM,
+    tab: 'installed',
+    ...(hostId !== undefined ? { hostId } : {}),
+  })
 }
 
 /** 消费并清空待定位的内置能力组目标（供 BuiltinServerPage 初始状态读取）。 */

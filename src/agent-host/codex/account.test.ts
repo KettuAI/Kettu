@@ -9,6 +9,7 @@ import { resolveLimitReachedNotice } from '@shared/limit-reached-notice'
 import { parseCodexWhamUsage, readCodexResets } from '../vendor-usage/codex'
 import {
   chatGptPlanLabel,
+  configuredCodexAccount,
   mapAccount,
   mapRateLimits,
   mapRateLimitsResponse,
@@ -76,6 +77,68 @@ describe('Codex planType and account mapping', () => {
     ).toBe('api_key')
     expect(mapAccount({ account: null, requiresOpenaiAuth: false }).kind).toBe('gateway')
     expect(mapAccount({ account: null, requiresOpenaiAuth: true }).kind).toBe('none')
+  })
+
+  it('detects gateway accounts from Codex config.toml when requires_openai_auth is false (#5791)', () => {
+    expect(configuredCodexAccount({})).toBeNull()
+    expect(configuredCodexAccount({ model: 'gpt-5.4' })).toBeNull()
+    expect(
+      configuredCodexAccount({
+        model_providers: { openai: { base_url: 'https://proxy.example.com/v1' } },
+      }),
+    ).toBeNull()
+    expect(
+      configuredCodexAccount({
+        model_providers: {
+          openai: { base_url: 'https://proxy.example.com/v1', requires_openai_auth: false },
+        },
+      })?.kind,
+    ).toBe('gateway')
+    expect(
+      configuredCodexAccount({
+        model_provider: 'kettu_acct1',
+        model_providers: {
+          kettu_acct1: {
+            base_url: 'https://proxy.example.com/v1',
+            requires_openai_auth: false,
+          },
+        },
+      })?.kind,
+    ).toBe('gateway')
+    expect(
+      configuredCodexAccount({
+        model_provider: 'custom_proxy',
+        model_providers: {
+          custom_proxy: {
+            base_url: 'https://proxy.example.com/v1',
+          },
+        },
+      })?.kind,
+    ).toBe('gateway')
+    expect(
+      configuredCodexAccount({
+        model_provider: 'custom_auth',
+        model_providers: {
+          custom_auth: {
+            base_url: 'https://proxy.example.com/v1',
+            requires_openai_auth: true,
+          },
+        },
+      }),
+    ).toBeNull()
+    expect(
+      configuredCodexAccount({
+        profile: 'work',
+        profiles: { work: { model_provider: 'kettu_work' } },
+        model_providers: {
+          kettu_work: {
+            base_url: 'https://work.example.com/v1',
+            requires_openai_auth: false,
+          },
+        },
+      })?.kind,
+    ).toBe('gateway')
+    expect(configuredCodexAccount({ model_provider: 'ollama' })?.kind).toBe('gateway')
   })
 
   it('extracts representative enterprise planType from rateLimits responses', () => {

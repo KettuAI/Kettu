@@ -1,0 +1,65 @@
+{
+  "probeError": {
+    "rawToggle": "Raw error",
+    "copyRawError": "Copy raw error",
+    "short": {
+      "unsupportedKeyFormat": "Unsupported key",
+      "keyFileMissing": "Key file missing",
+      "keyFileUnreadable": "Key unreadable",
+      "passphraseRequired": "Passphrase needed",
+      "passphraseInvalid": "Wrong passphrase",
+      "agentUnavailable": "Agent unavailable",
+      "timeout": "Timed out",
+      "dnsFailed": "DNS failed",
+      "connectionRefused": "Connection refused",
+      "noRoute": "No route",
+      "networkUnreachable": "Network unreachable",
+      "jumpHostFailed": "Jump host failed",
+      "connectionClosed": "Connection closed",
+      "sshConfigMissing": "Not in SSH config",
+      "sshClientMissing": "ssh not found"
+    },
+    "detail": {
+      "unsupportedKeyFormat": "The private key format for {{alias}} is not supported (such as PuTTY .ppk). Convert the key to OpenSSH or PEM format and try again.",
+      "keyFileMissing": "The configured local private key file for {{alias}} was not found. Check the path in Credentials.",
+      "keyFileUnreadable": "Could not read the local private key file for {{alias}}. Check file permissions and confirm it is a regular file.",
+      "passphraseRequired": "The private key for {{alias}} is encrypted and requires a passphrase. Enter the passphrase in Credentials.",
+      "passphraseInvalid": "Could not decrypt the private key for {{alias}}. The passphrase may be incorrect.",
+      "agentUnavailable": "Could not reach the SSH agent or find a matching key for {{alias}}. Check that your agent is running and unlocked.",
+      "publickeyRejected": "{{alias}} rejected the public key configured for this server. Verify that the matching public key is in authorized_keys.",
+      "hostKeyUntrusted": "The host key for {{alias}} is not trusted yet. Check again to inspect and trust its fingerprint.",
+      "hostKeyChanged": "The host key for {{alias}} changed since it was last trusted. Connection was stopped for safety.",
+      "timeout": "Connection to {{alias}} ({{host}}:{{port}}) timed out. Check the address, port, firewall, or VPN.",
+      "dnsFailed": "Could not resolve hostname {{host}}. Check the address spelling or DNS settings.",
+      "connectionRefused": "Connection was refused by {{host}}:{{port}}. Check that the SSH service is running and listening on this port.",
+      "noRoute": "No network route to {{host}}. Check your network or VPN connection.",
+      "networkUnreachable": "The network is unreachable when connecting to {{alias}}. Check your network connection.",
+      "jumpHostFailed": "Could not connect to {{alias}} through its jump host. Check that the jump host is reachable.",
+      "connectionClosed": "{{alias}} closed the connection during SSH handshake. Check server access rules or SSH logs.",
+      "sshConfigMissing": "Could not resolve {{alias}} from ~/.ssh/config. Check that this Host entry still exists.",
+      "sshClientMissing": "OpenSSH client (ssh) is not installed on this host.",
+      "unknown": "Could not connect to {{alias}}. Expand the raw error below for troubleshooting details."
+    }
+  },
+  "keyFile": {
+    "browse": "Browse…",
+    "passphraseRequiredPlaceholder": "Required for this encrypted key",
+    "check": {
+      "checking": "Checking key file…",
+      "valid": "Valid {{format}} private key.",
+      "validWithAlgo": "Valid {{format}} private key ({{algorithm}}).",
+      "validEncrypted": "Valid {{format}} private key (encrypted — enter passphrase below).",
+      "validEncryptedWithAlgo": "Valid {{format}} private key ({{algorithm}}, encrypted — enter passphrase below).",
+      "invalidPath": "Enter an absolute file path or a path starting with ~/.",
+      "notFound": "File not found at this path. Check the path or pick another key file.",
+      "unreadable": "Cannot read this file. Check its read permissions.",
+      "isDirectory": "This path is a folder, not a private key file.",
+      "notRegularFile": "This path is not a regular file.",
+      "empty": "This file is empty.",
+      "tooLarge": "Key file exceeds the 64 KB limit.",
+      "unsupportedPpk": "PuTTY (.ppk) keys are not supported. Convert this key to OpenSSH or PEM format first.",
+      "publicKey": "This is a public key (.pub). Choose the matching private key file instead.",
+      "unsupportedFormat": "Unsupported key format. Choose an OpenSSH or PEM (RSA / EC / DSA) private key file."
+    }
+  }
+}

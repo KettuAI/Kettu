@@ -43,6 +43,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
+import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
@@ -56,6 +57,7 @@ import {
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
+import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
@@ -70,12 +72,15 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import {
   closeBotMemoryDoc,
   setBotPanelView,
@@ -94,6 +99,7 @@ import { findProjectForSession, useProjectsStore } from '@renderer/stores/projec
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { BotAvatar } from './bot-avatar'
@@ -375,49 +381,63 @@ export function BotProfileColumn({
   }
 
   // Profile status indicator shared between full identity header and scrolled compact bar.
+  const panelStatus = resolveBotPanelStatus({
+    offline: Boolean(offlineHost),
+    paused: bot.paused,
+    status: bot.status,
+    workingTotal,
+    totalWaiting,
+  })
   let statusNode: ReactNode
-  if (offlineHost) {
-    statusNode = (
-      <>
-        <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-        <span>{t('profile.offline')}</span>
-      </>
-    )
-  } else if (bot.paused) {
-    statusNode = (
-      <>
-        <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-        <span>{t('profile.paused')}</span>
-      </>
-    )
-  } else if (workingTotal > 0) {
-    statusNode = (
-      <>
-        <TurnDots phase="working" className="text-(--thread-fox)" />
-        <span>{t('profile.workingOn', { count: workingTotal })}</span>
-      </>
-    )
-  } else if (bot.status === 'running') {
-    statusNode = (
-      <>
-        <TurnDots phase="working" className="text-(--thread-fox)" />
-        <span>{t('profile.working')}</span>
-      </>
-    )
-  } else if (totalWaiting > 0) {
-    statusNode = (
-      <>
-        <span className="kbp-fdot" aria-hidden />
-        <span>{t('profile.waitingForYou')}</span>
-      </>
-    )
-  } else {
-    statusNode = (
-      <>
-        <span className="kbp-idle-dot" aria-hidden />
-        <span>{t('profile.idle')}</span>
-      </>
-    )
+  switch (panelStatus) {
+    case 'offline':
+      statusNode = (
+        <>
+          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
+          <span>{t('profile.offline')}</span>
+        </>
+      )
+      break
+    case 'paused':
+      statusNode = (
+        <>
+          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
+          <span>{t('profile.paused')}</span>
+        </>
+      )
+      break
+    case 'working_on':
+      statusNode = (
+        <>
+          <TurnDots phase="working" className="text-(--thread-fox)" />
+          <span>{t('profile.workingOn', { count: workingTotal })}</span>
+        </>
+      )
+      break
+    case 'replying':
+      statusNode = (
+        <>
+          <TurnDots phase="working" className="text-(--thread-fox)" />
+          <span>{t('profile.replying')}</span>
+        </>
+      )
+      break
+    case 'waiting':
+      statusNode = (
+        <>
+          <span className="kbp-fdot" aria-hidden />
+          <span>{t('profile.waitingForYou')}</span>
+        </>
+      )
+      break
+    case 'idle':
+      statusNode = (
+        <>
+          <span className="kbp-idle-dot" aria-hidden />
+          <span>{t('profile.idle')}</span>
+        </>
+      )
+      break
   }
 
   const roleLine = firstRoleSentence(bot.description || bot.roleMarkdown)
@@ -451,7 +471,9 @@ export function BotProfileColumn({
         <span>
           {workingTotal > 0
             ? t('profile.footWorking', { count: workingTotal })
-            : t('profile.footNothingRunning')}
+            : panelStatus === 'replying'
+              ? t('profile.replying')
+              : t('profile.footNothingRunning')}
         </span>
       </span>
       <button type="button" className="kbp-foot-v__link" onClick={() => setBotRecord(bot.id, true)}>
@@ -958,11 +980,26 @@ function TaskGroups({
 
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
   const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const emptyState = resolveBotTasksEmptyState({
+    isIdle,
+    notDoneCount,
+    offline: Boolean(offline),
+    paused: bot.paused,
+    status: bot.status,
+  })
   const busyAll = actions.busy === 'archive-all'
 
   return (
     <>
-      {isIdle && notDoneCount === 0 && (
+      {emptyState === 'replying' && (
+        <div className="kbp-empty-card">
+          <TurnDots phase="working" className="mb-1 text-(--thread-fox)" />
+          <b>{t('profile.replyingEmptyTitle')}</b>
+          <span>{t('profile.replyingEmptyHint', { name: bot.name })}</span>
+        </div>
+      )}
+
+      {emptyState === 'idle' && (
         <div className="kbp-empty-card">
           <Glyph icon={CheckmarkCircle02Icon} size={18} />
           <b>{t('profile.idleTitle')}</b>
@@ -2222,6 +2259,23 @@ function TaskDetail({
   )
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
   const sender = useHandoffSender(request)
+  const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
+  const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
+  const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
+  const workSummary = useSessionsStore((s) =>
+    request.sessionId ? s.byId[request.sessionId] : undefined,
+  )
+  const workConfig = useThreadsStore((s) =>
+    request.sessionId ? s.replicas[request.sessionId]?.state?.session.config : undefined,
+  )
+  useEffect(() => {
+    if (!request.sessionId || workSummary || offline) return
+    void hydrateSessionSummary(request.sessionId, request.targetHostId ?? botHome)
+  }, [request.sessionId, workSummary, offline, request.targetHostId, botHome])
+  const effectiveEffort = resolveSessionEffectiveEffortLabel({
+    summaryEffort: workSummary?.effort,
+    config: workConfig,
+  })
 
   let stateTone: DetailTone
   let stateText: string
@@ -2318,7 +2372,7 @@ function TaskDetail({
           ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
           : awaited
             ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : [agent, request.model].filter(Boolean).join(' · ')
+            : [agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')
   steps.push({
     state: workingState,
     warn: workingWarn,
@@ -2367,9 +2421,6 @@ function TaskDetail({
 
   const isActiveCleanup = !ended || status === 'approval_timeout' || choosing
   const hasUsableSession = Boolean(request.sessionId) && !sessionLost
-  const workSummary = useSessionsStore((s) =>
-    request.sessionId ? s.byId[request.sessionId] : undefined,
-  )
   const workVisibility = useBotWorkVisibility(workSummary)
   const canToggleVisibility = useProjectsStore((s) =>
     Boolean(
@@ -2673,12 +2724,10 @@ function TaskDetail({
             <div className="kbp-fact-row">
               <span className="kbp-fact-row__k">{t('tasks.detail.who')}</span>
               <span className="kbp-fact-row__v">
-                <AgentMark
-                  agent={request.agentId}
-                  size={13}
-                  hostId={hostOfPath(onHost(request.targetHostId, request.projectPath))}
-                />
-                <span>{[agent, request.model].filter(Boolean).join(' · ')}</span>
+                <AgentMark agent={request.agentId} size={13} hostId={targetHostId} />
+                <span>
+                  {[agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')}
+                </span>
               </span>
             </div>
             {level && (

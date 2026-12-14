@@ -42,6 +42,56 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { Via } from './dial'
+import type { AcceptVia } from './server'
+
+/** Relay policy for dialing or reusing a Data Lane connection. */
+export type DataLaneRelayPolicy = 'any' | 'no-main' | 'no-community' | 'no-official'
+
+/** Effective transport route used by a client Data Lane connection. */
+export type DataLaneRouteKind =
+  | 'lan-direct'
+  | 'direct'
+  | 'ssh'
+  | 'p2p'
+  | 'own-relay'
+  | 'official-relay'
+  | 'community-relay'
+  | 'main-relay'
+
+/** Resolves a relay policy from `relayPolicy` and legacy `disallowMainRelay` flags. */
+export function resolveDataLaneRelayPolicy(options?: {
+  relayPolicy?: DataLaneRelayPolicy
+  disallowMainRelay?: boolean
+  allowMainRelay?: boolean
+}): DataLaneRelayPolicy {
+  if (options?.relayPolicy) return options.relayPolicy
+  if (options?.disallowMainRelay === true || options?.allowMainRelay === false) return 'no-main'
+  return 'any'
+}
+
+/** Picks the stricter of two relay policies (`no-official` > `no-community` > `no-main` > `any`). */
+export function stricterRelayPolicy(
+  a: DataLaneRelayPolicy,
+  b: DataLaneRelayPolicy,
+): DataLaneRelayPolicy {
+  if (a === 'no-official' || b === 'no-official') return 'no-official'
+  if (a === 'no-community' || b === 'no-community') return 'no-community'
+  if (a === 'no-main' || b === 'no-main') return 'no-main'
+  return 'any'
+}
+
+/** True when a Data Lane satisfies `policy`. */
+export function laneSatisfiesRelayPolicy(
+  lane: { viaOfficialRelay: boolean; viaCommunityRelay?: boolean; viaMainRelay: boolean },
+  policy: DataLaneRelayPolicy,
+): boolean {
+  if (policy === 'no-official') {
+    return !lane.viaOfficialRelay && !lane.viaCommunityRelay && !lane.viaMainRelay
+  }
+  if (policy === 'no-community') return !lane.viaCommunityRelay && !lane.viaMainRelay
+  if (policy === 'no-main') return !lane.viaMainRelay
+  return true
+}
 
 /** 主机侧收到一条已认证配对设备发起的入站数据面逻辑流请求。 */
 export interface IncomingLaneRequest {
@@ -50,8 +100,16 @@ export interface IncomingLaneRequest {
   readonly device: PairedDevice
   /** 该数据面连接的接入路径：直连或中继。 */
   readonly via: 'direct' | 'relay'
-  /** 是否经由官方保底主中继接入（仅允许会话控制与配置同步，禁止持续视频推流）。 */
+  /** Explicit inbound transport origin (`lan-direct`, `direct`, `ssh`, `p2p`, `own-relay`, `official-relay`, `community-relay`, `main-relay`). */
+  readonly acceptVia?: AcceptVia
+  /** True when the Data Lane arrived via any Kettu cloud relay (official, community, or primary fallback). */
+  readonly viaOfficialRelay?: boolean
+  /** True when the Data Lane arrived via a free community relay pool node. */
+  readonly viaCommunityRelay?: boolean
+  /** True when the Data Lane arrived via the primary fallback main relay. */
   readonly viaMainRelay?: boolean
+  /** Optional hook exposing underlying transport send-buffer bytes (e.g., SCTP `bufferedAmount`). */
+  readonly bufferedBytes?: () => number
   readonly target: LaneTarget
   readonly initWindow: number
   readonly meta?: Record<string, unknown>
@@ -184,6 +242,9 @@ function pluginRouteKey(pluginId: string, channel: string): string {
 export interface HostDataLaneOptions {
   device: PairedDevice
   via: 'direct' | 'relay'
+  acceptVia?: AcceptVia
+  viaOfficialRelay?: boolean
+  viaCommunityRelay?: boolean
   viaMainRelay?: boolean
   version: number
   channel: Channel
@@ -202,6 +263,9 @@ export interface HostDataLaneOptions {
 export class HostDataLane {
   readonly device: PairedDevice
   readonly via: 'direct' | 'relay'
+  readonly acceptVia: AcceptVia
+  readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
   readonly mux: StreamMux
 
@@ -219,7 +283,22 @@ export class HostDataLane {
   constructor(options: HostDataLaneOptions) {
     this.device = options.device
     this.via = options.via
-    this.viaMainRelay = options.viaMainRelay === true
+    this.viaMainRelay = options.viaMainRelay === true || options.acceptVia === 'main-relay'
+    this.viaCommunityRelay =
+      options.viaCommunityRelay === true || options.acceptVia === 'community-relay'
+    this.viaOfficialRelay =
+      options.viaOfficialRelay === true || this.viaCommunityRelay || this.viaMainRelay
+    this.acceptVia =
+      options.acceptVia ??
+      (this.viaMainRelay
+        ? 'main-relay'
+        : this.viaCommunityRelay
+          ? 'community-relay'
+          : this.viaOfficialRelay
+            ? 'official-relay'
+            : options.via === 'relay'
+              ? 'own-relay'
+              : 'direct')
     this.channel = options.channel
     this.transport = options.transport
     this.router = options.router
@@ -314,7 +393,11 @@ export class HostDataLane {
       streamId: request.streamId,
       device: this.device,
       via: this.via,
+      acceptVia: this.acceptVia,
+      viaOfficialRelay: this.viaOfficialRelay,
+      viaCommunityRelay: this.viaCommunityRelay,
       viaMainRelay: this.viaMainRelay,
+      bufferedBytes: () => this.transport.buffered(),
       target: request.target,
       initWindow: request.initWindow,
       ...(request.meta !== undefined ? { meta: request.meta } : {}),
@@ -356,7 +439,10 @@ export interface ClientDataLaneOptions {
   hostId: string
   channel: DeviceChannel
   via: Via
+  viaOfficialRelay?: boolean
+  viaCommunityRelay?: boolean
   viaMainRelay?: boolean
+  routeKind?: DataLaneRouteKind
   welcome: Welcome
   rateLimited: boolean
   rateLimiter: StreamRateLimiter | null
@@ -373,7 +459,10 @@ export interface ClientDataLaneOptions {
 export class ClientDataLane {
   readonly hostId: string
   readonly via: Via
+  readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
+  readonly routeKind: DataLaneRouteKind
   readonly welcome: Welcome
   readonly rateLimited: boolean
   readonly mux: StreamMux
@@ -391,7 +480,24 @@ export class ClientDataLane {
   constructor(options: ClientDataLaneOptions) {
     this.hostId = options.hostId
     this.via = options.via
-    this.viaMainRelay = options.viaMainRelay === true
+    this.viaMainRelay = options.viaMainRelay === true || options.routeKind === 'main-relay'
+    this.viaCommunityRelay =
+      options.viaCommunityRelay === true || options.routeKind === 'community-relay'
+    this.viaOfficialRelay =
+      options.viaOfficialRelay === true || this.viaCommunityRelay || this.viaMainRelay
+    this.routeKind =
+      options.routeKind ??
+      ('peer' in options.via
+        ? 'p2p'
+        : 'relay' in options.via
+          ? options.via.own
+            ? 'own-relay'
+            : this.viaMainRelay
+              ? 'main-relay'
+              : this.viaCommunityRelay
+                ? 'community-relay'
+                : 'official-relay'
+          : 'direct')
     this.welcome = options.welcome
     this.rateLimited = options.rateLimited
     this.channel = options.channel
@@ -560,21 +666,35 @@ export interface OpenDataStreamOptions {
   timeoutMs?: number
   /** 可选取消信号，作用于按需建连与开流握手阶段。 */
   signal?: AbortSignal
-  /** 为 true 时禁止复用或拨号至官方保底主中继（用于视频推流等高带宽流）。 */
+  /** Relay restriction policy (`'any'`, `'no-main'`, or `'no-official'`). */
+  relayPolicy?: DataLaneRelayPolicy
+  /** Legacy alias for `relayPolicy: 'no-main'`. */
   disallowMainRelay?: boolean
+  /** When true, bypasses client P2P failure backoff for explicit user reconnect actions. */
+  bypassP2pBackoff?: boolean
 }
 
 export interface DialDataLaneOptions {
-  /** 为 false 时排除官方保底主中继，仅保留直连/SSH、区域中继节点与自建中继。 */
+  /** Relay restriction policy (`'any'`, `'no-main'`, or `'no-official'`). */
+  relayPolicy?: DataLaneRelayPolicy
+  /** Legacy alias for `relayPolicy: 'no-main'` when false. */
   allowMainRelay?: boolean
+  /** When true, bypasses client P2P failure backoff for explicit user reconnect actions. */
+  bypassP2pBackoff?: boolean
 }
 
-/** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/`bulk` 中继选路及握手后交付给连接池。 */
+/** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/P2P/中继选路及握手后交付给连接池。 */
 export interface DialedDataLane {
   channel: DeviceChannel
   via: Via
-  /** 是否经由官方保底主中继建立连接。 */
+  /** True when established over any Kettu cloud relay (official, community, or primary fallback). */
+  viaOfficialRelay?: boolean
+  /** True when established over a community relay pool node. */
+  viaCommunityRelay?: boolean
+  /** True when established over the primary fallback main relay. */
   viaMainRelay?: boolean
+  /** Effective route classification for viewer telemetry and diagnostics. */
+  routeKind?: DataLaneRouteKind
   welcome: Welcome
   /** 是否经由非 `bulk` 官方中继节点回落连接；为 true 时自动启用保守发送限速。 */
   rateLimited: boolean
@@ -582,6 +702,11 @@ export interface DialedDataLane {
   alreadyDrained: boolean
   /** 注册该中继连接的排空监听，收到 `drain` 时回调。 */
   onDrained(listener: () => void): () => void
+}
+
+export interface OpenedDataStream {
+  stream: MuxStream
+  lane: ClientDataLane
 }
 
 export interface ClientDataLanePoolOptions {
@@ -634,6 +759,44 @@ export class ClientDataLanePool {
   }
 
   /**
+   * 按需在目标主机的数据面上打开一条逻辑流，同时返回底层 `ClientDataLane`（含实际路径信息）。
+   * 若复用的既有连接在开流瞬间恰好因空闲超时断开，自动透明重建一次后重试。
+   */
+  async openDataStreamWithLane(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options: OpenDataStreamOptions = {},
+  ): Promise<OpenedDataStream> {
+    if (this.closed) {
+      throw new PortRequestError({ code: 'unavailable', message: 'Data lane pool is closed' })
+    }
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted')
+    }
+
+    const relayPolicy = resolveDataLaneRelayPolicy(options)
+    const reused = this.getActiveLane(hostId)
+    if (reused && laneSatisfiesRelayPolicy(reused, relayPolicy)) {
+      try {
+        const stream = await reused.openStream(target, meta, options)
+        return { stream, lane: reused }
+      } catch (error) {
+        // 仅当复用的旧通道在开流瞬间断开且调用方未主动取消时，透明重建一次新通道重试。
+        if (!reused.closed || options.signal?.aborted || this.closed) throw error
+      }
+    }
+
+    const lane = await this.acquireLane(hostId, options.signal, {
+      relayPolicy,
+      allowMainRelay: relayPolicy === 'any',
+      ...(options.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
+    })
+    const stream = await lane.openStream(target, meta, options)
+    return { stream, lane }
+  }
+
+  /**
    * 按需在目标主机的数据面上打开一条逻辑流。
    * 若复用的既有连接在开流瞬间恰好因空闲超时断开，自动透明重建一次后重试。
    */
@@ -643,26 +806,8 @@ export class ClientDataLanePool {
     meta?: Record<string, unknown>,
     options: OpenDataStreamOptions = {},
   ): Promise<MuxStream> {
-    if (this.closed) {
-      throw new PortRequestError({ code: 'unavailable', message: 'Data lane pool is closed' })
-    }
-    if (options.signal?.aborted) {
-      throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted')
-    }
-
-    const allowMainRelay = options.disallowMainRelay !== true
-    const reused = this.getActiveLane(hostId)
-    if (reused && (allowMainRelay || !reused.viaMainRelay)) {
-      try {
-        return await reused.openStream(target, meta, options)
-      } catch (error) {
-        // 仅当复用的旧通道在开流瞬间断开且调用方未主动取消时，透明重建一次新通道重试。
-        if (!reused.closed || options.signal?.aborted || this.closed) throw error
-      }
-    }
-
-    const lane = await this.acquireLane(hostId, options.signal, { allowMainRelay })
-    return lane.openStream(target, meta, options)
+    const opened = await this.openDataStreamWithLane(hostId, target, meta, options)
+    return opened.stream
   }
 
   /** 关闭指定主机的所有数据面连接及进行中的拨号。 */
@@ -701,15 +846,19 @@ export class ClientDataLanePool {
     signal?: AbortSignal,
     dialOptions: DialDataLaneOptions = {},
   ): Promise<ClientDataLane> {
-    const allowMainRelay = dialOptions.allowMainRelay !== false
+    const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const existing = this.getActiveLane(hostId)
-    if (existing && (allowMainRelay || !existing.viaMainRelay)) return existing
+    if (existing && laneSatisfiesRelayPolicy(existing, relayPolicy)) return existing
 
-    const dialKey = allowMainRelay ? hostId : `${hostId}\0no-main`
+    const dialKey = relayPolicy === 'any' ? hostId : `${hostId}\0${relayPolicy}`
     let pending = this.pendingDials.get(dialKey)
     if (!pending) {
       const controller = new AbortController()
-      const promise = this.dialAndWrap(hostId, controller.signal, dialOptions).finally(() => {
+      const promise = this.dialAndWrap(hostId, controller.signal, {
+        relayPolicy,
+        allowMainRelay: relayPolicy === 'any',
+        ...(dialOptions.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
+      }).finally(() => {
         if (this.pendingDials.get(dialKey)?.controller === controller) {
           this.pendingDials.delete(dialKey)
         }
@@ -761,12 +910,18 @@ export class ClientDataLanePool {
       : null
 
     let unsubscribeDrain: (() => void) | null = null
-    const viaMainRelay = dialed.viaMainRelay === true
+    const viaMainRelay = dialed.viaMainRelay === true || dialed.routeKind === 'main-relay'
+    const viaCommunityRelay =
+      dialed.viaCommunityRelay === true || dialed.routeKind === 'community-relay'
+    const viaOfficialRelay = dialed.viaOfficialRelay === true || viaCommunityRelay || viaMainRelay
     const lane = new ClientDataLane({
       hostId,
       channel: dialed.channel,
       via: dialed.via,
+      viaOfficialRelay,
+      viaCommunityRelay,
       viaMainRelay,
+      ...(dialed.routeKind ? { routeKind: dialed.routeKind } : {}),
       welcome: dialed.welcome,
       rateLimited: dialed.rateLimited,
       rateLimiter,
@@ -793,8 +948,14 @@ export class ClientDataLanePool {
     } else {
       const previous = this.activeLanes.get(hostId)
       if (previous && previous !== lane) {
-        if (viaMainRelay && !previous.viaMainRelay && !previous.closed && !previous.draining) {
-          // 已有更优的非主中继连接活跃时，不降级覆盖，仅让本次主中继连接服务当前流后自然关闭。
+        const degradesPrevious =
+          !previous.closed &&
+          !previous.draining &&
+          ((viaOfficialRelay && !previous.viaOfficialRelay) ||
+            (viaCommunityRelay && !previous.viaCommunityRelay) ||
+            (viaMainRelay && !previous.viaMainRelay))
+        if (degradesPrevious) {
+          // Do not replace a stronger non-official / non-main lane with a more restricted relay lane.
           this.moveToDraining(hostId, lane, false)
           return lane
         }

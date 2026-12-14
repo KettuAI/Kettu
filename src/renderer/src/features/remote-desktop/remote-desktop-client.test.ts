@@ -1,5 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RemoteDesktopEvent, RemoteDesktopHostStatus } from '@shared/remote-desktop'
+import type { ReactElement, ReactNode } from 'react'
+import type { StateCreator } from 'zustand/vanilla'
+import type {
+  RemoteDesktopBinaryViewerHandle,
+  RemoteDesktopEvent,
+  RemoteDesktopHostStatus,
+  RemoteDesktopViewerInbound,
+  RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
+import {
+  attachRemoteDesktopViewer,
+  detachRemoteDesktopViewer,
+  disconnectAllRemoteDesktopSessions,
+  disconnectRemoteDesktopSession,
+  getReenterableRemoteDesktopSession,
+  remoteDesktopSessionKey,
+  resetRemoteDesktopSessionsForTest,
+  setRemoteDesktopMode,
+  useRemoteDesktopSessionsStore,
+  type RemoteDesktopCanvasSink,
+} from '@renderer/stores/remote-desktop-sessions'
+import { computeRemoteDesktopAvailability } from './remote-desktop-availability'
 
 interface EffectSlot {
   deps: readonly unknown[] | undefined
@@ -101,50 +122,162 @@ function mountHook<T>(renderFn: () => T) {
   }
 }
 
-vi.mock('react', () => ({
-  useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]): T => {
-    const inst = activeInstance!
-    const idx = inst.cursor++
-    const prev = inst.callbacks[idx]
-    if (!prev || depsChanged(prev.deps, deps)) {
-      inst.callbacks[idx] = { deps, fn }
-    }
-    return inst.callbacks[idx]!.fn as T
+type MockMainView =
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
+
+let mockMainView: MockMainView = { kind: 'session', sessionId: 'session-1' }
+const viewStoreListeners = new Set<() => void>()
+const openRemoteDesktopMock = vi.fn<(hostId: string | null, hostName?: string) => void>()
+const closeRemoteDesktopMock = vi.fn<(hostId: string | null, canShow: unknown) => void>()
+const canShowMock = vi.fn<() => boolean>(() => true)
+
+function setMockMainView(next: MockMainView): void {
+  mockMainView = next
+  for (const listener of [...viewStoreListeners]) listener()
+}
+
+function DropdownMenuItemStub(props: {
+  disabled?: boolean
+  onClick?: () => void
+  children?: ReactNode
+}): null {
+  void props
+  return null
+}
+
+function HugeiconsIconStub(props: Record<string, unknown>): null {
+  void props
+  return null
+}
+
+function useMockSyncExternalStore<T>(
+  subscribe: (onStoreChange: () => void) => () => void,
+  getSnapshot: () => T,
+): T {
+  const inst = activeInstance!
+  const idx = inst.cursor++
+  const snapshot = getSnapshot()
+  const prev = inst.stores[idx]
+  if (!prev || prev.subscribe !== subscribe) {
+    prev?.unsubscribe?.()
+    const slot: ExternalStoreSlot = { subscribe, snapshot }
+    slot.unsubscribe = subscribe(() => {
+      if (!inst.mounted) return
+      const nextSnapshot = getSnapshot()
+      if (!Object.is(slot.snapshot, nextSnapshot)) {
+        slot.snapshot = nextSnapshot
+        runRender(inst)
+      }
+    })
+    inst.stores[idx] = slot
+  } else {
+    prev.snapshot = snapshot
+  }
+  return snapshot
+}
+
+vi.mock('react', () => {
+  const api = {
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]): T => {
+      const inst = activeInstance!
+      const idx = inst.cursor++
+      const prev = inst.callbacks[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        inst.callbacks[idx] = { deps, fn }
+      }
+      return inst.callbacks[idx]!.fn as T
+    },
+    useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+      const inst = activeInstance!
+      const idx = inst.cursor++
+      const prev = inst.effects[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+        inst.pendingEffects.push(idx)
+      }
+    },
+    useSyncExternalStore: <T>(
+      subscribe: (onStoreChange: () => void) => () => void,
+      getSnapshot: () => T,
+    ): T => useMockSyncExternalStore(subscribe, getSnapshot),
+    useDebugValue: () => {},
+  }
+  return { ...api, default: api }
+})
+
+vi.mock('zustand', async () => {
+  const { createStore } = await import('zustand/vanilla')
+  const createImpl = <T>(initializer: StateCreator<T, [], []>) => {
+    const api = createStore<T>(initializer)
+    const useBoundStore = <U = T>(selector: (state: T) => U = (s) => s as unknown as U): U =>
+      useMockSyncExternalStore(api.subscribe, () => selector(api.getState()))
+    return Object.assign(useBoundStore, api)
+  }
+  return {
+    create: <T>(initializer?: StateCreator<T, [], []>) =>
+      initializer ? createImpl(initializer) : createImpl,
+  }
+})
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
+  initReactI18next: {
+    type: '3rdParty',
+    init: () => {},
   },
-  useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
-    const inst = activeInstance!
-    const idx = inst.cursor++
-    const prev = inst.effects[idx]
-    if (!prev || depsChanged(prev.deps, deps)) {
-      inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
-      inst.pendingEffects.push(idx)
-    }
-  },
-  useSyncExternalStore: <T>(
-    subscribe: (onStoreChange: () => void) => () => void,
-    getSnapshot: () => T,
-  ): T => {
-    const inst = activeInstance!
-    const idx = inst.cursor++
-    const snapshot = getSnapshot()
-    const prev = inst.stores[idx]
-    if (!prev || prev.subscribe !== subscribe) {
-      prev?.unsubscribe?.()
-      const slot: ExternalStoreSlot = { subscribe, snapshot }
-      slot.unsubscribe = subscribe(() => {
-        if (!inst.mounted) return
-        const nextSnapshot = getSnapshot()
-        if (!Object.is(slot.snapshot, nextSnapshot)) {
-          slot.snapshot = nextSnapshot
-          runRender(inst)
+}))
+
+vi.mock('@hugeicons/react', () => ({
+  HugeiconsIcon: HugeiconsIconStub,
+}))
+
+vi.mock('@renderer/app/history', () => ({
+  canShow: canShowMock,
+}))
+
+vi.mock('@renderer/components/affect/app-shell', () => ({
+  Icon: () => null,
+}))
+
+vi.mock('@renderer/components/ui/dropdown-menu', () => ({
+  DropdownMenuItem: DropdownMenuItemStub,
+}))
+
+vi.mock('@renderer/features/settings/controls', () => ({
+  SetButton: () => null,
+}))
+
+vi.mock('@renderer/features/settings/rows', () => ({
+  RowFrame: () => null,
+  RowText: () => null,
+}))
+
+vi.mock('@renderer/lib/platform', () => ({
+  platform: 'darwin',
+  isMac: true,
+  isWindows: false,
+  isLinux: false,
+  isWeb: false,
+}))
+
+vi.mock('@renderer/stores/view', () => ({
+  openRemoteDesktop: (hostId: string | null, hostName?: string) =>
+    openRemoteDesktopMock(hostId, hostName),
+  closeRemoteDesktop: (hostId: string | null, canShow: unknown) =>
+    closeRemoteDesktopMock(hostId, canShow),
+  useViewStore: <T>(selector: (state: { main: MockMainView }) => T): T =>
+    useMockSyncExternalStore(
+      (listener) => {
+        viewStoreListeners.add(listener)
+        return () => {
+          viewStoreListeners.delete(listener)
         }
-      })
-      inst.stores[idx] = slot
-    } else {
-      prev.snapshot = snapshot
-    }
-    return snapshot
-  },
+      },
+      () => selector({ main: mockMainView }),
+    ),
 }))
 
 interface Deferred<T> {
@@ -435,5 +568,532 @@ describe('remote-desktop-client status cache, prefetch, and live sync', () => {
     expect(afterClear.current.status).toBeNull()
     expect(afterClear.current.loading).toBe(true)
     afterClear.unmount()
+  })
+})
+
+describe('RemoteDesktopMenuItem open/close state and MenuGlyph structure', () => {
+  type RequestFn = (...args: unknown[]) => Promise<RemoteDesktopHostStatus>
+  let hostRequestMock: ReturnType<typeof vi.fn<RequestFn>>
+  let clientModule: typeof import('./remote-desktop-client')
+  let entryModule: typeof import('./remote-desktop-entry')
+  let glyphModule: typeof import('@renderer/features/shell/glyph')
+
+  beforeEach(async () => {
+    resetRemoteDesktopSessionsForTest()
+    hostRequestMock = vi.fn<RequestFn>()
+    mockMainView = { kind: 'session', sessionId: 'session-1' }
+    viewStoreListeners.clear()
+    openRemoteDesktopMock.mockReset()
+    closeRemoteDesktopMock.mockReset()
+
+    vi.stubGlobal('window', {
+      kettu: {
+        remoteDesktop: {
+          request: vi.fn(),
+          onEvent: () => () => {},
+        },
+        hosts: {
+          request: (...args: unknown[]) => hostRequestMock(...args),
+          onSession: () => () => {},
+        },
+      },
+    })
+
+    clientModule = await import('./remote-desktop-client')
+    entryModule = await import('./remote-desktop-entry')
+    glyphModule = await import('@renderer/features/shell/glyph')
+    clientModule.clearRemoteDesktopHostStatusCache()
+  })
+
+  afterEach(() => {
+    clientModule.clearRemoteDesktopHostStatusCache()
+    viewStoreListeners.clear()
+    vi.unstubAllGlobals()
+  })
+
+  function unwrapMenuItem(element: ReactElement | null) {
+    expect(element).not.toBeNull()
+    const wrapperProps = element!.props as {
+      role?: string
+      title?: string
+      children: ReactElement<{
+        disabled?: boolean
+        onClick?: () => void
+        children: [
+          ReactElement,
+          ReactElement<{ children: [ReactElement, ReactElement | false | undefined] }>,
+        ]
+      }>
+    }
+    expect(element!.type).toBe('div')
+    expect(wrapperProps.role).toBe('none')
+    const item = wrapperProps.children
+    expect(item.type).toBe(DropdownMenuItemStub)
+    const [iconEl, textColEl] = item.props.children
+    const [titleSpan, reasonSpan] = textColEl.props.children
+    return {
+      wrapperTitle: wrapperProps.title,
+      disabled: item.props.disabled,
+      onClick: item.props.onClick,
+      iconEl,
+      label: (titleSpan.props as { children: string }).children,
+      reason: reasonSpan ? (reasonSpan.props as { children: string }).children : null,
+    }
+  }
+
+  it('renders a direct MenuGlyph (text-icon, 15px, no mr-1.5 wrapper) and toggles open/close actions by view state', async () => {
+    hostRequestMock.mockResolvedValue(makeStatus())
+    clientModule.prefetchRemoteDesktopHostStatus('host-a')
+    await flushMicrotasks()
+
+    const hook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-a',
+        hostName: 'Work Mac',
+        online: true,
+      }),
+    )
+
+    // Initially closed: renders Open Remote Desktop with a direct MenuGlyph child.
+    const closedView = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(closedView.disabled).toBe(false)
+    expect(closedView.wrapperTitle).toBeUndefined()
+    expect(closedView.label).toBe('entry.open')
+    expect(closedView.reason).toBeNull()
+    expect(closedView.iconEl.type).toBe(glyphModule.MenuGlyph)
+    const iconProp = (closedView.iconEl.props as { icon: unknown }).icon
+    expect(iconProp).toBeDefined()
+
+    // Verify MenuGlyph resolves directly to HugeiconsIcon with size 15 and `text-icon` color.
+    const glyphEl = glyphModule.MenuGlyph(
+      closedView.iconEl.props as Parameters<typeof glyphModule.MenuGlyph>[0],
+    )
+    expect(glyphEl.type).toBe(glyphModule.Glyph)
+    const svgEl = glyphModule.Glyph(glyphEl.props as Parameters<typeof glyphModule.Glyph>[0])
+    expect(svgEl.type).toBe(HugeiconsIconStub)
+    expect(svgEl.props).toMatchObject({
+      icon: iconProp,
+      size: 15,
+      className: 'text-icon',
+      color: 'currentColor',
+      strokeWidth: 1.9,
+    })
+
+    closedView.onClick?.()
+    expect(openRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(openRemoteDesktopMock).toHaveBeenCalledWith('host-a', 'Work Mac')
+    expect(closeRemoteDesktopMock).not.toHaveBeenCalled()
+
+    // Opening a DIFFERENT host leaves host-a in the openable state.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-b', hostName: 'Lab PC' })
+    const otherHostOpen = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(otherHostOpen.label).toBe('entry.open')
+    expect(otherHostOpen.disabled).toBe(false)
+
+    // Opening host-a switches label to Close remote desktop and invokes closeRemoteDesktop on click.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-a', hostName: 'Work Mac' })
+    const openView = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(openView.disabled).toBe(false)
+    expect(openView.wrapperTitle).toBeUndefined()
+    expect(openView.label).toBe('entry.close')
+    expect(openView.reason).toBeNull()
+    expect(openView.iconEl.type).toBe(glyphModule.MenuGlyph)
+
+    openView.onClick?.()
+    expect(closeRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(closeRemoteDesktopMock).toHaveBeenCalledWith('host-a', canShowMock)
+    expect(openRemoteDesktopMock).toHaveBeenCalledTimes(1)
+
+    hook.unmount()
+  })
+
+  it('keeps Close remote desktop visible and actionable even if the open host goes offline, while still hiding/disabling closed hosts', async () => {
+    hostRequestMock.mockResolvedValueOnce(makeStatus({ enabled: false }))
+    clientModule.prefetchRemoteDesktopHostStatus('host-disabled')
+    await flushMicrotasks()
+
+    const disabledHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-disabled',
+        hostName: 'Office PC',
+        online: true,
+      }),
+    )
+    const disabledView = unwrapMenuItem(disabledHook.current as ReactElement | null)
+    expect(disabledView.disabled).toBe(true)
+    expect(disabledView.wrapperTitle).toBe('entry.enableLocalHint')
+    expect(disabledView.label).toBe('entry.open')
+    expect(disabledView.reason).toBe('entry.enableLocalHint')
+    expect(disabledView.iconEl.type).toBe(glyphModule.MenuGlyph)
+    disabledView.onClick?.()
+    expect(openRemoteDesktopMock).not.toHaveBeenCalled()
+    expect(closeRemoteDesktopMock).not.toHaveBeenCalled()
+    disabledHook.unmount()
+
+    // Unsupported closed host hides completely.
+    hostRequestMock.mockResolvedValueOnce(makeStatus({ supported: false }))
+    clientModule.prefetchRemoteDesktopHostStatus('host-headless')
+    await flushMicrotasks()
+    const unsupportedHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-headless',
+        hostName: 'Linux Box',
+        online: true,
+      }),
+    )
+    expect(unsupportedHook.current).toBeNull()
+    unsupportedHook.unmount()
+
+    // Open host that dropped offline remains visible, enabled, and closeable.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-dropped', hostName: 'Studio Mac' })
+    const offlineOpenHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-dropped',
+        hostName: 'Studio Mac',
+        online: false,
+      }),
+    )
+    const offlineOpenView = unwrapMenuItem(offlineOpenHook.current as ReactElement | null)
+    expect(offlineOpenView.disabled).toBe(false)
+    expect(offlineOpenView.wrapperTitle).toBeUndefined()
+    expect(offlineOpenView.label).toBe('entry.close')
+    expect(offlineOpenView.reason).toBeNull()
+    offlineOpenView.onClick?.()
+    expect(closeRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(closeRemoteDesktopMock).toHaveBeenCalledWith('host-dropped', canShowMock)
+    offlineOpenHook.unmount()
+  })
+})
+
+function createFakeBinaryHandle() {
+  const listeners = new Set<(msg: RemoteDesktopViewerInbound) => void>()
+  const sent: RemoteDesktopViewerToHostControl[] = []
+  let closed = false
+  const handle: RemoteDesktopBinaryViewerHandle = {
+    send(msg) {
+      sent.push(msg)
+    },
+    onMessage(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    close() {
+      closed = true
+    },
+  }
+  return {
+    handle,
+    sent,
+    isClosed: () => closed,
+    emit(msg: RemoteDesktopViewerInbound) {
+      for (const listener of [...listeners]) listener(msg)
+    },
+  }
+}
+
+const noopCanvasSink: RemoteDesktopCanvasSink = {
+  drawFrame: () => {},
+  resizeCanvas: () => {},
+}
+
+describe('remote-desktop-sessions keep-alive lifecycle', () => {
+  let fakeNow = 1_700_000_000_000
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fakeNow = 1_700_000_000_000
+  })
+
+  afterEach(() => {
+    resetRemoteDesktopSessionsForTest()
+    vi.useRealTimers()
+  })
+
+  it('suspends with video.pause on detach, keeps thumbnail, and resumes without reconnecting', () => {
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-a', 'Amigoer', noopCanvasSink)
+    expect(opens).toHaveLength(1)
+    const conn = opens[0]!
+
+    conn.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    conn.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v-1',
+        mode: 'control',
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+        displays: [],
+        activeDisplayIndex: 0,
+      },
+    })
+
+    const key = remoteDesktopSessionKey('host-a')
+    expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.phase).toBe('live')
+    expect(getReenterableRemoteDesktopSession()?.hostId).toBe('host-a')
+
+    // Detach (clicking `< Remote Desktop` or switching to a chat session) pauses video and keeps channel warm.
+    detachRemoteDesktopViewer('host-a', 'data:image/jpeg;base64,THUMB')
+    expect(conn.isClosed()).toBe(false)
+    expect(conn.sent).toContainEqual({ type: 'video.pause', paused: true })
+
+    const paused = useRemoteDesktopSessionsStore.getState().byKey[key]!
+    expect(paused.phase).toBe('paused')
+    expect(paused.attached).toBe(false)
+    expect(paused.lastFrameDataUrl).toBe('data:image/jpeg;base64,THUMB')
+    expect(paused.pauseExpiresAt).toBe(fakeNow + 5 * 60_000)
+    expect(getReenterableRemoteDesktopSession()?.phase).toBe('paused')
+
+    // Re-attaching within the 5-minute keep-alive window resumes immediately without a second connection.
+    fakeNow += 2 * 60_000
+    vi.advanceTimersByTime(2 * 60_000)
+    expect(conn.isClosed()).toBe(false)
+
+    conn.sent.length = 0
+    attachRemoteDesktopViewer('host-a', 'Amigoer', noopCanvasSink)
+    expect(opens).toHaveLength(1)
+    expect(conn.sent).toContainEqual({ type: 'video.pause', paused: false })
+    expect(conn.sent).toContainEqual({ type: 'video.requestKeyframe' })
+
+    const resumed = useRemoteDesktopSessionsStore.getState().byKey[key]!
+    expect(resumed.phase).toBe('live')
+    expect(resumed.attached).toBe(true)
+    expect(resumed.pausedAt).toBeNull()
+    expect(resumed.pauseExpiresAt).toBeNull()
+
+    // Prior idle timer must be cleared upon resume.
+    fakeNow += 10 * 60_000
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(conn.isClosed()).toBe(false)
+    expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.phase).toBe('live')
+  })
+
+  it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-b', 'Studio-Win11', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    detachRemoteDesktopViewer('host-b', null)
+
+    expect(fake.isClosed()).toBe(false)
+    fakeNow += 5 * 60_000
+    vi.advanceTimersByTime(5 * 60_000)
+
+    expect(fake.isClosed()).toBe(true)
+    const snap = useRemoteDesktopSessionsStore.getState().byKey['host-b']!
+    expect(snap.phase).toBe('closed')
+    expect(snap.closedReason).toBe('idle_timeout')
+    expect(getReenterableRemoteDesktopSession()).toBeNull()
+    expect(useRemoteDesktopSessionsStore.getState().recentActivity[0]?.closeReason).toBe(
+      'idle_timeout',
+    )
+  })
+
+  it('aborts half-open connections when detached before reaching live', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-c', 'Office-MBP', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'p2p', routeKind: 'p2p' })
+    detachRemoteDesktopViewer('host-c', null)
+
+    expect(fake.isClosed()).toBe(true)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-c']?.phase).toBe('closed')
+  })
+
+  it('closes cleanly on explicit disconnect and window unload cleanup', () => {
+    const handles: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const h = createFakeBinaryHandle()
+        handles.push(h)
+        return h.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-1', 'Mac-1', noopCanvasSink)
+    handles[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    detachRemoteDesktopViewer('host-1', null)
+
+    attachRemoteDesktopViewer('host-2', 'Mac-2', noopCanvasSink)
+    handles[1]!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+
+    disconnectRemoteDesktopSession('host-1', 'user')
+    expect(handles[0]!.isClosed()).toBe(true)
+    expect(handles[1]!.isClosed()).toBe(false)
+
+    disconnectAllRemoteDesktopSessions()
+    expect(handles[1]!.isClosed()).toBe(true)
+  })
+
+  it('supports initialMode=view, setRemoteDesktopMode switching, and seamless sink handoff via expectedSink (#5904)', async () => {
+    const fake = createFakeBinaryHandle()
+    const openParams: unknown[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: (_hostId, params) => {
+        openParams.push(params)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    const sidePaneSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+    const fullViewerSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+
+    // 1. Embedded side pane attaches in read-only 'view' mode so it never blocks an active Agent.
+    attachRemoteDesktopViewer('host-agent', 'Studio Mac', sidePaneSink, { initialMode: 'view' })
+    expect(openParams[0]).toMatchObject({ mode: 'view' })
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v-side',
+        mode: 'view',
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+        displays: [],
+        activeDisplayIndex: 0,
+        activeController: {
+          viewerId: 'v-agent',
+          deviceId: 'local',
+          deviceName: 'Office Mac',
+          via: 'local',
+          callerKind: 'agent',
+          agentName: 'Claude Code',
+        },
+      },
+    })
+
+    // 2. Taking over sends session.takeOver because another controller (Agent) holds the mutex.
+    await setRemoteDesktopMode('host-agent', 'control')
+    expect(fake.sent).toContainEqual({ type: 'session.takeOver' })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'mode.changed',
+        viewerId: 'v-side',
+        mode: 'control',
+        activeController: {
+          viewerId: 'v-side',
+          deviceId: 'local',
+          deviceName: 'This computer',
+          via: 'local',
+        },
+      },
+    })
+
+    // 3. Handing back drops cleanly to 'view'.
+    await setRemoteDesktopMode('host-agent', 'view')
+    expect(fake.sent).toContainEqual({ type: 'session.setMode', mode: 'view' })
+
+    // 4. Expanding to full viewer replaces sink; unmounting old side pane with expectedSink must NOT pause!
+    const sentBeforeHandoff = fake.sent.length
+    attachRemoteDesktopViewer('host-agent', 'Studio Mac', fullViewerSink)
+    detachRemoteDesktopViewer('host-agent', null, sidePaneSink)
+    const afterHandoff = useRemoteDesktopSessionsStore.getState().byKey['host-agent']
+    expect(afterHandoff?.phase).toBe('live')
+    expect(afterHandoff?.attached).toBe(true)
+    expect(
+      fake.sent.slice(sentBeforeHandoff).some((m) => m.type === 'video.pause' && m.paused === true),
+    ).toBe(false)
+
+    // Detaching the active full viewer sink pauses normally.
+    detachRemoteDesktopViewer('host-agent', null, fullViewerSink)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
+  })
+})
+
+describe('computeRemoteDesktopAvailability conditional sidebar visibility', () => {
+  it('stays hidden when neither local nor any paired host has installed the plugin', () => {
+    const result = computeRemoteDesktopAvailability({
+      localInstalled: false,
+      cachedStatuses: {
+        self: makeStatus({ installed: false }),
+        'host-a': makeStatus({ supported: true, installed: false }),
+        'linux-daemon': makeStatus({ supported: false, installed: false }),
+      },
+      sessions: {},
+    })
+    expect(result.available).toBe(false)
+    expect(result.liveCount).toBe(0)
+    expect(result.pausedCount).toBe(0)
+    expect(result.agentCount).toBe(0)
+  })
+
+  it('appears when only the local host has installed the plugin', () => {
+    const result = computeRemoteDesktopAvailability({
+      localInstalled: true,
+      cachedStatuses: {},
+      sessions: {},
+    })
+    expect(result.available).toBe(true)
+    expect(result.localInstalled).toBe(true)
+    expect(result.anyRemoteInstalled).toBe(false)
+  })
+
+  it('appears when local host has not installed, but a paired remote host has installed', () => {
+    const result = computeRemoteDesktopAvailability({
+      localInstalled: false,
+      cachedStatuses: {
+        'host-win': makeStatus({
+          installed: true,
+          enabled: true,
+          agentOperator: { sessionId: 's-1', agentName: 'Claude Code' },
+        }),
+      },
+      sessions: {},
+    })
+    expect(result.available).toBe(true)
+    expect(result.localInstalled).toBe(false)
+    expect(result.anyRemoteInstalled).toBe(true)
+    expect(result.agentCount).toBe(1)
   })
 })

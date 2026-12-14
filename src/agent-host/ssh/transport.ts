@@ -2,13 +2,15 @@
 // the pure-JS ssh2 transport and the system-ssh transport for Managed SSH Servers.
 
 import type { Duplex } from 'node:stream'
-import type {
-  ManagedSshServer,
-  SshAuthFailureReason,
-  SshCredentialMeta,
-  SshRemoteOsFamily,
-  SshSecretsPush,
-  SshTestResult,
+import {
+  classifySshProbeError,
+  isSshCredentialErrorCode,
+  type ManagedSshServer,
+  type SshAuthFailureReason,
+  type SshCredentialMeta,
+  type SshRemoteOsFamily,
+  type SshSecretsPush,
+  type SshTestResult,
 } from '@shared/ssh-vault'
 
 export class SshUnverifiedHostError extends Error {
@@ -235,29 +237,31 @@ export function classifyUnreachableCause(message: string): string {
 }
 
 /** Classifies why SSH authentication failed from OpenSSH stderr or ssh2 error messages. */
-export function classifyAuthFailureReason(message: string): SshAuthFailureReason {
-  if (/No credential bound|Credential for server .+ was not found/i.test(message)) {
-    return 'no_credential'
+export function classifyAuthFailureReason(
+  message: string,
+  errnoCode?: string,
+): SshAuthFailureReason {
+  const code = classifySshProbeError(message, { errnoCode, status: 'auth_failed' })
+  switch (code) {
+    case 'no_credential':
+    case 'too_many_failures':
+    case 'password_required':
+    case 'publickey_rejected':
+    case 'unsupported_key_format':
+    case 'key_file_missing':
+    case 'key_file_unreadable':
+    case 'passphrase_required':
+    case 'passphrase_invalid':
+    case 'agent_unavailable':
+      return code
+    default:
+      return 'other'
   }
-  if (/Too many authentication failures/i.test(message)) {
-    return 'too_many_failures'
-  }
-  if (
-    /Permission denied \([^)]*(?:password|keyboard-interactive)[^)]*\)/i.test(message) ||
-    /No more authentication methods to try/i.test(message)
-  ) {
-    return 'password_required'
-  }
-  if (/Permission denied \(publickey\)/i.test(message)) {
-    return 'publickey_rejected'
-  }
-  return 'other'
 }
 
-/** Returns true when an ssh2 error represents an authentication failure rather than a network outage. */
-export function isSsh2AuthError(error: Error & { level?: string }): boolean {
+/** Returns true when an ssh2 error represents a credential or auth failure rather than a network outage. */
+export function isSsh2AuthError(error: Error & { level?: string; code?: string }): boolean {
   if (error.level === 'client-authentication' || error.level === 'agent') return true
-  return /All configured authentication methods failed|No credential bound|Credential for server .+ was not found|missing from the secret store|SSH agent|Pinned public key/i.test(
-    error.message,
-  )
+  const classified = classifySshProbeError(error.message, { errnoCode: error.code })
+  return isSshCredentialErrorCode(classified)
 }

@@ -3,6 +3,7 @@
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { windowParts } from '@shared/plan-limits'
 import { t } from '../i18n'
+import { isObject } from '../settings-file'
 import type {
   GetAccountRateLimitsResponse,
   GetAccountResponse,
@@ -76,6 +77,48 @@ export function mapAccount(response: GetAccountResponse): AgentAccount {
     default:
       return { kind: 'external', label: (account as { type: string }).type, email: null }
   }
+}
+
+const BUILTIN_NO_OPENAI_AUTH_PROVIDERS = new Set(['ollama', 'lmstudio'])
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+/**
+ * Resolves a non-OpenAI gateway account directly from Codex's parsed `config.toml` when the
+ * active provider does not require OpenAI auth (explicit `requires_openai_auth = false` on the
+ * active `[model_providers.<key>]` section, a custom provider section with a `base_url` that does
+ * not set `requires_openai_auth = true`, or a built-in local provider such as `ollama`).
+ */
+export function configuredCodexAccount(config: Record<string, unknown>): AgentAccount | null {
+  const profileName = nonEmptyString(config.profile)
+  const profiles = isObject(config.profiles) ? config.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+
+  const provider =
+    nonEmptyString(activeProfile?.model_provider) ??
+    nonEmptyString(config.model_provider) ??
+    'openai'
+  const providers = isObject(config.model_providers) ? config.model_providers : null
+  const providerEntry = providers && isObject(providers[provider]) ? providers[provider] : null
+
+  if (providerEntry?.requires_openai_auth === true) return null
+  if (providerEntry?.requires_openai_auth === false) {
+    return { kind: 'gateway', label: t('codex.account.gateway'), email: null }
+  }
+  if (provider !== 'openai') {
+    if (providerEntry && nonEmptyString(providerEntry.base_url) !== null) {
+      return { kind: 'gateway', label: t('codex.account.gateway'), email: null }
+    }
+    if (!providerEntry && BUILTIN_NO_OPENAI_AUTH_PROVIDERS.has(provider.toLowerCase())) {
+      return { kind: 'gateway', label: t('codex.account.gateway'), email: null }
+    }
+  }
+  return null
 }
 
 const DAY_MINUTES = 24 * 60

@@ -15,9 +15,9 @@ export const DEEPSEEK: AgentDefinition = {
     package: '@deepseek-ai/dsh',
     command: 'dsh',
     fromVendor: true,
-    updates: '~0.2.2-rc.2',
+    updates: '~0.3.0-rc.2',
   },
-  requiresNode: '>=24.9.0',
+  requiresNode: '>=24.22.3',
   install: {
     hint: 'detect.hint.deepseek',
     url: 'https://github.com/deepseek-ai/deepseek-harness',

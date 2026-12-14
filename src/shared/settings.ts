@@ -20,7 +20,16 @@ import {
   type NotificationSoundTiming,
 } from './notification-sounds'
 import type { DirectAddress } from './remote/protocol'
+import {
+  isOwnRelayId,
+  isRelayRoutingMode,
+  MAX_ENABLED_OWN_RELAYS,
+  MAX_SAVED_OWN_RELAYS,
+  type RelayRoutingMode,
+} from './remote/relay'
 import type { CustomShortcutOverrides } from './shortcuts'
+
+export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import type { AgentId, HarnessId } from './thread'
@@ -303,6 +312,7 @@ export interface SettingsFile {
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
+    sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
@@ -317,6 +327,7 @@ export interface SettingsFile {
     turnEnded: boolean
     error: boolean
     routines: boolean // a routine's run ended, or its routines paused at a plan limit
+    botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
     sound: boolean
@@ -421,18 +432,31 @@ export interface SettingsFile {
     direct: DirectSettings
     // 保留旧字段以兼容既有配置文件与旧版客户端握手，已配对设备默认始终允许使用终端
     terminal: boolean
-    // Whether the official Kettu relay is enabled while signed in to a Kettu account.
+    // Whether any cloud relay pool (official or community) is enabled while signed in.
+    // Kept synchronized with `officialRelay || communityRelay` for backward compatibility.
     relay: boolean
+    // Host-level routing mode across configured relays (`'priority'` or `'auto'`).
+    relayMode: RelayRoutingMode
+    // Whether the paid official relay pool is enabled in the host chain (default false).
+    officialRelay: boolean
+    // Whether the free community relay pool is enabled in the host chain (default true).
+    communityRelay: boolean
+    // Saved self-hosted relays (up to MAX_SAVED_OWN_RELAYS, up to MAX_ENABLED_OWN_RELAYS enabled).
+    // Access keys are stored separately per entry ID and never in this file.
+    ownRelays: OwnRelayConfig[]
+    // Ordered routing slots (`'official'`, `'community'`, `'own:<id>'`), normalized without duplicates.
+    relayOrder: string[]
+    // Optional explicit self-hosted relay ID bound for Bot webhooks (null = auto first with `webhooks`).
+    webhookRelayId: string | null
     // Host-selected official relay region ids; null picks automatically by measured latency.
     relayRegions: string[] | null
     // Client-side preferred relay node for connecting to remote hosts ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference: string
     // Client-side toggle: automatically update connected SSH host daemons when Kettu Desktop updates.
     autoUpdateSshDaemons: boolean
-    // Whether the owner's own relay is enabled alongside or instead of the Kettu relay.
+    // Whether at least one saved self-hosted relay is enabled (synced with `ownRelays`).
     ownRelayEnabled: boolean
-    // The owner's own relay, kept while turned off; its access key is kept apart, like the host's
-    // private key, and never in this file.
+    // Primary saved self-hosted relay (first enabled in priority order, or first saved; synced with `ownRelays`).
     ownRelay: OwnRelaySettings | null
     // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
@@ -515,6 +539,107 @@ export interface OwnRelaySettings {
   pin: string | null
 }
 
+/** Maximum character length for a self-hosted relay display name. */
+export const MAX_OWN_RELAY_NAME_CHARS = 64
+
+/** Default slot ordering across cloud relay tiers. */
+export const DEFAULT_RELAY_ORDER: readonly string[] = ['official', 'community']
+
+/** One saved self-hosted relay entry in `settings.remote.ownRelays` (access keys live in secure storage). */
+export interface OwnRelayConfig {
+  id: string
+  name: string | null
+  url: string
+  pin: string | null
+  enabled: boolean
+}
+
+/**
+ * Normalizes a host's `relayOrder` so every present slot (`'official'`, `'community'`, and
+ * `'own:<id>'` for each saved own relay) appears exactly once without duplicates.
+ */
+export function normalizeRelayOrder(
+  order: readonly string[],
+  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
+): string[] {
+  const valid = new Set<string>(['official', 'community'])
+  for (const entry of ownRelays) {
+    if (isOwnRelayId(entry.id)) valid.add(`own:${entry.id}`)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const slot of order) {
+    if (typeof slot !== 'string' || !valid.has(slot) || seen.has(slot)) continue
+    seen.add(slot)
+    out.push(slot)
+  }
+  for (const slot of ['official', 'community']) {
+    if (!seen.has(slot)) {
+      seen.add(slot)
+      out.push(slot)
+    }
+  }
+  for (const entry of ownRelays) {
+    const slot = `own:${entry.id}`
+    if (valid.has(slot) && !seen.has(slot)) {
+      seen.add(slot)
+      out.push(slot)
+    }
+  }
+  return out
+}
+
+/** Returns enabled self-hosted relays ordered by their slot position in `remote.relayOrder`. */
+export function orderedEnabledOwnRelays(
+  remote: Pick<SettingsFile['remote'], 'ownRelays' | 'relayOrder'> &
+    Partial<Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'>>,
+): OwnRelayConfig[] {
+  if (remote.ownRelays.length === 0 && remote.ownRelayEnabled && remote.ownRelay?.url) {
+    return [
+      {
+        id: 'default',
+        name: null,
+        url: remote.ownRelay.url,
+        pin: remote.ownRelay.pin,
+        enabled: true,
+      },
+    ]
+  }
+  const byId = new Map<string, OwnRelayConfig>()
+  for (const entry of remote.ownRelays) {
+    if (entry.enabled) byId.set(entry.id, entry)
+  }
+  const ordered: OwnRelayConfig[] = []
+  for (const slot of remote.relayOrder) {
+    if (!slot.startsWith('own:')) continue
+    const id = slot.slice('own:'.length)
+    const found = byId.get(id)
+    if (found) {
+      ordered.push(found)
+      byId.delete(id)
+    }
+  }
+  for (const remaining of byId.values()) ordered.push(remaining)
+  return ordered
+}
+
+/** Keeps legacy single-relay fields (`relay`, `ownRelayEnabled`, `ownRelay`) synchronized with multi-relay fields. */
+export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
+  if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
+  remote.relayOrder = normalizeRelayOrder(remote.relayOrder, remote.ownRelays)
+  remote.relay = remote.officialRelay || remote.communityRelay
+  const enabledOwn = orderedEnabledOwnRelays(remote)
+  const primary = enabledOwn[0] ?? remote.ownRelays[0] ?? null
+  remote.ownRelayEnabled = enabledOwn.length > 0
+  remote.ownRelay = primary ? { url: primary.url, pin: primary.pin } : null
+  if (
+    remote.webhookRelayId !== null &&
+    !remote.ownRelays.some((entry) => entry.id === remote.webhookRelayId)
+  ) {
+    remote.webhookRelayId = null
+  }
+}
+
 /** Devices connecting over TCP on the same network or a VPN, without the relay. */
 export interface DirectSettings {
   enabled: boolean
@@ -531,7 +656,14 @@ export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
 /** The pages under New session in the sidebar, in their default order. */
-export const SIDEBAR_PAGES = ['overview', 'artifacts', 'routines', 'marketplace', 'usage'] as const
+export const SIDEBAR_PAGES = [
+  'overview',
+  'artifacts',
+  'routines',
+  'marketplace',
+  'usage',
+  'remoteDesktop',
+] as const
 export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
 
 export function isSidebarPage(value: unknown): value is SidebarPage {
@@ -659,6 +791,10 @@ export function isCodeSize(value: unknown): value is CodeSize {
 }
 
 /** The default width presets for the conversation column (thread and composer). */
+/** Where pinned projects and sessions appear when the sidebar shows multiple computers. */
+export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
+export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
+
 /** How this computer is labeled when it has no custom name. */
 export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
 export type ThisComputerName = (typeof THIS_COMPUTER_NAMES)[number]
@@ -979,6 +1115,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarHover: true,
     sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
+    sidebarPins: 'byHost',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
@@ -993,6 +1130,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     turnEnded: true,
     error: true,
     routines: true,
+    botWork: false,
     updates: true,
     planLimits: true,
     sound: false,
@@ -1043,6 +1181,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     direct: { enabled: true, web: false, port: null, addresses: [] },
     terminal: true,
     relay: true,
+    relayMode: 'priority',
+    officialRelay: false,
+    communityRelay: true,
+    ownRelays: [],
+    relayOrder: [...DEFAULT_RELAY_ORDER],
+    webhookRelayId: null,
     relayRegions: null,
     relayPreference: 'auto',
     autoUpdateSshDaemons: false,
@@ -1055,7 +1199,13 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     allowLanForwards: false,
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
-  computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
+  computerUse: {
+    enabled: false,
+    allowRemoteAgentAutomation: false,
+    allowedApps: [],
+    pauseOnUse: true,
+    stopShortcut: '',
+  },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   shortcuts: { overrides: {}, toggleWindow: '' },
   cloud: { enabled: true },
@@ -1167,8 +1317,18 @@ export interface SettingsPatch {
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
     direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
     terminal?: boolean
-    // Boolean switches the official relay independently; legacy choice strings remain accepted.
+    // Boolean switches cloud relay pools; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean
+    // Host-level routing mode across configured relays ('priority' | 'auto').
+    relayMode?: RelayRoutingMode
+    // Whether the paid official relay pool is enabled in the host chain.
+    officialRelay?: boolean
+    // Whether the free community relay pool is enabled in the host chain.
+    communityRelay?: boolean
+    // Ordered routing slots ('official', 'community', 'own:<id>').
+    relayOrder?: string[]
+    // Optional explicit self-hosted relay ID bound for Bot webhooks (null = auto).
+    webhookRelayId?: string | null
     // Explicit official relay region ids for the host, or null for automatic selection.
     relayRegions?: string[] | null
     // Client-side preferred relay node ('auto', 'official:<id>', or 'own:<origin>').
@@ -1204,8 +1364,10 @@ export interface HostSettings {
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings
-  /** Active self-hosted relay URL (`remote.ownRelay.url` when enabled), auto-bypassed in NO_PROXY. */
+  /** Active primary self-hosted relay URL when enabled, kept for compatibility. */
   ownRelayUrl?: string | null
+  /** All enabled self-hosted relay URLs in host priority order, auto-bypassed in NO_PROXY. */
+  ownRelayUrls?: string[]
   /** Per-agent proxy overrides; absent from older hosts or test fixtures, which follow global. */
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
@@ -1228,6 +1390,8 @@ export interface HostSettings {
   autoArchiveFinishedSessions?: boolean
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
+  /** Notify when a Bot's background work session (`bot_work`) finishes a turn or fails; off by default. */
+  botWorkNotifications?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean
@@ -1238,6 +1402,8 @@ export interface HostSettings {
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
   scratchRoot?: string | null
+  /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
+  terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in

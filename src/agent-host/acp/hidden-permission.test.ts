@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { parseAgyRule } from './agy-auto-policy'
 import { withAgyMcpOrigin } from './agy-tools'
 import {
+  describeHiddenDeniedTool,
+  hiddenPermissionRecoveryPrompt,
   isSafeHiddenReadOnlyTool,
   resolveHiddenPermission,
   type HiddenPermissionContext,
@@ -236,5 +238,31 @@ describe('hidden-permission 只读权限策略', () => {
       decision: 'cancelled',
       response: { outcome: { outcome: 'cancelled' } },
     })
+  })
+
+  it('extracts safe denied tool labels and builds plain-text recovery prompts (#5722)', () => {
+    expect(
+      describeHiddenDeniedTool({
+        name: 'run_command',
+        kind: 'execute',
+        rawInput: { CommandLine: 'curl https://secret.internal/token' },
+      }),
+    ).toBe('run_command')
+    expect(describeHiddenDeniedTool({ kind: 'execute' })).toBe('execute')
+    expect(describeHiddenDeniedTool(null, 'command')).toBe('command')
+    expect(describeHiddenDeniedTool(null, '  ')).toBeNull()
+
+    const withTools = hiddenPermissionRecoveryPrompt([
+      'run_command',
+      'call_mcp_tool',
+      'run_command',
+    ])
+    expect(withTools).toContain('run_command, call_mcp_tool')
+    expect(withTools).toContain('Do not call any tools on this turn.')
+    expect(withTools).toContain('main conversation')
+
+    const generic = hiddenPermissionRecoveryPrompt([])
+    expect(generic).toContain('Your previous tool request was denied')
+    expect(generic).toContain('Do not call any tools on this turn.')
   })
 })

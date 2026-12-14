@@ -12,6 +12,7 @@
     "sync": "云同步",
     "advanced": "高级",
     "about": "关于",
+    "updates": "更新",
     "archived": "已归档会话",
     "artifacts": "产物",
     "sharing": "分享",
@@ -108,7 +109,7 @@
     },
     "promptSuggestions": {
       "name": "建议下一条消息",
-      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存。",
+      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
       "keywords": "建议 预测 下一条 消息 补全 输入框 suggestion predict next prompt tab autocomplete"
     },
     "strictPermissions": {
@@ -165,11 +166,11 @@
       "lockedByRemote": "远程访问开启时保持开启。"
     },
     "openAtLogin": {
-      "name": "登录时打开",
-      "description": "定时任务只在 Kettu 打开时运行。",
+      "name": "开机自启动",
+      "description": "登录系统时自动启动 Kettu，让定时任务和远程访问等后台功能保持运行。",
       "approval": "请在“系统设置”>“通用”>“登录项”中允许 Kettu。",
       "unavailable": "仅在已安装的应用中可用。",
-      "keywords": "登录 启动 开机 定时任务 login startup launch routine"
+      "keywords": "开机自启动 开机启动 自动启动 自动打开 登录时打开 登录时启动 登录项 定时任务 autostart auto-start launch startup boot login routine"
     },
     "trayIcon": {
       "nameMac": "显示菜单栏图标",
@@ -622,12 +623,20 @@
       "description": "关掉侧边栏最后一个标签页时直接收起侧边栏，不再停留在面板列表。",
       "keywords": "侧边栏 侧边面板 右侧 面板 关闭 收起 折叠 最后一个 标签页 面板列表 side panel sidebar close collapse last tab"
     },
+    "sidebarPins": {
+      "name": "多电脑置顶位置",
+      "description": "显示全部电脑时，置顶的项目和会话归在各自电脑下，或汇总到侧边栏顶部。",
+      "keywords": "侧边栏 置顶 全局置顶 全局 按电脑 电脑 顶部 多电脑 sidebar pinned global host",
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    },
     "sidebarPages": {
       "overview": "总览",
       "artifacts": "产物",
       "routines": "定时任务",
       "marketplace": "市场",
       "usage": "用量",
+      "remoteDesktop": "远程桌面",
       "description": "在侧边栏列出。隐藏后仍能从搜索打开。",
       "keywords": "侧边栏 页面 显示 隐藏 顺序 排序 自定义 sidebar",
       "move": "移动{{name}}",
@@ -826,6 +835,11 @@
     "error": {
       "name": "错误",
       "description": "会话出错或智能体停止。"
+    },
+    "botWork": {
+      "name": "Bot 工作会话",
+      "description": "Bot 后台工作会话结束一轮或出错时提醒。默认关闭，不影响 Bot 主对话与普通会话通知。",
+      "keywords": "bot 工作会话 后台 静默 静音 子会话 bot_work"
     },
     "updates": {
       "name": "Kettu 更新",
@@ -1069,7 +1083,7 @@
       "portReady": "远程调试已开启",
       "installed": "已安装",
       "notInstalled": "未检测到",
-      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
+      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1278,6 +1292,13 @@
       "description": "在你从这台电脑发出的回合里，智能体可以读取应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先问你。",
       "description_web": "在从 {{host}} 发出的回合里，智能体可以读取 {{host}} 上应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先询问。",
       "keywords": "computer use 电脑 桌面 应用 屏幕 鼠标 键盘 辅助功能 自动化"
+    },
+    "allowRemoteAgentAutomation": {
+      "name": "允许已配对电脑的 Agent 自动化操作这台电脑",
+      "description": "默认关闭，且仅可在这台电脑本机更改。开启后，其他已配对电脑上的本地 Agent 可经加密通道调用 Computer use 操作本机应用（完整继承应用黑名单、快捷键限制与屏幕顶栏提醒）。",
+      "keywords": "远程 跨机 自动化 远端 Agent 配对电脑 remote automation computer use",
+      "localOnlyNote": "仅可在 {{host}} 本机开启或关闭，无法从远程设备修改。",
+      "localOnlyNoteGeneric": "仅可在该电脑本机开启或关闭，无法从远程设备修改。"
     },
     "pauseOnUse": {
       "name": "你用同一个应用时暂停",
@@ -1843,13 +1864,6 @@
         "footerDefault": "更新本机默认 Antigravity 登录"
       }
     },
-    "signInEnds": {
-      "name": "登录到期",
-      "days": "{{latest}}前（最早可能 {{earliest}}）· 还有 {{from}}–{{to}} 天",
-      "atMost_other": "{{latest}}前（最早可能 {{earliest}}）· 最多还有 {{count}} 天",
-      "today": "{{latest}}前（最早可能 {{earliest}}）· 最晚今天到期",
-      "ended": "可能已过期"
-    },
     "empty": {
       "title": "还没有智能体",
       "description": "添加第一个智能体开始使用。如果它的 Harness 还没安装，Kettu 会先帮你安装。",
@@ -1914,6 +1928,15 @@
       "loginKeyHintDeepSeek": "DeepSeek 的 API key。",
       "loginKeyHintCodebuddy": "上面所选站点的 API key。",
       "loginKeyHintGlm": "Z.AI Coding Plan 的 API key。",
+      "modelSources": {
+        "label": "模型来源",
+        "officialEnabledHint": "使用该智能体的官方订阅与原生模型",
+        "nativeEnabledHint": "使用 CLI 内置的原生服务商与模型",
+        "emptyProvidersHint": "尚未配置模型 API，添加后可在智能体详情页添加。",
+        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型 API 运行，不提示官方登录，也不展示官方模型。",
+        "effectNone": "已关闭官方来源且尚未选择模型 API，建好后可在智能体详情页添加并开启模型 API。",
+        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
+      },
       "submit": "添加智能体"
     },
     "key": {
@@ -2268,7 +2291,29 @@
       "factProtocol": "协议",
       "importLocalNoKey": "本机反代（免密钥）",
       "importMatchedTitle": "已与 Kettu 里的「{{name}}」匹配",
-      "importMatchedHint": "导入后直接绑定到这个 API，不会重复创建。"
+      "importMatchedHint": "导入后直接绑定到这个 API，不会重复创建。",
+      "officialRow": {
+        "officialTitle": "官方账号",
+        "nativeTitle": "CLI 原生模型",
+        "officialBadge": "官方",
+        "nativeBadge": "原生",
+        "signedInSubtitle": "已启用 · 展示官方原生模型",
+        "signedOutSubtitle": "未登录 · 仍展示原生模型",
+        "nativeActiveSubtitle": "已启用 · 展示 CLI 原生模型",
+        "disabledSubtitle": "已停用 · 隐藏全部官方原生模型",
+        "disabledNativeSubtitle": "已停用 · 隐藏全部 CLI 原生模型",
+        "notSignedInPill": "未登录",
+        "officialExplain": "关闭后将隐藏全部官方原生模型，不再检查官方登录状态或拉取套餐限额；不会清除终端里的登录文件，随时可以重新打开。",
+        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型 API；不会修改终端配置文件，随时可以重新打开。"
+      },
+      "onlyApiLine": "仅使用模型 API · {{names}}",
+      "noSourcesLine": "未启用任何模型来源",
+      "noSourcesPill": "无模型来源",
+      "expandAccount": "展开管理",
+      "collapseAccount": "收起",
+      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型 API 运行",
+      "accountBypassedDesc": "不检查官方登录，也不拉取套餐限额；原有终端登录文件保持不变。",
+      "officialDisabledPill": "已停用"
     },
     "capabilities": {
       "title": "接入能力",
@@ -2303,6 +2348,8 @@
         "acpStdioOnlyNoHttp": "仅支持 stdio；适配器未声明 HTTP MCP",
         "agyForkHistoryFallback": "支持原生整会话分叉（agy 1.5.23+）；历史消息点分叉自动降级为上下文延续",
         "agyForkMinVersion": "需要 Antigravity CLI 1.5.23 或更高版本",
+        "agyRewindMinVersion": "需要 Antigravity CLI 1.5.28 或更高版本（通过原生按轮次分叉实现）",
+        "agyRewindViaFork": "通过原生按轮次会话分叉实现（需 agy 1.5.28+）；文件改动仍由 Kettu 撤销本轮处理",
         "clineModelRequestsOnly": "支持单会话模型请求记录；用量页历史统计尚未接入",
         "clineSdkOnly": "仅在 Cline SDK 模式下可用（ACP 回退或已压缩会话不支持）",
         "codexEstimatesOnly": "仅估算 Skills 与 MCP 定义占用，无完整分类构成",
@@ -2342,7 +2389,11 @@
     },
     "updates": {
       "name": "更新",
-      "keywords": "更新 检查 下载 重启 版本 update check download restart version",
+      "keywords": "更新 检查 下载 重启 版本 多电脑 远端 桌面端 daemon harness update check download restart version fleet remote",
+      "viewUpdates": "查看更新",
+      "summaryVersion": "当前版本 {{version}}",
+      "summaryAttention_other": "{{count}} 项更新待处理",
+      "summaryAvailable_other": "{{count}} 项更新可用",
       "upToDate": "已是最新版本",
       "notChecked": "还没有检查过",
       "checkedAgo": "上次检查：{{ago}}",
@@ -2428,6 +2479,7 @@
     "groups": {
       "web": "网页客户端",
       "updates": "更新",
+      "preferences": "更新偏好",
       "contact": "联系我们"
     }
   },
@@ -2446,7 +2498,9 @@
     "git": "顶栏的分支与更改、PR 和它的检查结果，都靠下面两个工具。",
     "advanced": "网络代理和诊断。",
     "advanced_web": "{{host}} 的网络代理和诊断。",
-    "about": "Kettu 的版本、更新和联系方式。",
+    "updates": "管理本机与已配对电脑的 Kettu 及智能体 Harness 更新，以及自动更新偏好。",
+    "updates_web": "查看 {{host}} 的 Kettu 版本与更新状态。",
+    "about": "Kettu 的版本、代码仓库和联系方式。",
     "archived": "从侧边栏移走但仍保留。恢复项目或会话即可放回原处。",
     "artifacts": "页面要读取项目文件或向你的智能体提问时会先问你。只保存自己数据的页面不会问。",
     "sharing": "把产物发布为链接，发布到 Kettu 或你自己的 Cloudflare 账号；发布到 Kettu 的可以选择谁能打开。",
@@ -2581,6 +2635,15 @@
     "retry": "重试",
     "emptyTitle": "没有页面权限",
     "emptyHint": "页面请求读取项目文件或向你的智能体提问、你允许后，会列在这里。",
+    "builtinMcp": {
+      "group": "内置能力",
+      "name": "在智能体中启用产物",
+      "description": "在「Kettu 内置能力」中统一管理产物 MCP 工具。关闭「产物」能力组会同步停用内置 kettu-artifacts 技能与引导词，对新建会话生效。",
+      "keywords": "关闭产物 禁用 产物 mcp 工具 技能 kettu-artifacts 内置能力 开关 精简编码 disable artifacts builtin",
+      "enabled": "已开启",
+      "disabled": "已关闭",
+      "manage": "前往管理"
+    },
     "documents": {
       "group": "文档",
       "projectFiles": {
@@ -2687,6 +2750,7 @@
     }
   },
   "hosts": {
+    "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
     "connectPhone": {
@@ -2719,6 +2783,7 @@
       "directAt": "直连 · {{address}}",
       "lan": "内网",
       "lanDirect": "局域网直连",
+      "p2p": "P2P 直连",
       "lanAt": "内网 · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
@@ -2732,7 +2797,13 @@
       "bothRelays": "Kettu 中继与自建中继",
       "bothRelaysAt": "Kettu 中继与 {{host}}",
       "dualRelayBadge": "双中继",
-      "noRelay": "无中继 · 仅直连"
+      "noRelay": "无中继 · 仅直连",
+      "communityRelay": "社区赞助池",
+      "communityAt": "社区赞助池 · {{region}}",
+      "communityShort": "社区池 · {{region}}",
+      "ownRelayShort": "自建 · {{name}}",
+      "multiRelayBadge": "{{count}} 个中继",
+      "multiRelayCount": "已配置 {{count}} 个中继"
     },
     "relayNodes": {
       "group": "官方中继路由",
@@ -2758,7 +2829,9 @@
       "state": {
         "inUse": "使用中",
         "standby": "备用"
-      }
+      },
+      "officialGroupLabel": "官方中继节点",
+      "communityGroupLabel": "社区赞助池节点"
     },
     "naming": {
       "group": "名称",
@@ -2931,7 +3004,14 @@
         "official": "仅官方",
         "noteAuto": "直连优先；无直连时在官方中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至官方中继（局域网直连始终优先）。",
-        "noteOfficial": "仅通过 Kettu 官方中继连接此电脑，跳过其自建中继（遵循「电脑 › 官方中继路由」的区域偏好）。"
+        "noteOfficial": "仅通过 Kettu 官方中继连接此电脑，跳过其自建中继（遵循「电脑 › 官方中继路由」的区域偏好）。",
+        "descriptionMulti": "这台电脑配置了多个中继。可选择遵循宿主机优先级、自动择优，或为本机指定偏好的中继。",
+        "follow": "跟随宿主机",
+        "prefer": "指定偏好",
+        "preferList": "为这台电脑选择偏好的中继",
+        "preferTarget": "优先 {{target}}",
+        "noteFollow": "严格遵循 {{name}} 上设定的中继优先级与自动故障切换顺序（局域网直连始终优先）。",
+        "notePrefer": "连接 {{name}} 时优先走「{{target}}」，不可用时自动故障切换到其他已配置中继（局域网直连始终优先）。"
       },
       "dualRelayNote": "若全局关闭官方中继，本机的自建中继通道仍会独立保持连接，不会被误断开。",
       "addresses": "局域网直连地址",
@@ -3052,6 +3132,20 @@
         "foreign": "{{name}} 上的 {{path}} 不是 Kettu 的安装脚本装的，所以那里的 Kettu 没有动。",
         "running": "{{name}} 上还有一个 Kettu daemon 在服务之外运行，比如用 kettu run 起的。它的服务已经移除；在那台机器上停掉这个 daemon 后再试。",
         "failed": "没能从 {{name}} 卸载 Kettu。"
+      },
+      "channelOfficialPro": "官方中继（Pro）",
+      "channelCommunity": "社区赞助池",
+      "failoverBadge": "已故障切换",
+      "failoverFrom": "已从 #1 {{primary}} 自动切换",
+      "rdPath": {
+        "name": "远程桌面数据路径",
+        "badgeDirectP2p": "仅直连 / P2P",
+        "badgeRelayReady": "直连 / P2P + 中继兜底",
+        "directOnly": "始终优先直连 / P2P，当前未配置可承载视频的中继。",
+        "directOnlySkipCommunity": "仅直连 / P2P（自动跳过社区赞助池，社区池不承载视频流）。",
+        "withFallback": "直连 / P2P 优先 → {{relays}}",
+        "withFallbackSkipCommunity": "直连 / P2P 优先 → {{relays}}（跳过社区赞助池）",
+        "communitySkippedShort": "不承载远程桌面视频流"
       }
     },
     "web": {
@@ -3333,7 +3427,12 @@
       "cmdRelayKettuOff": "关闭官方 Kettu 中继",
       "cmdRelayOwnOn": "开启已保存的自建中继",
       "cmdRelayOwnOff": "关闭已保存的自建中继",
-      "cmdPair": "在主机终端生成配对二维码与链接"
+      "cmdPair": "在主机终端生成配对二维码与链接",
+      "cmdRelayList": "查看全部已配置中继、优先级顺序与连接状态",
+      "cmdRelayAdd": "通过链接添加一个新的自建中继",
+      "cmdRelayOrder": "调整各中继的故障切换优先级顺序",
+      "cmdRelayModePriority": "切回按顺序优先并自动故障切换",
+      "cmdRelayModeAuto": "切换为自动测速择优"
     },
     "status": {
       "on": "已打开",
@@ -3360,7 +3459,9 @@
       "firewall": "内网里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
       "relay": "在哪都连得上",
       "ownRelay": "经 {{host}}",
-      "relaysBoth": "经 Kettu 中继与 {{host}}"
+      "relaysBoth": "经 Kettu 中继与 {{host}}",
+      "ownRelaysMany": "经 {{count}} 个自建中继",
+      "relaysBothMany": "经 Kettu 中继与 {{count}} 个自建中继"
     },
     "hostName": {
       "name": "这台电脑的名字",
@@ -3534,7 +3635,8 @@
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。"
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。",
+      "ownRelaysMany": "配对链接也会包含当前启用的 {{count}} 个自建中继。"
     },
     "device": {
       "rename": "改名",
@@ -3707,7 +3809,9 @@
         "pinned": "电脑、iPhone、iPad 和 Android 手机上的 Kettu 应用都能连。浏览器没法按指纹认证书，要用有域名的中继。",
         "local": "本地模式下 Kettu 不向自己的服务发送任何东西。中继是你自己的，所以照用。",
         "switch_web": "Kettu 先检查中继和密钥，过了才启用。现在在线的设备马上同步过去；不在线的设备下次在内网连到 {{host}} 时更新，或在设备上粘贴新的配对链接更新。",
-        "own_web": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。"
+        "own_web": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。",
+        "multi": "同一局域网内的设备始终优先直连。在线设备会立刻同步最新中继组合；离线设备在下次重连时自动更新。",
+        "multi_web": "与 {{host}} 同一局域网内的设备始终优先直连。在线设备会立刻同步最新中继组合；离线设备在下次重连时自动更新。"
       },
       "confirm": {
         "offTitle": "切换到不用中继？",
@@ -3776,9 +3880,82 @@
           "protocol": "这个中继的协议版本不同。请更新中继或 Kettu。",
           "no_access_key": "这个中继不收访问密钥。请在服务器上更新 kettu-relay。",
           "key_refused": "中继拒绝了这个密钥。在中继上运行",
-          "key_refusedEnd": "会打印带当前密钥的链接。"
+          "key_refusedEnd": "会打印带当前密钥的链接。",
+          "duplicate": "这个自建中继地址已经添加过了。",
+          "limit_reached": "已达到自建中继的数量上限。",
+          "not_found": "找不到对应的自建中继。",
+          "invalid_name": "中继名称不能超过 64 个字符，且不能包含控制字符。"
         },
         "keyHint_web": "只存在 {{host}} 上，任何设备（包括这台）都读不回来。"
+      },
+      "comboGroup": "中继组合与故障切换",
+      "comboDescription": "自由组合官方中继、社区赞助池与多个自建中继，拖动或上下移动即可设定故障切换顺序。",
+      "comboDescription_web": "在 {{host}} 上组合使用官方中继、社区赞助池与自建中继。",
+      "measureAll": "全部测速",
+      "drawerRegions": "已连入与备用区域节点",
+      "combo": {
+        "strategyName": "路由策略",
+        "strategyDescPriority": "严格按下方列表顺序连接；高优先级中继不可用时自动故障切换到下一顺位。",
+        "strategyDescAuto": "持续比较已启用中继的实测延迟，自动选择当前最快的可达路径。",
+        "modePriority": "按顺序优先",
+        "modeAuto": "自动择优",
+        "previewLabel": "实时生效路径预览",
+        "previewNormal": "常规会话",
+        "previewRd": "远程桌面",
+        "lanDirect": "局域网直连",
+        "directP2pFirst": "直连 / P2P 优先",
+        "rdSkipsCommunity": "（自动跳过社区赞助池）",
+        "officialName": "官方中继",
+        "officialShort": "官方中继",
+        "officialDesc": "Kettu 官方高可用节点 · 支持远程桌面转发",
+        "officialProNote": "Pro 会员专享 · 高可用官方节点，支持跨网远程桌面转发",
+        "officialSignedOut": "登录 Kettu 账号后即可启用官方中继。",
+        "communityName": "社区赞助池",
+        "communityShort": "社区池",
+        "communityDesc": "社区共享池含主中继兜底 · 不承载远程桌面画面",
+        "communityLocal": "本地模式下不可用。可在「通用」中重新开启 Kettu 云服务。",
+        "communitySignedOut": "登录 Kettu 账号后即可使用社区赞助池。",
+        "proBadge": "Pro",
+        "freeBadge": "免费",
+        "freeUnlimitedBadge": "免费 · 不限流量",
+        "communityBadge": "社区池",
+        "selfHostedBadge": "自建",
+        "selfHostedPinnedBadge": "自建 · 证书固定",
+        "lockedPro": "需 Pro",
+        "lockedLocal": "本地模式",
+        "lockedSignedOut": "未登录",
+        "stateOff": "已关闭",
+        "upgradePro": "升级 Pro",
+        "supportsRd": "支持远程桌面",
+        "rankPrimary": "#1 主选",
+        "rankBackup": "#2 备选",
+        "connectedRegions_other": "已连接 · {{count}} 个区域",
+        "nodesCount_other": "{{count}} 个节点",
+        "dragLabel": "拖动调整 {{name}} 的优先级",
+        "moveUp": "上移 {{name}}",
+        "moveDown": "下移 {{name}}",
+        "moveToTop": "置顶为 #1",
+        "editOwn": "编辑 / 重命名…",
+        "replaceKey": "更换访问密钥…",
+        "removeOwn": "移除",
+        "moreActions": "{{name}} 的更多操作",
+        "addOwn": "添加自建中继",
+        "addConfirm": "检查并添加",
+        "saveConfirm": "检查并保存",
+        "limitReachedHint": "已达最多保存 {{max}} 个自建中继上限",
+        "ownQuota": "已保存 {{saved}} / {{maxSaved}} · 已启用 {{enabled}} / {{maxEnabled}}",
+        "ownEmptyHint": "部署自建 kettu-relay，获得私有主备容灾与远程桌面转发",
+        "aliasLabel": "显示名称（可选）",
+        "aliasPlaceholder": "例如：家里 VPS",
+        "aliasHint": "便于在中继列表和已配对设备中识别的别名（最多 64 字符）。",
+        "disableOneTitle": "确定关闭这个中继？",
+        "disableOneBody_other": "当前有 {{count}} 台已配对设备离线，关闭后它们仍会尝试该中继，直到经其他已启用中继或局域网重新连入。",
+        "disableOneBody_web_other": "当前有 {{count}} 台已配对设备离线，关闭后它们仍会尝试该中继，直到经其他已启用中继或局域网重新连入 {{host}}。",
+        "disableOneWarning": "其余已启用的中继会继续保持连接；在线设备立刻同步，离线设备将在重连后自动更新。",
+        "disableOneConfirm": "关闭该中继",
+        "removeTitle": "移除这个自建中继？",
+        "removeBody": "将从本机移除「{{name}}」并删除其保存的访问密钥。之后仍可随时粘贴链接重新添加。",
+        "removeConfirm": "移除中继"
       }
     },
     "discoverable": {
@@ -4467,6 +4644,11 @@
       "tooLong": "服务器别名不能超过 {{max}} 个字符。",
       "duplicate": "已存在名为“{{alias}}”的服务器。"
     },
+    "validation": {
+      "invalidHost": "请输入有效的主机名或 IP 地址（不能包含空格、斜杠或以“-”开头）。",
+      "invalidUsername": "请输入有效的 SSH 用户名（不能包含空格、“@”或以“-”开头）。",
+      "invalidPort": "端口必须为 1 到 65535 之间的整数。"
+    },
     "dialog": {
       "addTitle": "添加服务器",
       "editTitle": "编辑服务器",
@@ -4567,7 +4749,7 @@
       "colProvider": "API",
       "colStatus": "状态",
       "colModels": "模型",
-      "colBalance": "余额",
+      "colBalance": "余额 / 限额",
       "localInline": "本机",
       "statusConnected": "已连接",
       "statusAuthError": "key 异常",
@@ -4652,6 +4834,8 @@
       "summaryDetected": "探测到 {{count}} 种直连",
       "summaryModels": "读到 {{count}} 个模型",
       "summaryBalance": "余额 {{amount}}",
+      "summaryKeyQuota": "密钥限额 {{amount}}",
+      "summaryKeyUnlimited": "密钥不限额",
       "summaryFailed": "连接失败",
       "okShort": "已连接",
       "skipped": "已跳过",
@@ -4689,9 +4873,11 @@
       "legendInMenu": "放进模型菜单",
       "legendNew": "同步新出现",
       "legendUnknownContext": "上下文长度未知",
+      "legendEditModel": "编辑上下文与价格",
       "tipClickAdd": "点击加入模型菜单",
       "tipClickRemove": "点击移出模型菜单",
-      "tipRightClickEdit": "右键编辑或删除"
+      "tipRightClickEdit": "右键编辑或删除",
+      "tipEditAction": "点击编辑图标或右键修改上下文与价格"
     },
     "empty": {
       "title": "还没有模型 API",
@@ -4765,14 +4951,20 @@
       },
       "balance": {
         "group": "余额",
+        "keyQuotaGroup": "密钥限额",
         "refresh": "重新读取余额",
+        "refreshKeyQuota": "重新读取密钥限额",
         "readAt": "{{ago}}读取",
         "justNow": "刚刚读取",
         "notRead": "尚未读取",
         "recharge": "充值余额",
         "bonus": "赠送余额",
         "total": "可用余额",
-        "unlimited": "无限额",
+        "unlimited": "密钥不限额",
+        "keyUnlimitedShort": "不限额",
+        "keyUnlimitedHint": "受账户余额限制",
+        "keyUnlimitedTooltip": "此密钥未设独立限额，实际消费仍受账户余额限制",
+        "viewAccountBalance": "查账户余额",
         "notConfigured": "未配置余额查询",
         "configure": "配置",
         "noBalanceApi": "{{name}} 不提供余额查询接口。",
@@ -4793,7 +4985,10 @@
         "sourceSynced": "同步得到",
         "sourceCustom": "自定义",
         "reasoning": "推理",
-        "fillContext": "填上下文"
+        "edit": "编辑",
+        "editModel": "编辑 {{model}} 的上下文与价格",
+        "fillContext": "填上下文",
+        "fillContextModel": "为 {{model}} 设置上下文与价格"
       },
       "usedBy": {
         "group": "用在",
@@ -4856,6 +5051,11 @@
       "optionalEndpointPlaceholder": "可选 — 留空则自动探测",
       "nextFromAgent": "添加后会直接在 {{agent}} 里打开 {{provider}}。",
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
+      "disableOfficialTitle": "同时关闭 {{agent}} 的官方账号",
+      "disableNativeTitle": "同时关闭 {{agent}} 的 CLI 原生模型",
+      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
       "importLink": {
         "placeholder": "粘贴 kettu://provider/import?... 链接",
@@ -5130,7 +5330,11 @@
       "ownRelayProbeFailed": "无法连接自建中继，未能检测同步能力",
       "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
-      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
+      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。",
+      "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
+      "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
+      "syncSupportedBadge": "支持同步",
+      "syncUnsupportedBadge": "暂不支持同步"
     },
     "danger": {
       "group": "危险操作",
@@ -5184,7 +5388,8 @@
       "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
       "selectPluginBackend": "选择插件后端",
-      "openMarketplace": "去 Marketplace 查看"
+      "openMarketplace": "去 Marketplace 查看",
+      "useOwnRelayNamed": "使用 {{relay}} 同步"
     },
     "dialogs": {
       "cancel": "取消",

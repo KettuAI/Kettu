@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +13,8 @@ import {
   packNativeFrame,
 } from './extension-framing'
 import { ExternalBrowserManager } from './external'
-import type { ExtensionTabRecord } from './extension-server'
+import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
+import { nativeMessagingTargets, registerNativeMessagingHosts } from './native-messaging'
 import type { BrowserViews } from './views'
 
 vi.mock('electron', () => ({
@@ -34,7 +36,11 @@ class MockExtensionClient {
   readonly overlayUpdates: { tabId: number; kind: string }[] = []
   readonly overlayInjecting: { tabId: number; active: boolean }[] = []
   readonly focusedTabs: number[] = []
+  readonly closedTabs: number[] = []
+  readonly detachedTabs: number[] = []
   readonly receivedStates: unknown[] = []
+  failNextAttachError: string | null = null
+  readonly failNavigateUrls = new Map<string, string>()
   private nextTabId = 100
   screenshotPayload = 'iVBORw0KGgo='
 
@@ -135,18 +141,27 @@ class MockExtensionClient {
     }
     if (method === 'tabs.close') {
       const tabId = Number(params.tabId)
+      this.closedTabs.push(tabId)
       this.tabs.delete(tabId)
       this.attached.delete(tabId)
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
     if (method === 'cdp.attach') {
+      if (this.failNextAttachError) {
+        const error = this.failNextAttachError
+        this.failNextAttachError = null
+        this.send({ type: 'reply', id, ok: false, error })
+        return
+      }
       this.attached.add(Number(params.tabId))
       this.send({ type: 'reply', id, ok: true, result: { attached: true } })
       return
     }
     if (method === 'cdp.detach') {
-      this.attached.delete(Number(params.tabId))
+      const tabId = Number(params.tabId)
+      this.detachedTabs.push(tabId)
+      this.attached.delete(tabId)
       this.send({ type: 'reply', id, ok: true, result: { detached: true } })
       return
     }
@@ -174,6 +189,11 @@ class MockExtensionClient {
 
       if (cdpMethod === 'Page.navigate') {
         const url = String(cdpParams.url ?? 'about:blank')
+        const errorText = this.failNavigateUrls.get(url)
+        if (errorText) {
+          this.send({ type: 'reply', id, ok: true, result: { frameId: 'main', errorText } })
+          return
+        }
         const tab = this.tabs.get(tabId)
         if (tab) {
           tab.url = url
@@ -1068,5 +1088,458 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     })
     await expect(external.openLink('bot-work-ro', 'https://example.com')).resolves.toBe(false)
     expect(external.sessionState('bot-work-ro').tabs).toEqual([])
+  })
+
+  it('closes unreferenced owned tabs on endSessions() while preserving shared tabs and live-referenced tabs in extension mode (#5907)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'User Inbox',
+      url: 'https://mail.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // s1 owns tab 100 (exclusive) and tab 101 (also referenced by live s2), and shares user tab 55.
+    const nav1 = await tools.call(1, 's1', 'browser_navigate', {
+      url: 'http://localhost:5173/first',
+    })
+    expect('result' in nav1).toBe(true)
+    const ownedOnlyId = external.agentTab('s1')!
+    const ownedOnlyNumeric = Number(ownedOnlyId.split(':').at(-1))
+
+    const newTab = await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    expect('result' in newTab).toBe(true)
+    const sharedOwnedId = external.agentTab('s1')!
+    const sharedOwnedNumeric = Number(sharedOwnedId.split(':').at(-1))
+
+    await external.shareTab('s1', 'ext:prof-work:55')
+    await external.shareTab('s2', sharedOwnedId)
+
+    external.setActiveSession({
+      sessionId: 's1',
+      title: 'Ending session',
+      agentName: 'Claude',
+      readOnly: false,
+    })
+
+    // setSessions() keeps detach-only semantics without closing tabs.
+    const navRec = await tools.call(3, 's-reconcile', 'browser_navigate', {
+      url: 'http://localhost:5173/reconcile',
+    })
+    expect('result' in navRec).toBe(true)
+    const recId = external.agentTab('s-reconcile')!
+    const recNumeric = Number(recId.split(':').at(-1))
+    external.setSessions(['s1', 's2'])
+    await vi.waitFor(() => {
+      expect(ext.attached.has(recNumeric)).toBe(false)
+    })
+    expect(ext.tabs.has(recNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(recNumeric)
+
+    // endSessions(['s1']) closes ownedOnlyNumeric, detaches user tab 55 without closing it,
+    // and keeps sharedOwnedNumeric open and attached for live session s2.
+    external.endSessions(['s1'])
+    await vi.waitFor(() => {
+      expect(ext.closedTabs).toContain(ownedOnlyNumeric)
+      expect(ext.attached.has(55)).toBe(false)
+    })
+    expect(ext.tabs.has(ownedOnlyNumeric)).toBe(false)
+    expect(external.tabTarget(ownedOnlyId)).toBeNull()
+    expect(ext.tabs.has(55)).toBe(true)
+    expect(ext.closedTabs).not.toContain(55)
+    expect(ext.tabs.has(sharedOwnedNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(sharedOwnedNumeric)
+    expect(ext.attached.has(sharedOwnedNumeric)).toBe(true)
+
+    const latestState = ext.receivedStates.at(-1) as Record<string, unknown> | undefined
+    expect(latestState?.sessionId).toBeNull()
+    expect(latestState?.ownedTabIds).toEqual([])
+  })
+
+  it('rolls back newly created about:blank tabs in load() on extension attach or navigate failure, without closing reused tabs (#5907)', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Shared Tab',
+      url: 'https://docs.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. Attach failure on a brand-new about:blank tab rolls it back and closes the tab.
+    ext.failNextAttachError = 'Debugger attach failed'
+    await expect(external.load('s-ext-attach-fail', 'http://localhost:5173/a')).rejects.toThrow(
+      /Debugger attach failed/,
+    )
+    expect(external.agentTab('s-ext-attach-fail')).toBeNull()
+    expect(external.sessionState('s-ext-attach-fail').tabs).toEqual([])
+    expect(ext.closedTabs).toHaveLength(1)
+    expect(ext.tabs.has(ext.closedTabs[0]!)).toBe(false)
+
+    // 2. Navigate failure on a brand-new about:blank tab rolls it back and closes the tab.
+    ext.failNavigateUrls.set('http://localhost:5173/fail', 'net::ERR_NAME_NOT_RESOLVED')
+    await expect(external.load('s-ext-nav-fail', 'http://localhost:5173/fail')).rejects.toThrow(
+      /ERR_NAME_NOT_RESOLVED/,
+    )
+    expect(external.agentTab('s-ext-nav-fail')).toBeNull()
+    expect(external.sessionState('s-ext-nav-fail').tabs).toEqual([])
+    expect(ext.closedTabs).toHaveLength(2)
+    expect(ext.tabs.has(ext.closedTabs[1]!)).toBe(false)
+
+    // 3. Navigate failure on an existing reused tab keeps the tab open and active.
+    await external.load('s-ext-reuse', 'http://localhost:5173/ok')
+    const existingId = external.agentTab('s-ext-reuse')!
+    const existingNumeric = Number(existingId.split(':').at(-1))
+    await expect(external.load('s-ext-reuse', 'http://localhost:5173/fail')).rejects.toThrow(
+      /ERR_NAME_NOT_RESOLVED/,
+    )
+    expect(external.agentTab('s-ext-reuse')).toBe(existingId)
+    expect(ext.tabs.has(existingNumeric)).toBe(true)
+    expect(ext.closedTabs).not.toContain(existingNumeric)
+  })
+
+  it('registers the macOS Native Messaging manifest for Dia when Dia User Data exists (#5920)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-dia-nm-'))
+    cleanups.push(() => rm(home, { recursive: true, force: true }))
+    const diaUserData = join(home, 'Library', 'Application Support', 'Dia', 'User Data')
+    await mkdir(diaUserData, { recursive: true })
+    const sourceBin = join(home, 'kettu-browser-host-src')
+    await writeFile(sourceBin, '#!/bin/sh\nexit 0\n', 'utf8')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      xdgDataHome: null,
+      xdgConfigHome: null,
+    }
+    const diaTarget = nativeMessagingTargets(env).find((t) => t.browserId === 'dia')
+    expect(diaTarget).toEqual({
+      browserId: 'dia',
+      browserName: 'Dia',
+      probeDir: diaUserData,
+      manifestPath: join(diaUserData, 'NativeMessagingHosts', 'sh.kettu.browser.json'),
+    })
+
+    const res = await registerNativeMessagingHosts({ sourceBinaryPath: sourceBin, env })
+    expect(res.error).toBeNull()
+    expect(res.registeredBrowsers).toContain('Dia')
+    const manifest = JSON.parse(await readFile(diaTarget!.manifestPath, 'utf8')) as {
+      name: string
+      path: string
+      type: string
+    }
+    expect(manifest.name).toBe('sh.kettu.browser')
+    expect(manifest.type).toBe('stdio')
+    expect(manifest.path).toBe(res.hostPath)
+  })
+
+  it('switches a session directly between connected extension profiles without altering global default or other sessions (#5920)', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    const extA = new MockExtensionClient()
+    const extB = new MockExtensionClient()
+    await extA.connectTcp(server.port!, server.authToken!)
+    await extB.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extA.close())
+    cleanups.push(() => extB.close())
+
+    extA.send({ type: 'hostInfo', hostBrowserId: 'dia' })
+    extA.hello('dia-work', 'Work', { browserName: 'Google Chrome' })
+    extB.send({ type: 'hostInfo', hostBrowserId: 'dia' })
+    extB.hello('dia-personal', 'Personal', { browserName: 'Google Chrome' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(2)
+    })
+
+    // Host browser identity resolves both Dia profiles as Dia (not Google Chrome).
+    const statusBefore = await external.status()
+    expect(
+      statusBefore.extensionInstances.map((i) => ({
+        id: i.instanceId,
+        browserId: i.browserId,
+        browserName: i.browserName,
+        profileName: i.profileName,
+      })),
+    ).toEqual([
+      { id: 'dia-work', browserId: 'dia', browserName: 'Dia', profileName: 'Work' },
+      { id: 'dia-personal', browserId: 'dia', browserName: 'Dia', profileName: 'Personal' },
+    ])
+
+    // s1 opens a page in default profile dia-work; s2 also uses dia-work.
+    await external.load('s1', 'http://localhost:5173/work')
+    await external.load('s2', 'http://localhost:5173/work-s2')
+    const workTabS1 = external.agentTab('s1')
+    expect(workTabS1).toMatch(/^ext:dia-work:/)
+
+    // User switches s1 directly to dia-personal from the side-panel switcher.
+    const switched = external.setSessionExtensionInstance('s1', 'dia-personal')
+    expect(switched.engine).toBe('extension')
+    expect(switched.connected).toBe(true)
+    expect(switched.browserName).toBe('Dia')
+    expect(switched.profileName).toBe('Personal')
+    expect(switched.instanceId).toBe('dia-personal')
+    // Profile A tabs stay isolated while viewing Profile B.
+    expect(switched.tabs).toEqual([])
+    expect(external.agentTab('s1')).toBeNull()
+
+    // Global default and session s2 remain untouched on dia-work.
+    expect(external.getExtensionServer().getDefaultInstanceId()).toBe('dia-work')
+    expect(external.sessionState('s2').instanceId).toBe('dia-work')
+
+    // Subsequent agent selectTarget to the user-chosen profile requires no redundant approval.
+    const alreadyBound = await external.selectTarget('s1', 'dia-personal', {
+      isolated: false,
+      builtinOnline: true,
+    })
+    expect('result' in alreadyBound && alreadyBound.result.value).toMatchObject({
+      switched: false,
+      engine: 'extension',
+    })
+
+    // Switching back to dia-work restores s1's original dia-work tab.
+    const back = external.setSessionExtensionInstance('s1', 'dia-work')
+    expect(back.instanceId).toBe('dia-work')
+    expect(back.tabs.map((t) => t.id)).toEqual([workTabS1])
+    expect(external.agentTab('s1')).toBe(workTabS1)
+
+    // Unknown or offline instance IDs throw instead of silently falling back to the default profile.
+    expect(() => external.setSessionExtensionInstance('s1', 'dia-offline')).toThrow(
+      /not connected/i,
+    )
+    expect(external.sessionState('s1').instanceId).toBe('dia-work')
+  })
+})
+
+describe('ExtensionServer multi-instance socket protection (#5593)', () => {
+  const cleanups: (() => Promise<void> | void)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not unlink or take over a live Unix socket and does not unlink it on close',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+
+      const first = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await first.start()
+      cleanups.push(() => first.close())
+
+      const firstIno = (await lstat(socketPath)).ino
+      const firstConnect = await readFile(connectFilePath, 'utf8')
+
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-primary', 'Primary')
+      await vi.waitFor(() => {
+        expect(first.listConnections()).toHaveLength(1)
+      })
+
+      // A second instance sharing the socket path must fail to take over without touching disk.
+      const second = new ExtensionServer({
+        appVersion: '1.0.0-dev',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await expect(second.start()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+      expect(second.isListening).toBe(false)
+      expect(second.ipcPath).toBeNull()
+
+      // Closing the second instance must not unlink the primary instance's socket or descriptor.
+      await second.close()
+      expect((await lstat(socketPath)).ino).toBe(firstIno)
+      expect(await readFile(connectFilePath, 'utf8')).toBe(firstConnect)
+
+      // Existing and new extension connections continue reaching the primary instance.
+      expect(await first.getConnection('prof-primary')!.ping()).toBeGreaterThanOrEqual(0)
+      const secondClient = new MockExtensionClient()
+      await secondClient.connectUnix(socketPath)
+      cleanups.push(() => secondClient.close())
+      secondClient.hello('prof-secondary', 'Secondary')
+      await vi.waitFor(() => {
+        expect(first.listConnections()).toHaveLength(2)
+      })
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'cleans up a stale Unix socket left by a crashed process and binds cleanly',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+
+      // Spawn a short-lived process that binds the socket and exits via SIGKILL to leave a real
+      // stale Unix domain socket file behind.
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '-e',
+            `require('node:net').createServer().listen(${JSON.stringify(socketPath)}, () => process.kill(process.pid, 'SIGKILL'))`,
+          ],
+          { stdio: 'ignore' },
+        )
+        child.once('error', reject)
+        child.once('exit', () => resolve())
+      })
+      expect((await lstat(socketPath)).isSocket()).toBe(true)
+
+      const server = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await server.start()
+      cleanups.push(() => server.close())
+
+      expect(server.isListening).toBe(true)
+      expect(server.ipcPath).toBe(socketPath)
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-recovered', 'Recovered')
+      await vi.waitFor(() => {
+        expect(server.listConnections()).toHaveLength(1)
+      })
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses to unlink a non-socket file and preserves a socket replaced by another instance on close',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+      // Regular file at socketPath must not be unlinked.
+      const regularPath = join(dir, 'not-a-socket')
+      await writeFile(regularPath, 'keep-me', 'utf8')
+      const blocked = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath: regularPath,
+        connectFilePath: join(dir, 'unused.txt'),
+      })
+      await expect(blocked.start()).rejects.toThrow(/not a socket/)
+      expect(await readFile(regularPath, 'utf8')).toBe('keep-me')
+
+      // If another process externally replaces the socket while `first` is running, `first.close()`
+      // must leave the replacement socket and connect file intact.
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+      const first = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await first.start()
+      cleanups.push(() => first.close())
+
+      await unlink(socketPath)
+      const replacement = new ExtensionServer({
+        appVersion: '2.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await replacement.start()
+      cleanups.push(() => replacement.close())
+      const replacementIno = (await lstat(socketPath)).ino
+
+      await first.close()
+      expect((await lstat(socketPath)).ino).toBe(replacementIno)
+      expect(await readFile(connectFilePath, 'utf8')).toContain(`socket=${socketPath}`)
+
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-replacement', 'Replacement')
+      await vi.waitFor(() => {
+        expect(replacement.listConnections()).toHaveLength(1)
+      })
+    },
+  )
+
+  it('does not overwrite or unlink a live TCP connect descriptor, and recovers when stale', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const connectFilePath = join(dir, 'browser-host.txt')
+
+    const first = new ExtensionServer({
+      appVersion: '1.0.0',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await first.start()
+    cleanups.push(() => first.close())
+    const firstConnect = await readFile(connectFilePath, 'utf8')
+
+    const second = new ExtensionServer({
+      appVersion: '1.0.0-dev',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await expect(second.start()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+    expect(second.isListening).toBe(false)
+    await second.close()
+    expect(await readFile(connectFilePath, 'utf8')).toBe(firstConnect)
+
+    // Once the first server closes, a stale connect file pointing at the closed port does not block.
+    const deadPort = first.port!
+    await first.close()
+    await writeFile(
+      connectFilePath,
+      `kettu-browser-host 1\nport=${deadPort}\ntoken=stale\n`,
+      'utf8',
+    )
+
+    const third = new ExtensionServer({
+      appVersion: '1.0.1',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await third.start()
+    cleanups.push(() => third.close())
+    expect(third.isListening).toBe(true)
+    expect(await readFile(connectFilePath, 'utf8')).toContain(`port=${third.port}`)
   })
 })

@@ -99,7 +99,8 @@
     }
   },
   "remoteDesktop": {
-    "mainRelayRestricted": "官方主中继仅用于保底的会话与配置同步，不支持视频推流；请改用同一网络直连、区域中继节点或自建中继。"
+    "mainRelayRestricted": "官方主中继仅用于保底的会话与配置同步，不支持视频推流；请改用同一网络直连、区域中继节点或自建中继。",
+    "officialRelayRestricted": "官方中继不支持远程桌面视频传输。请改用 P2P 直连、局域网/VPN 直连或自建 kettu-relay。"
   },
   "push": {
     "deviceRequestTitle": "{{device}} 想连接 {{host}}",

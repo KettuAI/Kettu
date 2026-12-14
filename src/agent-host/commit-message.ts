@@ -5,6 +5,7 @@ import type { ChangedFile } from '@shared/git'
 import type { CommitContext } from './git/commit-context'
 import { LocalizedError } from './localized-error'
 import { askSmallModel, type ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 
 /** A reply's message keeps this many characters at most. */
@@ -89,6 +90,7 @@ export interface CommitMessageRequest {
   model: ModelPick
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /**
@@ -107,6 +109,7 @@ export async function writeCommitMessage(
     name: 'the commit message',
     log: request.log,
     ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   // Without a fenced block the last message is the answer, the ones before it being asides.
   const joined = reply.join('\n')

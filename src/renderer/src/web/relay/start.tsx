@@ -73,10 +73,11 @@ function takeNotice(): PairingNotice {
   }
 }
 
-/** Whether a host's relay (official/legacy `urls` or dual-relay `own`) targets `targetOrigin`. */
+/** Whether a host's relay (`urls`, `own`, or multi-relay `owns`) targets `targetOrigin`. */
 export function isRelayAtOrigin(relay: HostRelay, targetOrigin: string): boolean {
   const normalized = relayOrigin(targetOrigin) ?? targetOrigin
   if (relay.own && relayOrigin(relay.own.url) === normalized) return true
+  if (relay.owns?.some((entry) => relayOrigin(entry.url) === normalized)) return true
   return relay.urls.some((url) => relayOrigin(url) === normalized)
 }
 
@@ -333,6 +334,7 @@ async function showApp(
       client: base.client,
       settings: base.settings,
       address: null,
+      dataLaneDirect: { dial: dialHere(shown.relay), routeKind: 'own-relay' },
       storage: localStore(),
       forget: async (link) => {
         link.stop()

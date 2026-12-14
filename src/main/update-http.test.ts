@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import type { RequestOptions } from 'node:http'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import http, { type RequestOptions } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -13,10 +14,12 @@ import type { Logger } from './log'
 import {
   guardUpdaterHttpExecutor,
   type GuardableUpdater,
+  type UpdaterDownloadProgress,
   type UpdaterHttpExecutor,
   type UpdaterRequest,
   type UpdaterResponse,
 } from './update-http'
+import { partFilePaths, writePartMeta } from './update-range-resume'
 
 const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -588,5 +591,234 @@ describe('guardUpdaterHttpExecutor', () => {
     activeResponse!.emit('aborted')
 
     await expect(download).rejects.toThrow(/abort/i)
+  })
+})
+
+/** Real Node http.request backed executor so desktop Range resume tests talk to a live local server. */
+class NodeHttpTestExecutor extends ElectronHttpExecutor {
+  override createRequest(
+    options: RequestOptions,
+    callback: (response: http.IncomingMessage) => void,
+  ): Electron.ClientRequest {
+    const req = http.request(options, callback)
+    return req as unknown as Electron.ClientRequest
+  }
+}
+
+describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)', () => {
+  const payload = Buffer.from('kettu-desktop-installer-payload-'.repeat(512))
+  const payloadSha512 = sha512Base64(payload)
+  const payloadSha256 = createHash('sha256').update(payload).digest('hex')
+  let workDir: string
+  let resumeDir: string
+  const servers: http.Server[] = []
+
+  beforeEach(async () => {
+    workDir = await mkdtemp(join(tmpdir(), 'kettu-desktop-range-'))
+    resumeDir = join(workDir, 'resume')
+  })
+
+  afterEach(async () => {
+    for (const srv of servers.splice(0)) {
+      srv.closeAllConnections?.()
+      await new Promise<void>((resolve) => srv.close(() => resolve()))
+    }
+    await rm(workDir, { recursive: true, force: true })
+  })
+
+  function sendPartialThenDrop(res: http.ServerResponse, chunk: Buffer): void {
+    res.flushHeaders()
+    res.write(chunk, () => {
+      setTimeout(() => res.destroy(), 25)
+    })
+  }
+
+  async function startServer(
+    handler: (req: http.IncomingMessage, res: http.ServerResponse, count: number) => void,
+  ): Promise<{
+    baseUrl: string
+    requests: Array<{ range?: string; ifRange?: string }>
+  }> {
+    const requests: Array<{ range?: string; ifRange?: string }> = []
+    let count = 0
+    const srv = http.createServer((req, res) => {
+      count++
+      requests.push({
+        range: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+        ifRange: typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined,
+      })
+      handler(req, res, count)
+    })
+    servers.push(srv)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const addr = srv.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP address')
+    return { baseUrl: `http://127.0.0.1:${addr.port}`, requests }
+  }
+
+  function makeExecutor(opts?: { partTtlMs?: number; now?: () => number }): NodeHttpTestExecutor {
+    const executor = new NodeHttpTestExecutor()
+    guardUpdaterHttpExecutor({ httpExecutor: executor as unknown as UpdaterHttpExecutor }, quiet, {
+      resumeDir,
+      ...opts,
+    })
+    return executor
+  }
+
+  it('resumes desktop installer via 206 Partial Content across retries and verifies SHA-512', async () => {
+    const splitAt = Math.floor(payload.byteLength * 0.35)
+    const etag = '"desktop-0.2.0"'
+    const srv = await startServer((req, res, count) => {
+      if (count === 1) {
+        res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: etag })
+        sendPartialThenDrop(res, payload.subarray(0, splitAt))
+        return
+      }
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      const start = match ? Number(match[1]) : 0
+      const tail = payload.subarray(start)
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+        'Content-Length': String(tail.byteLength),
+        ETag: etag,
+      })
+      res.end(tail)
+    })
+
+    const executor = makeExecutor()
+    const url = new URL(`${srv.baseUrl}/download/v0.2.0/Kettu-0.2.0-arm64-mac.zip`)
+    const dest = join(workDir, 'pending', 'temp-Kettu-0.2.0-arm64-mac.zip')
+
+    await expect(
+      executor.download(url, dest, {
+        cancellationToken: new CancellationToken(),
+        sha512: payloadSha512,
+      }),
+    ).rejects.toThrow()
+
+    const progresses: UpdaterDownloadProgress[] = []
+    await executor.download(url, dest, {
+      cancellationToken: new CancellationToken(),
+      sha512: payloadSha512,
+      onProgress: (p) => progresses.push(p),
+    })
+
+    expect(srv.requests).toHaveLength(2)
+    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+    expect(srv.requests[1]!.ifRange).toBe(etag)
+    expect((await readFile(dest)).equals(payload)).toBe(true)
+    expect(progresses[0]!.transferred).toBe(splitAt)
+    expect(progresses.at(-1)!.percent).toBe(100)
+  })
+
+  it('handles 200 OK fallback, 416 fallback, Content-Range mismatch, cross-source resume, and SHA-256 corrupt .part recovery', async () => {
+    const splitAt = 1024
+    const fileName = 'Kettu-0.2.0-x64-setup.exe'
+
+    // 1) Cross-source resume: Source A drops mid-stream -> Source B resumes without Source A's ETag.
+    const sourceA = await startServer((_req, res) => {
+      res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: '"etag-a"' })
+      sendPartialThenDrop(res, payload.subarray(0, splitAt))
+    })
+    const sourceB = await startServer((req, res) => {
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      const start = match ? Number(match[1]) : 0
+      const tail = payload.subarray(start)
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+        'Content-Length': String(tail.byteLength),
+      })
+      res.end(tail)
+    })
+
+    const executor = makeExecutor()
+    const dest1 = join(workDir, 'pending', `temp-${fileName}`)
+    await expect(
+      executor.download(new URL(`${sourceA.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
+        cancellationToken: new CancellationToken(),
+        sha2: payloadSha256,
+      }),
+    ).rejects.toThrow()
+    await executor.download(new URL(`${sourceB.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
+      cancellationToken: new CancellationToken(),
+      sha2: payloadSha256,
+    })
+    expect(sourceB.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+    expect(sourceB.requests[0]!.ifRange).toBeUndefined()
+    expect((await readFile(dest1)).equals(payload)).toBe(true)
+
+    // 2) 416 Range Not Satisfiable & Content-Range mismatch & corrupted .part SHA-256 recovery.
+    const scenarios: Array<'200' | '416' | 'mismatch' | 'corrupt'> = [
+      '200',
+      '416',
+      'mismatch',
+      'corrupt',
+    ]
+    for (const mode of scenarios) {
+      const targetName = `Kettu-0.2.1-${mode}.dmg`
+      const { partPath, metaPath } = partFilePaths(resumeDir, {
+        version: '0.2.1',
+        fileName: targetName,
+        expectedHash: payloadSha256,
+      })
+      await writeFile(
+        partPath,
+        mode === 'corrupt' ? Buffer.alloc(splitAt, 0x42) : payload.subarray(0, splitAt),
+      )
+      await writePartMeta(metaPath, {
+        version: '0.2.1',
+        fileName: targetName,
+        expectedHash: payloadSha256,
+        hashAlgorithm: 'sha256',
+        hashEncoding: 'hex',
+        totalLength: payload.byteLength,
+        etag: null,
+        sourceUrl: null,
+        updatedAt: Date.now(),
+      })
+
+      const srv = await startServer((req, res) => {
+        if (req.headers.range) {
+          if (mode === '200') {
+            res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
+            res.end(payload)
+            return
+          }
+          if (mode === '416') {
+            res.writeHead(416, { 'Content-Range': `bytes */${payload.byteLength}` })
+            res.end()
+            return
+          }
+          if (mode === 'mismatch') {
+            const wrong = payload.subarray(splitAt - 16)
+            res.writeHead(206, {
+              'Content-Range': `bytes ${splitAt - 16}-${payload.byteLength - 1}/${payload.byteLength}`,
+              'Content-Length': String(wrong.byteLength),
+            })
+            res.end(wrong)
+            return
+          }
+          const tail = payload.subarray(splitAt)
+          res.writeHead(206, {
+            'Content-Range': `bytes ${splitAt}-${payload.byteLength - 1}/${payload.byteLength}`,
+            'Content-Length': String(tail.byteLength),
+          })
+          res.end(tail)
+          return
+        }
+        res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
+        res.end(payload)
+      })
+
+      const dest = join(workDir, 'updates', `${targetName}.part`)
+      await executor.download(new URL(`${srv.baseUrl}/download/v0.2.1/${targetName}`), dest, {
+        cancellationToken: new CancellationToken(),
+        sha2: payloadSha256,
+      })
+      expect((await readFile(dest)).equals(payload)).toBe(true)
+      expect(existsSync(partPath)).toBe(false)
+      expect(existsSync(metaPath)).toBe(false)
+      expect(srv.requests.length).toBe(mode === '200' ? 1 : 2)
+    }
   })
 })

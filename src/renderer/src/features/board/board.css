@@ -144,10 +144,6 @@
   flex-wrap: wrap;
 }
 
-.kb-project-card[data-wrap-tags='true'] .kb-proj__branch {
-  max-width: 100%;
-}
-
 .kb-proj__scope {
   display: inline-flex;
   flex: 0 1 auto;
@@ -250,7 +246,7 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  max-width: 140px;
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: calc(var(--radius) * 5 / 6);
   background: var(--bg-hover);
@@ -834,6 +830,20 @@
   cursor: default;
 }
 
+.kb-git-btn-wrap {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-git-btn-wrap > .kb-git-btn {
+  width: 100%;
+}
+
+.kb-git-btn-wrap > .kb-git-btn:disabled {
+  pointer-events: none;
+}
+
 /* 多仓库看板紧凑排布：无左侧彩色竖条，全量基于主题 token 适配窄宽度与明暗双主题。 */
 .kb-git-refresh-all {
   white-space: nowrap;
@@ -1245,16 +1255,20 @@
   min-width: 0;
 }
 
-/* Row 1 Left */
+/* Row 1 Left: auto-column grid keeps short metadata intact while sharing remaining width smoothly. */
 .kb-st-head {
-  display: flex;
+  display: grid;
   flex: 1 1 0%;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
   align-items: center;
+  justify-content: start;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
 }
 
 .kb-st-title {
+  min-width: 0;
   overflow: hidden;
   font-size: calc(12.5px * var(--type-scale-small));
   font-weight: var(--weight-medium);
@@ -1265,8 +1279,7 @@
 }
 
 .kb-st-subinfo {
-  flex: none;
-  max-width: 108px;
+  min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: var(--text-caption);
@@ -1405,12 +1418,17 @@
 }
 
 .kb-sub-code {
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 0 4px;
+  overflow: hidden;
   border-radius: calc(var(--radius) * 2 / 3);
   background: var(--bg-hover);
   font-family: var(--font-mono);
   font-size: calc(10.5px * var(--type-scale-caption));
   color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Three-segment branch pair: only head truncates, -> base is always preserved. */
@@ -1426,7 +1444,6 @@
 .kb-sub-code--head {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 142px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1445,8 +1462,10 @@
 
 .kb-sub-tag {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   height: 15px;
   padding: 0 5px;
   border-radius: calc(var(--radius) * 2 / 3);
@@ -1454,6 +1473,12 @@
   font-size: calc(10px * var(--type-scale-caption));
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+.kb-sub-tag__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kb-sub-time {

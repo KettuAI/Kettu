@@ -67,6 +67,11 @@ async function startProxyControl(
     'terminal.set': stub,
     'relay.get': stub,
     'relay.use': stub,
+    'relay.add': stub,
+    'relay.remove': stub,
+    'relay.toggle': stub,
+    'relay.order': stub,
+    'relay.mode': stub,
     'relay.set': stub,
     'ssh.setup': stub,
     'report.build': stub,
@@ -195,6 +200,7 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       effectiveUrl: 'http://•••@proxy.corp:8080',
       effectiveNoProxy: '.corp.local,localhost,127.0.0.1,::1,relay.selfhosted.internal',
       ownRelayHost: 'relay.selfhosted.internal',
+      ownRelayHosts: ['relay.selfhosted.internal'],
       live: true,
     })
 

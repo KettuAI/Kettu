@@ -98,6 +98,10 @@ export type AgentLanesProps = {
   /** An agent id to point at – the other lanes fade; null or undefined for none */
   highlight?: string | null;
   labels?: Partial<AgentLanesLabels>;
+  /** Optional leading control inside the header bar (e.g. a collapse disclosure toggle). */
+  headerLeading?: ReactNode;
+  /** Optional id for the scrollable lanes region so a disclosure toggle can reference it. */
+  bodyId?: string;
   className?: string;
 };
 
@@ -155,6 +159,8 @@ export function AgentLanes({
   title = "Agents",
   highlight,
   labels: ownLabels,
+  headerLeading,
+  bodyId,
   className,
 }: AgentLanesProps) {
   const labels = {
@@ -184,6 +190,7 @@ export function AgentLanes({
   const from = now - span;
 
   // When agents come and go, the lanes morph: the height glides, the rows that stay slide to their place, new ones fade in
+  const scrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const rowEls = useRef(new Map<string, Set<HTMLElement>>());
   const rowRef = (id: string) => (el: HTMLElement | null) => {
@@ -301,6 +308,7 @@ export function AgentLanes({
 
       <div className="ui-alc__card">
         <header className="ui-alc__bar">
+          {headerLeading}
           <span className="ui-alc__spark">
             <Spark />
           </span>
@@ -315,189 +323,204 @@ export function AgentLanes({
           <span className="ui-alc__window">{labels.lastWindow(mins(span))}</span>
         </header>
 
-        <div ref={bodyRef} className="ui-alc__body" style={{ ["--rows" as string]: agents.length }}>
-          {/* Who */}
-          <ul className="ui-alc__agents">
-            {agents.map((a) => {
-              const busy = list.find((t) => t.agentId === a.id && (t.status === "running" || t.status === "waiting"));
-              return (
-                <li key={a.id} ref={rowRef(a.id)} className="ui-alc__agent" data-faded={highlight && a.id !== highlight ? "" : undefined}>
-                  <span className="ui-alc__avatar" data-logo={a.avatar ? "" : undefined}>
-                    {a.avatar ?? initials(a.name)}
-                  </span>
-                  <span className="ui-alc__who" data-state={busy?.status ?? "idle"}>
-                    <span className="ui-alc__name-line">
-                      <span className="ui-alc__name" dir="auto" title={a.name}>
-                        {a.name}
-                      </span>
-                        {/* Idle or Needs you as a small tag that fades in and out */}
-                        <span className="ui-alc__state" data-show={busy?.status === "running" ? undefined : ""} aria-hidden={busy?.status === "running"}>
-                          <span>{busy?.status === "waiting" ? labels.needsYouTag : busy ? (lastState.current[a.id] ?? labels.idle) : labels.idle}</span>
-                        </span>
-                    </span>
-                    <span className="ui-alc__model">
-                      {a.model && (
-                        <span className="ui-alc__model-name" title={a.model}>
-                          {a.model}
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-
-          {/* When */}
-          <div className="ui-alc__track">
-            <div className="ui-alc__grid" aria-hidden="true">
+        <div ref={scrollRef} id={bodyId} className="ui-alc__scroll">
+          {/* Sticky time axis aligned with the track grid so ticks stay visible while scrolling */}
+          <div className="ui-alc__axis" aria-hidden="true">
+            <span className="ui-alc__axis-spacer" />
+            <div className="ui-alc__axis-track">
               {ticks.ago.map((ago) => (
-                <span key={ago} className="ui-alc__tick" style={{ left: `${100 - (ago / span) * 100}%` }}>
-                  <span>−{mins(ago)}</span>
+                <span key={ago} className="ui-alc__axis-tick" style={{ left: `${100 - (ago / span) * 100}%` }}>
+                  −{mins(ago)}
                 </span>
               ))}
+              <span className="ui-alc__now">
+                <span>{labels.now}</span>
+              </span>
             </div>
+          </div>
 
-            {/* Blocks and curves: clipped at the left edge, where they fade as they slide out */}
-            <div className="ui-alc__clip">
-              <div className="ui-alc__layer" style={{ transform: `translateX(${-shift}%)` }}>
-              <svg className="ui-alc__curves" viewBox={`0 0 1000 ${agents.length * ROW}`} preserveAspectRatio="none" aria-hidden="true">
-                {curves.map((c) => (
-                  <path key={c.id} d={c.d} data-live={c.live ? "" : undefined} vectorEffect="non-scaling-stroke" />
+          <div ref={bodyRef} className="ui-alc__body" style={{ ["--rows" as string]: agents.length }}>
+            {/* Who */}
+            <ul className="ui-alc__agents">
+              {agents.map((a) => {
+                const busy = list.find((t) => t.agentId === a.id && (t.status === "running" || t.status === "waiting"));
+                return (
+                  <li key={a.id} ref={rowRef(a.id)} className="ui-alc__agent" data-faded={highlight && a.id !== highlight ? "" : undefined}>
+                    <span className="ui-alc__avatar" data-logo={a.avatar ? "" : undefined}>
+                      {a.avatar ?? initials(a.name)}
+                    </span>
+                    <span className="ui-alc__who" data-state={busy?.status ?? "idle"}>
+                      <span className="ui-alc__name-line">
+                        <span className="ui-alc__name" dir="auto" title={a.name}>
+                          {a.name}
+                        </span>
+                          {/* Idle or Needs you as a small tag that fades in and out */}
+                          <span className="ui-alc__state" data-show={busy?.status === "running" ? undefined : ""} aria-hidden={busy?.status === "running"}>
+                            <span>{busy?.status === "waiting" ? labels.needsYouTag : busy ? (lastState.current[a.id] ?? labels.idle) : labels.idle}</span>
+                          </span>
+                      </span>
+                      <span className="ui-alc__model">
+                        {a.model && (
+                          <span className="ui-alc__model-name" title={a.model}>
+                            {a.model}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* When */}
+            <div className="ui-alc__track">
+              <div className="ui-alc__grid" aria-hidden="true">
+                {ticks.ago.map((ago) => (
+                  <span key={ago} className="ui-alc__tick" style={{ left: `${100 - (ago / span) * 100}%` }} />
                 ))}
-              </svg>
+              </div>
 
-              {agents.map((a, i) => (
-                <ul key={a.id} ref={rowRef(a.id)} className="ui-alc__lane" data-faded={highlight && a.id !== highlight ? "" : undefined} style={{ top: i * ROW }} aria-label={labels.tasksLabel(a.name)}>
-                  {visible
-                    .filter((t) => t.agentId === a.id)
-                    .map((t) => {
-                      const end = t.end === undefined ? now : ms(t.end);
-                      const width = ((end - ms(t.start)) / span) * 100;
-                      const took = mins(end - ms(t.start));
-                      const open = opened === t.id;
-                      // A running or waiting block that began before the window: its title moves in past the left fade
-                      const cut = t.end === undefined && ms(t.start) < from ? (from - ms(t.start)) / (end - ms(t.start)) : 0;
-                      return (
-                        <li key={t.id} className="ui-alc__slot" data-status={t.status} style={{ left: `${at(ms(t.start))}%`, width: `${width}%` }}>
-                          <button
-                            type="button"
-                            data-task={t.id}
-                            className="ui-alc__block"
-                            data-status={t.status}
-                            title={t.title}
-                            style={cut ? { paddingLeft: `calc(${cut * 100}% + 40px)` } : undefined}
-                            data-open={open ? "" : undefined}
-                            aria-expanded={open}
-                            aria-controls={`${uid}-${t.id}`}
-                            aria-label={`${a.name}: ${t.title} – ${labels.state[t.status]}${t.status === "done" ? `, ${labels.took(took)}` : `, ${took}`}`}
-                            onClick={() => setOpened(open ? null : t.id)}
-                          >
-                            {t.tools && t.tools.length > 0 && (
-                              <span className="ui-alc__tools" aria-hidden="true">
-                                {t.tools.slice(0, 3).map((tool, k) => (
-                                  <span key={k} className="ui-alc__tool">
-                                    {tool}
-                                  </span>
-                                ))}
+              {/* Blocks and curves: clipped at the left edge, where they fade as they slide out */}
+              <div className="ui-alc__clip">
+                <div className="ui-alc__layer" style={{ transform: `translateX(${-shift}%)` }}>
+                <svg className="ui-alc__curves" viewBox={`0 0 1000 ${agents.length * ROW}`} preserveAspectRatio="none" aria-hidden="true">
+                  {curves.map((c) => (
+                    <path key={c.id} d={c.d} data-live={c.live ? "" : undefined} vectorEffect="non-scaling-stroke" />
+                  ))}
+                </svg>
+
+                {agents.map((a, i) => (
+                  <ul key={a.id} ref={rowRef(a.id)} className="ui-alc__lane" data-faded={highlight && a.id !== highlight ? "" : undefined} style={{ top: i * ROW }} aria-label={labels.tasksLabel(a.name)}>
+                    {visible
+                      .filter((t) => t.agentId === a.id)
+                      .map((t) => {
+                        const end = t.end === undefined ? now : ms(t.end);
+                        const width = ((end - ms(t.start)) / span) * 100;
+                        const took = mins(end - ms(t.start));
+                        const open = opened === t.id;
+                        // A running or waiting block that began before the window: its title moves in past the left fade
+                        const cut = t.end === undefined && ms(t.start) < from ? (from - ms(t.start)) / (end - ms(t.start)) : 0;
+                        return (
+                          <li key={t.id} className="ui-alc__slot" data-status={t.status} style={{ left: `${at(ms(t.start))}%`, width: `${width}%` }}>
+                            <button
+                              type="button"
+                              data-task={t.id}
+                              className="ui-alc__block"
+                              data-status={t.status}
+                              title={t.title}
+                              style={cut ? { paddingLeft: `calc(${cut * 100}% + 40px)` } : undefined}
+                              data-open={open ? "" : undefined}
+                              aria-expanded={open}
+                              aria-controls={`${uid}-${t.id}`}
+                              aria-label={`${a.name}: ${t.title} – ${labels.state[t.status]}${t.status === "done" ? `, ${labels.took(took)}` : `, ${took}`}`}
+                              onClick={() => setOpened(open ? null : t.id)}
+                            >
+                              {t.tools && t.tools.length > 0 && (
+                                <span className="ui-alc__tools" aria-hidden="true">
+                                  {t.tools.slice(0, 3).map((tool, k) => (
+                                    <span key={k} className="ui-alc__tool">
+                                      {tool}
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
+                              <span className="ui-alc__label" dir="auto">
+                                {t.title}
+                              </span>
+                            </button>
+                            {t.status === "waiting" && (
+                              <span className="ui-alc__flag" aria-hidden="true">
+                                <HandIcon />
+                                {labels.needsYouTag}
                               </span>
                             )}
-                            <span className="ui-alc__label" dir="auto">
-                              {t.title}
-                            </span>
-                          </button>
-                          {t.status === "waiting" && (
-                            <span className="ui-alc__flag" aria-hidden="true">
-                              <HandIcon />
-                              {labels.needsYouTag}
-                            </span>
-                          )}
-                        </li>
-                      );
-                    })}
-                </ul>
-              ))}
+                          </li>
+                        );
+                      })}
+                  </ul>
+                ))}
+                </div>
               </div>
-            </div>
 
-            {/* The open block's decision or tooltip – outside the clip, so it is never cut */}
-            {openTask &&
-              (() => {
-                const lane = row(openTask.agentId);
-                const up = lane >= agents.length / 2;
-                const end = openTask.end === undefined ? now : ms(openTask.end);
-                const a = agents[lane];
-                if (openTask.status === "waiting")
+              {/* The open block's decision or tooltip – outside the clip, so it is never cut */}
+              {openTask &&
+                (() => {
+                  const lane = row(openTask.agentId);
+                  const scrollEl = scrollRef.current;
+                  const viewTop = scrollEl ? scrollEl.scrollTop : 0;
+                  const viewHeight = scrollEl && scrollEl.clientHeight > 0 ? scrollEl.clientHeight : agents.length * ROW;
+                  const minUpOffset = openTask.status === "waiting" ? ROW * 2 : ROW;
+                  const up = lane * ROW >= minUpOffset && lane * ROW + ROW / 2 - viewTop >= viewHeight / 2;
+                  const end = openTask.end === undefined ? now : ms(openTask.end);
+                  const a = agents[lane];
+                  if (openTask.status === "waiting")
+                    return (
+                      <div
+                        className="ui-alc__pop ui-alc__ask"
+                        id={`${uid}-${openTask.id}`}
+                        role="dialog"
+                        aria-label={labels.decideLabel(openTask.title)}
+                        data-up={up ? "" : undefined}
+                        style={{ top: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
+                      >
+                        <span className="ui-alc__ask-title" dir="auto">
+                          {openTask.title}
+                        </span>
+                        {openTask.ask && (
+                          <span className="ui-alc__ask-text" dir="auto">
+                            {openTask.ask}
+                          </span>
+                        )}
+                        <span className="ui-alc__ask-actions">
+                          <button type="button" className="ui-alc__btn" onClick={() => decide(openTask, false)}>
+                            {labels.reject}
+                          </button>
+                          <button type="button" className="ui-alc__btn ui-alc__btn--primary" autoFocus onClick={() => decide(openTask, true)}>
+                            {labels.approve}
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  // A small dark tooltip under (or over) the visible part of the block
+                  const mid = (Math.max(0, x(ms(openTask.start))) + x(end)) / 2;
                   return (
                     <div
-                      className="ui-alc__pop ui-alc__ask"
+                      className="ui-alc__pop ui-alc__tip"
                       id={`${uid}-${openTask.id}`}
-                      role="dialog"
-                      aria-label={labels.decideLabel(openTask.title)}
+                      role="tooltip"
                       data-up={up ? "" : undefined}
-                      style={{ top: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
+                      style={{ top: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, left: `${Math.max(14, Math.min(86, mid))}%` }}
                     >
-                      <span className="ui-alc__ask-title" dir="auto">
+                      {/* A long name shortens, the state and the time stay */}
+                      <span className="ui-alc__tip-head">
+                        <span className="ui-alc__tip-name" dir="auto">
+                          {a?.name}
+                        </span>
+                        <span>
+                          · {labels.state[openTask.status]} · {mins(end - ms(openTask.start))}
+                        </span>
+                      </span>
+                      <span className="ui-alc__tip-title" dir="auto">
                         {openTask.title}
                       </span>
-                      {openTask.ask && (
-                        <span className="ui-alc__ask-text" dir="auto">
-                          {openTask.ask}
-                        </span>
+                      {openTask.summary?.length ? (
+                        <ul className="ui-alc__tip-list">
+                          {openTask.summary.map((line, idx) => (
+                            <li key={`${idx}-${line}`} dir="auto">
+                              {line}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {onOpen && (
+                        <button type="button" className="ui-alc__tip-open" onClick={() => onOpen(openTask)}>
+                          {openLabel}
+                        </button>
                       )}
-                      <span className="ui-alc__ask-actions">
-                        <button type="button" className="ui-alc__btn" onClick={() => decide(openTask, false)}>
-                          {labels.reject}
-                        </button>
-                        <button type="button" className="ui-alc__btn ui-alc__btn--primary" autoFocus onClick={() => decide(openTask, true)}>
-                          {labels.approve}
-                        </button>
-                      </span>
                     </div>
                   );
-                // A small dark tooltip under (or over) the visible part of the block
-                const mid = (Math.max(0, x(ms(openTask.start))) + x(end)) / 2;
-                return (
-                  <div
-                    className="ui-alc__pop ui-alc__tip"
-                    id={`${uid}-${openTask.id}`}
-                    role="tooltip"
-                    data-up={up ? "" : undefined}
-                    style={{ top: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, left: `${Math.max(14, Math.min(86, mid))}%` }}
-                  >
-                    {/* A long name shortens, the state and the time stay */}
-                    <span className="ui-alc__tip-head">
-                      <span className="ui-alc__tip-name" dir="auto">
-                        {a?.name}
-                      </span>
-                      <span>
-                        · {labels.state[openTask.status]} · {mins(end - ms(openTask.start))}
-                      </span>
-                    </span>
-                    <span className="ui-alc__tip-title" dir="auto">
-                      {openTask.title}
-                    </span>
-                    {openTask.summary?.length ? (
-                      <ul className="ui-alc__tip-list">
-                        {openTask.summary.map((line, idx) => (
-                          <li key={`${idx}-${line}`} dir="auto">
-                            {line}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {onOpen && (
-                      <button type="button" className="ui-alc__tip-open" onClick={() => onOpen(openTask)}>
-                        {openLabel}
-                      </button>
-                    )}
-                  </div>
-                );
-              })()}
-
-            <span className="ui-alc__now" aria-hidden="true">
-              <span>{labels.now}</span>
-            </span>
+                })()}
+            </div>
           </div>
         </div>
       </div>
@@ -538,6 +561,7 @@ const css = /* css */ `
   --ui-alc-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --ui-alc-pop: var(--aui-shadow-popover, 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 28px -10px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.05));
   --ui-alc-row: ${ROW}px;
+  --ui-alc-col: 168px;
   position: relative;
   box-sizing: border-box;
   width: 100%;
@@ -559,10 +583,10 @@ const css = /* css */ `
 .ui-alc__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* One white card – the edge is a shadow, not a border */
-.ui-alc__card { border-radius: var(--aui-radius-lg, 10px); background: var(--aui-surface, var(--ui-alc-card)); box-shadow: var(--aui-shadow-card, var(--ui-alc-shadow)); }
+.ui-alc__card { display: flex; flex-direction: column; max-height: 100%; overflow: hidden; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-surface, var(--ui-alc-card)); box-shadow: var(--aui-shadow-card, var(--ui-alc-shadow)); }
 
 /* ----- Bar ----- */
-.ui-alc__bar { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 14px 16px; border-bottom: 0.5px solid var(--ui-alc-line); }
+.ui-alc__bar { display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; padding: 14px 16px; border-bottom: 0.5px solid var(--ui-alc-line); }
 .ui-alc__spark { display: grid; flex: none; place-items: center; width: 16px; color: rgba(0, 96, 226, 0.765); }
 .ui-alc__title { font-weight: 500; color: var(--ui-alc-strong); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-alc__summary { display: flex; flex: 1; gap: 12px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-alc-muted); white-space: nowrap; }
@@ -574,7 +598,11 @@ const css = /* css */ `
 .ui-alc__window { flex: none; padding: 2px 8px; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-alc-fill); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-alc-text); }
 
 /* ----- Lanes ----- */
-.ui-alc__body { display: grid; grid-template-columns: 168px minmax(0, 1fr); padding: 26px 16px 12px 0; }
+.ui-alc__scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ui-alc__axis { position: sticky; top: 0; z-index: 4; display: grid; grid-template-columns: var(--ui-alc-col, 168px) minmax(0, 1fr); padding: 6px 16px 5px 0; background: var(--aui-surface, var(--ui-alc-card)); border-bottom: 0.5px solid var(--ui-alc-line); pointer-events: none; }
+.ui-alc__axis-track { position: relative; height: 15px; }
+.ui-alc__axis-tick { position: absolute; top: 0; left: 0; font-size: 11px; line-height: 15px; color: var(--ui-alc-faint); white-space: nowrap; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.ui-alc__body { display: grid; grid-template-columns: var(--ui-alc-col, 168px) minmax(0, 1fr); padding: 0 16px 12px 0; }
 .ui-alc__agents { display: grid; grid-auto-rows: var(--ui-alc-row); }
 .ui-alc__agent { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 12px 0 16px; }
 .ui-alc__avatar { display: grid; flex: none; place-items: center; width: 24px; height: 24px; overflow: hidden; border-radius: 6px; background: var(--ui-alc-fill); font-size: 10px; font-weight: 500; letter-spacing: 0.3px; color: var(--ui-alc-text); }
@@ -597,7 +625,6 @@ const css = /* css */ `
 .ui-alc__track::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--ui-alc-row) - 0.5px), var(--ui-alc-line) calc(var(--ui-alc-row) - 0.5px), var(--ui-alc-line) var(--ui-alc-row)); pointer-events: none; }
 .ui-alc__grid { position: absolute; inset: 0; pointer-events: none; }
 .ui-alc__tick { position: absolute; top: 0; bottom: 0; width: 0; border-left: 0.5px dashed var(--ui-alc-line); }
-.ui-alc__tick > span { position: absolute; bottom: 100%; left: 0; margin-bottom: 6px; font-size: 11px; line-height: 14px; color: var(--ui-alc-faint); white-space: nowrap; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
 
 /* Blocks and curves slide out on the left and fade there instead of being cut */
 .ui-alc__clip { position: absolute; inset: 0; overflow: hidden; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 40px); mask-image: linear-gradient(to right, transparent 0, #000 40px); }
@@ -653,8 +680,8 @@ const css = /* css */ `
 .ui-alc__btn--primary:hover { background: #33333a; }
 
 /* Now: a small label over the right edge, where running work meets the clock */
-.ui-alc__now { position: absolute; top: -6px; right: 0; width: 0; pointer-events: none; }
-.ui-alc__now > span { position: absolute; bottom: 100%; right: 0; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 14px; color: var(--ui-alc-run-fg); white-space: nowrap; }
+.ui-alc__now { position: absolute; top: 0; right: 0; pointer-events: none; }
+.ui-alc__now > span { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 15px; color: var(--ui-alc-run-fg); white-space: nowrap; }
 
 @keyframes ui-alc-pulse { 50% { opacity: 0.55; } }
 @keyframes ui-alc-shimmer { from { background-position: -100% 0; } to { background-position: 200% 0; } }
@@ -665,7 +692,7 @@ const css = /* css */ `
 /* Narrow containers: the names column shrinks to the avatars */
 @container (max-width: 520px) {
   .ui-alc__tip { max-width: 200px; }
-  .ui-alc__body { grid-template-columns: 48px minmax(0, 1fr); }
+  .ui-alc__card { --ui-alc-col: 48px; }
   .ui-alc__who { display: none; }
   .ui-alc__summary [data-kind="running"] { display: none; }
 }

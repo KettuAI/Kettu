@@ -84,6 +84,7 @@ function hostStateText(host: RemoteHostStatus): string {
 
 function hostRouteText(host: RemoteHostStatus): string {
   if (host.connection.state === 'online') {
+    if ('peer' in host.connection) return 'p2p'
     if ('relay' in host.connection) {
       if (host.connection.own) return `own relay (${host.connection.relay})`
       return host.connection.region ? `relay (${host.connection.region})` : 'relay'

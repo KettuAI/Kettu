@@ -1,3 +1,4 @@
+import '@shared/url-parse-polyfill'
 import './styles/globals.css'
 
 import { bootstrap } from './app/bootstrap'

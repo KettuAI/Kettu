@@ -5,7 +5,7 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
-import { normalizeBotGrants } from '@shared/bot-grants'
+import { deduplicateBotGrants } from '@shared/bot-grants'
 import {
   BOT_DESCRIPTION_CHARS,
   type BotChannelView,
@@ -65,9 +65,20 @@ export function useLevelWords() {
   }
 }
 
-/** Adds grants to a list, one per resource, the newest level winning. */
-export function mergeGrants(current: readonly BotGrant[], added: readonly BotGrant[]): BotGrant[] {
-  return normalizeBotGrants([...current, ...added])
+/**
+ * Adds grants to a list, one per resource, collapsing same-path folder + project pairs into
+ * a single project grant without downgrading its level.
+ */
+export function mergeGrants(
+  current: readonly BotGrant[],
+  added: readonly BotGrant[],
+  targets?: readonly BotHostTarget[],
+): BotGrant[] {
+  if (!targets || targets.length === 0) {
+    return deduplicateBotGrants([...current, ...added])
+  }
+  const byHost = new Map(targets.map((target) => [target.hostId, target.platform]))
+  return deduplicateBotGrants([...current, ...added], (hostId) => byHost.get(hostId) ?? 'linux')
 }
 
 /**

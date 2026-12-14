@@ -1,8 +1,10 @@
 import { parse as parseToml } from '@decimalturn/toml-patch'
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import { parseDocument } from 'yaml'
+import { createRedactor } from '@shared/log/redact'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpConfigSource, McpDiscoveryFileError } from '@shared/mcp-discovery'
+import { redactMcpPreviewUrlsInText } from '@shared/mcp-terminal'
 
 type Dictionary = Record<string, unknown>
 export type ConfigLayout = 'standard' | 'claude' | 'codex' | 'opencode' | 'vscode' | 'zed' | 'yaml'
@@ -29,12 +31,166 @@ export function object(value: unknown): Dictionary | null {
     : null
 }
 
+const CONFIG_ERROR_LABELS: Record<McpDiscoveryFileError['reason'], string> = {
+  permission: 'Permission denied while reading the MCP configuration file',
+  'not-file': 'MCP configuration path is not a regular file',
+  'too-large': 'MCP configuration file is too large',
+  'invalid-json': 'Invalid JSON',
+  'invalid-toml': 'Invalid TOML',
+  'invalid-yaml': 'Invalid YAML',
+  'invalid-server': 'Invalid MCP server configuration',
+  unreadable: 'Could not read the MCP configuration file',
+}
+
+const MAX_CONFIG_ERROR_DETAIL_CHARS = 200
+const TOML_HEADER_RE = /^Error parsing TOML \((\d+),\s*(\d+)\):$/
+const TOML_CARET_RE = /^ *\^$/
+const redactConfigErrorSecrets = createRedactor()
+
+function formatMcpConfigErrorMessage(
+  reason: McpDiscoveryFileError['reason'],
+  line?: number,
+  column?: number,
+  detail?: string,
+  prefix?: string,
+): string {
+  const base = prefix ?? CONFIG_ERROR_LABELS[reason]
+  const cleanDetail = detail?.trim()
+  const hasLine = typeof line === 'number' && Number.isInteger(line) && line > 0
+  const hasColumn = typeof column === 'number' && Number.isInteger(column) && column > 0
+  const location = hasLine
+    ? hasColumn
+      ? ` at line ${line}, column ${column}`
+      : ` at line ${line}`
+    : ''
+  if (reason === 'invalid-server' && cleanDetail && !prefix) {
+    return `${cleanDetail}${location}`
+  }
+  return cleanDetail ? `${base}${location}: ${cleanDetail}` : `${base}${location}`
+}
+
+/** 1-based line and column corresponding to a character offset in `text`. */
+export function jsonLineColumn(text: string, offset: number): { line: number; column: number } {
+  const before = text.slice(0, Math.max(0, offset)).split('\n')
+  return {
+    line: before.length,
+    column: (before[before.length - 1]?.length ?? 0) + 1,
+  }
+}
+
+/**
+ * Strips raw echoed config tokens/values and redacts secret patterns from a `@decimalturn/toml-patch`
+ * diagnostic reason so config parse/patch errors stay actionable without leaking secrets.
+ */
+export function sanitizeTomlErrorReason(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  let reason = raw.replace(/\s+/g, ' ').trim()
+  if (!reason) return undefined
+
+  // Strip raw unquoted/quoted values echoed by toml-patch parser diagnostics.
+  reason = reason
+    .replace(/^(Invalid (?:float|integer))\s+"[^"]*"(.*)$/i, '$1$2')
+    .replace(/^Float\s+"[^"]*":\s*(.+)$/i, 'Invalid float: $1')
+    .replace(/^Offset\s+"[^"]*":\s*(.+)$/i, 'Invalid offset: $1')
+    .replace(/^"[^"]*":\s*(.+)$/, '$1')
+    .replace(/^(Unexpected token)\s+".*"$/i, '$1')
+    .replace(/^(Float: fraction must start with digit),\s*found\s+"[^"]*"$/i, '$1')
+    .replace(
+      /^(Expected (?:table closing "\]"|table opening "\["|"\[\[")),\s*found\s+(?!end of (?:file|input)$).+$/i,
+      '$1',
+    )
+    .replace(/^(Existing raw string value is not valid):.*$/i, '$1')
+    .replace(/^Mismatch between location and raw string.*$/i, 'TOML patch mismatch')
+    .replace(/^(Invalid (?:escape sequence|Unicode escape|hex escape|\\u|\\U))[: ].*$/i, '$1')
+    .replace(/^(ZonedDateTime with IANA timezone)\s+"[^"]*"(.*)$/i, '$1$2')
+    .replace(/^(Temporal value contains unsupported annotation):\s*"[^"]*"(.*)$/i, '$1$2')
+
+  reason = redactConfigErrorSecrets(redactMcpPreviewUrlsInText(reason)).replace(/\s+/g, ' ').trim()
+  if (!reason || /^\[object [^\]]+\]$/i.test(reason)) return undefined
+  if (reason.length > MAX_CONFIG_ERROR_DETAIL_CHARS) {
+    return `${reason.slice(0, MAX_CONFIG_ERROR_DETAIL_CHARS)}…`
+  }
+  return reason
+}
+
+/**
+ * Converts a `@decimalturn/toml-patch` parse or patch failure into a clean `McpConfigError`
+ * carrying line/column and a sanitized parser reason without ever leaking the raw offending line.
+ */
+export function tomlConfigError(
+  error: unknown,
+  phase: 'parse' | 'patch' = 'parse',
+): McpConfigError {
+  const record =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof record?.message === 'string'
+        ? record.message
+        : typeof error === 'string'
+          ? error
+          : ''
+
+  let line: number | undefined
+  let column: number | undefined
+  let parsedHeader = false
+  let rawReason: string | undefined
+
+  if (typeof record?.line === 'number' && Number.isInteger(record.line) && record.line > 0) {
+    line = record.line
+  }
+
+  const lines = rawMessage.split(/\r?\n/)
+  const header = TOML_HEADER_RE.exec(lines[0] ?? '')
+  if (header) {
+    parsedHeader = true
+    const headerLine = Number(header[1])
+    const headerCol = Number(header[2])
+    if (line === undefined && Number.isInteger(headerLine) && headerLine > 0) line = headerLine
+    if (Number.isInteger(headerCol) && headerCol > 0) column = headerCol
+
+    // `Error parsing TOML (line, col):\n<raw line>\n   ^\n<reason>`: always drop the raw line and caret.
+    if (lines.length >= 4 && TOML_CARET_RE.test(lines[2] ?? '')) {
+      rawReason = lines.slice(3).join(' ').trim()
+    } else if (lines.length === 2) {
+      rawReason = lines[1]?.trim()
+    } else {
+      const caretIndex = lines.findIndex((entry, idx) => idx >= 2 && TOML_CARET_RE.test(entry))
+      if (caretIndex >= 2 && caretIndex + 1 < lines.length) {
+        rawReason = lines
+          .slice(caretIndex + 1)
+          .join(' ')
+          .trim()
+      }
+    }
+  } else {
+    if (
+      typeof record?.column === 'number' &&
+      Number.isInteger(record.column) &&
+      record.column >= 0
+    ) {
+      column = record.column + 1
+    }
+    rawReason = rawMessage.trim()
+  }
+
+  const detail = sanitizeTomlErrorReason(rawReason)
+  const prefix =
+    phase === 'patch' && !parsedHeader ? 'Could not update TOML configuration' : undefined
+  return new McpConfigError('invalid-toml', line, column, detail, prefix)
+}
+
 export class McpConfigError extends Error {
   constructor(
     readonly reason: McpDiscoveryFileError['reason'],
     readonly line?: number,
+    readonly column?: number,
+    detail?: string,
+    prefix?: string,
   ) {
-    super(reason)
+    super(formatMcpConfigErrorMessage(reason, line, column, detail, prefix))
+    this.name = 'McpConfigError'
   }
 }
 
@@ -157,36 +313,49 @@ export function configuredMcp(
 }
 
 function readDocument(text: string, layout: ConfigLayout): Dictionary {
-  if (layout === 'codex' || layout === 'yaml') {
+  if (layout === 'codex') {
     let result: unknown
     try {
-      if (layout === 'codex') result = parseToml(text)
-      else {
-        const document = parseDocument(text, {
-          customTags: [
-            {
-              tag: 'tag:yaml.org,2002:js',
-              resolve: (value: string) => {
-                const name = /^process\.env\.([a-zA-Z_][a-zA-Z_0-9]*)$/.exec(value)?.[1]
-                return name ? '${' + name + '}' : null
-              },
+      result = parseToml(text)
+    } catch (error) {
+      throw tomlConfigError(error, 'parse')
+    }
+    return object(result) ?? invalid()
+  }
+  if (layout === 'yaml') {
+    let result: unknown
+    try {
+      const document = parseDocument(text, {
+        customTags: [
+          {
+            tag: 'tag:yaml.org,2002:js',
+            resolve: (value: string) => {
+              const name = /^process\.env\.([a-zA-Z_][a-zA-Z_0-9]*)$/.exec(value)?.[1]
+              return name ? '${' + name + '}' : null
             },
-          ],
-        })
-        if (document.errors.length > 0) throw new Error('Invalid YAML')
-        result = document.toJS({ maxAliasCount: 0 })
-        if (Array.isArray(result)) return { patches: result }
+          },
+        ],
+      })
+      const firstError = document.errors[0]
+      if (firstError) {
+        const pos = firstError.linePos?.[0]
+        throw new McpConfigError('invalid-yaml', pos?.line, pos?.col)
       }
-    } catch {
-      throw new McpConfigError(layout === 'codex' ? 'invalid-toml' : 'invalid-yaml')
+      result = document.toJS({ maxAliasCount: 0 })
+      if (Array.isArray(result)) return { patches: result }
+    } catch (error) {
+      if (error instanceof McpConfigError) throw error
+      throw new McpConfigError('invalid-yaml')
     }
     return object(result) ?? invalid()
   }
   const errors: ParseError[] = []
   const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true })
   const error = errors[0]
-  if (error)
-    throw new McpConfigError('invalid-json', text.slice(0, error.offset).split('\n').length)
+  if (error) {
+    const { line, column } = jsonLineColumn(text, error.offset)
+    throw new McpConfigError('invalid-json', line, column)
+  }
   return object(parsed) ?? invalid()
 }
 

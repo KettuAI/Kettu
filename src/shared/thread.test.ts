@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyPatchInPlace,
   applyPatches,
+  canDismissTurnFailedNotice,
   coalescePatches,
   EMPTY_RETRY_CONTENT,
   entryMessageId,
@@ -32,6 +33,8 @@ import {
   toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
+  trailingTurnFailedNotice,
+  turnFailedNoticeState,
   stripLegacyBotContext,
   stripLegacyBotContextFromContent,
   stripLegacyBotContextFromEntry,
@@ -1073,6 +1076,28 @@ describe('isThreadEntry', () => {
       at: 1_700_000_000_000,
       after: 'm:1',
     },
+    {
+      kind: 'bot_target_access',
+      id: 'bta:1',
+      botId: 'bot-1',
+      botName: 'Builder',
+      botHandle: 'builder',
+      hostId: 'remote-1',
+      hostName: 'Build Box',
+      platform: 'linux',
+      online: true,
+      alreadyAuthorizedHost: false,
+      requestedProjectPath: '/srv/demo',
+      requestedProjectName: 'demo',
+      existingFolderGrantLevel: 'commands',
+      availableProjects: [{ path: '/srv/demo', name: 'demo' }],
+      existingProjects: [],
+      reason: 'Run tests in demo project',
+      level: 'commands',
+      expiresAt: 1_700_000_600_000,
+      outcome: null,
+      after: 'm:1',
+    },
   ]
 
   it('accepts every kind of entry', () => {
@@ -1080,6 +1105,9 @@ describe('isThreadEntry', () => {
   })
 
   it('refuses unknown kinds and missing fields the renderer reads', () => {
+    const botTargetAccess = valid.find((entry) => entry.kind === 'bot_target_access')!
+    expect(isThreadEntry({ ...botTargetAccess, existingFolderGrantLevel: 'admin' })).toBe(false)
+    expect(isThreadEntry({ ...botTargetAccess, registerProjectOnly: false })).toBe(false)
     expect(isThreadEntry(null)).toBe(false)
     expect(isThreadEntry({ kind: 'mystery', id: 'x' })).toBe(false)
     expect(isThreadEntry({ kind: 'user', content: [] })).toBe(false)
@@ -1473,6 +1501,122 @@ describe('retryableTurn', () => {
       session: { ...singleCardState.session, origin: 'subagent' },
     }
     expect(failedTurnRetryContent({ state: subagentState, older: null }, 'e:32')).toBeNull()
+  })
+})
+
+describe('turnFailedNoticeState and dismissal eligibility (#5765)', () => {
+  const user: ThreadEntry = {
+    kind: 'user',
+    id: 'e:u1',
+    content: [{ type: 'text', text: 'run check' }],
+  }
+  const fail1: ThreadEntry = {
+    kind: 'notice',
+    id: 'e:f1',
+    severity: 'error',
+    title: 'The turn failed',
+    description: 'temporary 503',
+    cause: 'turn_failed',
+    after: 'e:u1',
+  }
+  const fail2: ThreadEntry = {
+    kind: 'notice',
+    id: 'e:f2',
+    severity: 'error',
+    title: 'The turn failed',
+    description: 'timeout 504',
+    cause: 'turn_failed',
+    after: 'e:u1',
+  }
+  const reply: ThreadEntry = {
+    kind: 'agent',
+    id: 'e:a1',
+    markdown: 'Recovered answer',
+    attachments: [],
+    streaming: false,
+  }
+  const gitEvent: ThreadEntry = {
+    kind: 'git',
+    id: 'e:g1',
+    event: 'branch',
+    branch: 'dev',
+  }
+  const infoNotice: ThreadEntry = {
+    kind: 'notice',
+    id: 'e:i1',
+    severity: 'info',
+    title: 'Note',
+  }
+  const outOfCredit: ThreadEntry = {
+    kind: 'notice',
+    id: 'e:ooc',
+    severity: 'warning',
+    title: 'Out of credit',
+    cause: 'out_of_credit',
+  }
+
+  it('validates notice.dismissed in isThreadEntry', () => {
+    expect(isThreadEntry({ ...fail1, dismissed: true })).toBe(true)
+    expect(isThreadEntry({ ...fail1, dismissed: false })).toBe(true)
+    expect(isThreadEntry({ ...fail1, dismissed: 'yes' })).toBe(false)
+  })
+
+  it('distinguishes active trailing, recovered, dismissed, and non-turn_failed notices', () => {
+    const active = state([user, fail1])
+    expect(trailingTurnFailedNotice(active)?.id).toBe('e:f1')
+    expect(turnFailedNoticeState(active, 'e:f1')).toBe('active')
+    expect(canDismissTurnFailedNotice(active, 'e:f1')).toBe(false)
+
+    // Trailing git or non-causal info notice does not mark turn_failed recovered.
+    const withGitAndInfo = state([user, fail1, gitEvent, infoNotice])
+    expect(turnFailedNoticeState(withGitAndInfo, 'e:f1')).toBe('active')
+    expect(canDismissTurnFailedNotice(withGitAndInfo, 'e:f1')).toBe(false)
+    expect(turnFailedNoticeState(withGitAndInfo, 'e:i1')).toBeNull()
+    expect(canDismissTurnFailedNotice(withGitAndInfo, 'e:i1')).toBe(false)
+
+    // Paginated tail without opening user prompt is still active.
+    const pagedActive = state([fail1])
+    expect(turnFailedNoticeState(pagedActive, 'e:f1')).toBe('active')
+    expect(canDismissTurnFailedNotice(pagedActive, 'e:f1')).toBe(false)
+
+    // Subsequent agent output marks the failure notice recovered and dismissible.
+    const recoveredByReply = state([user, fail1, reply])
+    expect(trailingTurnFailedNotice(recoveredByReply)).toBeNull()
+    expect(turnFailedNoticeState(recoveredByReply, 'e:f1')).toBe('recovered')
+    expect(canDismissTurnFailedNotice(recoveredByReply, 'e:f1')).toBe(true)
+
+    // Subsequent user turn marks the failure notice recovered/superseded.
+    const nextUser: ThreadEntry = {
+      kind: 'user',
+      id: 'e:u2',
+      content: [{ type: 'text', text: 'next prompt' }],
+    }
+    const recoveredByNewTurn = state([user, fail1, nextUser])
+    expect(turnFailedNoticeState(recoveredByNewTurn, 'e:f1')).toBe('recovered')
+    expect(canDismissTurnFailedNotice(recoveredByNewTurn, 'e:f1')).toBe(true)
+
+    // A later turn_failed or terminal notice supersedes the earlier one while keeping the latest active.
+    const stacked = state([user, fail1, fail2])
+    expect(turnFailedNoticeState(stacked, 'e:f1')).toBe('recovered')
+    expect(canDismissTurnFailedNotice(stacked, 'e:f1')).toBe(true)
+    expect(turnFailedNoticeState(stacked, 'e:f2')).toBe('active')
+    expect(canDismissTurnFailedNotice(stacked, 'e:f2')).toBe(false)
+
+    const supersededByOoc = state([user, fail1, outOfCredit])
+    expect(turnFailedNoticeState(supersededByOoc, 'e:f1')).toBe('recovered')
+    expect(turnFailedNoticeState(supersededByOoc, 'e:ooc')).toBeNull()
+
+    // Dismissed notice reports 'dismissed' and is skipped by visible/error/retry scans.
+    const dismissedFail: ThreadEntry = { ...fail1, dismissed: true }
+    const dismissedState = state([user, dismissedFail, reply])
+    expect(turnFailedNoticeState(dismissedState, 'e:f1')).toBe('dismissed')
+    expect(canDismissTurnFailedNotice(dismissedState, 'e:f1')).toBe(false)
+    expect(latestErrorNotice(dismissedState)).toBeNull()
+
+    const trailingDismissed = state([user, dismissedFail])
+    expect(lastVisibleEntry(trailingDismissed)?.id).toBe('e:u1')
+    expect(retryableTurn(trailingDismissed)).toBeNull()
+    expect(trailingRetryableNotice(trailingDismissed)).toBeNull()
   })
 })
 

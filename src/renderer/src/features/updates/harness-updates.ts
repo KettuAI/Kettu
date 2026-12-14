@@ -437,6 +437,12 @@ export function closeHarnessFailure(agentId: AgentId): void {
   void cancelHostAgentTask(null, agentId)
 }
 
+/** Closes a failed harness update on `hostId` and skips its current version so attention clears. */
+export function skipFailedFleetHarness(hostId: string | null, agentId: AgentId): void {
+  closeFleetHarnessFailure(hostId, agentId)
+  skipFleetHarnessUpdates([{ hostId, agentId }])
+}
+
 /** Hides the harnesses' updates on their respective hosts until a newer version is released. */
 export function skipFleetHarnessUpdates(targets: readonly FleetHarnessTarget[]): void {
   const keys = new Set(targets.map((t) => fleetHarnessKey(t.hostId, t.agentId)))

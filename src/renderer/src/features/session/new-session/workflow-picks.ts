@@ -3,6 +3,7 @@
 import { FlowIcon } from '@hugeicons/core-free-icons'
 import type { AgentOptions } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
+import type { ModelProvider } from '@shared/providers'
 import {
   canRunWorkflowSteps,
   stepName,
@@ -16,6 +17,8 @@ import {
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { shownChoice } from '@renderer/features/session/composer/model-list'
 import { i18n } from '@renderer/lib/i18n'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { resolveProviderChoiceEffortLabel, resolveProviderChoiceLabel } from './start-options'
 
 /** The mark of a workflow wherever one is chosen or named. */
 export const WORKFLOW_ICON = FlowIcon
@@ -47,7 +50,22 @@ function levelOption(
 export function pickNames(
   entry: AgentOptions | undefined,
   pick: StepPick,
+  providers?: readonly ModelProvider[],
 ): { model: string | null; effort: string | null } {
+  const resolvedProviders =
+    providers ?? useAgentProvidersStore.getState().byHost.__local__?.providers ?? []
+  const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
+  if (providerModel) {
+    return {
+      model: providerModel.modelName,
+      effort: resolveProviderChoiceEffortLabel(
+        pick.agentId,
+        pick.model,
+        pick.effort,
+        resolvedProviders,
+      ),
+    }
+  }
   const model = modelOption(entry)
   const modelName =
     pick.model === null

@@ -2,14 +2,21 @@ import { describe, expect, it } from 'vitest'
 import {
   buildBuiltinRootFallbackCss,
   computeClippedViewportRect,
+  createToastFloorStore,
+  createTopLayerCoordinator,
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
   isTrustedBuiltinStylesheet,
+  OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SURFACE_BASE_CSS,
+  resolveToastAnchorLayout,
+  resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
+  shouldSuppressElevatedPlaceholder,
+  TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 
 // Exercises display:none, opacity:0, content spoofing, full-window overlay, color:transparent, and token poisoning.
@@ -272,5 +279,439 @@ describe('computeClippedViewportRect', () => {
     const result = computeClippedViewportRect(target, [clip], viewport)
     expect(result.visible).toBe(false)
     expect(result.clipPath).toBe('inset(100%)')
+  })
+})
+
+describe('createTopLayerCoordinator', () => {
+  interface FakeHandle {
+    name: string
+    connected: boolean
+  }
+
+  function createFakeBrowserTopLayer() {
+    const nativeStack: FakeHandle[] = []
+    const repromoted: string[] = []
+    const coordinator = createTopLayerCoordinator<FakeHandle>({
+      isConnected: (handle) => handle.connected,
+      isOpen: (handle) => nativeStack.includes(handle),
+      show: (handle) => {
+        if (!handle.connected || nativeStack.includes(handle)) return
+        nativeStack.push(handle)
+      },
+      hide: (handle) => {
+        const index = nativeStack.indexOf(handle)
+        if (index >= 0) nativeStack.splice(index, 1)
+      },
+      repromote: (handle) => {
+        repromoted.push(handle.name)
+        const index = nativeStack.indexOf(handle)
+        if (index >= 0) nativeStack.splice(index, 1)
+        if (handle.connected) nativeStack.push(handle)
+      },
+    })
+    return {
+      coordinator,
+      repromoted,
+      stackNames: () => nativeStack.map((item) => item.name),
+      forceClose: (handle: FakeHandle) => {
+        const index = nativeStack.indexOf(handle)
+        if (index >= 0) nativeStack.splice(index, 1)
+      },
+    }
+  }
+
+  it('enforces Protected Modal > Modal > Toaster > Popover > ElevatedInline regardless of activation order', () => {
+    expect(TOP_LAYER_TIER_RANK['elevated-inline']).toBeLessThan(TOP_LAYER_TIER_RANK.popover)
+    expect(TOP_LAYER_TIER_RANK.popover).toBeLessThan(TOP_LAYER_TIER_RANK.toast)
+    expect(TOP_LAYER_TIER_RANK.toast).toBeLessThan(TOP_LAYER_TIER_RANK.modal)
+    expect(TOP_LAYER_TIER_RANK.modal).toBeLessThan(TOP_LAYER_TIER_RANK['protected-modal'])
+
+    const env = createFakeBrowserTopLayer()
+    const approval = { name: 'approval', connected: true }
+    const composerMenu = { name: 'composer-menu', connected: true }
+    const toast = { name: 'toast', connected: true }
+    const settingsModal = { name: 'settings-modal', connected: true }
+    const protectedModal = { name: 'protected-modal', connected: true }
+
+    // Open in reverse / mixed order: modal first, then toast, then approval card, then popover, then protected modal.
+    env.coordinator.activate({ id: 'settings', handle: settingsModal, tier: 'modal' })
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
+    env.coordinator.activate({ id: 'approval', handle: approval, tier: 'elevated-inline' })
+    env.coordinator.activate({ id: 'menu', handle: composerMenu, tier: 'popover' })
+    env.coordinator.activate({ id: 'confirm', handle: protectedModal, tier: 'protected-modal' })
+
+    expect(env.stackNames()).toEqual([
+      'approval',
+      'composer-menu',
+      'toast',
+      'settings-modal',
+      'protected-modal',
+    ])
+    expect(env.coordinator.orderedIds()).toEqual([
+      'approval',
+      'menu',
+      'toast',
+      'settings',
+      'confirm',
+    ])
+  })
+
+  it('re-promotes only displaced upper tiers and leaves zero idle entries after deactivation', () => {
+    const env = createFakeBrowserTopLayer()
+    const approval = { name: 'approval', connected: true }
+    const menu = { name: 'menu', connected: true }
+    const toast = { name: 'toast', connected: true }
+
+    env.coordinator.activate({ id: 'approval', handle: approval, tier: 'elevated-inline' })
+    env.coordinator.activate({ id: 'menu', handle: menu, tier: 'popover' })
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
+    // Activating strictly upward never requires any re-promotion.
+    expect(env.repromoted).toEqual([])
+    expect(env.stackNames()).toEqual(['approval', 'menu', 'toast'])
+
+    // Mounting a second inline approval card below menu + toast only re-promotes menu and toast.
+    const approval2 = { name: 'approval-2', connected: true }
+    env.coordinator.activate({ id: 'approval-2', handle: approval2, tier: 'elevated-inline' })
+    expect(env.stackNames()).toEqual(['approval', 'approval-2', 'menu', 'toast'])
+    expect(env.repromoted).toEqual(['menu', 'toast'])
+
+    // Closing menu and toast removes them from the native Top Layer completely.
+    env.coordinator.deactivate('menu')
+    env.coordinator.deactivate('toast')
+    expect(env.stackNames()).toEqual(['approval', 'approval-2'])
+  })
+
+  it('keeps modal-owned inline surfaces and popovers above their owning modal but below newer or protected modals', () => {
+    const env = createFakeBrowserTopLayer()
+    const pageApproval = { name: 'page-approval', connected: true }
+    const toast = { name: 'toast', connected: true }
+    const settingsModal = { name: 'settings-modal', connected: true }
+    const settingsAccountCard = { name: 'settings-account-card', connected: true }
+    const settingsSelect = { name: 'settings-select', connected: true }
+    const sshDialog = { name: 'ssh-dialog', connected: true }
+    const sshDropdown = { name: 'ssh-dropdown', connected: true }
+    const secretDialog = { name: 'secret-dialog', connected: true }
+
+    env.coordinator.activate({ id: 'page-approval', handle: pageApproval, tier: 'elevated-inline' })
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
+    env.coordinator.activate({ id: 'settings', handle: settingsModal, tier: 'modal' })
+    env.coordinator.activate({
+      id: 'settings-account',
+      handle: settingsAccountCard,
+      tier: 'elevated-inline',
+      ownerId: 'settings',
+    })
+    env.coordinator.activate({
+      id: 'settings-select',
+      handle: settingsSelect,
+      tier: 'popover',
+      ownerId: 'settings',
+    })
+    env.coordinator.activate({ id: 'ssh-dialog', handle: sshDialog, tier: 'modal' })
+    env.coordinator.activate({
+      id: 'ssh-dropdown',
+      handle: sshDropdown,
+      tier: 'popover',
+      ownerId: 'ssh-dialog',
+    })
+    env.coordinator.activate({ id: 'secret-dialog', handle: secretDialog, tier: 'protected-modal' })
+
+    expect(env.stackNames()).toEqual([
+      'page-approval',
+      'toast',
+      'settings-modal',
+      'settings-account-card',
+      'settings-select',
+      'ssh-dialog',
+      'ssh-dropdown',
+      'secret-dialog',
+    ])
+  })
+
+  it('self-heals top-layer order when a popover is closed externally', () => {
+    const env = createFakeBrowserTopLayer()
+    const approval = { name: 'approval', connected: true }
+    const modal = { name: 'modal', connected: true }
+
+    env.coordinator.activate({ id: 'approval', handle: approval, tier: 'elevated-inline' })
+    env.coordinator.activate({ id: 'modal', handle: modal, tier: 'modal' })
+    env.forceClose(approval)
+    expect(env.stackNames()).toEqual(['modal'])
+
+    env.coordinator.reconcile()
+    expect(env.stackNames()).toEqual(['approval', 'modal'])
+  })
+})
+
+describe('resolveToastAnchorLayout', () => {
+  const area = { left: 260, top: 48, right: 1260, bottom: 800, width: 1000, height: 752 }
+
+  it('keeps toasts bottom-centered above the composer floor when no approval card collides', () => {
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [],
+    })
+    expect(layout).toEqual({
+      placement: 'bottom',
+      anchorTop: 680,
+      left: 260,
+      width: 1000,
+    })
+  })
+
+  it('ignores elevated surfaces outside the active content area such as sidebar cards', () => {
+    const sidebarCard = { left: 12, top: 560, right: 248, bottom: 680, width: 236, height: 120 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [sidebarCard],
+    })
+    expect(layout.placement).toBe('bottom')
+    expect(layout.anchorTop).toBe(680)
+  })
+
+  it('shifts toasts to the top-center safe zone when an inline approval card occupies the bottom zone', () => {
+    const approvalCard = { left: 420, top: 520, right: 1100, bottom: 672, width: 680, height: 152 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [approvalCard],
+    })
+    expect(layout).toEqual({
+      placement: 'top',
+      anchorTop: 84,
+      left: 260,
+      width: 1000,
+    })
+  })
+
+  it('shifts toasts away even when an approval card sits just within the safety margin of bottom toasts', () => {
+    // Bottom toast zone is [552, 680]; card ending at 540 is within the 24px safetyGap.
+    const nearbyApproval = {
+      left: 500,
+      top: 410,
+      right: 1020,
+      bottom: 540,
+      width: 520,
+      height: 130,
+    }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [nearbyApproval],
+    })
+    expect(layout.placement).toBe('top')
+  })
+
+  it('keeps bottom-center placement when an elevated card sits strictly in the upper half', () => {
+    const topCard = { left: 460, top: 80, right: 1060, bottom: 200, width: 600, height: 120 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [topCard],
+    })
+    expect(layout.placement).toBe('bottom')
+  })
+
+  it('lifts bottom-centered toasts above a visible scroll-to-bottom pill and restores when hidden', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottomVisible = { top: 634, height: 34 }
+
+    const liftedFloor = resolveToastFloorTop(area.bottom, [composer, scrollBottomVisible])
+    expect(liftedFloor).toBe(634)
+    expect(
+      resolveToastAnchorLayout({
+        area,
+        floorTop: liftedFloor,
+        elevatedRects: [],
+      }),
+    ).toEqual({
+      placement: 'bottom',
+      anchorTop: 634,
+      left: 260,
+      width: 1000,
+    })
+
+    const restoredFloor = resolveToastFloorTop(area.bottom, [composer])
+    expect(restoredFloor).toBe(680)
+    expect(
+      resolveToastAnchorLayout({
+        area,
+        floorTop: restoredFloor,
+        elevatedRects: [],
+      }),
+    ).toEqual({
+      placement: 'bottom',
+      anchorTop: 680,
+      left: 260,
+      width: 1000,
+    })
+  })
+
+  it('shifts to top-center when lifting above the scroll-to-bottom pill collides with an inline approval card', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottom = { top: 634, height: 34 }
+    // Card sits at [390, 496]: clear of the composer-only bottom zone ([552, 680] with 24px gap -> 528),
+    // but collides with the lifted bottom zone ([506, 634] with 24px gap -> 482).
+    const approvalCard = { left: 440, top: 390, right: 1080, bottom: 496, width: 640, height: 106 }
+
+    const withoutPill = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer]),
+      elevatedRects: [approvalCard],
+    })
+    expect(withoutPill.placement).toBe('bottom')
+    expect(withoutPill.anchorTop).toBe(680)
+
+    const withPill = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [approvalCard],
+    })
+    expect(withPill).toEqual({
+      placement: 'top',
+      anchorTop: 84,
+      left: 260,
+      width: 1000,
+    })
+
+    // Once the approval card resolves while the pill stays visible, toasts settle back above the pill.
+    const afterApproval = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [],
+    })
+    expect(afterApproval.placement).toBe('bottom')
+    expect(afterApproval.anchorTop).toBe(634)
+  })
+})
+
+describe('resolveToastFloorTop', () => {
+  it('reserves the untransformed resting top immediately while a scroll-bottom pill slides in', () => {
+    const composer = { top: 680, height: 120 }
+    // On frame 0 of translate-y-full -> translate-y-0, bounding rect top is still 668 while restingTop is 634.
+    const slidingPill = { top: 668, height: 34, restingTop: 634 }
+    expect(resolveToastFloorTop(800, [composer, slidingPill])).toBe(634)
+  })
+
+  it('picks the highest active floor among composer, open tray, and scroll-bottom pill', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottom = { top: 634, height: 34, restingTop: 634 }
+    const openTray = { top: 520, height: 160 }
+    expect(resolveToastFloorTop(800, [composer, scrollBottom, openTray])).toBe(520)
+  })
+
+  it('ignores hidden zero-height or non-finite floor candidates', () => {
+    expect(
+      resolveToastFloorTop(800, [
+        { top: 400, height: 0 },
+        { top: 420, height: -4 },
+        { top: Number.NaN, height: 34 },
+        { top: 680, height: 120 },
+      ]),
+    ).toBe(680)
+  })
+})
+
+describe('createToastFloorStore', () => {
+  it('tracks slot registration with stable snapshots and guards release across split-pane focus handoff', () => {
+    const store = createToastFloorStore<'composer' | 'tray' | 'scroll-bottom', string>([
+      'composer',
+      'tray',
+      'scroll-bottom',
+    ])
+    let notifications = 0
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1
+    })
+
+    const initial = store.snapshot()
+    expect(initial).toEqual([])
+    expect(store.snapshot()).toBe(initial)
+
+    store.set('composer', 'pane-a-composer')
+    store.set('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer', 'pane-a-jump'])
+    expect(notifications).toBe(2)
+
+    // Setting the same element is a no-op and preserves snapshot identity.
+    const beforeNoop = store.snapshot()
+    store.set('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toBe(beforeNoop)
+    expect(notifications).toBe(2)
+
+    // Pane B registers before Pane A's cleanup runs; Pane A's release must not clear Pane B.
+    store.set('scroll-bottom', 'pane-b-jump')
+    store.release('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer', 'pane-b-jump'])
+
+    // Scrolling back to bottom releases Pane B's pill cleanly.
+    store.release('scroll-bottom', 'pane-b-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer'])
+
+    unsubscribe()
+  })
+})
+
+describe('shouldSuppressElevatedPlaceholder (#5760)', () => {
+  it('does not self-hide when Base UI marks #root inert for a Popover mounted inside the surface itself', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: true,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('still suppresses when another external overlay marks #root data-base-ui-inert', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: true,
+        hasOwnOverlay: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('always suppresses on hard signals (modal aria-hidden, native inert, closed ancestor, detached) even if own overlay is open', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: true,
+        baseUiInert: true,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: false,
+        hardSuppressed: false,
+        baseUiInert: false,
+        hasOwnOverlay: true,
+      }),
+    ).toBe(true)
+  })
+
+  it('remains visible when connected with no suppression markers', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiInert: false,
+        hasOwnOverlay: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('matches focus-managed overlays while excluding tooltips, hover cards, and hidden layers', () => {
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain('[data-overlay-layer]')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([hidden])')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="tooltip-content"])')
+    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="hover-card-content"])')
   })
 })

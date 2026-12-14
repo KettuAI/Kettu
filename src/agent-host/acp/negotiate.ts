@@ -17,6 +17,8 @@ import {
   type PromptBlock,
   type PromptOptions,
   type PromptResult,
+  type RewindPoint,
+  type RewoundSession,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -215,6 +217,12 @@ export class DualAcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  rewindSession?: (
+    sessionId: string,
+    cwd: string,
+    point: RewindPoint,
+    title: string | null,
+  ) => Promise<RewoundSession>
 
   private constructor(
     transport: AcpTransport,
@@ -272,6 +280,16 @@ export class DualAcpConnection implements AgentConnection {
         }
         return d.taskLog(sessionId, taskId, options)
       }
+      this.rewindSession = (sessionId, cwd, point, title) => {
+        const d = this.requireDelegate()
+        if (!d.rewindSession) {
+          throw new AgentRequestError(
+            'agent_error',
+            'rewindSession is not available on this connection',
+          )
+        }
+        return d.rewindSession(sessionId, cwd, point, title)
+      }
     }
   }
 
@@ -315,6 +333,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.taskLog = delegate.taskLog
       ? (sessionId, taskId, options) => delegate.taskLog!(sessionId, taskId, options)
+      : undefined
+    this.rewindSession = delegate.rewindSession
+      ? (sessionId, cwd, point, title) => delegate.rewindSession!(sessionId, cwd, point, title)
       : undefined
   }
 

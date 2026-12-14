@@ -22,15 +22,16 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { countdown } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
-import { Segmented, SetButton, SettingSelect } from './controls'
+import { Segmented, SetButton, SettingSelect, WindowRevokedNotice } from './controls'
 import { PairCode } from './host-account'
 import { closeRequest } from './pair-close'
 import { HOSTED_WEB_URL } from '@shared/remote/pairing'
@@ -51,7 +52,7 @@ import {
 
 export type Shown =
   | { kind: 'loading' }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; revoked?: boolean }
   | { kind: 'pairing'; pairing: PairingState }
 
 /** What Add device may do with the question while it is shown. */
@@ -117,6 +118,7 @@ export function PairFlow({
   const { api } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [shown, setShown] = useState<Shown>({ kind: 'loading' })
+  const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
   // The last link shown, greyed out once its code is void.
   const [link, setLink] = useState<string | null>(null)
   const code = useRef<number | null>(null)
@@ -156,7 +158,13 @@ export function PairFlow({
         if (first) take(first)
       })
       .catch((error: unknown) => {
-        if (live) setShown({ kind: 'failed', message: errorMessage(error) })
+        if (live) {
+          setShown({
+            kind: 'failed',
+            message: errorMessage(error),
+            revoked: isWindowRevokedError(error),
+          })
+        }
       })
     return () => {
       live = false
@@ -175,6 +183,7 @@ export function PairFlow({
   const confirm =
     shown.kind === 'pairing' && shown.pairing.state === 'confirm' ? shown.pairing : null
   const ended = shown.kind === 'pairing' && shown.pairing.state === 'void'
+  const failedRevoked = shown.kind === 'failed' && (shown.revoked === true || connectionRevoked)
   return (
     <SettingsDialogContent className={confirm ? 'sm:max-w-110' : 'sm:max-w-115'}>
       {confirm ? (
@@ -182,9 +191,23 @@ export function PairFlow({
       ) : (
         <>
           <PairHeader />
-          <CodeBody shown={shown} link={link} />
+          <CodeBody shown={shown} link={link} revoked={failedRevoked} />
           <SettingsDialogFooter>
-            {ended ? (
+            {failedRevoked ? (
+              <>
+                <DialogClose render={<SetButton size="md" variant="ghost" />}>
+                  {t('common:actions.close')}
+                </DialogClose>
+                <SetButton
+                  size="md"
+                  variant="primary"
+                  icon={<Icon icon={RefreshIcon} size={14} />}
+                  onClick={reloadAppWindow}
+                >
+                  {t('common:errors.reloadWindow')}
+                </SetButton>
+              </>
+            ) : ended ? (
               <>
                 <DialogClose render={<SetButton size="md" variant="ghost" />}>
                   {t('common:actions.close')}
@@ -227,7 +250,15 @@ function PairHeader() {
  * The QR code and the link beside what to do with them, or why the code is void: for Kettu's apps,
  * or for a browser, which opens the web client at one of this computer's addresses.
  */
-export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string | null }) {
+export function CodeBody({
+  shown,
+  link: appLink,
+  revoked = false,
+}: {
+  shown: Shown
+  link: string | null
+  revoked?: boolean
+}) {
   const { api, useSettingsStore, useRemoteStore } = useHostScope()
   const { t } = useTranslation('settings')
   const pairing = shown.kind === 'pairing' ? shown.pairing : null
@@ -239,6 +270,13 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
   const directWeb = useSettingsStore((s) => s.settings.remote.direct.web)
   const ownRelay = useRemoteStore((s) => s.status?.relay?.own ?? null)
+  const ownRelays = useRemoteStore((s) => s.status?.relay?.ownRelays ?? null)
+  const activeOwnRelays =
+    ownRelays && ownRelays.length > 0
+      ? ownRelays.filter((entry) => entry.enabled !== false)
+      : ownRelay
+        ? [ownRelay]
+        : []
   const cloudOff = useCloudOffHere()
   const waitingLink = target === 'app' && !cloudOff && waiting ? waiting.link : null
   const waitingExpires = waiting?.expiresAt ?? null
@@ -264,10 +302,17 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
 
   const shortCode =
     target === 'app' && !cloudOff && appLink && minted?.link === appLink ? minted.code : null
-  const browsers = browserLinks(appLink, own, !cloudOff, ownRelay, directWeb)
+  const browsers = browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
   const browser = browsers.find((b) => b.address === chosen) ?? browsers[0] ?? null
   const browserUnavailable = target === 'browser' && appLink !== null && browsers.length === 0
   const link = target === 'browser' ? (browser?.link ?? null) : appLink
+  if (shown.kind === 'failed' && revoked) {
+    return (
+      <SettingsDialogBody>
+        <WindowRevokedNotice showAction={false} />
+      </SettingsDialogBody>
+    )
+  }
   return (
     <div className="kettu-sd__pair">
       {!end && shown.kind !== 'failed' && (browsers.length > 0 || appLink !== null) && (
@@ -333,7 +378,12 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
         ) : (
           <p>
             {t('remote.pair.scan')} {t('remote.pair.otherComputer')}
-            {ownRelay && <> {t('remote.pair.ownRelay', { host: relayHostName(ownRelay.url) })}</>}
+            {activeOwnRelays.length === 1 && (
+              <> {t('remote.pair.ownRelay', { host: relayHostName(activeOwnRelays[0]!.url) })}</>
+            )}
+            {activeOwnRelays.length > 1 && (
+              <> {t('remote.pair.ownRelaysMany', { count: activeOwnRelays.length })}</>
+            )}
           </p>
         )}
       </div>
@@ -465,9 +515,10 @@ export function Confirm({
   onAnswer: (add: boolean, name: string) => void
   ref?: Ref<ConfirmHandle>
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const { hostId } = useHostScope()
   const onHost = useHostContext()
+  const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
   const { device } = pairing
   const [name, setName] = useState(device.name)
   const [answered, setAnswered] = useState(false)
@@ -481,6 +532,10 @@ export function Confirm({
   useImperativeHandle(ref, () => ({ reject: () => answer(false) }))
   const submit = (event: FormEvent): void => {
     event.preventDefault()
+    if (connectionRevoked) {
+      reloadAppWindow()
+      return
+    }
     answer(true)
   }
   const line = [
@@ -527,23 +582,50 @@ export function Confirm({
             spellCheck={false}
             className={DIALOG_FIELD}
             aria-invalid={!valid || undefined}
+            disabled={connectionRevoked}
             onChange={(event) => setName(event.target.value)}
           />
         </SettingsField>
+        {connectionRevoked && <WindowRevokedNotice showAction={false} />}
       </SettingsDialogBody>
       <SettingsDialogFooter>
-        <SetButton
-          size="md"
-          type="button"
-          variant="ghost"
-          disabled={answered}
-          onClick={() => answer(false)}
-        >
-          {t('remote.pair.confirm.reject')}
-        </SetButton>
-        <SetButton size="md" variant="primary" type="submit" loading={answered} disabled={!valid}>
-          {t('remote.pair.confirm.add')}
-        </SetButton>
+        {connectionRevoked ? (
+          <>
+            <DialogClose render={<SetButton size="md" variant="ghost" />}>
+              {t('common:actions.close')}
+            </DialogClose>
+            <SetButton
+              size="md"
+              variant="primary"
+              type="button"
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={reloadAppWindow}
+            >
+              {t('common:errors.reloadWindow')}
+            </SetButton>
+          </>
+        ) : (
+          <>
+            <SetButton
+              size="md"
+              type="button"
+              variant="ghost"
+              disabled={answered}
+              onClick={() => answer(false)}
+            >
+              {t('remote.pair.confirm.reject')}
+            </SetButton>
+            <SetButton
+              size="md"
+              variant="primary"
+              type="submit"
+              loading={answered}
+              disabled={!valid}
+            >
+              {t('remote.pair.confirm.add')}
+            </SetButton>
+          </>
+        )}
       </SettingsDialogFooter>
     </form>
   )

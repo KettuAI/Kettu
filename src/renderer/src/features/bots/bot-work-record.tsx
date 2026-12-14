@@ -15,7 +15,8 @@ import {
   WebhookIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
   DEFAULT_BOT_LIMITS,

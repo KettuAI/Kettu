@@ -13,7 +13,8 @@ import {
   Layers01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
@@ -22,6 +23,7 @@ import {
   isKettuDividerEvent,
   parseAgyInlineWarning,
   sessionReportFrom,
+  turnFailedNoticeState,
 } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
@@ -56,6 +58,7 @@ import {
   FailedTurnActions,
   LimitContinueLine,
   ProtocolConversionFailedActions,
+  RecoveredTurnFailedNotice,
 } from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
@@ -396,7 +399,23 @@ export const NoticeEntry = memo(function NoticeEntry({
 }: EntryProps & { projectPath?: string }) {
   const entry = useEntry(sessionId, entryId, 'notice')
   const animation = useEntryAnimation(sessionId, entryId)
-  if (!entry) return null
+  const turnFailedState = useThreadsStore((s) =>
+    entry?.cause === 'turn_failed'
+      ? turnFailedNoticeState(s.replicas[sessionId]?.state, entryId)
+      : null,
+  )
+  if (!entry || entry.dismissed) return null
+  if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
+    return (
+      <RecoveredTurnFailedNotice
+        sessionId={sessionId}
+        entryId={entryId}
+        title={entry.title}
+        description={entry.description}
+        className={animation}
+      />
+    )
+  }
   if (entry.cause === 'agent_stopped') {
     return (
       <CutTurnEnd

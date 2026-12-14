@@ -782,6 +782,11 @@ export class BrowserViews {
     browser.bounds = bounds
     browser.framed = true
     this.lastBounds = bounds
+    const visible = this.visibleWindow()
+    const movedSessions = visible
+      ? this.reattachToWindow(visible, browser, { deferBrowser: browser })
+      : null
+    const moved = Boolean(movedSessions && movedSessions.size > 0)
     for (const tab of this.tabsOf(browser)) {
       // Lock the first real pane frame for an agent turn that started before the pane mounted,
       // clearing any stale pre-frame freeze so the tab recovers cleanly once settled.
@@ -789,9 +794,16 @@ export class BrowserViews {
       this.freezeDesktopIfNeeded(tab)
       this.place(tab)
     }
-    if (first) {
+    if (first || moved) {
       this.present(browser)
       this.syncOverlay()
+      if (movedSessions) {
+        for (const id of movedSessions) {
+          if (id === browser.sessionId) continue
+          const movedBrowser = this.browsers.get(id)
+          if (movedBrowser) this.emit(movedBrowser)
+        }
+      }
     }
     const selectedAfter = this.selectedTab(browser)
     const viewportAfter = selectedAfter ? this.viewportOf(selectedAfter) : null
@@ -961,9 +973,127 @@ export class BrowserViews {
     const hidden = this.liveHiddenWindow()
     if (!hidden) return
     for (const tab of this.tabs.values()) {
-      if (tab.view && tab.hostWindow === hidden) return
+      if (
+        (tab.view && tab.hostWindow === hidden) ||
+        (tab.devtoolsView && tab.devtoolsHostWindow === hidden)
+      ) {
+        return
+      }
     }
     this.disposeHiddenWindow()
+  }
+
+  /**
+   * Moves `tab`'s page view (and docked DevTools view, if any) onto `window` when currently
+   * mounted on another window (such as `hiddenHostWindow`) or unmounted.
+   */
+  private attachTabToWindow(
+    tab: Tab,
+    window: BrowserWindow,
+    options?: { deferVisibility?: boolean },
+  ): boolean {
+    const defer = options?.deferVisibility === true
+    let moved = false
+    if (tab.view && tab.hostWindow !== window) {
+      const prev = tab.hostWindow
+      if (prev && !prev.isDestroyed()) prev.contentView.removeChildView(tab.view)
+      tab.hostWindow = window
+      const visible = this.isShown(tab)
+      if (defer || !visible) this.setVisible(tab, false)
+      window.contentView.addChildView(tab.view)
+      this.place(tab)
+      if (!defer && visible) this.setVisible(tab, true)
+      moved = true
+    }
+    if (tab.devtoolsMode === 'docked' && tab.devtoolsView && tab.devtoolsHostWindow !== window) {
+      const prevDtHost = tab.devtoolsHostWindow
+      if (prevDtHost && !prevDtHost.isDestroyed()) {
+        prevDtHost.contentView.removeChildView(tab.devtoolsView)
+      }
+      tab.devtoolsHostWindow = window
+      const dtVisible = this.isDevToolsShown(tab)
+      if (defer || !dtVisible) this.setDevToolsVisible(tab, false)
+      window.contentView.addChildView(tab.devtoolsView)
+      this.placeDevTools(tab)
+      if (!defer && dtVisible) this.setDevToolsVisible(tab, true)
+      moved = true
+    }
+    return moved
+  }
+
+  /**
+   * Re-attaches views belonging to `browser` (when given) and any views parked on
+   * `hiddenHostWindow` or a destroyed/unattached host onto `window`, then reclaims an idle
+   * `hiddenHostWindow`. Returns the session IDs whose views moved.
+   */
+  private reattachToWindow(
+    window: BrowserWindow,
+    browser?: Browser,
+    options?: { deferBrowser?: Browser },
+  ): Set<string> {
+    const affected = new Set<string>()
+    if (window.isDestroyed()) return affected
+    const hidden = this.liveHiddenWindow()
+    const targets = new Set<Tab>()
+    if (browser) {
+      for (const tab of this.tabsOf(browser)) {
+        const pageNeedsMove = tab.view !== null && tab.hostWindow !== window
+        const dtNeedsMove =
+          tab.devtoolsMode === 'docked' &&
+          tab.devtoolsView !== null &&
+          tab.devtoolsHostWindow !== window
+        if (pageNeedsMove || dtNeedsMove) targets.add(tab)
+      }
+    }
+    for (const tab of this.tabs.values()) {
+      const pageStale =
+        tab.view !== null &&
+        ((hidden !== null && hidden !== window && tab.hostWindow === hidden) ||
+          tab.hostWindow === null ||
+          tab.hostWindow.isDestroyed())
+      const dtStale =
+        tab.devtoolsMode === 'docked' &&
+        tab.devtoolsView !== null &&
+        ((hidden !== null && hidden !== window && tab.devtoolsHostWindow === hidden) ||
+          tab.devtoolsHostWindow === null ||
+          tab.devtoolsHostWindow.isDestroyed())
+      if (pageStale || dtStale) targets.add(tab)
+    }
+    if (targets.size === 0) {
+      this.reclaimHiddenWindowIfIdle()
+      return affected
+    }
+    this.syncHostFocus(window)
+    this.preservingHostFocus(window, () => {
+      for (const tab of targets) {
+        const deferVisibility =
+          options?.deferBrowser !== undefined && tab.sessionId === options.deferBrowser.sessionId
+        if (this.attachTabToWindow(tab, window, { deferVisibility })) {
+          affected.add(tab.sessionId)
+        }
+      }
+    })
+    this.reclaimHiddenWindowIfIdle()
+    return affected
+  }
+
+  /**
+   * Re-attaches existing built-in views for `sessionId` (and any views parked on
+   * `hiddenHostWindow`) onto the active visible host window, restoring bounds and visibility and
+   * reclaiming an idle `hiddenHostWindow`.
+   */
+  reattachVisibleWindow(sessionId?: string): boolean {
+    const window = this.visibleWindow()
+    if (!window) return false
+    const browser = sessionId !== undefined ? this.browsers.get(sessionId) : undefined
+    const movedSessions = this.reattachToWindow(window, browser)
+    if (movedSessions.size === 0) return false
+    this.syncOverlay()
+    for (const id of movedSessions) {
+      const movedBrowser = this.browsers.get(id)
+      if (movedBrowser) this.emit(movedBrowser)
+    }
+    return true
   }
 
   /**
@@ -989,32 +1119,11 @@ export class BrowserViews {
     let moved = false
     this.preservingHostFocus(window, () => {
       for (const tab of this.tabs.values()) {
-        if (!tab.view || tab.hostWindow === window) continue
-        const prev = tab.hostWindow
-        if (prev && !prev.isDestroyed()) prev.contentView.removeChildView(tab.view)
-        tab.hostWindow = window
-        this.setVisible(tab, this.isShown(tab))
-        window.contentView.addChildView(tab.view)
-        this.place(tab)
-        if (
-          tab.devtoolsMode === 'docked' &&
-          tab.devtoolsView &&
-          tab.devtoolsHostWindow !== window
-        ) {
-          const prevDtHost = tab.devtoolsHostWindow
-          if (prevDtHost && !prevDtHost.isDestroyed()) {
-            prevDtHost.contentView.removeChildView(tab.devtoolsView)
-          }
-          tab.devtoolsHostWindow = window
-          window.contentView.addChildView(tab.devtoolsView)
-          this.placeDevTools(tab)
-          this.setDevToolsVisible(tab, this.isDevToolsShown(tab))
-        }
-        moved = true
+        if (this.attachTabToWindow(tab, window)) moved = true
       }
     })
     if (this.hiddenHostWindow && this.hiddenHostWindow !== window) {
-      this.disposeHiddenWindow()
+      this.reclaimHiddenWindowIfIdle()
     }
     if (moved) {
       this.syncOverlay()
@@ -1577,6 +1686,10 @@ export class BrowserViews {
       const hostWindow = this.resolveHostWindow(false)
       if (!hostWindow || hostWindow.isDestroyed()) return tab.devtoolsMode
       if (tab.devtoolsMode === 'docked' && tab.devtoolsView) {
+        if (tab.devtoolsHostWindow !== hostWindow) {
+          this.reparentDevToolsToWindow(tab, hostWindow)
+          this.reclaimHiddenWindowIfIdle()
+        }
         this.placeDevTools(tab)
         this.setDevToolsVisible(tab, this.isDevToolsShown(tab))
         return 'docked'
@@ -1677,6 +1790,11 @@ export class BrowserViews {
     browser.devtoolsBounds = bounds
     const selected = this.selectedTab(browser)
     if (selected && selected.devtoolsMode === 'docked') {
+      const visible = this.visibleWindow()
+      if (visible && selected.devtoolsView && selected.devtoolsHostWindow !== visible) {
+        this.reparentDevToolsToWindow(selected, visible)
+        this.reclaimHiddenWindowIfIdle()
+      }
       this.placeDevTools(selected)
       this.setDevToolsVisible(selected, this.isDevToolsShown(selected))
     }
@@ -2177,6 +2295,11 @@ export class BrowserViews {
   private present(browser: Browser): void {
     const selected = browser.strip.selected
     const window = this.visibleWindow()
+    const movedSessions = window
+      ? this.reattachToWindow(window, browser.shown ? browser : undefined, {
+          deferBrowser: browser,
+        })
+      : null
     const visible = browser.shown && !browser.frozen && browser.framed
     this.syncHostFocus(window)
     this.preservingHostFocus(window, () => {
@@ -2212,6 +2335,14 @@ export class BrowserViews {
         }
       }
     })
+    if (movedSessions && movedSessions.size > 0) {
+      this.syncOverlay()
+      for (const id of movedSessions) {
+        if (id === browser.sessionId) continue
+        const movedBrowser = this.browsers.get(id)
+        if (movedBrowser) this.emit(movedBrowser)
+      }
+    }
     this.scheduleIdleRelease()
   }
 
@@ -2369,7 +2500,15 @@ export class BrowserViews {
   /** Loads `url` in the tab, making its page when it has none. */
   private open(tab: Tab, url: string): void {
     void this.disableAnnotate(tab)
+    const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
+    if (hadView) {
+      const visible = this.visibleWindow()
+      if (visible && tab.hostWindow !== visible) {
+        const moved = this.reattachToWindow(visible, this.browsers.get(tab.sessionId))
+        if (moved.size > 0) this.syncOverlay()
+      }
+    }
     this.syncHostFocus(tab.hostWindow)
     tab.lastUrl = url
     tab.lastTitle = null

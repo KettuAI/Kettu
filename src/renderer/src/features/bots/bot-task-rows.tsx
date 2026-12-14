@@ -412,6 +412,8 @@ export function GrantAskRow({
     }
   }
 
+  const isFolderMigration =
+    !ask.ssh && !ask.registerProjectOnly && Boolean(ask.existingFolderGrantLevel)
   const what =
     ask.projectName === null
       ? t('targetAccess.askHost')
@@ -424,7 +426,9 @@ export function GrantAskRow({
       ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
       : ask.registerProjectOnly
         ? t('targetAccess.askRowRegisterProject', { name })
-        : t('targetAccess.askRow', { what, name })
+        : isFolderMigration
+          ? t('targetAccess.askRowMigrateProject', { name })
+          : t('targetAccess.askRow', { what, name })
   const desc = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
         name,
@@ -432,12 +436,18 @@ export function GrantAskRow({
       })
     : ask.registerProjectOnly
       ? t('profile.grantRegisterProject', { name, bot: bot.name })
-      : ask.projectName
-        ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
-            name: ask.projectName,
+      : isFolderMigration && ask.existingFolderGrantLevel
+        ? t('profile.grantMigrateProject', {
+            name,
             bot: bot.name,
+            level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
           })
-        : t('profile.grantHost', { name: hostName, bot: bot.name })
+        : ask.projectName
+          ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
+              name: ask.projectName,
+              bot: bot.name,
+            })
+          : t('profile.grantHost', { name: hostName, bot: bot.name })
 
   const tile = request ? (
     <AgentMark
@@ -516,6 +526,35 @@ export function GrantAskRow({
                 onClick={() => void answerTarget('allow_permanent', true)}
               >
                 {t('targetAccess.addAsProjectAndAllow')}
+              </button>
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="ghost"
+                disabled={busy}
+                onClick={() => void answerTarget('decline')}
+              >
+                {t('targetAccess.decline')}
+              </button>
+            </>
+          ) : canAnswerTarget && isFolderMigration ? (
+            <>
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="primary"
+                disabled={busy}
+                onClick={() => void answerTarget('allow_permanent')}
+              >
+                {t('targetAccess.migrateToProject')}
+              </button>
+              <button
+                type="button"
+                className="kbp-btn"
+                disabled={busy}
+                onClick={() => void answerTarget('allow_once')}
+              >
+                {t('profile.allowOnce')}
               </button>
               <button
                 type="button"

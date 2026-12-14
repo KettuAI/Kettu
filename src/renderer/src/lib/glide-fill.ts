@@ -1,3 +1,4 @@
+import { resetGlideFillBox, resolveGlideFillFallbackAction } from '@shared/sidebar-glide'
 import { prefersReducedMotionDom } from '@renderer/components/control/motion'
 
 /** How a glide fill finds what it covers inside its container. */
@@ -46,6 +47,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   const fill = document.createElement('span')
   fill.className = 'kettu-glide-fill'
   fill.setAttribute('aria-hidden', 'true')
+  resetGlideFillBox(fill)
   container.append(fill)
   container.setAttribute('data-glide-fill', '')
 
@@ -68,8 +70,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   const place = (target: Element | null, pointing: boolean) => {
     if (!target?.isConnected) {
       mark(null, pointing, false)
-      fill.style.opacity = '0'
+      resetGlideFillBox(fill)
       shown = false
+      if (!pointer && !options.rest) observer.disconnect()
       return
     }
     // Over a row with its own fill it waits there unseen, so the next row is reached by a glide.
@@ -95,7 +98,15 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const target = document.elementFromPoint(pointer.x, pointer.y)
     if (!target || !container.contains(target)) return place(options.rest?.() ?? null, false)
     const row = options.resolve(target)
-    if (row !== undefined) place(row ?? options.rest?.() ?? null, row !== null)
+    if (row !== undefined) {
+      place(row ?? options.rest?.() ?? null, row !== null)
+      return
+    }
+    if (resolveGlideFillFallbackAction(Boolean(current?.isConnected)) === 'reposition') {
+      place(current, container.hasAttribute('data-pointing'))
+    } else {
+      place(options.rest?.() ?? null, false)
+    }
   }
 
   const resync = () => {
@@ -120,7 +131,11 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
         : event.target
     const target = hit && container.contains(hit) ? hit : event.target
     const row = options.resolve(target)
-    if (row !== undefined) place(row ?? options.rest?.() ?? null, row !== null)
+    if (row !== undefined) {
+      place(row ?? options.rest?.() ?? null, row !== null)
+    } else if (current && !current.isConnected) {
+      place(options.rest?.() ?? null, false)
+    }
   }
   const onLeave = () => {
     pointer = null
@@ -134,7 +149,10 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return
     const row = options.resolve(event.target)
     // A menu focuses its chosen row as it opens, which is not someone pointing yet.
-    if (row) place(row, row !== options.rest?.())
+    if (row) {
+      observer.observe(container, WATCH)
+      place(row, row !== options.rest?.())
+    }
   }
   const onBlur = (event: FocusEvent) => {
     if (pointer) return

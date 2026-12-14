@@ -560,6 +560,23 @@ export interface PiMapperHooks {
   }): void
 }
 
+const MACHINE_SUBAGENT_TITLE = /^subagent-[a-z0-9_.-]+-[0-9a-f]{8}-/i
+
+/**
+ * Returns true when a title matches `pi-subagents`'s internal `subagent-<agent>-<uuid>` naming
+ * scheme, which should never replace a clean human-readable subagent title.
+ */
+export function isMachineSubagentTitle(title: string | null | undefined): boolean {
+  if (!title) return false
+  return MACHINE_SUBAGENT_TITLE.test(title.trim())
+}
+
+/** Optional behavioral overrides for `SessionMapper`. */
+export interface PiMapperOptions {
+  /** Skip `session_info` / `session_info_changed` title updates (used for Pi subagents). */
+  ignoreSessionInfo?: boolean
+}
+
 /** One pi session's mapper: what Kettu shows of its events and of its stored entries. */
 export class SessionMapper {
   private readonly calls = new Map<string, Call>()
@@ -572,6 +589,7 @@ export class SessionMapper {
   constructor(
     private readonly cwd: string,
     private readonly hooks?: PiMapperHooks,
+    private readonly options?: PiMapperOptions,
   ) {}
 
   /** The context window of the session's model, which the usage names as its size. */
@@ -633,9 +651,13 @@ export class SessionMapper {
         })
         break
       case 'session_info_changed': {
+        if (this.options?.ignoreSessionInfo || ctx.thread.session.origin === 'subagent') {
+          return null
+        }
         const raw = event.name?.trim() ?? ''
         const title = raw === '' ? null : titleWithoutAhead(raw).trim()
         if (title === '') break
+        if (title !== null && isMachineSubagentTitle(title)) return null
         out.patches.push({ op: 'session.update', changes: { title, updatedAt: ctx.now } })
         out.effects.push({ kind: 'title', title })
         break
@@ -1298,9 +1320,13 @@ export class SessionMapper {
         this.custom(ctx, out, entry.content, entry.display !== false)
         break
       case 'session_info': {
+        if (this.options?.ignoreSessionInfo || ctx.thread.session.origin === 'subagent') {
+          return null
+        }
         const raw = entry.name?.trim() ?? ''
         const title = raw === '' ? null : titleWithoutAhead(raw).trim()
         if (title === '') break
+        if (title !== null && isMachineSubagentTitle(title)) return null
         out.patches.push({ op: 'session.update', changes: { title } })
         out.effects.push({ kind: 'title', title })
         break

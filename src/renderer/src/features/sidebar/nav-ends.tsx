@@ -130,6 +130,48 @@ export function RoutineSignalMark({
   )
 }
 
+/** Remote Desktop nav row end: agent nine-dot matrix > live green dot > paused hollow ring. */
+export function RemoteDesktopSignalMark({
+  liveCount,
+  pausedCount,
+  agentCount,
+}: {
+  liveCount: number
+  pausedCount: number
+  agentCount: number
+}) {
+  const { t } = useTranslation('remoteDesktop')
+  const total = liveCount + pausedCount
+  if (agentCount > 0) {
+    const label = t('hub.nav.agentActive', { count: agentCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <TurnDots phase="working" />
+        <span>{Math.max(total, agentCount)}</span>
+      </span>
+    )
+  }
+  if (liveCount > 0) {
+    const label = t('hub.nav.liveCount', { count: liveCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <span aria-hidden className="size-1.5 rounded-full bg-success" />
+        <span>{total}</span>
+      </span>
+    )
+  }
+  if (pausedCount > 0) {
+    const label = t('hub.nav.pausedCount', { count: pausedCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <span aria-hidden className="size-1.5 rounded-full ring-[1.5px] ring-success" />
+        <span>{pausedCount}</span>
+      </span>
+    )
+  }
+  return null
+}
+
 const ROW_END = 'ml-auto shrink-0 text-[12px] font-normal text-(--faint) tabular-nums'
 
 /** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */

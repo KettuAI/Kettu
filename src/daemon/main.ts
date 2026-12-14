@@ -55,10 +55,11 @@ import {
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
+import { downloadVerifiedPackage } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
-import { ownRelayBypassUrl, proxiedFetch } from './proxy'
+import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions } from './questions'
@@ -188,7 +189,7 @@ function relayPairingWarning(relay: RelayReport): string | null {
 
 function shortPairingConfig(
   proxy: ProxySettings,
-  ownRelayUrl: string | null = null,
+  ownRelayUrls: OwnRelayBypassInput = null,
 ): { base: string; fetch: ShortPairingFetch } | null {
   try {
     const base = accountBaseUrl(process.env)
@@ -198,7 +199,7 @@ function shortPairingConfig(
         proxiedFetch(
           () => proxy,
           process.env,
-          () => ownRelayUrl,
+          () => ownRelayUrls,
         )(url, init ?? {}),
     }
   } catch {
@@ -237,7 +238,7 @@ async function pair(
         : null
     const settings = await readSettings(data)
     const shortConfig = settings.cloud.enabled
-      ? shortPairingConfig(settings.proxy, ownRelayBypassUrl(settings))
+      ? shortPairingConfig(settings.proxy, ownRelayBypassUrls(settings))
       : null
     return await pairDevice(
       client,
@@ -441,6 +442,27 @@ const RELAY_PROBLEMS: Record<OwnRelayProblem, string> = {
   no_access_key: 'That relay takes no access key, so it is not a relay of your own.',
   key_refused:
     'The relay refused this key. On the relay, kettu-relay link prints the link with its current key.',
+  duplicate: 'A self-hosted relay with that URL is already configured.',
+  limit_reached: 'Maximum number of saved or enabled self-hosted relays reached.',
+  not_found: 'No self-hosted relay with that ID exists.',
+  invalid_name: 'Relay name must be at most 64 characters without control characters.',
+}
+
+/** Formats one self-hosted relay line for `kettu relay` output. */
+function formatOwnRelayLine(own: NonNullable<RelayReport['own']>): string {
+  const { id, name, url, enabled, rtt, version, pinned, connection } = own
+  const label = name ? `${name} (${id ?? url})` : id ? `${id} (${url})` : url
+  const ownState =
+    enabled === false
+      ? 'disabled'
+      : (connection?.state ?? (rtt !== null ? 'connected' : 'connecting'))
+  const facts = [
+    ownState,
+    ...(enabled === false || rtt === null ? [] : [`${rtt} ms`]),
+    ...(version ? [`relay ${version}`] : []),
+    ...(pinned ? ['certificate pinned'] : []),
+  ]
+  return `Self-hosted relay ${label}: ${facts.join(', ')}.`
 }
 
 /** The relays as `kettu relay` says them. */
@@ -451,18 +473,20 @@ function relayLine(report: RelayReport): string {
   } else if (report.state === 'on') {
     const state = report.relays[0]?.connection.state ?? 'connecting'
     const connected = report.relays.some(({ connection }) => connection.state === 'connected')
-    lines.push(`The Kettu relay: ${connected ? 'connected' : state}.`)
+    const pools: string[] = []
+    if (report.officialEnabled) pools.push('official')
+    if (report.communityEnabled !== false) pools.push('community')
+    const poolSuffix = pools.length > 0 ? ` (${pools.join(', ')})` : ''
+    lines.push(`The Kettu relay${poolSuffix}: ${connected ? 'connected' : state}.`)
   }
-  if (report.own) {
-    const { url, rtt, version, pinned, connection } = report.own
-    const ownState = connection?.state ?? (rtt !== null ? 'connected' : 'connecting')
-    const facts = [
-      ownState,
-      ...(rtt === null ? [] : [`${rtt} ms`]),
-      ...(version ? [`relay ${version}`] : []),
-      ...(pinned ? ['certificate pinned'] : []),
-    ]
-    lines.push(`Your own relay at ${url}: ${facts.join(', ')}.`)
+  const activeOwn =
+    report.ownRelays && report.ownRelays.length > 0
+      ? report.ownRelays.filter((entry) => entry.enabled !== false)
+      : report.own
+        ? [report.own]
+        : []
+  for (const own of activeOwn) {
+    lines.push(formatOwnRelayLine(own))
   }
   if (lines.length === 0) {
     return 'No relay: devices connect directly, over a VPN or over SSH.\n'
@@ -470,10 +494,67 @@ function relayLine(report: RelayReport): string {
   return `${lines.join('\n')}\n`
 }
 
-/** `kettu relay`, with `use`, `kettu`, `own` or `off` to change it, through the running daemon. */
+/** Detailed multi-relay configuration and status for `kettu relay list`. */
+function relayListText(report: RelayReport): string {
+  const lines: string[] = []
+  const mode = report.mode ?? 'priority'
+  lines.push(`Mode: ${mode}`)
+  if (report.order && report.order.length > 0) {
+    lines.push(`Order: ${report.order.join(' > ')}`)
+  }
+  const officialStatus = !report.officialEnabled
+    ? 'off'
+    : report.state === 'signed_out'
+      ? 'signed out'
+      : report.state === 'on'
+        ? report.officialRelays?.some((r) => r.connection.state === 'connected')
+          ? 'connected'
+          : (report.officialRelays?.[0]?.connection.state ?? 'connecting')
+        : 'off'
+  const communityStatus =
+    report.communityEnabled === false
+      ? 'off'
+      : report.state === 'signed_out'
+        ? 'signed out'
+        : report.state === 'on'
+          ? (report.communityRelays ?? report.relays).some(
+              (r) => r.connection.state === 'connected',
+            )
+            ? 'connected'
+            : ((report.communityRelays ?? report.relays)[0]?.connection.state ?? 'connecting')
+          : 'off'
+  lines.push(`Official relay pool: ${officialStatus}`)
+  lines.push(`Community relay pool: ${communityStatus}`)
+  const savedOwn = report.ownRelays ?? (report.own ? [report.own] : [])
+  if (savedOwn.length === 0) {
+    lines.push('Self-hosted relays: none')
+  } else {
+    lines.push('Self-hosted relays:')
+    for (const own of savedOwn) {
+      lines.push(`  - ${formatOwnRelayLine(own)}`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** `kettu relay`, with `list`, `add`, `remove`, `enable`, `disable`, `order`, `mode`, `use`, `kettu`, `own`, or `off`. */
 async function relay(
   socket: string,
-  command: Extract<Command, { kind: 'relay' | 'relay-use' | 'relay-set' }>,
+  command: Extract<
+    Command,
+    {
+      kind:
+        | 'relay'
+        | 'relay-list'
+        | 'relay-use'
+        | 'relay-add'
+        | 'relay-remove'
+        | 'relay-toggle'
+        | 'relay-order'
+        | 'relay-mode'
+        | 'relay-set'
+    }
+  >,
 ): Promise<number> {
   try {
     if (command.kind === 'relay-use') {
@@ -485,6 +566,48 @@ async function relay(
       out(
         `Using your own relay at ${result.url}. Devices online now moved over with this computer.\n`,
       )
+      return 0
+    }
+    if (command.kind === 'relay-add') {
+      const result = await callControl(
+        socket,
+        'relay.add',
+        { link: command.link, ...(command.name !== undefined ? { name: command.name } : {}) },
+        60_000,
+      )
+      if (!result.ok) {
+        process.stderr.write(`kettu: ${RELAY_PROBLEMS[result.problem]}\n`)
+        return 1
+      }
+      out(`Added self-hosted relay ${result.id ? `${result.id} (${result.url})` : result.url}.\n`)
+      return 0
+    }
+    if (command.kind === 'relay-list') {
+      const report = await callControl(socket, 'relay.get', undefined)
+      out(relayListText(report))
+      return 0
+    }
+    if (command.kind === 'relay-remove') {
+      const report = await callControl(socket, 'relay.remove', { target: command.target })
+      out(relayListText(report))
+      return 0
+    }
+    if (command.kind === 'relay-toggle') {
+      const report = await callControl(socket, 'relay.toggle', {
+        target: command.target,
+        enabled: command.enabled,
+      })
+      out(relayListText(report))
+      return 0
+    }
+    if (command.kind === 'relay-order') {
+      const report = await callControl(socket, 'relay.order', { targets: command.targets })
+      out(relayListText(report))
+      return 0
+    }
+    if (command.kind === 'relay-mode') {
+      const report = await callControl(socket, 'relay.mode', { mode: command.mode })
+      out(relayListText(report))
       return 0
     }
     const report =
@@ -675,7 +798,7 @@ async function report(
     )
 
     const reportSettings = await readSettings(data)
-    const signIn = daemonSignIn(data, reportSettings.proxy, ownRelayBypassUrl(reportSettings))
+    const signIn = daemonSignIn(data, reportSettings.proxy, ownRelayBypassUrls(reportSettings))
     let submit = command.submit
     if (!submit && questions) {
       if (!(await signIn.signedIn())) {
@@ -709,7 +832,7 @@ async function report(
 function daemonSignIn(
   data: string,
   proxy: ProxySettings,
-  ownRelayUrl: string | null = null,
+  ownRelayUrls: OwnRelayBypassInput = null,
 ): DaemonSignIn {
   let base: string
   try {
@@ -723,7 +846,7 @@ function daemonSignIn(
       proxiedFetch(
         () => proxy,
         process.env,
-        () => ownRelayUrl,
+        () => ownRelayUrls,
       ),
     ),
     accountFile(data),
@@ -804,7 +927,7 @@ async function account(kind: 'login' | 'logout', data: string, noQr = false): Pr
         proxiedFetch(
           () => settings.proxy,
           process.env,
-          () => ownRelayBypassUrl(settings),
+          () => ownRelayBypassUrls(settings),
         ),
       ),
       file,
@@ -1018,7 +1141,13 @@ async function run(
       return configSyncCli(socket, command)
 
     case 'relay':
+    case 'relay-list':
     case 'relay-use':
+    case 'relay-add':
+    case 'relay-remove':
+    case 'relay-toggle':
+    case 'relay-order':
+    case 'relay-mode':
     case 'relay-set':
       return relay(socket, command)
 
@@ -1147,30 +1276,42 @@ async function run(
         cloudEnabled: settings.cloud.enabled,
         source: settings.updates.source,
       })
-      const ownRelayUrl = ownRelayBypassUrl(settings)
+      const ownRelayUrls = ownRelayBypassUrls(settings)
       const updateFetch = proxiedFetch(
         () => settings.proxy,
         process.env,
-        () => ownRelayUrl,
+        () => ownRelayUrls,
       )
       const installBaseEnv = applyProxy(
         process.env,
         settings.proxy,
         process.platform === 'darwin' ? 'darwin' : 'linux',
-        ownRelayUrl ? { ownRelayUrl } : undefined,
+        ownRelayUrls.length > 0 ? { ownRelayUrl: ownRelayUrls[0], ownRelayUrls } : undefined,
       )
+      const ua = daemonUserAgent(version, process.platform, process.arch)
+      const fetchFn = ((input, init) => updateFetch(String(input), init ?? {})) as typeof fetch
       return update({
         version,
         bundleDir: __dirname,
         releases,
-        userAgent: daemonUserAgent(version, process.platform, process.arch),
-        fetch: ((input, init) => updateFetch(String(input), init ?? {})) as typeof fetch,
+        userAgent: ua,
+        fetch: fetchFn,
         service: serviceInstalled,
         foreground: running !== null && !running.service,
         beforeInstall:
           serviceInstalled && running?.service
             ? () => confirmServiceRestart(socket, running, 'update', command.force)
             : undefined,
+        downloadPackage: ({ version: targetVersion, fileName, expectedSha256, sources }) =>
+          downloadVerifiedPackage({
+            version: targetVersion,
+            fileName,
+            expectedSha256,
+            sources,
+            userAgent: ua,
+            fetch: fetchFn,
+            onLog: (message) => out(`${message}\n`),
+          }),
         install: (script, args, env) =>
           runInstallScript(
             script,
@@ -1474,7 +1615,7 @@ async function remoteHosts(
           'Short pairing codes require Kettu cloud services; paste the full pairing link instead.',
         )
       }
-      const shortConfig = shortPairingConfig(settings.proxy, ownRelayBypassUrl(settings))
+      const shortConfig = shortPairingConfig(settings.proxy, ownRelayBypassUrls(settings))
       if (!shortConfig) {
         client.close()
         throw new Failure('The Kettu account service URL is invalid.')

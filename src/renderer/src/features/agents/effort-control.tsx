@@ -18,6 +18,12 @@ import {
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  computeThumbGeometry,
+  hitTestSegments,
+  normalizeSegmentBounds,
+  type SegmentBound,
+} from '@shared/effort-geometry'
 import { EFFORT_STYLES, normalizeEffortStyle, type EffortStyle } from '@shared/settings'
 import {
   ContextMenu,
@@ -111,6 +117,7 @@ function useHorizontalScrub({
   trackRef,
   count,
   enabled,
+  measureSegments,
   onMove,
   onCommit,
   onHover,
@@ -118,6 +125,7 @@ function useHorizontalScrub({
   trackRef: RefObject<HTMLElement | null>
   count: number
   enabled: boolean
+  measureSegments?: () => readonly SegmentBound[]
   onMove: (sample: ScrubSample) => void
   onCommit: (sample: ScrubSample) => void
   onHover?: (sample: ScrubSample | null) => void
@@ -127,6 +135,19 @@ function useHorizontalScrub({
     startX: number
     active: boolean
   }>({ pointerId: null, startX: 0, active: false })
+
+  const sampleAt = useCallback(
+    (el: HTMLElement, clientX: number): ScrubSample => {
+      if (measureSegments) {
+        const segments = measureSegments()
+        if (segments.length === count && segments.length > 0) {
+          return hitTestSegments(segments, clientX)
+        }
+      }
+      return sampleTrack(el, count, clientX)
+    },
+    [measureSegments, count],
+  )
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
@@ -140,7 +161,7 @@ function useHorizontalScrub({
     (e: ReactPointerEvent<HTMLElement>) => {
       const el = trackRef.current
       if (!el || count <= 0) return
-      const sample = sampleTrack(el, count, e.clientX)
+      const sample = sampleAt(el, e.clientX)
       onHover?.(sample)
       const st = dragState.current
       if (!enabled || st.pointerId !== e.pointerId) return
@@ -156,7 +177,7 @@ function useHorizontalScrub({
       }
       onMove(sample)
     },
-    [trackRef, count, enabled, onHover, onMove],
+    [trackRef, count, enabled, sampleAt, onHover, onMove],
   )
 
   const finishDrag = useCallback(
@@ -173,9 +194,9 @@ function useHorizontalScrub({
       } catch {
         // Ignore capture release errors on detached targets.
       }
-      onCommit(sampleTrack(el, count, e.clientX))
+      onCommit(sampleAt(el, e.clientX))
     },
-    [trackRef, count, onCommit],
+    [trackRef, sampleAt, onCommit],
   )
 
   const onPointerLeave = useCallback(() => {
@@ -398,13 +419,66 @@ function MorphEffort({
   const n = levels.length
   const capsuleRef = useRef<HTMLDivElement>(null)
   const compactRef = useRef<HTMLDivElement>(null)
+  const thumbRef = useRef<HTMLSpanElement>(null)
   const collapseTimerRef = useRef<number | null>(null)
+  const lastThumbIdxRef = useRef<number | null>(null)
+  const activeIdxRef = useRef(activeIdx)
+  const lastTrackSizeRef = useRef<{ clientWidth: number; scrollWidth: number }>({
+    clientWidth: -1,
+    scrollWidth: -1,
+  })
   const [hovered, setHovered] = useState(false)
   const [focusedWithin, setFocusedWithin] = useState(false)
   const [touchExpanded, setTouchExpanded] = useState(false)
   const [compactWidth, setCompactWidth] = useState<number | null>(null)
 
   const expanded = defaultExpanded || hovered || focusedWithin || touchExpanded
+
+  const measureClientSegments = useCallback((): SegmentBound[] => {
+    const full = groupRef.current
+    if (!full) return []
+    const btns = full.querySelectorAll<HTMLButtonElement>('[data-ef-idx]')
+    const out: SegmentBound[] = []
+    for (const btn of btns) {
+      const rect = btn.getBoundingClientRect()
+      out.push({ left: rect.left, width: rect.width })
+    }
+    return out
+  }, [groupRef])
+
+  const syncThumb = useCallback(
+    (idx: number, snap: boolean) => {
+      const full = groupRef.current
+      const thumb = thumbRef.current
+      if (!full || !thumb) return
+      const btns = full.querySelectorAll<HTMLButtonElement>('[data-ef-idx]')
+      if (btns.length === 0) return
+      const fullRect = full.getBoundingClientRect()
+      const segments: SegmentBound[] =
+        fullRect.width > 0
+          ? normalizeSegmentBounds(
+              fullRect.left,
+              full.clientWidth,
+              fullRect.width,
+              full.scrollLeft,
+              Array.from(btns, (btn) => {
+                const rect = btn.getBoundingClientRect()
+                return { left: rect.left, width: rect.width }
+              }),
+            )
+          : Array.from(btns, (btn) => ({ left: btn.offsetLeft, width: btn.offsetWidth }))
+      const geom = computeThumbGeometry(segments, idx)
+      if (!geom) return
+      if (snap) {
+        thumb.dataset.snap = ''
+      } else {
+        delete thumb.dataset.snap
+      }
+      full.style.setProperty('--ef-thumb-x', `${geom.x}px`)
+      full.style.setProperty('--ef-thumb-w', `${geom.width}px`)
+    },
+    [groupRef],
+  )
 
   useLayoutEffect(() => {
     const el = compactRef.current
@@ -418,6 +492,49 @@ function MorphEffort({
     ro.observe(el)
     return () => ro.disconnect()
   }, [activeIdx, levels])
+
+  useLayoutEffect(() => {
+    activeIdxRef.current = activeIdx
+    const isInitial = lastThumbIdxRef.current === null
+    const idxChanged = lastThumbIdxRef.current !== activeIdx
+    lastThumbIdxRef.current = activeIdx
+    syncThumb(activeIdx, isInitial || !idxChanged)
+
+    const full = groupRef.current
+    if (expanded && full && full.scrollWidth > full.clientWidth) {
+      const activeBtn = full.querySelector<HTMLButtonElement>(`[data-ef-idx="${activeIdx}"]`)
+      if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+        activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+      }
+    }
+  }, [activeIdx, levels, expanded, groupRef, syncThumb])
+
+  useLayoutEffect(() => {
+    const full = groupRef.current
+    const capsule = capsuleRef.current
+    if (!full) return
+    lastTrackSizeRef.current = { clientWidth: full.clientWidth, scrollWidth: full.scrollWidth }
+    const onResize = () => {
+      const prev = lastTrackSizeRef.current
+      if (full.clientWidth === prev.clientWidth && full.scrollWidth === prev.scrollWidth) return
+      lastTrackSizeRef.current = { clientWidth: full.clientWidth, scrollWidth: full.scrollWidth }
+      syncThumb(activeIdxRef.current, true)
+    }
+    const ro = new ResizeObserver(onResize)
+    ro.observe(full)
+    const onTransitionEnd = (e: TransitionEvent) => {
+      if (e.propertyName === 'width') {
+        lastTrackSizeRef.current = { clientWidth: full.clientWidth, scrollWidth: full.scrollWidth }
+        syncThumb(activeIdxRef.current, true)
+        if (thumbRef.current) delete thumbRef.current.dataset.snap
+      }
+    }
+    capsule?.addEventListener('transitionend', onTransitionEnd)
+    return () => {
+      ro.disconnect()
+      capsule?.removeEventListener('transitionend', onTransitionEnd)
+    }
+  }, [levels, groupRef, syncThumb])
 
   useEffect(
     () => () => {
@@ -439,6 +556,7 @@ function MorphEffort({
     trackRef: capsuleRef,
     count: n,
     enabled: !disabled && expanded,
+    measureSegments: measureClientSegments,
     onMove: (sample) => onChoose(sample.snapIdx),
     onCommit: (sample) => {
       onChoose(sample.snapIdx)
@@ -501,6 +619,14 @@ function MorphEffort({
             role="radiogroup"
             aria-labelledby={labelId}
             onKeyDown={onRadioKeyDown}
+            onWheel={(e) => {
+              const full = e.currentTarget
+              if (full.scrollWidth <= full.clientWidth) return
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                full.scrollLeft += e.deltaY
+                e.preventDefault()
+              }
+            }}
             onFocus={() => setFocusedWithin(true)}
             onBlur={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget as Node)) {
@@ -508,7 +634,7 @@ function MorphEffort({
               }
             }}
           >
-            <span className="k-ef-morph__thumb" aria-hidden="true" />
+            <span ref={thumbRef} className="k-ef-morph__thumb" aria-hidden="true" />
             {levels.map((lv, i) => (
               <button
                 key={lv.id}
@@ -518,7 +644,13 @@ function MorphEffort({
                 aria-checked={i === activeIdx}
                 tabIndex={i === activeIdx ? 0 : -1}
                 data-ef-idx={i}
+                title={lv.label}
                 className="k-ef-morph__btn"
+                onFocus={(e) => {
+                  if (typeof e.currentTarget.scrollIntoView === 'function') {
+                    e.currentTarget.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation()
                   onChoose(i)

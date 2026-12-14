@@ -10,6 +10,7 @@ import {
   useProtectedDialogState,
   useProtectedOverlayContainer,
 } from '@renderer/components/ui/protected-surface'
+import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -63,14 +64,25 @@ function DialogPortal({
   const dialogState = useProtectedDialogState()
   const outerProtected = useProtectedContainer()
   const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
+  const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
   const overlay = useProtectedOverlayContainer(isolate, dialogState?.open ?? true, resolvedSurface)
+  const hostModal = useHostModalContainer(hostTopLayer, dialogState?.open ?? true)
   if (isolate) {
     if (!overlay.container) return null
     return (
       <DialogPrimitive.Portal data-slot="dialog-portal" container={overlay.container} {...props}>
         {overlay.portalProbe}
         <ProtectedPortalContext value={overlay.container}>{children}</ProtectedPortalContext>
+      </DialogPrimitive.Portal>
+    )
+  }
+  if (hostTopLayer) {
+    if (!hostModal.container) return null
+    return (
+      <DialogPrimitive.Portal data-slot="dialog-portal" container={hostModal.container} {...props}>
+        {hostModal.portalProbe}
+        <HostModalLayerContext value={hostModal.layerId}>{children}</HostModalLayerContext>
       </DialogPrimitive.Portal>
     )
   }

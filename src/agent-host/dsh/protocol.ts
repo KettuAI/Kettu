@@ -1,4 +1,4 @@
-// The parts of DeepSeek Harness's SDK wire (`dsh --profile sdk`, @deepseek-ai/dsh 0.2.2) that Kettu
+// The parts of DeepSeek Harness's SDK wire (`dsh --profile sdk`, @deepseek-ai/dsh 0.3.0) that Kettu
 // reads and sends, written from its sources since Kettu depends on none of its packages. Every
 // session event the runtime logs reaches the client; unknown types are read as nothing.
 
@@ -207,9 +207,10 @@ export interface QuestionRequest {
 export type QuestionResult =
   { answers: { id: string; selected: string[]; custom?: string }[] } | { cancelled: true }
 
-/** The diffs `write` and `edit` attach to their results. */
+/** The diffs `write`, `edit` and `apply_patch` attach to their results. */
 export interface FileChangeMeta {
-  path: string
+  path?: string
   diffs: { path: string; oldText: string | null; newText: string }[]
   operation?: 'create' | 'update'
+  stopped?: boolean
 }

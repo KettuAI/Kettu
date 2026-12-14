@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -819,6 +819,143 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     const probeAuth = await probeManagedSshServer(server, [server], [], secrets)
     expect(probeAuth.status).toBe('auth_failed')
     expect(probeAuth.authReason).toBe('no_credential')
+    expect(probeAuth.errorCode).toBe('no_credential')
+  })
+
+  it('classifies .ppk key format, passphrase errors, missing key files, and connection refused accurately during probes', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'kettu-ssh-probe-err-'))
+    closers.push(() => rm(tmpDir, { recursive: true, force: true }))
+
+    const hostKey = generateRsaPem()
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0, stdout: 'ok\n' }),
+    })
+    closers.push(() => node.close())
+
+    const ppkFile = join(tmpDir, 'bad.ppk')
+    await writeFile(
+      ppkFile,
+      'PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 1\nAAAA\nPrivate-Lines: 1\nBBBB\nPrivate-MAC: 00\n',
+      'utf8',
+    )
+    const encKey = sshUtils.generateKeyPairSync('ed25519', {
+      passphrase: 'correct-passphrase',
+      cipher: 'aes256-ctr',
+      rounds: 4,
+    }).private
+    const encKeyFile = join(tmpDir, 'id_ed25519_enc')
+    await writeFile(encKeyFile, encKey, 'utf8')
+
+    const baseServer: ManagedSshServer = {
+      id: 'srv-err',
+      alias: 'err-box',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      hostKey: { algorithm: node.algorithm, fingerprint: node.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-wrong-pass': { passphrase: 'wrong-passphrase' } },
+      plainText: false,
+    }
+
+    // 1. PuTTY .ppk key file -> auth_failed with unsupported_key_format (never generic unreachable).
+    const ppkCred: SshCredentialMeta = {
+      id: 'cred-ppk',
+      name: 'ppk',
+      authType: 'key_file',
+      keyFilePath: ppkFile,
+      updatedAt: 1,
+    }
+    const ppkRes = await probeManagedSshServer(
+      { ...baseServer, credentialId: ppkCred.id },
+      [baseServer],
+      [ppkCred],
+      secrets,
+    )
+    expect(ppkRes.status).toBe('auth_failed')
+    expect(ppkRes.errorCode).toBe('unsupported_key_format')
+    expect(ppkRes.authReason).toBe('unsupported_key_format')
+    expect(ppkRes.error).toMatch(/Unsupported key format/i)
+
+    // 2. Encrypted key without passphrase -> passphrase_required.
+    const encNoPassCred: SshCredentialMeta = {
+      id: 'cred-enc',
+      name: 'enc',
+      authType: 'key_file',
+      keyFilePath: encKeyFile,
+      updatedAt: 1,
+    }
+    const encNoPassRes = await probeManagedSshServer(
+      { ...baseServer, credentialId: encNoPassCred.id },
+      [baseServer],
+      [encNoPassCred],
+      secrets,
+    )
+    expect(encNoPassRes.status).toBe('auth_failed')
+    expect(encNoPassRes.errorCode).toBe('passphrase_required')
+
+    // 3. Encrypted key with wrong passphrase -> passphrase_invalid.
+    const encWrongPassCred: SshCredentialMeta = {
+      id: 'cred-wrong-pass',
+      name: 'enc-wrong',
+      authType: 'key_file',
+      keyFilePath: encKeyFile,
+      hasPassphrase: true,
+      updatedAt: 1,
+    }
+    const encWrongPassRes = await probeManagedSshServer(
+      { ...baseServer, credentialId: encWrongPassCred.id },
+      [baseServer],
+      [encWrongPassCred],
+      secrets,
+    )
+    expect(encWrongPassRes.status).toBe('auth_failed')
+    expect(encWrongPassRes.errorCode).toBe('passphrase_invalid')
+    expect(encWrongPassRes.error).not.toContain('wrong-passphrase')
+
+    // 4. Missing key file -> key_file_missing.
+    const missingCred: SshCredentialMeta = {
+      id: 'cred-missing',
+      name: 'missing',
+      authType: 'key_file',
+      keyFilePath: join(tmpDir, 'does_not_exist'),
+      updatedAt: 1,
+    }
+    const missingRes = await probeManagedSshServer(
+      { ...baseServer, credentialId: missingCred.id },
+      [baseServer],
+      [missingCred],
+      secrets,
+    )
+    expect(missingRes.status).toBe('auth_failed')
+    expect(missingRes.errorCode).toBe('key_file_missing')
+    expect(missingRes.authReason).toBe('key_file_missing')
+
+    // 5. Connection refused -> unreachable with connection_refused.
+    const closedPort = await new Promise<number>((resolve, reject) => {
+      const srv = createServer()
+      srv.listen(0, '127.0.0.1', () => {
+        const port = (srv.address() as AddressInfo).port
+        srv.close(() => resolve(port))
+      })
+      srv.on('error', reject)
+    })
+    const refusedRes = await probeManagedSshServer(
+      { ...baseServer, port: closedPort, credentialId: undefined },
+      [baseServer],
+      [],
+      secrets,
+    )
+    expect(refusedRes.status).toBe('unreachable')
+    expect(refusedRes.errorCode).toBe('connection_refused')
+    expect(refusedRes.unreachableCause).toBe('connection refused')
   })
 })
 

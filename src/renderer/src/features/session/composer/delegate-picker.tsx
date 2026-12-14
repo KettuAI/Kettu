@@ -21,6 +21,7 @@ import type { DelegateAgentsResult, DelegateTargetAgent } from '@shared/agent-ho
 import { isFullAccessMode } from '@shared/agents'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { errorMessage, host } from '@renderer/lib/host'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -288,156 +289,158 @@ export function DelegateAgentPickerPopover({
       }}
     >
       <Popover.Portal>
-        <Popover.Positioner
-          anchor={anchor}
-          side="top"
-          align="start"
-          sideOffset={10}
-          collisionBoundary={VIEWPORT_BOUNDARY}
-          collisionPadding={menuCollisionPadding}
-          className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-        >
-          <Popover.Popup
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            data-delegate-picker=""
-            initialFocus={searchInput}
-            finalFocus={false}
-            className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+        <HostPopoverTopLayer>
+          <Popover.Positioner
+            anchor={anchor}
+            side="top"
+            align="start"
+            sideOffset={10}
+            collisionBoundary={VIEWPORT_BOUNDARY}
+            collisionPadding={menuCollisionPadding}
+            className="isolate z-(--layer-menu) outline-none app-region-no-drag"
           >
-            <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
-              <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">
-                <HugeiconsIcon
-                  aria-hidden
-                  icon={ArrowMoveDownRightIcon}
-                  strokeWidth={1.9}
-                  className="size-3.5 shrink-0 text-tertiary"
-                />
-                <span className="truncate">{t('delegation.pickerTitle')}</span>
-              </span>
-              <span className="truncate text-caption text-tertiary">
-                {t('delegation.pickerHint')}
-              </span>
-            </div>
-
-            <div className="relative mb-1.5 flex items-center px-1">
-              <HugeiconsIcon
-                aria-hidden
-                icon={Search01Icon}
-                strokeWidth={1.9}
-                className="pointer-events-none absolute left-3 size-3.5 text-tertiary"
-              />
-              <input
-                ref={searchInput}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={onSearchKeyDown}
-                placeholder={t('delegation.searchPlaceholder')}
-                aria-label={t('delegation.searchPlaceholder')}
-                aria-controls={listId}
-                aria-activedescendant={active >= 0 ? optionId(active) : undefined}
-                className="h-7.5 w-full rounded-lg bg-subtle pr-7 pl-7.5 text-menu text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] outline-none placeholder:text-tertiary focus:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label={t('delegation.clearSearch')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setQuery('')}
-                  className="absolute right-2.5 flex size-5 items-center justify-center rounded-sm text-tertiary hover:text-primary"
-                >
+            <Popover.Popup
+              data-kettu-slot="popover"
+              data-overlay-layer=""
+              data-delegate-picker=""
+              initialFocus={searchInput}
+              finalFocus={false}
+              className="flex max-h-[min(var(--available-height),340px)] w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-2xl bg-popover p-1.5 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+            >
+              <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
+                <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">
                   <HugeiconsIcon
                     aria-hidden
-                    icon={Cancel01Icon}
+                    icon={ArrowMoveDownRightIcon}
                     strokeWidth={1.9}
-                    className="size-3"
+                    className="size-3.5 shrink-0 text-tertiary"
                   />
-                </button>
-              )}
-            </div>
+                  <span className="truncate">{t('delegation.pickerTitle')}</span>
+                </span>
+                <span className="truncate text-caption text-tertiary">
+                  {t('delegation.pickerHint')}
+                </span>
+              </div>
 
-            {loading ? (
-              <div className="flex items-center gap-2 px-2.5 py-4 text-small text-tertiary">
-                <Spinner className="size-3.5" />
-                <span>{t('delegation.loading')}</span>
-              </div>
-            ) : rows.length === 0 ? (
-              <div
-                className={cn(
-                  'px-2.5 py-5 text-center text-small',
-                  loadError ? 'text-danger' : 'text-tertiary',
+              <div className="relative mb-1.5 flex items-center px-1">
+                <HugeiconsIcon
+                  aria-hidden
+                  icon={Search01Icon}
+                  strokeWidth={1.9}
+                  className="pointer-events-none absolute left-3 size-3.5 text-tertiary"
+                />
+                <input
+                  ref={searchInput}
+                  type="text"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={onSearchKeyDown}
+                  placeholder={t('delegation.searchPlaceholder')}
+                  aria-label={t('delegation.searchPlaceholder')}
+                  aria-controls={listId}
+                  aria-activedescendant={active >= 0 ? optionId(active) : undefined}
+                  className="h-7.5 w-full rounded-lg bg-subtle pr-7 pl-7.5 text-menu text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] outline-none placeholder:text-tertiary focus:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label={t('delegation.clearSearch')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setQuery('')}
+                    className="absolute right-2.5 flex size-5 items-center justify-center rounded-sm text-tertiary hover:text-primary"
+                  >
+                    <HugeiconsIcon
+                      aria-hidden
+                      icon={Cancel01Icon}
+                      strokeWidth={1.9}
+                      className="size-3"
+                    />
+                  </button>
                 )}
-              >
-                {emptyMessage}
               </div>
-            ) : (
-              <div
-                role="listbox"
-                id={listId}
-                aria-label={t('delegation.pickerTitle')}
-                className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
-              >
-                {rows.map((agent, index) => {
-                  const selectable = isSelectableDelegateAgent(agent)
-                  const highlighted = index === active && selectable
-                  const selected = currentTarget?.agentId === agent.id
-                  const trailing = statusText(agent)
-                  const subtitle = agent.harnessName !== agent.name ? agent.harnessName : null
-                  return (
-                    <div
-                      key={agent.id}
-                      role="option"
-                      id={optionId(index)}
-                      aria-selected={highlighted}
-                      aria-disabled={!selectable || undefined}
-                      data-highlighted={highlighted ? '' : undefined}
-                      data-disabled={!selectable ? '' : undefined}
-                      data-delegate-option={agent.id}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseMove={() => {
-                        if (selectable && index !== active) setHighlight({ key: listKey, index })
-                      }}
-                      onClick={() => choose(agent)}
-                      className={cn(
-                        'flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected',
-                        !selectable && 'opacity-50',
-                      )}
-                    >
-                      <AgentMark agent={agent.id} size={16} hostId={hostId} />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-medium text-primary">{agent.name}</span>
-                          {agent.isCurrent && (
-                            <span className="shrink-0 rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
-                              {t('delegation.current')}
-                            </span>
+
+              {loading ? (
+                <div className="flex items-center gap-2 px-2.5 py-4 text-small text-tertiary">
+                  <Spinner className="size-3.5" />
+                  <span>{t('delegation.loading')}</span>
+                </div>
+              ) : rows.length === 0 ? (
+                <div
+                  className={cn(
+                    'px-2.5 py-5 text-center text-small',
+                    loadError ? 'text-danger' : 'text-tertiary',
+                  )}
+                >
+                  {emptyMessage}
+                </div>
+              ) : (
+                <div
+                  role="listbox"
+                  id={listId}
+                  aria-label={t('delegation.pickerTitle')}
+                  className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
+                >
+                  {rows.map((agent, index) => {
+                    const selectable = isSelectableDelegateAgent(agent)
+                    const highlighted = index === active && selectable
+                    const selected = currentTarget?.agentId === agent.id
+                    const trailing = statusText(agent)
+                    const subtitle = agent.harnessName !== agent.name ? agent.harnessName : null
+                    return (
+                      <div
+                        key={agent.id}
+                        role="option"
+                        id={optionId(index)}
+                        aria-selected={highlighted}
+                        aria-disabled={!selectable || undefined}
+                        data-highlighted={highlighted ? '' : undefined}
+                        data-disabled={!selectable ? '' : undefined}
+                        data-delegate-option={agent.id}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseMove={() => {
+                          if (selectable && index !== active) setHighlight({ key: listKey, index })
+                        }}
+                        onClick={() => choose(agent)}
+                        className={cn(
+                          'flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected',
+                          !selectable && 'opacity-50',
+                        )}
+                      >
+                        <AgentMark agent={agent.id} size={16} hostId={hostId} />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-medium text-primary">{agent.name}</span>
+                            {agent.isCurrent && (
+                              <span className="shrink-0 rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
+                                {t('delegation.current')}
+                              </span>
+                            )}
+                          </span>
+                          {subtitle && (
+                            <span className="truncate text-caption text-tertiary">{subtitle}</span>
                           )}
                         </span>
-                        {subtitle && (
-                          <span className="truncate text-caption text-tertiary">{subtitle}</span>
+                        {trailing && (
+                          <span className={cn('shrink-0 text-caption', trailing.tone)}>
+                            {trailing.label}
+                          </span>
                         )}
-                      </span>
-                      {trailing && (
-                        <span className={cn('shrink-0 text-caption', trailing.tone)}>
-                          {trailing.label}
-                        </span>
-                      )}
-                      {selected && (
-                        <HugeiconsIcon
-                          aria-hidden
-                          icon={Tick02Icon}
-                          strokeWidth={2}
-                          className="size-3.5 shrink-0 text-primary"
-                        />
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
+                        {selected && (
+                          <HugeiconsIcon
+                            aria-hidden
+                            icon={Tick02Icon}
+                            strokeWidth={2}
+                            className="size-3.5 shrink-0 text-primary"
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </Popover.Popup>
+          </Popover.Positioner>
+        </HostPopoverTopLayer>
       </Popover.Portal>
     </Popover.Root>
   )

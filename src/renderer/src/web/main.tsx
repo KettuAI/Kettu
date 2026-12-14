@@ -3,10 +3,12 @@
 // through the relay. The renderer's modules read `window.kettu` as they load, so it is set before
 // any of them is imported.
 
+import '@shared/url-parse-polyfill'
 import './web.css'
 
 import type { KettuApi } from '@shared/ipc'
 import { matchLocale } from '@shared/locale'
+import { isLocalHost } from '@shared/remote/address'
 import { generateKeyPair } from '@shared/remote/noise'
 import type { PairingPayload } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
@@ -127,6 +129,10 @@ async function showApp(device: WebDevice, paired: Paired | null): Promise<void> 
       client,
       settings,
       address: pageAddress(location),
+      dataLaneDirect: {
+        dial,
+        routeKind: isLocalHost(pageAddress(location).host) ? 'lan-direct' : 'direct',
+      },
       storage: storage('localStorage'),
       forget: async (link) => {
         link.stop()

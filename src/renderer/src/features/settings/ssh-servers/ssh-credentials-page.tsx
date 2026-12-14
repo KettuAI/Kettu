@@ -2,13 +2,14 @@
 // Supports managed private keys, passwords, local key files, and SSH agents (defaulting to the
 // system agent via SSH_AUTH_SOCK, with 1Password and custom sockets as optional choices).
 
-import { useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
   ArrowLeft01Icon,
   Delete02Icon,
   Edit02Icon,
+  FolderOpenIcon,
   Key01Icon,
   LockPasswordIcon,
   Shield01Icon,
@@ -17,11 +18,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type {
-  SshAgentProvider,
-  SshAuthType,
-  SshCredentialMeta,
-  SshCredentialUpsertInput,
+import {
+  formatSshDialogError,
+  normalizeSshKeyFilePath,
+  type SshAgentProvider,
+  type SshAuthType,
+  type SshCredentialMeta,
+  type SshCredentialUpsertInput,
+  type SshKeyFileInspection,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -35,11 +39,14 @@ import {
 } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { settingsBack } from '@renderer/stores/view'
 import { SetButton } from '../controls'
+import { formatKeyFileInspectionMessage } from './ssh-format'
+import './ssh-servers.css'
 
 const AUTH_TYPES: readonly SshAuthType[] = [
   'managed_key',
@@ -52,6 +59,7 @@ const AGENT_PROVIDERS: readonly SshAgentProvider[] = ['system', '1password', 'cu
 
 export function SshCredentialsPage() {
   const { t } = useTranslation('settings')
+  const { t: tSsh } = useTranslation('ssh')
   const scope = useHostScope()
   const { snapshot } = useHostSshState(scope.hostId)
   const credentials = snapshot?.credentials ?? []
@@ -70,8 +78,60 @@ export function SshCredentialsPage() {
   const [agentSocketPath, setAgentSocketPath] = useState('')
   const [agentPublicKey, setAgentPublicKey] = useState('')
   const [saving, setSaving] = useState(false)
+  const [dialogError, setDialogError] = useState<string | null>(null)
+  const [browsingKeyFile, setBrowsingKeyFile] = useState(false)
+  const [keyFileInspecting, setKeyFileInspecting] = useState(false)
+  const [keyFileInspection, setKeyFileInspection] = useState<{
+    path: string
+    result: SshKeyFileInspection
+  } | null>(null)
+  const inspectSeqRef = useRef(0)
+
+  const canBrowseLocalKeyFile = !isWeb && scope.hostId === null
+  const normalizedKeyFilePath = normalizeSshKeyFilePath(keyFilePath)
+
+  const runKeyFileInspection = useCallback(
+    async (rawPath: string): Promise<SshKeyFileInspection | null> => {
+      const normalized = normalizeSshKeyFilePath(rawPath)
+      const seq = ++inspectSeqRef.current
+      if (!normalized) {
+        setKeyFileInspecting(false)
+        setKeyFileInspection(null)
+        return null
+      }
+      setKeyFileInspecting(true)
+      try {
+        const result = await scope.api.sshVault.inspectKeyFile(normalized)
+        if (seq === inspectSeqRef.current) {
+          setKeyFileInspection({ path: normalized, result })
+        }
+        return result
+      } catch (error) {
+        if (seq === inspectSeqRef.current) {
+          setKeyFileInspection(null)
+          setDialogError(formatSshDialogError(error))
+        }
+        return null
+      } finally {
+        if (seq === inspectSeqRef.current) {
+          setKeyFileInspecting(false)
+        }
+      }
+    },
+    [scope.api.sshVault],
+  )
+
+  useEffect(() => {
+    if (!dialogOpen || authType !== 'key_file' || !normalizedKeyFilePath) return
+    if (keyFileInspection?.path === normalizedKeyFilePath) return
+    const timer = window.setTimeout(() => {
+      void runKeyFileInspection(normalizedKeyFilePath)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [authType, dialogOpen, keyFileInspection?.path, normalizedKeyFilePath, runKeyFileInspection])
 
   const openNew = (): void => {
+    inspectSeqRef.current += 1
     setEditing(null)
     setName('')
     setAuthType('managed_key')
@@ -82,10 +142,14 @@ export function SshCredentialsPage() {
     setAgentProvider('system')
     setAgentSocketPath('')
     setAgentPublicKey('')
+    setKeyFileInspecting(false)
+    setKeyFileInspection(null)
+    setDialogError(null)
     setDialogOpen(true)
   }
 
   const openEdit = (cred: SshCredentialMeta): void => {
+    inspectSeqRef.current += 1
     setEditing(cred)
     setName(cred.name)
     setAuthType(cred.authType)
@@ -96,16 +160,45 @@ export function SshCredentialsPage() {
     setAgentProvider(cred.agentProvider ?? 'system')
     setAgentSocketPath(cred.agentSocketPath ?? '')
     setAgentPublicKey(cred.agentPublicKey ?? '')
+    setKeyFileInspecting(false)
+    setKeyFileInspection(null)
+    setDialogError(null)
     setDialogOpen(true)
+    if (cred.authType === 'key_file' && cred.keyFilePath) {
+      void runKeyFileInspection(cred.keyFilePath)
+    }
+  }
+
+  const handleBrowseKeyFile = async (): Promise<void> => {
+    if (!canBrowseLocalKeyFile || browsingKeyFile) return
+    setBrowsingKeyFile(true)
+    setDialogError(null)
+    try {
+      const picked = await scope.api.sshVault.chooseKeyFile(normalizedKeyFilePath || undefined)
+      if (!picked) return
+      setKeyFilePath(picked)
+      const result = await runKeyFileInspection(picked)
+      if (!editing && !name.trim() && result?.status === 'valid') {
+        const base = picked.split(/[/\\]/).pop() ?? ''
+        const stem = base.replace(/\.(?:pem|key|openssh)$/i, '') || base
+        if (stem) setName(stem)
+      }
+    } catch (error) {
+      setDialogError(formatSshDialogError(error))
+    } finally {
+      setBrowsingKeyFile(false)
+    }
   }
 
   const handleFileImport = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0]
     if (!file) return
     if (file.size > 64 * 1024) {
-      toast(t('sshServers.credentials.keyTooLarge'))
+      setDialogError(t('sshServers.credentials.keyTooLarge'))
+      event.target.value = ''
       return
     }
+    setDialogError(null)
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -117,7 +210,22 @@ export function SshCredentialsPage() {
     event.target.value = ''
   }
 
+  const currentKeyFileInspection =
+    authType === 'key_file' && keyFileInspection?.path === normalizedKeyFilePath
+      ? keyFileInspection.result
+      : null
+  const keyFileInvalid =
+    currentKeyFileInspection !== null && currentKeyFileInspection.status !== 'valid'
+
   const handleSave = async (): Promise<void> => {
+    setDialogError(null)
+    if (authType === 'key_file') {
+      const checked =
+        currentKeyFileInspection ?? (await runKeyFileInspection(normalizedKeyFilePath))
+      if (!checked || checked.status !== 'valid') {
+        return
+      }
+    }
     setSaving(true)
     try {
       const input: SshCredentialUpsertInput = {
@@ -133,7 +241,7 @@ export function SshCredentialsPage() {
             ? { ...(password ? { password } : {}) }
             : authType === 'key_file'
               ? {
-                  keyFilePath: keyFilePath.trim(),
+                  keyFilePath: normalizedKeyFilePath,
                   ...(passphrase ? { passphrase } : {}),
                 }
               : {
@@ -150,7 +258,7 @@ export function SshCredentialsPage() {
       )
       setDialogOpen(false)
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error))
+      setDialogError(formatSshDialogError(error))
     } finally {
       setSaving(false)
     }
@@ -173,7 +281,7 @@ export function SshCredentialsPage() {
       : authType === 'managed_password'
         ? Boolean(editing?.authType === authType || password)
         : authType === 'key_file'
-          ? keyFilePath.trim().length > 0
+          ? normalizedKeyFilePath.length > 0 && !keyFileInspecting && !keyFileInvalid
           : agentProvider !== 'custom' || agentSocketPath.trim().length > 0)
 
   return (
@@ -358,7 +466,10 @@ export function SshCredentialsPage() {
               <input
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (dialogError) setDialogError(null)
+                }}
                 placeholder={
                   authType === 'ssh_agent'
                     ? agentProvider === '1password'
@@ -376,7 +487,14 @@ export function SshCredentialsPage() {
                   key={kind}
                   type="button"
                   aria-pressed={authType === kind}
-                  onClick={() => setAuthType(kind)}
+                  onClick={() => {
+                    if (kind !== 'key_file') {
+                      inspectSeqRef.current += 1
+                      setKeyFileInspecting(false)
+                    }
+                    setAuthType(kind)
+                    if (dialogError) setDialogError(null)
+                  }}
                   className={cn(
                     'whitespace-nowrap rounded-lg px-2 py-1.5 transition-colors',
                     authType === kind
@@ -405,7 +523,10 @@ export function SshCredentialsPage() {
                   <textarea
                     rows={5}
                     value={privateKey}
-                    onChange={(e) => setPrivateKey(e.target.value)}
+                    onChange={(e) => {
+                      setPrivateKey(e.target.value)
+                      if (dialogError) setDialogError(null)
+                    }}
                     placeholder={
                       editing?.authType === authType
                         ? t('sshServers.credentials.keepExistingPlaceholder')
@@ -437,7 +558,10 @@ export function SshCredentialsPage() {
                 <input
                   type="password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (dialogError) setDialogError(null)
+                  }}
                   placeholder={
                     editing?.authType === authType
                       ? t('sshServers.credentials.keepExistingPlaceholder')
@@ -459,18 +583,82 @@ export function SshCredentialsPage() {
                   />
                   <span>{t('sshServers.credentials.localFileWarning')}</span>
                 </div>
-                <label className="flex flex-col gap-1 text-hint">
-                  <span className="font-medium text-secondary">
+                <div className="flex flex-col gap-1 text-hint">
+                  <label htmlFor="ssh-key-file-path" className="font-medium text-secondary">
                     {t('sshServers.credentials.keyFilePathLabel')}
-                  </span>
-                  <input
-                    type="text"
-                    value={keyFilePath}
-                    onChange={(e) => setKeyFilePath(e.target.value)}
-                    placeholder="~/.ssh/id_ed25519"
-                    className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
-                  />
-                </label>
+                  </label>
+                  <div className="ss-path-row">
+                    <input
+                      id="ssh-key-file-path"
+                      type="text"
+                      value={keyFilePath}
+                      aria-invalid={keyFileInvalid || undefined}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => {
+                        const next = e.target.value
+                        setKeyFilePath(next)
+                        if (!normalizeSshKeyFilePath(next)) {
+                          inspectSeqRef.current += 1
+                          setKeyFileInspecting(false)
+                          setKeyFileInspection(null)
+                        }
+                        if (dialogError) setDialogError(null)
+                      }}
+                      onBlur={() => {
+                        if (
+                          normalizedKeyFilePath &&
+                          keyFileInspection?.path !== normalizedKeyFilePath
+                        ) {
+                          void runKeyFileInspection(normalizedKeyFilePath)
+                        }
+                      }}
+                      placeholder="~/.ssh/id_ed25519"
+                      className="h-8.5 min-w-0 flex-1 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus) aria-invalid:border-(--tone-red) aria-invalid:focus:border-(--tone-red)"
+                    />
+                    {canBrowseLocalKeyFile && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="dialog"
+                        disabled={browsingKeyFile || saving}
+                        onClick={() => void handleBrowseKeyFile()}
+                        className="h-8.5 shrink-0"
+                      >
+                        <HugeiconsIcon icon={FolderOpenIcon} size={14} strokeWidth={1.8} />
+                        <span>{tSsh('keyFile.browse')}</span>
+                      </Button>
+                    )}
+                  </div>
+                  {keyFileInspecting && (
+                    <p className="ss-key-hint" role="status">
+                      <TurnDots phase="working" className="mt-0.5 size-2.5 shrink-0" />
+                      <span>{tSsh('keyFile.check.checking')}</span>
+                    </p>
+                  )}
+                  {!keyFileInspecting && currentKeyFileInspection?.status === 'valid' && (
+                    <p
+                      className="ss-key-hint"
+                      data-state={currentKeyFileInspection.encrypted ? 'encrypted' : 'valid'}
+                    >
+                      <Icon
+                        icon={currentKeyFileInspection.encrypted ? LockPasswordIcon : Tick02Icon}
+                        size={13}
+                      />
+                      <span>{formatKeyFileInspectionMessage(currentKeyFileInspection, tSsh)}</span>
+                    </p>
+                  )}
+                </div>
+                {!keyFileInspecting && keyFileInvalid && currentKeyFileInspection && (
+                  <div className="k-alert ss-form-error" data-tone="red" role="alert">
+                    <Icon icon={Alert02Icon} size={16} />
+                    <span className="k-alert__body">
+                      <small>
+                        {formatKeyFileInspectionMessage(currentKeyFileInspection, tSsh)}
+                      </small>
+                    </span>
+                  </div>
+                )}
                 <label className="flex flex-col gap-1 text-hint">
                   <span className="font-medium text-secondary">
                     {t('sshServers.credentials.passphraseLabel')}
@@ -479,7 +667,12 @@ export function SshCredentialsPage() {
                     type="password"
                     value={passphrase}
                     onChange={(e) => setPassphrase(e.target.value)}
-                    placeholder={t('sshServers.credentials.optional')}
+                    placeholder={
+                      currentKeyFileInspection?.status === 'valid' &&
+                      currentKeyFileInspection.encrypted
+                        ? tSsh('keyFile.passphraseRequiredPlaceholder')
+                        : t('sshServers.credentials.optional')
+                    }
                     className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
                   />
                 </label>
@@ -557,6 +750,15 @@ export function SshCredentialsPage() {
               </>
             )}
           </div>
+
+          {dialogError && (
+            <div className="k-alert ss-form-error" data-tone="red" role="alert">
+              <Icon icon={Alert02Icon} size={16} />
+              <span className="k-alert__body">
+                <small>{dialogError}</small>
+              </span>
+            </div>
+          )}
 
           <DialogFooter>
             <Button

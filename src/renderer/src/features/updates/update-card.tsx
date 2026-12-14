@@ -26,7 +26,7 @@ import { WaveFill } from '@renderer/components/wave-fill'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
+import { dismissUpdatedNotice, setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
 import { openHarnessSettings } from '@renderer/stores/view'
 import type { HarnessFailure } from './agent-updates'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
@@ -304,26 +304,28 @@ function CardFrame({
         </span>
         {aside && <span className="shrink-0 text-small text-(--shell-muted) tabular">{aside}</span>}
         {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
+        {onClose && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={closeLabel ?? t('close')}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onClose()
+                  }}
+                  className="pointer-events-auto relative z-10 -mr-0.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring"
+                />
+              }
+            >
+              <Glyph icon={Cancel01Icon} size={13} />
+            </TooltipTrigger>
+            <TooltipContent>{closeLabel ?? t('close')}</TooltipContent>
+          </Tooltip>
+        )}
       </div>
       {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
-      {onClose && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon-xs"
-                aria-label={closeLabel ?? t('close')}
-                onClick={onClose}
-                className="absolute -top-1.5 -right-1.5 size-4.5 rounded-full text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
-              />
-            }
-          >
-            <Glyph icon={Cancel01Icon} size={12} />
-          </TooltipTrigger>
-          <TooltipContent>{closeLabel ?? t('close')}</TooltipContent>
-        </Tooltip>
-      )}
     </div>
   )
 }
@@ -349,7 +351,7 @@ function closeItems(items: readonly UpdateItem[]): void {
       skipHarnessUpdates([item.offer.agentId])
       pending = true
     } else if (item.notice.kind === 'updated') {
-      useUpdatesStore.setState({ updatedDismissed: true })
+      dismissUpdatedNotice()
     } else {
       void window.kettu.updates.dismiss()
       pending = true

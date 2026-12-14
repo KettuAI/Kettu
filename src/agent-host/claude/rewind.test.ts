@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   chainForkedUuids,
+  forkCut,
   forkedFromSessions,
   forkedUuids,
   hasDirectRef,
@@ -191,5 +192,133 @@ describe('forkedUuids', () => {
     // 内容签名不匹配时不应误映射。
     const unrelated: TranscriptRecord[] = [prompt('x1', null, 'Different')]
     expect(forkedUuids(unrelated, source)).toEqual({})
+  })
+})
+
+describe('forkCut', () => {
+  const assistantMsg = (
+    uuid: string,
+    parentUuid: string,
+    id: string,
+    text: string,
+    extra: Partial<TranscriptRecord> = {},
+  ): TranscriptRecord => ({
+    type: 'assistant',
+    uuid,
+    parentUuid,
+    message: { id, content: [{ type: 'text', text }] },
+    ...extra,
+  })
+
+  const compactBoundary = (uuid: string, logicalParentUuid?: string): TranscriptRecord => ({
+    type: 'system',
+    subtype: 'compact_boundary',
+    uuid,
+    parentUuid: null,
+    ...(logicalParentUuid !== undefined ? { logicalParentUuid } : {}),
+  })
+
+  const compactSummary = (uuid: string, parentUuid: string | null): TranscriptRecord => ({
+    type: 'user',
+    uuid,
+    parentUuid,
+    isCompactSummary: true,
+    message: {
+      role: 'user',
+      content:
+        'This session is being continued from a previous conversation that ran out of context.',
+    },
+  })
+
+  it('locates pre-compaction assistant messages across multiple logicalParentUuid compactions while skipping dead branches and sidechains', () => {
+    const records: TranscriptRecord[] = [
+      prompt('u1', null, 'Turn 1'),
+      assistantMsg('a1-dead', 'u1', 'msg_dead', 'Done.'),
+      {
+        type: 'assistant',
+        uuid: 'a1-think',
+        parentUuid: 'u1',
+        message: { id: 'msg_1', content: [{ type: 'thinking', thinking: 'plan' }] },
+      },
+      assistantMsg('a1-text', 'a1-think', 'msg_1', 'Done.'),
+      {
+        type: 'assistant',
+        uuid: 'a1-side',
+        parentUuid: 'a1-text',
+        isSidechain: true,
+        message: { id: 'msg_side', content: [{ type: 'text', text: 'Done.' }] },
+      },
+      compactBoundary('cb1', 'a1-text'),
+      compactSummary('cs1', 'cb1'),
+      prompt('u2', 'cs1', 'Turn 2'),
+      assistantMsg('a2', 'u2', 'msg_2', 'Middle reply'),
+      compactBoundary('cb2', 'a2'),
+      compactSummary('cs2', 'cb2'),
+      prompt('u3', 'cs2', 'Turn 3'),
+      assistantMsg('a3', 'u3', 'msg_3', 'Done.'),
+      { type: 'file-history-snapshot', content: {} },
+    ]
+
+    expect(forkCut(records, { messageId: 'msg_1', text: 'Done.', occurrence: 1 })).toBe('a1-text')
+    expect(forkCut(records, { messageId: 'msg_2', text: 'Middle reply', occurrence: 1 })).toBe('a2')
+    expect(forkCut(records, { messageId: 'msg_3', text: 'Done.', occurrence: 2 })).toBe('a3')
+    // Legacy text+occurrence lookup skips the abandoned branch and sidechain.
+    expect(forkCut(records, { messageId: 'acp-1', text: 'Done.', occurrence: 1 })).toBe('a1-text')
+    expect(forkCut(records, { messageId: 'acp-2', text: 'Done.', occurrence: 2 })).toBe('a3')
+    expect(forkCut(records, { messageId: 'acp-3', text: 'Done.', occurrence: 3 })).toBeNull()
+  })
+
+  it('bridges broken parent chains when multiple compaction summaries omit logicalParentUuid', () => {
+    const records: TranscriptRecord[] = [
+      prompt('u1', null, 'Turn 1'),
+      assistantMsg('a1', 'u1', 'msg_1', 'First reply'),
+      compactBoundary('cb1'),
+      compactSummary('cs1', 'cb1'),
+      prompt('u2', 'cs1', 'Turn 2'),
+      assistantMsg('a2', 'u2', 'msg_2', 'Second reply'),
+      // Compaction summary with parentUuid: null directly and no compact_boundary record.
+      compactSummary('cs2', null),
+      prompt('u3', 'cs2', 'Turn 3'),
+      assistantMsg('a3', 'u3', 'msg_3', 'First reply'),
+    ]
+
+    expect(forkCut(records, { messageId: 'msg_1', text: 'First reply', occurrence: 1 })).toBe('a1')
+    expect(forkCut(records, { messageId: 'msg_2', text: 'Second reply', occurrence: 1 })).toBe('a2')
+    expect(forkCut(records, { messageId: 'acp-old', text: 'First reply', occurrence: 1 })).toBe(
+      'a1',
+    )
+    expect(forkCut(records, { messageId: 'acp-new', text: 'First reply', occurrence: 2 })).toBe(
+      'a3',
+    )
+  })
+
+  it('resolves direct record uuids, forkedFrom refs, and multi-level ancestor refs across compactions', () => {
+    const records: TranscriptRecord[] = [
+      prompt('f1', null, 'Turn 1'),
+      {
+        type: 'assistant',
+        uuid: 'f2',
+        parentUuid: 'f1',
+        forkedFrom: { sessionId: 's0', messageUuid: 'a1' },
+        message: { content: 'First' },
+      },
+      compactBoundary('cb1', 'f2'),
+      compactSummary('cs1', 'cb1'),
+      prompt('f3', 'cs1', 'Turn 2'),
+      {
+        type: 'assistant',
+        uuid: 'f4',
+        parentUuid: 'f3',
+        forkedFrom: { sessionId: 's0', messageUuid: 'a2' },
+        message: { content: 'Second' },
+      },
+    ]
+
+    expect(forkCut(records, { messageId: 'f2', text: 'First', occurrence: 1 })).toBe('f2')
+    expect(forkCut(records, { messageId: 'a1', text: 'First', occurrence: 1 })).toBe('f2')
+    expect(
+      forkCut(records, { messageId: 'orig-a1', text: 'Other', occurrence: 1 }, { 'orig-a1': 'f2' }),
+    ).toBe('f2')
+    expect(forkCut(records, { messageId: 'missing', text: 'Absent', occurrence: 1 })).toBeNull()
   })
 })

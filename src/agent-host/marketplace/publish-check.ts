@@ -21,7 +21,12 @@ import {
   type PublishableKind,
 } from '@shared/market-publish'
 import type { ConvertFrom } from '@shared/plugin-convert'
-import { PLUGIN_NAMESPACE, type PluginContents, type PluginLocales } from '@shared/plugins'
+import {
+  PLUGIN_NAMESPACE,
+  type PluginContents,
+  type PluginLocaleEntry,
+  type PluginLocales,
+} from '@shared/plugins'
 import { validateThemePackage } from '@shared/theme-package'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
@@ -376,6 +381,16 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
   check.name = workflow.name
   if (workflow.description.trim()) Object.assign(check, describe(workflow.description))
   else check.problems.push(missing(WORKFLOW_FILE, 'description'))
+  const locales: PluginLocales = {}
+  for (const [lang, entry] of Object.entries(workflow.locales)) {
+    const localized: PluginLocaleEntry = {}
+    const title = entry.name?.trim()
+    const description = entry.description?.trim()
+    if (title) localized.title = title
+    if (description) localized.description = description
+    if (Object.keys(localized).length > 0) locales[lang] = localized
+  }
+  check.locales = Object.keys(locales).length > 0 ? locales : null
   const readme = check.files.find((item) => item.path === README)
   const about = readme?.text ? readme.data.toString('utf8').trim() : ''
   if (about.length > LISTING_ABOUT_CHARS) {

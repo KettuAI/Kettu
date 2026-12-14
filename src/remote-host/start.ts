@@ -35,6 +35,7 @@ import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
 import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
+import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
   isHostRelayRoute,
   parseSshAddress,
@@ -52,23 +53,33 @@ import {
 } from '@shared/remote/discovery'
 import { isAccessKey, ownRelayProblem } from '@shared/remote/own-relay'
 import {
+  MAX_ENABLED_OWN_RELAYS,
   WEB_FEATURE,
   hostProfile,
   importRelayKey,
+  isOwnRelayId,
   isRelayHostId,
+  isRelayRoutingMode,
+  parseRelayGroups,
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
   relayOrigin,
   relayTokenFamily,
+  relayTokenGroups,
   type HostRelay,
+  type OwnRelayEndpoint,
+  type RelayGroup,
+  type RelayPolicy,
+  type RelayRoutingMode,
 } from '@shared/remote/relay'
-import { RelayHost } from '@shared/remote/relay-host'
+import { RelayHost, type RelayStatus } from '@shared/remote/relay-host'
 import {
   REGION_KEYS_ENV,
   parseRelayPreference,
   regionKeys,
   serializeRelayPreference,
+  type RelayOwnEntry,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -108,13 +119,19 @@ import {
   parseWaiting,
 } from './notifications'
 import { webPushStoreKey } from './web-push'
+import type {
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopViewerInbound,
+} from '@shared/remote-desktop'
 import { PairingCodes } from './pairing'
+import { loadPeers } from './peers'
 import {
   attachPluginStreamBus,
   type PluginPermissionChecker,
   type PluginStreamBus,
 } from './plugin-stream-bus'
 import { PluginRemoteBridge } from './plugin-remote'
+import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
@@ -175,7 +192,10 @@ export interface RemoteHostDeps {
   /** A port to the device host for a device's mobile devices, or null while it cannot run. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
-  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  openRemoteDesktopPort?(
+    device: PortDevice,
+    via: 'direct' | 'p2p' | 'relay',
+  ): Promise<PortChannel | null>
   /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop` (`rd/control`, `rd/video`). */
   openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
   /** A port to main for a host's device session; only the desktop app has one. */
@@ -208,6 +228,12 @@ export interface StartedRemoteHost {
   accept(transport: Transport): void
   /** 注册一个桌面窗口的远端事件直连端口。 */
   connectWindow(windowId: number, port: PortChannel<FromHosts>): void
+  /** 将一个桌面窗口的二进制远程桌面观看端口直接桥接到目标主机的 `rd/control` + `rd/video` 数据面。 */
+  openRemoteDesktopViewer(
+    hostId: string,
+    params: RemoteDesktopBinaryViewerOpenParams | undefined,
+    port: PortChannel<RemoteDesktopViewerInbound>,
+  ): void
   /** 主机侧持久化数据面流路由器（跨 `serve` 重启保留已注册的核心服务与插件处理器）。 */
   readonly dataLaneRouter: DataLaneRouter
   /** 主机侧受控回环端口转发与只读端口发现服务（core:forward / core:ports）。 */
@@ -234,10 +260,14 @@ export interface StartedRemoteHost {
 interface Serving {
   server: RemoteServer
   direct: DirectListener
-  /** The official Kettu relay switch; runs independently of any self-hosted relay. */
-  relay: RelaySwitch
-  /** The owner's own relay switch; runs independently of the official Kettu relay. */
-  ownSwitch: RelaySwitch
+  /** Paid official-tier Kettu relay switch (never falls back to `main`). */
+  officialSwitch: RelaySwitch
+  /** Free community-tier + fallback main Kettu relay switch. */
+  communitySwitch: RelaySwitch
+  /** Independent hot-standby switches for enabled self-hosted relays, keyed by entry id. */
+  ownSwitches: Map<string, { target: string; switch: RelaySwitch }>
+  /** Syncs `ownSwitches` with current `ownRelays` without touching unaffected sockets. */
+  syncOwnSwitches(): void
   /** The host's id on the relays, null without its key. */
   relayId: string | null
   /** Under the daemon, the channels through SSH. */
@@ -273,6 +303,17 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  let rtcFactory: RtcFactory | null = null
+  const peersReady = loadPeers(log).then((factory) => {
+    rtcFactory = factory
+  })
+  const peerSystem = (): PeerSystem | null =>
+    rtcFactory
+      ? {
+          create: rtcFactory,
+          stun: () => selectStunServers(regions?.stun() ?? []),
+        }
+      : null
   const dataLaneRouter = new DataLaneRouter()
   const windowEvents = new DirectWindowEvents()
   let hostName = ''
@@ -284,18 +325,37 @@ export function startRemoteHost(
   let allowLanForwards = false
   let inboxConfig: RemoteInboxSettings = { ...DEFAULT_REMOTE_INBOX_SETTINGS }
   const blockedForwardPorts = new Set<number>()
-  // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
-  // the push gateway takes; with the relay token the relays get in its place once they take them.
+  // Cloud relay pools (official + community) and self-hosted relays run independently in
+  // hot-standby mode. Each self-hosted relay uses ONLY its own isolated access key.
   let relayUrl: string | null = null
-  let relayEnabled = false
+  let officialEnabled = false
+  let communityEnabled = false
+  let relayGroupsFromMain: RelayGroup[] | null = null
+  let relayMode: RelayRoutingMode = 'priority'
+  let relayOrder: string[] = ['official', 'community']
   let relayRegions: string[] | null = null
   let relayPreference = 'auto'
   let relayToken: string | null = null
   let relayOnlyToken: string | null = null
-  /** What the relays get: the relay token, or the access token where they take no other. */
+  /** What cloud relays get: the relay token, or the access token where they take no other. */
   const relayCredential = (): string | null =>
     relayToken === null ? null : (relayOnlyToken ?? relayToken)
-  /** Tells the parent when an official relay refuses the current credential (4401). */
+  /** Effective cloud relay groups entitled by the signed-in account. */
+  const effectiveRelayGroups = (): RelayGroup[] => {
+    if (relayToken === null) return []
+    if (relayGroupsFromMain !== null) return relayGroupsFromMain
+    return relayTokenGroups(relayOnlyToken) ?? ['community']
+  }
+  const anyCloudEnabled = (): boolean => officialEnabled || communityEnabled
+  const officialPoolActive = (): boolean =>
+    officialEnabled &&
+    relayUrl !== null &&
+    relayCredential() !== null &&
+    effectiveRelayGroups().includes('official')
+  const communityPoolActive = (): boolean =>
+    communityEnabled && relayUrl !== null && relayCredential() !== null
+  const anyCloudActive = (): boolean => officialPoolActive() || communityPoolActive()
+  /** Tells the parent when a cloud relay refuses the current credential (4401). */
   const reportRelayUnauthorized = (token: string): void => {
     if (token.length === 0 || token !== relayCredential()) return
     send({ type: 'remote-host:relay-unauthorized', token })
@@ -303,20 +363,124 @@ export function startRemoteHost(
   /** This host's signed-in client id (`token_family.id`), from its current relay token. */
   const hostClientId = (): string | null =>
     account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
-  // The owner's own relay runs independently alongside (or instead of) the Kettu relay.
-  let ownRelay: OwnRelayInit | null = null
-  let ownInfo: OwnRelayStatus | null = null
-  const officialTarget = (): string => JSON.stringify(relayEnabled ? (relayUrl ?? 'kettu') : null)
-  const ownTarget = (): string => JSON.stringify(ownRelay)
+  // Self-hosted relays (up to MAX_ENABLED_OWN_RELAYS) run independently alongside or instead of cloud relays.
+  let ownRelays: OwnRelayInit[] = []
+  const ownInfoMap = new Map<
+    string,
+    { version: string | null; web: boolean; features?: string[] }
+  >()
+  const ownInfoKey = (own: OwnRelayInit): string =>
+    `${own.id ?? 'default'}\0${own.url}\0${own.pin ?? ''}`
+  const ownTargetKey = (own: OwnRelayInit): string =>
+    JSON.stringify({ id: own.id ?? 'default', url: own.url, pin: own.pin, key: own.key })
+  const officialTarget = (): string =>
+    JSON.stringify(
+      officialEnabled && effectiveRelayGroups().includes('official') ? (relayUrl ?? 'kettu') : null,
+    )
+  const communityTarget = (): string =>
+    JSON.stringify(communityEnabled ? (relayUrl ?? 'kettu') : null)
+  const ownTargets = (): string =>
+    JSON.stringify(
+      ownRelays.map((entry) => ({ id: entry.id, url: entry.url, pin: entry.pin, key: entry.key })),
+    )
+  const policyTarget = (): string => JSON.stringify({ mode: relayMode, order: relayOrder })
   // What the running relays were configured for, and serialized moves one after another.
   let officialFor = ''
+  let communityFor = ''
   let ownFor = ''
+  let policyFor = ''
   let relayMoves: Promise<void> = Promise.resolve()
-  /** The own relay as main sent it, null for none or one that is not valid. */
-  const ownOf = (value: unknown): OwnRelayInit | null => {
-    const { url, pin, key } = (value ?? {}) as Record<string, unknown>
+  /** One own relay entry as main sent it, null when invalid. */
+  const ownOf = (value: unknown, fallbackId = 'default'): OwnRelayInit | null => {
+    const { id, name, url, pin, key } = (value ?? {}) as Record<string, unknown>
     if (typeof url !== 'string' || ownRelayProblem(url) !== null || !isAccessKey(key)) return null
-    return { url, pin: typeof pin === 'string' ? pin : null, key }
+    const resolvedId = typeof id === 'string' && isOwnRelayId(id) ? id : fallbackId
+    const resolvedName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : null
+    return {
+      id: resolvedId,
+      name: resolvedName,
+      url,
+      pin: typeof pin === 'string' ? pin : null,
+      key,
+    }
+  }
+  const parseOwnRelayList = (owns: unknown, own: unknown): OwnRelayInit[] => {
+    const out: OwnRelayInit[] = []
+    const seenIds = new Set<string>()
+    const seenUrls = new Set<string>()
+    const add = (entry: OwnRelayInit | null): void => {
+      if (!entry || out.length >= MAX_ENABLED_OWN_RELAYS) return
+      const id = entry.id ?? 'default'
+      if (seenIds.has(id) || seenUrls.has(entry.url)) return
+      seenIds.add(id)
+      seenUrls.add(entry.url)
+      out.push({ ...entry, id })
+    }
+    if (Array.isArray(owns)) {
+      owns.forEach((raw, idx) => add(ownOf(raw, idx === 0 ? 'default' : `own-${idx + 1}`)))
+    } else if (own !== undefined && own !== null) {
+      add(ownOf(own, 'default'))
+    }
+    return out
+  }
+  const orderedOwnRelays = (): OwnRelayInit[] => {
+    if (ownRelays.length <= 1) return [...ownRelays]
+    const byId = new Map(ownRelays.map((entry) => [entry.id ?? 'default', entry]))
+    const ordered: OwnRelayInit[] = []
+    const seen = new Set<string>()
+    for (const slot of relayOrder) {
+      if (!slot.startsWith('own:')) continue
+      const id = slot.slice(4)
+      const entry = byId.get(id)
+      if (!entry || seen.has(id)) continue
+      seen.add(id)
+      ordered.push(entry)
+    }
+    for (const entry of ownRelays) {
+      const id = entry.id ?? 'default'
+      if (seen.has(id)) continue
+      seen.add(id)
+      ordered.push(entry)
+    }
+    return ordered
+  }
+  /** Translates local `relayOrder` slot IDs (`'own:<id>'`) into wire slots (`'own:<origin>'`). */
+  const wirePolicy = (): RelayPolicy => {
+    const byId = new Map(ownRelays.map((entry) => [entry.id ?? 'default', entry]))
+    const order: string[] = []
+    const addSlot = (slot: string): void => {
+      if (!order.includes(slot)) order.push(slot)
+    }
+    for (const slot of relayOrder) {
+      if (slot === 'official') {
+        if (officialEnabled) addSlot('official')
+      } else if (slot === 'community') {
+        if (communityEnabled) addSlot('community')
+      } else if (slot.startsWith('own:')) {
+        const entry = byId.get(slot.slice(4))
+        if (entry) addSlot(`own:${entry.url}`)
+      }
+    }
+    if (officialEnabled) addSlot('official')
+    if (communityEnabled) addSlot('community')
+    for (const entry of ownRelays) addSlot(`own:${entry.url}`)
+    return { mode: relayMode, order }
+  }
+  const activeCloudGroups = (): RelayGroup[] => {
+    const groups: RelayGroup[] = []
+    if (officialPoolActive()) groups.push('official')
+    if (communityPoolActive()) groups.push('community')
+    return groups
+  }
+  /** True when the host uses only legacy single-own or community-only default config (keeps v1-v4 pairing codes compact). */
+  const isLegacySimpleRelayConfig = (): boolean => {
+    if (officialEnabled) return false
+    if (ownRelays.length >= 2) return false
+    if (communityEnabled && ownRelays.length === 1) {
+      // Legacy dual-relay (community + single own) uses `auto` mode by default.
+      return relayMode === 'auto'
+    }
+    return relayMode === 'priority'
   }
   // The region list, the host's regions, this computer's leg to each and the day's report.
   let regions: RemoteRegions | null = null
@@ -664,6 +828,7 @@ export function startRemoteHost(
 
   async function serve(options: ServeOptions): Promise<Serving> {
     const { userDataPath, platform, appVersion } = init!
+    await peersReady
     const staticKey = await importKeyPair(Buffer.from(options.privateKey, 'base64'))
     const uploads = path.join(userDataPath, 'remote', 'uploads')
     const [devices, activity] = await Promise.all([
@@ -678,38 +843,80 @@ export function startRemoteHost(
       : null
     const relayId = relayKey ? await relayHostId(relayKey.publicKey) : null
     hostRelayId = relayId
-    // The host's relay while it uses it, for welcomes and pairing codes: the regions with a
-    // domain alone, since only a signed list may bring one at an IP address; the owner's own
-    // relay with its pin, which the code then carries.
-    const onRelay = (): HostRelay | null => {
+    const activeOwnEndpoints = (): OwnRelayEndpoint[] => {
+      const out: OwnRelayEndpoint[] = []
+      for (const entry of orderedOwnRelays()) {
+        const sw = ownSwitches.get(entry.id ?? 'default')?.switch
+        if (!sw?.current) continue
+        out.push({
+          ...(entry.id ? { id: entry.id } : {}),
+          ...(entry.name ? { name: entry.name } : {}),
+          url: entry.url,
+          ...(entry.pin ? { pin: entry.pin } : {}),
+        })
+      }
+      return out
+    }
+    const buildHostRelay = (
+      cloudUrls: string[],
+      ownEndpoints: OwnRelayEndpoint[],
+    ): HostRelay | null => {
       if (!relayId) return null
-      const official =
-        relayEnabled && relay.current
-          ? relay.current.relays.filter((r) => !r.pin).map((r) => r.url)
-          : []
-      const ownEndpoint =
-        ownRelay && ownSwitch.current
-          ? { url: ownRelay.url, ...(ownRelay.pin ? { pin: ownRelay.pin } : {}) }
-          : undefined
-      if (!relayEnabled && !ownEndpoint) return null
-      // Expose own relay in `urls` only when no official relay is usable so legacy clients never
-      // receive a mixed list (and never send Kettu tokens to a self-hosted endpoint).
-      if ((!relayEnabled || !relayCredential()) && ownEndpoint) {
+      const groups = activeCloudGroups()
+      const cloudUsable = groups.length > 0
+      const primaryOwn = ownEndpoints[0]
+      if (!anyCloudEnabled() && ownEndpoints.length === 0) return null
+      const includeExtended = !isLegacySimpleRelayConfig()
+      // Expose own relay in `urls` only when no cloud relay is usable and there is a single
+      // legacy own relay so older clients never send Kettu tokens to a self-hosted endpoint.
+      if (!cloudUsable && primaryOwn) {
+        if (!includeExtended && ownEndpoints.length === 1) {
+          return {
+            id: relayId,
+            urls: [primaryOwn.url],
+            ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
+            own: primaryOwn,
+          }
+        }
         return {
           id: relayId,
-          urls: [ownEndpoint.url],
-          ...(ownEndpoint.pin ? { pin: ownEndpoint.pin } : {}),
-          own: ownEndpoint,
+          urls: [],
+          own: primaryOwn,
+          owns: ownEndpoints,
+          groups: [],
+          policy: wirePolicy(),
         }
       }
-      if (relayEnabled && (official.length > 0 || ownEndpoint)) {
+      if (cloudUsable && (cloudUrls.length > 0 || ownEndpoints.length > 0)) {
         return {
           id: relayId,
-          urls: official,
-          ...(ownEndpoint ? { own: ownEndpoint } : {}),
+          urls: cloudUrls,
+          ...(primaryOwn ? { own: primaryOwn } : {}),
+          ...(includeExtended || ownEndpoints.length > 1 ? { owns: ownEndpoints } : {}),
+          ...(includeExtended ? { groups, policy: wirePolicy() } : {}),
         }
       }
       return null
+    }
+    // The host's relay while it uses it, for welcomes and pairing codes: domain-only cloud origins
+    // (bare-IP regions come only via signed lists) plus enabled self-hosted relays with their pins.
+    const onRelay = (): HostRelay | null => {
+      if (!relayId) return null
+      const cloudUrls: string[] = []
+      const addUrl = (url: string): void => {
+        if (!cloudUrls.includes(url)) cloudUrls.push(url)
+      }
+      if (officialPoolActive() && officialSwitch.current) {
+        for (const r of officialSwitch.current.relays) {
+          if (!r.pin) addUrl(r.url)
+        }
+      }
+      if (communityPoolActive() && communitySwitch.current) {
+        for (const r of communitySwitch.current.relays) {
+          if (!r.pin) addUrl(r.url)
+        }
+      }
+      return buildHostRelay(cloudUrls, activeOwnEndpoints())
     }
     const discovery = new DiscoveryRequests({
       send: (event) => {
@@ -723,10 +930,71 @@ export function startRemoteHost(
       relay: onRelay,
       send: (codeId, state) => send({ type: 'remote-host:pairing', codeId, pairing: state }),
     })
+    const allCloudLegs = (): (RelayStatus & { hostRtt: number | null })[] => {
+      const seen = new Set<string>()
+      const legs: (RelayStatus & { hostRtt: number | null })[] = []
+      const pushFrom = (sw: RelaySwitch, group: RelayGroup): void => {
+        if (!sw.current) return
+        const byUrl = new Map(sw.current.status.map((item) => [item.url, item]))
+        for (const leg of sw.current.legs()) {
+          if (seen.has(leg.url)) continue
+          seen.add(leg.url)
+          const st = byUrl.get(leg.url)
+          legs.push({
+            id: leg.id,
+            url: leg.url,
+            ...(leg.name !== undefined ? { name: leg.name } : {}),
+            ...(leg.names ? { names: leg.names } : {}),
+            ...(leg.url !== relayUrl ? { group: leg.group ?? group } : {}),
+            connection: st?.connection ?? { state: 'connecting' },
+            ...(st?.rtt !== undefined ? { rtt: st.rtt } : {}),
+            hostRtt: leg.hostRtt,
+          })
+        }
+      }
+      if (officialPoolActive()) pushFrom(officialSwitch, 'official')
+      if (communityPoolActive()) pushFrom(communitySwitch, 'community')
+      return legs
+    }
     const status = (): RemoteHostStatus => {
-      const officialActive = Boolean(relay.current && relayEnabled && relayCredential())
-      const officialRelays = officialActive ? relay.current!.status : []
-      const officialLegs = officialActive ? relay.current!.legs() : []
+      const officialActive = Boolean(officialSwitch.current && officialPoolActive())
+      const communityActive = Boolean(communitySwitch.current && communityPoolActive())
+      const officialRelays: RelayStatus[] = officialActive
+        ? officialSwitch.current!.status.map((item) => ({ ...item, group: 'official' as const }))
+        : []
+      const communityRelays: RelayStatus[] = communityActive
+        ? communitySwitch.current!.status.map((item) =>
+            item.url === relayUrl ? item : { ...item, group: 'community' as const },
+          )
+        : []
+      const combinedRelays: RelayStatus[] = []
+      const seenRelayUrls = new Set<string>()
+      for (const item of [...officialRelays, ...communityRelays]) {
+        if (seenRelayUrls.has(item.url)) continue
+        seenRelayUrls.add(item.url)
+        combinedRelays.push(item)
+      }
+      const combinedLegs = allCloudLegs()
+      const ownStatuses: OwnRelayStatus[] = []
+      for (const entry of orderedOwnRelays()) {
+        const sw = ownSwitches.get(entry.id ?? 'default')?.switch
+        if (!sw?.current) continue
+        const info = ownInfoMap.get(ownInfoKey(entry))
+        ownStatuses.push({
+          ...(entry.id ? { id: entry.id } : {}),
+          name: entry.name ?? null,
+          url: entry.url,
+          pinned: entry.pin !== null,
+          version: info?.version ?? null,
+          web: info?.web ?? false,
+          rtt: sw.current.legs()[0]?.hostRtt ?? null,
+          ...(sw.current.status[0]?.connection
+            ? { connection: sw.current.status[0].connection }
+            : {}),
+          ...(info?.features ? { features: info.features } : {}),
+        })
+      }
+      const primaryOwn = ownStatuses[0]
       return {
         publicKey,
         plainTextKey: options.plainTextKey,
@@ -735,22 +1003,14 @@ export function startRemoteHost(
         refused: server.refused,
         direct: direct.status,
         ...(loopback ? { sshPort: loopback.port } : {}),
-        relays: officialRelays,
-        ...(officialActive && regions
-          ? { availableRelays: regions.availableRegions(officialRelays, officialLegs) }
+        relays: combinedRelays,
+        officialRelays,
+        communityRelays,
+        ...((officialActive || communityActive) && regions
+          ? { availableRelays: regions.availableRegions(combinedRelays, combinedLegs) }
           : {}),
-        ...(ownRelay && ownSwitch.current
-          ? {
-              ownRelay: {
-                version: ownInfo?.version ?? null,
-                web: ownInfo?.web ?? false,
-                rtt: ownSwitch.current.legs()[0]?.hostRtt ?? null,
-                ...(ownSwitch.current.status[0]?.connection
-                  ? { connection: ownSwitch.current.status[0].connection }
-                  : {}),
-              },
-            }
-          : {}),
+        ...(primaryOwn ? { ownRelay: primaryOwn } : {}),
+        ownRelays: ownStatuses,
       }
     }
     let ready = false
@@ -782,12 +1042,13 @@ export function startRemoteHost(
       dataLaneRouter,
       relay: onRelay,
       relayId: () => relayId,
+      peers: peerSystem,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
       ...(daemonInfo
         ? {
             daemon: () => ({
-              // 仅在启用自建中继且关闭官方中继时视为纯自建豁免。
-              ownRelayOnly: ownRelay !== null && !relayEnabled,
+              // Pure self-hosted mode when at least one own relay is enabled and all cloud pools are off.
+              ownRelayOnly: ownRelays.length > 0 && !anyCloudEnabled(),
               clientInfo: {
                 kind: 'daemon' as const,
                 name: (hostName || systemName || 'Kettu Daemon').slice(0, 100),
@@ -807,22 +1068,43 @@ export function startRemoteHost(
       account: () => account,
       clientId: hostClientId,
       regions: {
-        offered: () => (relayEnabled ? (regions?.offered ?? false) : false),
+        offered: () => (anyCloudEnabled() ? (regions?.offered ?? false) : false),
         message: () =>
-          relayEnabled ? (regions?.regionsMessage(relay.current?.legs() ?? []) ?? null) : null,
-        ownMessage: () =>
-          ownRelay && ownSwitch.current
-            ? {
-                type: 'relay.own',
-                own: {
-                  url: ownRelay.url,
-                  ...(ownRelay.pin ? { pin: ownRelay.pin } : {}),
-                  rtt: ownSwitch.current.legs()[0]?.hostRtt ?? null,
-                },
-              }
-            : { type: 'relay.own', own: null },
+          anyCloudEnabled() ? (regions?.regionsMessage(allCloudLegs()) ?? null) : null,
+        ownMessage: () => {
+          const owns: RelayOwnEntry[] = []
+          for (const entry of orderedOwnRelays()) {
+            const sw = ownSwitches.get(entry.id ?? 'default')?.switch
+            if (!sw?.current) continue
+            const connected = sw.current.status[0]?.connection.state === 'connected'
+            owns.push({
+              ...(entry.id ? { id: entry.id } : {}),
+              ...(entry.name ? { name: entry.name } : {}),
+              url: entry.url,
+              ...(entry.pin ? { pin: entry.pin } : {}),
+              rtt: sw.current.legs()[0]?.hostRtt ?? null,
+              connected,
+            })
+          }
+          const primary = owns[0]
+          const groups = activeCloudGroups()
+          const policy = wirePolicy()
+          return {
+            type: 'relay.own',
+            own: primary
+              ? {
+                  url: primary.url,
+                  ...(primary.pin ? { pin: primary.pin } : {}),
+                  rtt: primary.rtt,
+                }
+              : null,
+            ...(owns.length > 0 ? { owns } : {}),
+            groups,
+            policy,
+          }
+        },
         preferred: (deviceId: string, value: unknown) => {
-          if (relayEnabled) void regions?.preferred(deviceId, value)
+          if (anyCloudEnabled()) void regions?.preferred(deviceId, value)
         },
         seen: (deviceId: string) => regions?.seen(deviceId),
       },
@@ -848,22 +1130,25 @@ export function startRemoteHost(
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)
     if (present !== null) notifications?.setPresent(present)
-    const relay = new RelaySwitch(() => {
+    const officialSwitch = new RelaySwitch(() => {
       if (!relayKey || !relayId || !relayUrl) return null
       const mainRelayOrigin = relayOrigin(relayUrl)
       const host = new RelayHost({
         main: relayUrl,
+        noMain: true,
         id: relayId,
         key: relayKey,
         openSocket: openRelaySocket,
         fetchInfo: fetchRelayInfo,
-        // Each device the relay joins is a connection like a direct one, which may also ask to be
-        // added as a device of the account.
         accepted: (socket, origin) => {
+          const normalized = relayOrigin(origin) ?? origin
+          const verifiedGroup = regions?.regionGroup(normalized)
           const acceptedVia =
-            mainRelayOrigin !== null && relayOrigin(origin) === mainRelayOrigin
-              ? 'main-relay'
-              : 'relay'
+            verifiedGroup === 'official'
+              ? 'official-relay'
+              : mainRelayOrigin !== null && normalized === mainRelayOrigin
+                ? 'main-relay'
+                : 'community-relay'
           void webSocketTransport(socket, true).then(
             (transport) => server.accept(transport, acceptedVia),
             () => {},
@@ -889,49 +1174,118 @@ export function startRemoteHost(
         },
         log,
       })
-      host.setPlan(regions?.plan() ?? null)
+      host.setPlan(regions?.planOfficial() ?? [])
       return host
     })
-    const ownSwitch = new RelaySwitch(() => {
-      const own = ownRelay
-      if (!relayKey || !relayId || !own) return null
-      // Read at each sign-in, since a relay that restarted may be another version or serve the
-      // web client now.
-      let signedIn = false
-      let ownHost: RelayHost | null = null
-      const ownChanged = (): void => {
-        const connected = ownHost?.status[0]?.connection.state === 'connected'
-        if (connected && !signedIn) void readOwnInfo(own, changed)
-        signedIn = connected
-        changed()
-        server.ownRelayChanged()
-      }
-      ownHost = new RelayHost({
-        main: own.url,
-        own: { id: 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) },
+    const communitySwitch = new RelaySwitch(() => {
+      if (!relayKey || !relayId || !relayUrl) return null
+      const mainRelayOrigin = relayOrigin(relayUrl)
+      const host = new RelayHost({
+        main: relayUrl,
         id: relayId,
         key: relayKey,
         openSocket: openRelaySocket,
         fetchInfo: fetchRelayInfo,
-        accepted: (socket) =>
+        accepted: (socket, origin) => {
+          const normalized = relayOrigin(origin) ?? origin
+          const acceptedVia =
+            mainRelayOrigin !== null && normalized === mainRelayOrigin
+              ? 'main-relay'
+              : 'community-relay'
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, 'relay'),
+            (transport) => server.accept(transport, acceptedVia),
             () => {},
-          ),
-        // 自建中继若宣告 `hosts` feature，则在开启可发现时上报主机 profile，供同中继免账号发现。
+          )
+        },
         profile: () =>
           discovery.on
             ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
             : null,
-        changed: ownChanged,
+        changed: () => {
+          changed()
+          notifyRelayNodes()
+        },
+        drained: () => regions?.hostDrained(),
+        failed: () => regions?.regionFailed(),
+        connected: (region, ok) => regions?.hostConnected(region, ok),
+        unauthorized: (_region, token) => reportRelayUnauthorized(token),
+        measured: (region, rtt) => regions?.hostMeasured(region, rtt),
         legsChanged: () => {
           changed()
-          server.ownRelayChanged()
+          server.regionsChanged()
+          notifyRelayNodes()
         },
         log,
       })
-      return ownHost
+      host.setPlan(regions?.planCommunity() ?? null)
+      return host
     })
+    const ownSwitches = new Map<string, { target: string; switch: RelaySwitch }>()
+    const createOwnSwitch = (own: OwnRelayInit): RelaySwitch =>
+      new RelaySwitch(() => {
+        if (!relayKey || !relayId) return null
+        let signedIn = false
+        let ownHostInstance: RelayHost | null = null
+        const ownChanged = (): void => {
+          const connected = ownHostInstance?.status[0]?.connection.state === 'connected'
+          if (connected && !signedIn) void readOwnInfo(own, changed)
+          signedIn = connected
+          changed()
+          server.ownRelayChanged()
+        }
+        ownHostInstance = new RelayHost({
+          main: own.url,
+          own: { id: own.id ?? 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) },
+          id: relayId,
+          key: relayKey,
+          openSocket: openRelaySocket,
+          fetchInfo: fetchRelayInfo,
+          accepted: (socket) =>
+            void webSocketTransport(socket, true).then(
+              (transport) => server.accept(transport, 'own-relay'),
+              () => {},
+            ),
+          profile: () =>
+            discovery.on
+              ? hostProfile(staticKey.publicKey, server.options.host.name, platform)
+              : null,
+          changed: ownChanged,
+          legsChanged: () => {
+            changed()
+            server.ownRelayChanged()
+          },
+          log,
+        })
+        return ownHostInstance
+      })
+    const syncOwnSwitches = (): void => {
+      const desired = new Map<string, OwnRelayInit>()
+      for (const entry of orderedOwnRelays()) {
+        desired.set(entry.id ?? 'default', entry)
+      }
+      for (const [id, active] of [...ownSwitches.entries()]) {
+        const next = desired.get(id)
+        if (!next || ownTargetKey(next) !== active.target) {
+          active.switch.stop()
+          ownSwitches.delete(id)
+        }
+      }
+      for (const [id, entry] of desired) {
+        const target = ownTargetKey(entry)
+        let active = ownSwitches.get(id)
+        if (!active) {
+          active = { target, switch: createOwnSwitch(entry) }
+          ownSwitches.set(id, active)
+        }
+        // Strictly bind each own relay switch to ONLY its own isolated access key.
+        active.switch.set(true, entry.key)
+      }
+      // Drop cached info for removed own relays.
+      const validInfoKeys = new Set(ownRelays.map(ownInfoKey))
+      for (const key of [...ownInfoMap.keys()]) {
+        if (!validInfoKeys.has(key)) ownInfoMap.delete(key)
+      }
+    }
     const direct = new DirectListener({ server, changed, log, webRoot: init!.webRoot ?? null })
     // Ready once direct connections listen or have failed, so the first status says which.
     await direct.apply(options.direct)
@@ -939,10 +1293,16 @@ export function startRemoteHost(
     const loopback =
       sshPort === undefined ? null : await LoopbackListener.start(server, sshPort, log)
     server.startSweeping()
-    relay.set(relayEnabled && relayUrl !== null, relayCredential())
-    ownSwitch.set(ownRelay !== null, ownRelay?.key ?? null)
+    officialSwitch.set(
+      officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
+      relayCredential(),
+    )
+    communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+    syncOwnSwitches()
     officialFor = officialTarget()
-    ownFor = ownTarget()
+    communityFor = communityTarget()
+    ownFor = ownTargets()
+    policyFor = policyTarget()
     const report = (): void => {
       ready = true
       changed()
@@ -951,13 +1311,13 @@ export function startRemoteHost(
       const served = onRelay()
       const profile = hostProfile(staticKey.publicKey, server.options.host.name, platform)
       if (!served || profile === null) return null
-      // 优先使用官方中继地址；仅启用自建中继时，回退使用自建中继地址及 pin 支持反向互加。
-      const official =
-        relayEnabled && relayUrl
+      const cloudUrls =
+        anyCloudEnabled() && relayUrl
           ? served.urls.filter((url) => url === relayUrl || url.startsWith('https:'))
           : []
-      const relays = official.length > 0 ? official : served.own ? [served.own.url] : served.urls
-      const pin = official.length > 0 ? served.pin : (served.own?.pin ?? served.pin)
+      const firstOwn = served.owns?.[0] ?? served.own
+      const relays = cloudUrls.length > 0 ? cloudUrls : firstOwn ? [firstOwn.url] : served.urls
+      const pin = cloudUrls.length > 0 ? served.pin : (firstOwn?.pin ?? served.pin)
       if (relays.length === 0) return null
       return {
         relayId: served.id,
@@ -972,8 +1332,10 @@ export function startRemoteHost(
     const started: Serving = {
       server,
       direct,
-      relay,
-      ownSwitch,
+      officialSwitch,
+      communitySwitch,
+      ownSwitches,
+      syncOwnSwitches,
       relayId,
       loopback,
       notifications,
@@ -987,61 +1349,114 @@ export function startRemoteHost(
   }
 
   /**
-   * The relay payload devices reach the host through once a relay change applies: official
-   * origins when enabled with credentials, own relay alongside or alone, or null when both are off.
+   * The relay payload devices reach the host through once a relay change applies: active cloud
+   * origins when enabled with credentials, enabled own relays in priority order, or null when all
+   * relays are off.
    */
   function nextRelay({ relayId }: Serving): HostRelay | null {
     if (!relayId) return null
-    const official = relayEnabled && relayUrl && relayCredential() ? [relayUrl] : []
-    const ownEndpoint = ownRelay
-      ? { url: ownRelay.url, ...(ownRelay.pin ? { pin: ownRelay.pin } : {}) }
-      : undefined
-    if (!relayEnabled && !ownEndpoint) return null
-    if ((!relayEnabled || !relayCredential()) && ownEndpoint) {
-      return {
-        id: relayId,
-        urls: [ownEndpoint.url],
-        ...(ownEndpoint.pin ? { pin: ownEndpoint.pin } : {}),
-        own: ownEndpoint,
+    const groups = activeCloudGroups()
+    const cloudUrls: string[] = []
+    if (officialPoolActive() && regions) {
+      for (const region of regions.planOfficial()) {
+        if (!region.pin && !cloudUrls.includes(region.url)) cloudUrls.push(region.url)
       }
     }
-    if (relayEnabled && (official.length > 0 || ownEndpoint)) {
+    if (communityPoolActive() && relayUrl && !cloudUrls.includes(relayUrl)) {
+      cloudUrls.push(relayUrl)
+    }
+    const ownEndpoints: OwnRelayEndpoint[] = orderedOwnRelays().map((entry) => ({
+      ...(entry.id ? { id: entry.id } : {}),
+      ...(entry.name ? { name: entry.name } : {}),
+      url: entry.url,
+      ...(entry.pin ? { pin: entry.pin } : {}),
+    }))
+    const primaryOwn = ownEndpoints[0]
+    if (!anyCloudEnabled() && ownEndpoints.length === 0) return null
+    const includeExtended = !isLegacySimpleRelayConfig()
+    if (groups.length === 0 && primaryOwn) {
+      if (!includeExtended && ownEndpoints.length === 1) {
+        return {
+          id: relayId,
+          urls: [primaryOwn.url],
+          ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
+          own: primaryOwn,
+        }
+      }
       return {
         id: relayId,
-        urls: official,
-        ...(ownEndpoint ? { own: ownEndpoint } : {}),
+        urls: [],
+        own: primaryOwn,
+        owns: ownEndpoints,
+        groups: [],
+        policy: wirePolicy(),
+      }
+    }
+    if (groups.length > 0 && (cloudUrls.length > 0 || ownEndpoints.length > 0)) {
+      return {
+        id: relayId,
+        urls: cloudUrls,
+        ...(primaryOwn ? { own: primaryOwn } : {}),
+        ...(includeExtended || ownEndpoints.length > 1 ? { owns: ownEndpoints } : {}),
+        ...(includeExtended ? { groups, policy: wirePolicy() } : {}),
       }
     }
     return null
   }
 
   /**
-   * Brings both relay switches in line with the settings independently. On any change, online
-   * devices receive the updated relay configuration before the affected socket shuts down.
+   * Brings all cloud and self-hosted relay switches in line with settings independently. On any
+   * change, online devices receive the updated relay configuration before affected sockets close.
    */
   function applyRelay(current: Serving): Promise<void> {
     relayMoves = relayMoves
       .then(async () => {
         const nextOfficial = officialTarget()
-        const nextOwn = ownTarget()
-        if (nextOfficial !== officialFor || nextOwn !== ownFor) {
+        const nextCommunity = communityTarget()
+        const nextOwn = ownTargets()
+        const nextPolicy = policyTarget()
+        if (
+          nextOfficial !== officialFor ||
+          nextCommunity !== communityFor ||
+          nextOwn !== ownFor ||
+          nextPolicy !== policyFor
+        ) {
           let targetOfficial = nextOfficial
+          let targetCommunity = nextCommunity
           let targetOwn = nextOwn
+          let targetPolicy = nextPolicy
           for (;;) {
             await within(current.server.relayMoved(nextRelay(current)), RELAY_MOVE_FLUSH_MS)
             const latestOfficial = officialTarget()
-            const latestOwn = ownTarget()
-            if (latestOfficial === targetOfficial && latestOwn === targetOwn) break
+            const latestCommunity = communityTarget()
+            const latestOwn = ownTargets()
+            const latestPolicy = policyTarget()
+            if (
+              latestOfficial === targetOfficial &&
+              latestCommunity === targetCommunity &&
+              latestOwn === targetOwn &&
+              latestPolicy === targetPolicy
+            ) {
+              break
+            }
             targetOfficial = latestOfficial
+            targetCommunity = latestCommunity
             targetOwn = latestOwn
+            targetPolicy = latestPolicy
           }
-          if (targetOfficial !== officialFor) current.relay.stop()
-          if (targetOwn !== ownFor) current.ownSwitch.stop()
+          if (targetOfficial !== officialFor) current.officialSwitch.stop()
+          if (targetCommunity !== communityFor) current.communitySwitch.stop()
         }
-        current.relay.set(relayEnabled && relayUrl !== null, relayCredential())
-        current.ownSwitch.set(ownRelay !== null, ownRelay?.key ?? null)
+        current.officialSwitch.set(
+          officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
+          relayCredential(),
+        )
+        current.communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+        current.syncOwnSwitches()
         officialFor = officialTarget()
-        ownFor = ownTarget()
+        communityFor = communityTarget()
+        ownFor = ownTargets()
+        policyFor = policyTarget()
         applyDiscovery(current)
         current.server.ownRelayChanged()
         current.server.options.changed()
@@ -1051,27 +1466,48 @@ export function startRemoteHost(
     return relayMoves
   }
 
-  /** What the owner's relay says of itself: its version, and whether it serves the web client. */
+  /** What an own relay says of itself: its version, features, and whether it serves the web client. */
   async function readOwnInfo(own: OwnRelayInit, changed: () => void): Promise<void> {
     try {
       const info = parseRelayInfo(
         await readRelayInfo(`${own.url}${relayInfoPath()}`, own.pin ?? undefined),
       )
-      if (ownRelay !== own || !info) return
-      ownInfo = { version: info.version, web: info.features.includes(WEB_FEATURE), rtt: null }
+      const key = ownInfoKey(own)
+      if (!info || !ownRelays.some((entry) => ownInfoKey(entry) === key)) return
+      ownInfoMap.set(key, {
+        version: info.version,
+        web: info.features.includes(WEB_FEATURE),
+        features: info.features,
+      })
       changed()
     } catch {
       // Read again when the relay is next chosen; the connection says whether it is reached.
     }
   }
 
-  /** 只要官方中继（已登录）或自建中继任一就绪且开启可发现，即接收发现请求并同步上报 profile。 */
-  function applyDiscovery({ discovery, relay, ownSwitch }: Serving): void {
-    const officialReady = relay.current !== null && relayEnabled && relayCredential() !== null
-    const ownReady = ownSwitch.current !== null && ownRelay !== null
-    discovery.setEnabled(discoverable && (officialReady || ownReady))
-    relay.current?.profileChanged()
-    ownSwitch.current?.profileChanged()
+  /** Enable host discovery whenever any cloud pool (signed in) or enabled self-hosted relay is ready. */
+  function applyDiscovery({
+    discovery,
+    officialSwitch,
+    communitySwitch,
+    ownSwitches,
+  }: Serving): void {
+    const cloudReady =
+      (officialSwitch.current !== null && officialPoolActive()) ||
+      (communitySwitch.current !== null && communityPoolActive())
+    let ownReady = false
+    for (const active of ownSwitches.values()) {
+      if (active.switch.current !== null) {
+        ownReady = true
+        break
+      }
+    }
+    discovery.setEnabled(discoverable && (cloudReady || ownReady))
+    officialSwitch.current?.profileChanged()
+    communitySwitch.current?.profileChanged()
+    for (const active of ownSwitches.values()) {
+      active.switch.current?.profileChanged()
+    }
   }
 
   async function stopServing(
@@ -1083,8 +1519,10 @@ export function startRemoteHost(
     userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
     current.discovery.setEnabled(false)
-    current.relay.stop()
-    current.ownSwitch.stop()
+    current.officialSwitch.stop()
+    current.communitySwitch.stop()
+    for (const active of current.ownSwitches.values()) active.switch.stop()
+    current.ownSwitches.clear()
     current.direct.stop()
     current.loopback?.stop()
     await current.server.stop(reason)
@@ -1096,6 +1534,7 @@ export function startRemoteHost(
     device: NonNullable<Init['device']>,
   ): Promise<{ client: HostClient; report(): void }> {
     const { userDataPath, appVersion } = init!
+    await peersReady
     const key = await importKeyPair(Buffer.from(device.privateKey, 'base64'))
     const hosts = await HostStore.load(userDataPath, log)
     let ready = false
@@ -1115,7 +1554,8 @@ export function startRemoteHost(
             relay: {
               main: relayUrl,
               token: relayCredential,
-              ownRelay: () => ownRelay,
+              ownRelay: () => orderedOwnRelays()[0] ?? null,
+              ownRelays: () => orderedOwnRelays(),
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
@@ -1165,6 +1605,8 @@ export function startRemoteHost(
         if (live?.loopback?.port === port) return true
         return false
       },
+      peers: peerSystem,
+      punched: (opened, reason) => regions?.punched(opened, reason),
       log,
     })
     if (clientPaceMs > 0) started.setPace(clientPaceMs)
@@ -1228,8 +1670,22 @@ export function startRemoteHost(
     }
     if (message.relay && typeof message.relay.url === 'string') {
       relayUrl = message.relay.url
-      ownRelay = ownOf(message.relay.own)
-      relayEnabled = message.relay.enabled === true
+      ownRelays = parseOwnRelayList(message.relay.owns, message.relay.own)
+      const hasExplicitPools =
+        message.relay.officialEnabled !== undefined || message.relay.communityEnabled !== undefined
+      officialEnabled = hasExplicitPools ? message.relay.officialEnabled === true : false
+      communityEnabled = hasExplicitPools
+        ? message.relay.communityEnabled === true
+        : message.relay.enabled === true
+      relayGroupsFromMain = parseRelayGroups(message.relay.relayGroups) ?? null
+      relayMode = isRelayRoutingMode(message.relay.mode)
+        ? message.relay.mode
+        : !hasExplicitPools && communityEnabled && ownRelays.length === 1
+          ? 'auto'
+          : 'priority'
+      relayOrder = Array.isArray(message.relay.order)
+        ? message.relay.order.filter((slot): slot is string => typeof slot === 'string')
+        : ['official', 'community', ...ownRelays.map((entry) => `own:${entry.id ?? 'default'}`)]
       relayRegions = Array.isArray(message.relay.regions)
         ? message.relay.regions.filter((id): id is string => typeof id === 'string')
         : null
@@ -1272,19 +1728,32 @@ export function startRemoteHost(
         device: message.device !== undefined,
         accessToken: () => relayToken,
         relayToken: () => relayOnlyToken,
-        relayOn: () => relayEnabled,
-        plan: (plan) => live?.relay.current?.setPlan(plan),
+        relayOn: () => anyCloudEnabled(),
+        plan: () => {},
+        planOfficial: (plan) => live?.officialSwitch.current?.setPlan(plan),
+        planCommunity: (plan) => live?.communitySwitch.current?.setPlan(plan),
         hostChanged: () => live?.server.regionsChanged(),
         timesChanged: (prefer) => client?.regionsChanged(prefer),
         selectedRegions: relayRegions,
         relayPreference,
         hostId: () => hostRelayId ?? live?.relayId ?? null,
-        hostLegRtt: (url) =>
-          relayEnabled && relayCredential()
-            ? (live?.relay.current?.legs().find((leg) => leg.url === url)?.hostRtt ?? null)
-            : null,
+        hostLegRtt: (url) => {
+          if (!anyCloudActive()) return null
+          return (
+            live?.officialSwitch.current?.legs().find((leg) => leg.url === url)?.hostRtt ??
+            live?.communitySwitch.current?.legs().find((leg) => leg.url === url)?.hostRtt ??
+            null
+          )
+        },
         measureHostLegs: async () => {
-          if (relayEnabled && relayCredential()) await live?.relay.current?.measure()
+          await Promise.all([
+            officialPoolActive()
+              ? (live?.officialSwitch.current?.measure() ?? Promise.resolve())
+              : Promise.resolve(),
+            communityPoolActive()
+              ? (live?.communitySwitch.current?.measure() ?? Promise.resolve())
+              : Promise.resolve(),
+          ])
         },
         statusChanged: () => {
           live?.server.options.changed()
@@ -1404,10 +1873,27 @@ export function startRemoteHost(
         withServing(({ direct }) => direct.apply(message.direct))
         break
       case 'remote-host:relay': {
-        const own = message.own === undefined ? ownRelay : ownOf(message.own)
-        relayEnabled = message.enabled === true
-        if (own !== ownRelay) ownInfo = null
-        ownRelay = own
+        if (message.owns !== undefined || message.own !== undefined) {
+          ownRelays = parseOwnRelayList(message.owns, message.own)
+        }
+        const hasExplicitPools =
+          message.officialEnabled !== undefined || message.communityEnabled !== undefined
+        if (hasExplicitPools) {
+          officialEnabled = message.officialEnabled === true
+          communityEnabled = message.communityEnabled === true
+        } else {
+          officialEnabled = false
+          communityEnabled = message.enabled === true
+        }
+        if (message.relayGroups !== undefined) {
+          relayGroupsFromMain = parseRelayGroups(message.relayGroups) ?? null
+        }
+        if (isRelayRoutingMode(message.mode)) {
+          relayMode = message.mode
+        }
+        if (Array.isArray(message.order)) {
+          relayOrder = message.order.filter((slot): slot is string => typeof slot === 'string')
+        }
         if (message.regions !== undefined) {
           relayRegions = Array.isArray(message.regions)
             ? message.regions.filter((id): id is string => typeof id === 'string')
@@ -1464,19 +1950,32 @@ export function startRemoteHost(
       }
       case 'remote-host:token': {
         const had = relayCredential()
+        const hadOfficial = officialPoolActive()
+        const hadCommunity = communityPoolActive()
         relayToken = typeof message.token === 'string' ? message.token : null
         relayOnlyToken = relayToken && typeof message.relay === 'string' ? message.relay : null
         const now = relayCredential()
-        // Only broadcast relayMoved when official relay availability actually toggled (signed in
-        // <-> signed out), never on periodic relay token refreshes.
-        const officialAvailabilityChanged =
-          relayEnabled && relayUrl !== null && (had !== null) !== (now !== null)
+        const nowOfficial = officialPoolActive()
+        const nowCommunity = communityPoolActive()
+        // Only broadcast relayMoved when cloud pool availability actually toggled, never on routine token refreshes.
+        const cloudAvailabilityChanged =
+          hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
         withRunning(() => regions?.update())
         withServing((current) => {
-          // Only the official relay takes account/relay tokens; the own relay keeps its own key.
-          current.relay.current?.setToken(relayEnabled ? now : null)
+          if (hadOfficial !== nowOfficial) {
+            current.officialSwitch.set(nowOfficial, now)
+          } else {
+            current.officialSwitch.current?.setToken(nowOfficial ? now : null)
+          }
+          if (hadCommunity !== nowCommunity) {
+            current.communitySwitch.set(nowCommunity, now)
+          } else {
+            current.communitySwitch.current?.setToken(nowCommunity ? now : null)
+          }
+          officialFor = officialTarget()
+          communityFor = communityTarget()
           applyDiscovery(current)
-          if (ownRelay && officialAvailabilityChanged) {
+          if (cloudAvailabilityChanged && (ownRelays.length > 0 || nowOfficial || nowCommunity)) {
             void current.server.relayMoved(nextRelay(current))
           }
         })
@@ -1496,9 +1995,10 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:relay-retry':
-        withServing(({ relay, ownSwitch }) => {
-          relay.current?.retry()
-          ownSwitch.current?.retry()
+        withServing(({ officialSwitch, communitySwitch, ownSwitches }) => {
+          officialSwitch.current?.retry()
+          communitySwitch.current?.retry()
+          for (const active of ownSwitches.values()) active.switch.current?.retry()
         })
         break
       case 'remote-host:relay-measure': {
@@ -1919,10 +2419,11 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:resume':
-        withServing(({ direct, relay, ownSwitch }) => {
+        withServing(({ direct, officialSwitch, communitySwitch, ownSwitches }) => {
           direct.checkAddresses()
-          relay.current?.resume()
-          ownSwitch.current?.resume()
+          officialSwitch.current?.resume()
+          communitySwitch.current?.resume()
+          for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
         withRunning(() => client?.resume())
         break
@@ -2094,10 +2595,11 @@ export function startRemoteHost(
       case 'remote-host:host-name':
         if (typeof message.name === 'string') {
           hostName = message.name
-          withServing(({ server: s, relay, ownSwitch }) => {
+          withServing(({ server: s, officialSwitch, communitySwitch, ownSwitches }) => {
             s.setHostName(message.name)
-            relay.current?.profileChanged()
-            ownSwitch.current?.profileChanged()
+            officialSwitch.current?.profileChanged()
+            communitySwitch.current?.profileChanged()
+            for (const active of ownSwitches.values()) active.switch.current?.profileChanged()
           })
         }
         break
@@ -2308,6 +2810,13 @@ export function startRemoteHost(
     },
     connectWindow: (windowId, port) => {
       windowEvents.connectWindow(windowId, port)
+    },
+    openRemoteDesktopViewer: (hostId, params, port) => {
+      if (running) {
+        void running.then(() => attachRemoteDesktopViewerPort(client, hostId, params, port, log))
+        return
+      }
+      attachRemoteDesktopViewerPort(client, hostId, params, port, log)
     },
     dataLaneRouter,
     userForwards,

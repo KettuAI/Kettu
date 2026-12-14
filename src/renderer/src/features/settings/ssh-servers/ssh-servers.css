@@ -657,3 +657,112 @@
   gap: 6px;
   margin-left: auto;
 }
+
+.ss-form-error {
+  padding: 9px 12px;
+}
+
+.ss-form-error .k-alert__body {
+  min-height: 0;
+}
+
+.ss-form-error .k-alert__body > small {
+  line-height: 18px;
+  color: var(--shell-ink);
+}
+
+/* Lightweight expandable raw SSH error panel for troubleshooting. */
+.ss-raw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--duration-fast) ease;
+}
+
+.ss-raw-toggle:hover {
+  color: var(--shell-ink);
+}
+
+.ss-raw-toggle svg {
+  flex: 0 0 auto;
+  transition: transform var(--duration-fast) ease;
+}
+
+.ss-raw-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.ss-raw-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  max-width: 560px;
+  padding: 8px 6px 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-code-block);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+
+.ss-raw-error pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  max-height: 132px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--shell-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ss-raw-error .ui-buttonc {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+}
+
+/* Local SSH key file picker row and inline header inspection hints. */
+.ss-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ss-key-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+
+.ss-key-hint > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.ss-key-hint[data-state='valid'] > svg {
+  color: var(--success);
+}
+
+.ss-key-hint[data-state='encrypted'] {
+  color: var(--shell-ink);
+}
+
+.ss-key-hint[data-state='encrypted'] > svg {
+  color: var(--tone-amber);
+}

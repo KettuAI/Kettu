@@ -4,6 +4,7 @@
 import type { AccountRefreshProblem } from '../account'
 import type { DirectStatus } from '../host-control'
 import type { PairedDevice } from './device'
+import type { RelayRoutingMode } from './relay'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './relay-host'
 
 export type { RelayRegionStatus }
@@ -58,25 +59,54 @@ export interface RemoteStatus {
 }
 
 /**
- * Relay status as Settings shows it: `state` tracks the official Kettu relay (`off`, `signed_out`,
- * or `on` with `relays`), while `own` carries the owner's own relay independently whenever active.
+ * Relay status as Settings shows it: `state` tracks the cloud relay (`off`, `signed_out`,
+ * or `on` with `relays`), while `own` / `ownRelays` carry self-hosted relays independently.
  */
 export type RelayReport =
-  | { state: 'off'; own?: OwnRelayReport }
-  | { state: 'signed_out'; own?: OwnRelayReport }
+  | {
+      state: 'off'
+      own?: OwnRelayReport
+      ownRelays?: OwnRelayReport[]
+      mode?: RelayRoutingMode
+      order?: string[]
+      officialEnabled?: boolean
+      communityEnabled?: boolean
+    }
+  | {
+      state: 'signed_out'
+      own?: OwnRelayReport
+      ownRelays?: OwnRelayReport[]
+      mode?: RelayRoutingMode
+      order?: string[]
+      officialEnabled?: boolean
+      communityEnabled?: boolean
+    }
   | {
       state: 'on'
       relays: RelayStatus[]
-      /** Every usable official region from the signed list with connection state and measured RTT. */
+      /** Paid official-tier relay connections when enabled and entitled. */
+      officialRelays?: RelayStatus[]
+      /** Community-tier and fallback main relay connections when enabled. */
+      communityRelays?: RelayStatus[]
+      /** Every usable cloud region from the signed list with connection state and measured RTT. */
       available?: RelayRegionStatus[]
-      /** 因账号凭证刷新受阻导致官方中继无法鉴权连接时的故障分类（恢复后省略）。 */
+      /** Account credential refresh error preventing cloud relay auth; omitted when healthy. */
       authProblem?: AccountRefreshProblem
       own?: OwnRelayReport
+      ownRelays?: OwnRelayReport[]
+      mode?: RelayRoutingMode
+      order?: string[]
+      officialEnabled?: boolean
+      communityEnabled?: boolean
     }
 
-/** The owner's own relay as Settings shows it while enabled. */
+/** One self-hosted relay entry as Settings and status commands report it. */
 export interface OwnRelayReport {
+  id?: string
+  name?: string | null
   url: string
+  /** Whether this saved self-hosted relay is enabled in the host chain (defaults to true). */
+  enabled?: boolean
   /** Its certificate is trusted by its pin alone, which browsers cannot check. */
   pinned: boolean
   /** The relay program's version, null until it says. */
@@ -89,18 +119,27 @@ export interface OwnRelayReport {
   keyEnd: string | null
   /** Independent connection state of the own relay socket. */
   connection?: RelayConnection
+  /** Optional discovered feature flags (e.g. `['web', 'sync', 'webhooks']`). */
+  features?: string[]
 }
 
-/** The relay part of a host's report: the official Kettu relay and/or the owner's own relay. */
+/** The relay part of a host's report: cloud relays and/or self-hosted relays. */
 export function relayReport(options: {
   official: boolean
   ownEnabled: boolean
+  /** Optional fine-grained official/community toggles (when omitted, inferred from `official`). */
+  officialEnabled?: boolean
+  communityEnabled?: boolean
+  mode?: RelayRoutingMode
+  order?: string[]
   /** The Kettu relay may be used here: Kettu's services are on. */
   cloud: boolean
   signedIn: boolean
   relays: RelayStatus[]
+  officialRelays?: RelayStatus[]
+  communityRelays?: RelayStatus[]
   available?: RelayRegionStatus[]
-  /** 账号刷新失败原因（仅在尚未连上官方中继时透传给界面提示，避免静默失联）。 */
+  /** Account refresh error surfaced when no cloud relay is connected. */
   authProblem?: AccountRefreshProblem | null
   own: { url: string; pin: string | null } | null
   ownStatus: {
@@ -108,12 +147,18 @@ export function relayReport(options: {
     rtt: number | null
     web: boolean
     connection?: RelayConnection
+    features?: string[]
   } | null
   keyEnd: string | null
+  /** Multi-relay self-hosted reports in host order (optional; falls back to legacy `own`). */
+  ownRelays?: OwnRelayReport[]
 }): RelayReport {
   const { official, ownEnabled, own } = options
+  const ownRelays =
+    options.ownRelays && options.ownRelays.length > 0 ? options.ownRelays : undefined
   const ownReport: OwnRelayReport | undefined =
-    ownEnabled && own
+    ownRelays?.find((entry) => entry.enabled !== false) ??
+    (ownEnabled && own
       ? {
           url: own.url,
           pinned: own.pin !== null,
@@ -122,26 +167,39 @@ export function relayReport(options: {
           web: options.ownStatus?.web ?? false,
           keyEnd: options.keyEnd,
           ...(options.ownStatus?.connection ? { connection: options.ownStatus.connection } : {}),
+          ...(options.ownStatus?.features ? { features: options.ownStatus.features } : {}),
         }
-      : undefined
+      : undefined)
+  const meta = {
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    ...(options.order !== undefined ? { order: options.order } : {}),
+    ...(options.officialEnabled !== undefined ? { officialEnabled: options.officialEnabled } : {}),
+    ...(options.communityEnabled !== undefined
+      ? { communityEnabled: options.communityEnabled }
+      : {}),
+    ...(ownReport ? { own: ownReport } : {}),
+    ...(ownRelays ? { ownRelays } : {}),
+  }
   if (!official || !options.cloud) {
-    return ownReport ? { state: 'off', own: ownReport } : { state: 'off' }
+    return { state: 'off', ...meta }
   }
   if (!options.signedIn) {
-    return ownReport ? { state: 'signed_out', own: ownReport } : { state: 'signed_out' }
+    return { state: 'signed_out', ...meta }
   }
   const officialConnected = options.relays.some((r) => r.connection.state === 'connected')
   const authProblem = !officialConnected && options.authProblem ? options.authProblem : undefined
   return {
     state: 'on',
     relays: options.relays,
+    ...(options.officialRelays !== undefined ? { officialRelays: options.officialRelays } : {}),
+    ...(options.communityRelays !== undefined ? { communityRelays: options.communityRelays } : {}),
     ...(options.available !== undefined ? { available: options.available } : {}),
     ...(authProblem ? { authProblem } : {}),
-    ...(ownReport ? { own: ownReport } : {}),
+    ...meta,
   }
 }
 
-/** The relay as one state: connected once any relay (official or own) is, else how the rest are doing. */
+/** The relay as one state: connected once any relay (cloud or own) is, else how the rest are doing. */
 export type RelaySummary = 'off' | 'signed_out' | 'connected' | 'connecting' | 'conflict' | 'failed'
 
 export function relaySummary(relay: RelayReport | undefined): RelaySummary | null {
@@ -150,9 +208,17 @@ export function relaySummary(relay: RelayReport | undefined): RelaySummary | nul
   if (relay.state === 'on') {
     for (const { connection } of relay.relays) states.push(connection.state)
   }
-  if (relay.own?.connection) states.push(relay.own.connection.state)
-  if (states.length === 0 && relay.own) {
-    return relay.own.rtt !== null ? 'connected' : 'connecting'
+  const ownList =
+    relay.ownRelays && relay.ownRelays.length > 0
+      ? relay.ownRelays.filter((own) => own.enabled !== false)
+      : relay.own
+        ? [relay.own]
+        : []
+  for (const own of ownList) {
+    if (own.connection) states.push(own.connection.state)
+  }
+  if (states.length === 0 && ownList.length > 0) {
+    return ownList.some((own) => own.rtt !== null) ? 'connected' : 'connecting'
   }
   if (states.includes('connected')) return 'connected'
   if (states.includes('conflict')) return 'conflict'

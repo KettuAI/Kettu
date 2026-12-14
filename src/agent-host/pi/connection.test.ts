@@ -2877,6 +2877,114 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
 
     await connection.closeSession(opened.sessionId)
   })
+
+  it('refreshes thinking levels after switching to a custom provider model and preserves configured max effort end-to-end', async () => {
+    const piModels = [
+      { provider: 'example', id: 'small-model', name: 'Small' },
+      {
+        provider: 'kettu_relay',
+        id: 'DeepSeek-V4-Pro',
+        name: 'DeepSeek V4 Pro',
+        contextWindow: 128_000,
+      },
+      {
+        provider: 'kettu_relay',
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: 64_000,
+      },
+    ]
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = piModels
+        pi.state = { ...pi.state, thinkingLevel: 'medium' }
+        pi.handlers.get_available_thinking_levels = () =>
+          (pi.state.model as { id?: string } | undefined)?.id === 'DeepSeek-V4-Pro'
+            ? { levels: ['low', 'high', 'max'] }
+            : { levels: ['off', 'minimal', 'low', 'medium', 'high'] }
+        pi.handlers.set_model = (command) => {
+          const found = piModels.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found, thinkingLevel: 'high' }
+          return found
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd, {
+      providerLaunch: {
+        env: {},
+        effortLevels: ['low', 'high', 'max'],
+        piProvider: {
+          providerKey: 'kettu_relay',
+          name: 'Relay',
+          baseUrl: 'https://relay.example.com/v1',
+          apiKey: 'sk-relay',
+          api: 'openai-completions',
+          model: 'DeepSeek-V4-Pro',
+          models: [
+            {
+              id: 'DeepSeek-V4-Pro',
+              name: 'DeepSeek V4 Pro',
+              reasoning: true,
+              thinkingLevelMap: { off: null, minimal: null, medium: null, max: 'max' },
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 32_000,
+            },
+          ],
+        },
+      },
+    })
+
+    // Initial config reflects the refreshed custom model levels (`low`, `high`, `max`), never `xhigh`.
+    const initialEffort = opened.config.find((opt) => opt.id === 'thought_level')
+    expect(initialEffort?.value).toBe('high')
+    expect(initialEffort?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    // Selecting `max` sends `level: 'max'` directly to Pi RPC and preserves `max` in session config.
+    const updated = await connection.setConfigOption(opened.sessionId, 'thought_level', 'max')
+    expect(spawned[0]!.sent('set_thinking_level')).toEqual([
+      expect.objectContaining({ type: 'set_thinking_level', level: 'max' }),
+    ])
+    const updatedEffort = updated.find((opt) => opt.id === 'thought_level')
+    expect(updatedEffort?.value).toBe('max')
+    expect(updatedEffort?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    await connection.closeSession(opened.sessionId)
+
+    // Non-reasoning custom provider model (`effortLevels: []`) omits the `thought_level` option.
+    const plain = await connection.newSession(cwd, {
+      providerLaunch: {
+        env: {},
+        effortLevels: [],
+        piProvider: {
+          providerKey: 'kettu_relay',
+          name: 'Relay',
+          baseUrl: 'https://relay.example.com/v1',
+          apiKey: 'sk-relay',
+          api: 'openai-completions',
+          model: 'plain-chat',
+          models: [
+            {
+              id: 'plain-chat',
+              name: 'Plain Chat',
+              reasoning: false,
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 64_000,
+              maxTokens: 16_000,
+            },
+          ],
+        },
+      },
+    })
+    expect(plain.config.find((opt) => opt.id === 'thought_level')).toBeUndefined()
+    await connection.closeSession(plain.sessionId)
+  })
 })
 
 describe('Pi managed-session gate decoupling when permissionModes is disabled (#5110)', () => {
@@ -3442,5 +3550,476 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
     ).toBe(true)
 
     await connection.closeSession(opened.sessionId)
+  })
+
+  it('loads nested child subagent reply instead of outer task reply when outer file also exists (#5742)', async () => {
+    const { connection, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const parentId = 'parent-nested-5742'
+    const parentFile = path.join(cwdDir, `2026-12-14T09-00-00-000Z_${parentId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: parentId, cwd })}\n`,
+    )
+
+    const innerFile = path.join(parentBase, 'outer', 'inner', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(innerFile), { recursive: true })
+    await writeFile(
+      innerFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-inner',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'i1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'INNER' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const childAcpId = piSubagentSessionId(parentId, ['outer', 'inner'])
+    const firstWatch = watch()
+    connection.register(childAcpId, firstWatch.target)
+    await connection.loadStandaloneSubagent(childAcpId, cwd)
+    const onlyChild = firstWatch
+      .entries()
+      .filter((entry) => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+    expect(onlyChild).toEqual(['INNER'])
+
+    // Adding the outer task's own file must not hijack the nested child load.
+    const outerFile = path.join(parentBase, 'outer', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(outerFile), { recursive: true })
+    await writeFile(
+      outerFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-outer',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'o1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'OUTER' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    connection.unregister(childAcpId, firstWatch.target)
+    const secondWatch = watch()
+    connection.register(childAcpId, secondWatch.target)
+    await connection.loadStandaloneSubagent(childAcpId, cwd)
+    const both = secondWatch
+      .entries()
+      .filter((entry) => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+    expect(both).toEqual(['INNER'])
+  })
+
+  it('preserves clean subagent titles across live sync and offline load despite session_info entries and formats workflow Return JSON (#5856)', async () => {
+    const workflowFinalOutput = [
+      'Workflow completed with 2 child run(s). Return: {"ok":true,"children":[{"key":"delegate","status":"completed"},{"key":"scout","status":"completed"}]}',
+      'Emitted: 2 event(s)',
+      'Trace: delegate -> scout',
+    ].join('\n')
+
+    const { connection, spawned, cwd, agentDir } = await connect({
+      version: '1.10.0',
+      script: (pi) => {
+        pi.handlers.prompt = (command) => {
+          const msg = String(command.message ?? '')
+          const match = /^\/subagents-inspect-rpc (\S+) (\S+)(?: (\S+))? --lines \d+$/.exec(msg)
+          if (match) {
+            const [, requestId, asyncId] = match
+            const payload = {
+              kind: 'pi-subagents.inspect-reply',
+              version: 1,
+              requestId,
+              asyncId,
+              status: 'completed',
+              label: 'delegate, scout',
+              messages: [],
+              finalOutput: workflowFinalOutput,
+            }
+            setTimeout(() => {
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-5856-1-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+                widgetLines: [`${SUBAGENT_INSPECT_PREFIX}${JSON.stringify(payload)}`],
+              })
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-5856-2-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+              })
+            }, 5)
+            return { disposition: 'handled' }
+          }
+          return { disposition: 'started' }
+        }
+      },
+    })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-14T10-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+
+    const childFile = path.join(parentBase, 'wf-5856', 'delegate', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(childFile), { recursive: true })
+    await writeFile(
+      parentFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd }),
+        JSON.stringify({
+          type: 'custom_message',
+          id: 'p_notify_5856',
+          parentId: null,
+          customType: 'subagent-notify',
+          content: 'Workflow completed',
+          display: false,
+          details: {
+            runs: [
+              {
+                runId: 'wf-5856',
+                workflowRunId: 'wf-5856',
+                agent: 'workflow',
+                label: 'delegate, scout',
+                status: 'completed',
+                source: 'async',
+                childRuns: [
+                  {
+                    runId: 'child-del-1',
+                    workflowKey: 'delegate',
+                    agent: 'delegate',
+                    status: 'completed',
+                    sessionValue: childFile,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Subagent .jsonl writes pi-subagents internal `subagent-delegate-<uuid>` into session_info.
+    await writeFile(
+      childFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-del-1',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'session_info',
+          id: 'si-init',
+          parentId: null,
+          name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_u1',
+          parentId: 'si-init',
+          message: { role: 'user', content: 'Check auth flow' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a1',
+          parentId: 'c_u1',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Auth looks clean.' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // 1. Live sync (initial + subsequent appended session_info after forkResolved) must keep 'delegate'.
+    const childAcpId = piSubagentSessionId(opened.sessionId, ['wf-5856', 'delegate'])
+    const childWatch = watch()
+    childWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(childAcpId, childWatch.target)
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+    expect(childWatch.thread().session.title).toBe('delegate')
+    expect(childWatch.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      childWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Auth looks clean.'),
+    ).toBe(true)
+
+    // Append another session_info + reply after initial sync (exercises the post-forkResolved path).
+    await appendFile(
+      childFile,
+      [
+        JSON.stringify({
+          type: 'session_info',
+          id: 'si-late',
+          parentId: 'c_a1',
+          name: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a2',
+          parentId: 'si-late',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Follow-up complete.' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+    expect(childWatch.thread().session.title).toBe('delegate')
+    expect(childWatch.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      childWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Follow-up complete.'),
+    ).toBe(true)
+
+    // 2. Workflow parent node falls back to /subagents-inspect-rpc and formats Return JSON cleanly.
+    const wfAcpId = piSubagentSessionId(opened.sessionId, ['wf-5856'])
+    const wfWatch = watch()
+    wfWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate, scout',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(wfAcpId, wfWatch.target)
+    await connection.ensureSubagentLoaded(wfAcpId, opened.sessionId)
+    expect(wfWatch.thread().session.title).toBe('delegate, scout')
+    const wfAgentEntry = wfWatch.entries().find((e) => e.kind === 'agent')
+    expect(wfAgentEntry).toBeDefined()
+    expect(wfAgentEntry?.kind === 'agent' ? wfAgentEntry.markdown : '').toBe(
+      [
+        'Workflow completed with 2 child run(s).',
+        '',
+        'Return:',
+        '',
+        '```json',
+        '{',
+        '  "ok": true,',
+        '  "children": [',
+        '    {',
+        '      "key": "delegate",',
+        '      "status": "completed"',
+        '    },',
+        '    {',
+        '      "key": "scout",',
+        '      "status": "completed"',
+        '    }',
+        '  ]',
+        '}',
+        '```',
+        '',
+        'Emitted: 2 event(s)',
+        'Trace: delegate -> scout',
+      ].join('\n'),
+    )
+
+    await connection.closeSession(opened.sessionId)
+
+    // 3. Offline loadStandaloneSubagent keeps clean title AND repairs previously leaked machine titles.
+    const cold = await connect({
+      version: '1.10.0',
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    })
+    const cleanOffline = watch()
+    cleanOffline.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'delegate',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    cold.connection.register(childAcpId, cleanOffline.target)
+    await cold.connection.loadStandaloneSubagent(childAcpId, cwd)
+    expect(cleanOffline.thread().session.title).toBe('delegate')
+    expect(cleanOffline.effects.some((e) => e.kind === 'title')).toBe(false)
+    expect(
+      cleanOffline
+        .entries()
+        .some((e) => e.kind === 'agent' && e.markdown === 'Follow-up complete.'),
+    ).toBe(true)
+
+    cold.connection.unregister(childAcpId, cleanOffline.target)
+    const pollutedOffline = watch()
+    pollutedOffline.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            title: 'subagent-delegate-7b945e68-ccd1-4fdb-ae0e-694966600001',
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    cold.connection.register(childAcpId, pollutedOffline.target)
+    await cold.connection.loadStandaloneSubagent(childAcpId, cwd)
+    expect(pollutedOffline.thread().session.title).toBe('delegate')
+    expect(pollutedOffline.effects.some((e) => e.kind === 'title')).toBe(false)
+  })
+})
+
+describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
+  it('tags resume PiClosed exits with piResumeExited, clears stale file/pending cache, and surfaces fallback error context', async () => {
+    let resumeAttempt = 0
+    const { connection, cwd, agentDir } = await connect({
+      script: (pi) => {
+        const isResume =
+          pi.options.args.includes('--session') || pi.options.args.includes('--session-id')
+        if (!isResume) return
+        resumeAttempt++
+        pi.handlers.get_state = () => {
+          if (resumeAttempt === 1) {
+            // Simulate extension/session-restore exiting with empty stderr after emitting a notify error.
+            pi.send({
+              type: 'extension_ui_request',
+              id: 'n-err-1',
+              method: 'notify',
+              notifyType: 'error',
+              message: 'SSH remote unavailable during restore',
+            })
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          if (resumeAttempt === 2) {
+            pi.stderr.write(
+              "Warning: No project session found with id 'pi-session-1'; creating a new session with that id.\n",
+            )
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          // Third attempt: silent exit with no stderr/notify.
+          setImmediate(() => pi.exit(1))
+          throw new Error('never sent')
+        }
+        const rawSend = pi.send.bind(pi)
+        pi.send = (record) => {
+          if (
+            typeof record === 'object' &&
+            record !== null &&
+            'type' in record &&
+            record.type === 'extension_ui_request'
+          ) {
+            rawSend(record)
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+    const file = path.join(cwdDir, `2026-12-14T10-00-00-000Z_${opened.sessionId}.jsonl`)
+    await writeFile(
+      file,
+      `${JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd })}\n`,
+    )
+    await connection.closeSession(opened.sessionId)
+
+    // Attempt 1: exits after notify error -> surfaces notify error and tags piResumeExited.
+    const err1 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err1).toMatchObject({
+      kind: 'agent_error',
+      code: null,
+      data: { piResumeExited: true },
+    })
+    expect((err1 as Error).message).toContain('SSH remote unavailable during restore')
+
+    // Attempt 2: stderr with "No project session found" -> maps to RESOURCE_NOT_FOUND (-32002) too.
+    const err2 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err2).toMatchObject({
+      kind: 'agent_error',
+      code: -32002,
+      data: { piResumeExited: true },
+    })
+
+    // Attempt 3: silent exit with empty stderr -> still tagged piResumeExited, and fresh newSession succeeds.
+    const err3 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err3).toMatchObject({
+      kind: 'agent_error',
+      code: null,
+      data: { piResumeExited: true },
+    })
+
+    const renewed = await connection.newSession(cwd)
+    expect(renewed.sessionId).not.toBe(opened.sessionId)
+    await connection.closeSession(renewed.sessionId)
+  })
+
+  it('tags PiClosed with piResumeExited when prompt() restarts a dead session process via ready()', async () => {
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          pi.handlers.get_state = () => {
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          pi.send = () => {}
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    // Kill the underlying child process while keeping the session registered on the connection.
+    spawned[0]!.exit(1)
+    await tick()
+
+    const err = await connection
+      .prompt(opened.sessionId, [{ type: 'text', text: 'Continue after idle' }])
+      .catch((error: unknown) => error)
+    expect(err).toMatchObject({
+      kind: 'agent_error',
+      data: { piResumeExited: true },
+    })
   })
 })

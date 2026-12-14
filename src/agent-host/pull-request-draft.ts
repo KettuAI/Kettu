@@ -5,6 +5,7 @@ import type { ChangedFile } from '@shared/git'
 import type { PullRequestContext } from './git/pull-request-context'
 import { LocalizedError } from './localized-error'
 import { askSmallModel, type ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 
 const TITLE_CHARS = 100
@@ -90,6 +91,7 @@ export interface PullRequestDraftRequest {
   model: ModelPick
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /**
@@ -108,6 +110,7 @@ export async function writePullRequestDraft(
     name: 'the pull request',
     log: request.log,
     ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   // Without a fenced block the last message is the answer, the ones before it being asides.
   const joined = reply.join('\n')

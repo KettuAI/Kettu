@@ -1,4 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+  type ReactNode,
+} from 'react'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
 import {
   Add01Icon,
@@ -13,9 +23,15 @@ import {
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
-import { branchProblem } from '@shared/branch-name'
-import type { BranchList, GitStatus } from '@shared/git'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
+import {
+  applyBranchTemplatePrefix,
+  branchProblem,
+  branchTemplateProblem,
+  splitBranchTemplatePrefix,
+} from '@shared/branch-name'
+import type { BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -38,12 +54,15 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { sameRepoPath } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
@@ -51,6 +70,7 @@ import {
   chooseWorktreeRepositories,
   keepDefaultRepositories,
   keepTemplate,
+  keepWorktreeSettings,
   namedBranch,
   slugFrame,
   templateFailed,
@@ -138,10 +158,17 @@ export function WorktreeMenu({
     projectPath: string
     failure: LocalBranchSwitchFailure
   } | null>(null)
+  const [prefixSaveError, setPrefixSaveError] = useState<string | null>(null)
   const openRef = useRef(open)
+  const pageRef = useRef(page)
+  const saveSeqRef = useRef(0)
+  const cancelPrefixEditRef = useRef<(() => boolean) | null>(null)
   useEffect(() => {
     openRef.current = open
   }, [open])
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
 
   const candidates = repoCandidates ?? NO_REPO_CANDIDATES
   const selectedRepos = useMemo(
@@ -230,18 +257,72 @@ export function WorktreeMenu({
   useEffect(() => {
     if (!needTemplate) return
     let live = true
+    const seq = saveSeqRef.current
     host('projects.worktreeSettings', { path: settingsPath }).then(
       (settings) => {
-        if (!live) return
+        if (!live || saveSeqRef.current !== seq) return
+        keepWorktreeSettings(settingsPath, settings)
         keepTemplate(projectPath, settings.branchTemplate)
+        if (settingsPath !== projectPath) keepTemplate(settingsPath, settings.branchTemplate)
         keepDefaultRepositories(settingsPath, settings.repositories)
       },
-      (error: unknown) => live && templateFailed(projectPath, errorMessage(error)),
+      (error: unknown) =>
+        live && saveSeqRef.current === seq && templateFailed(projectPath, errorMessage(error)),
     )
     return () => {
       live = false
     }
   }, [needTemplate, projectPath, settingsPath])
+
+  const handleSaveTemplate = useCallback(
+    async (nextTemplate: string): Promise<boolean> => {
+      const store = useWorktreeChoice.getState()
+      const prevTemplate = store.template[projectPath]
+      if (nextTemplate === prevTemplate) return true
+      const seq = ++saveSeqRef.current
+      const projectFolders = useProjectsStore
+        .getState()
+        .projects.find((item) => item.path === settingsPath)?.folders
+      const applyLocalTemplate = (value: string) => {
+        keepTemplate(projectPath, value)
+        if (settingsPath !== projectPath) keepTemplate(settingsPath, value)
+        for (const folder of projectFolders ?? []) {
+          keepTemplate(folder, value)
+        }
+      }
+      applyLocalTemplate(nextTemplate)
+      setPrefixSaveError(null)
+      try {
+        const baseSettings: ProjectWorktreeSettings =
+          store.settings[settingsPath] ??
+          (await host('projects.worktreeSettings', { path: settingsPath }))
+        const nextSettings: ProjectWorktreeSettings = {
+          ...baseSettings,
+          branchTemplate: nextTemplate,
+        }
+        await host('projects.setWorktreeSettings', { path: settingsPath, settings: nextSettings })
+        if (saveSeqRef.current === seq) {
+          keepWorktreeSettings(settingsPath, nextSettings)
+          applyLocalTemplate(nextSettings.branchTemplate)
+        }
+        return true
+      } catch (failure) {
+        if (saveSeqRef.current !== seq) return false
+        if (prevTemplate !== undefined) applyLocalTemplate(prevTemplate)
+        const message =
+          errorCode(failure) === 'forbidden'
+            ? t('worktree.prefixForbidden')
+            : t('worktree.prefixSaveFailed', { message: errorMessage(failure).split('\n')[0] })
+        if (openRef.current && pageRef.current === 'name') {
+          setPrefixSaveError(message)
+        } else {
+          toast(message, undefined, { tone: 'warning' })
+        }
+        return false
+      }
+    },
+    [projectPath, settingsPath, t],
+  )
 
   const go = (next: Page) => {
     setInto(next === 'home' ? -1 : 1)
@@ -313,6 +394,9 @@ export function WorktreeMenu({
       onOpenChange={(next, details) => {
         if (!next && details.reason === 'escape-key' && page !== 'home') {
           details.cancel()
+          if (page === 'name' && cancelPrefixEditRef.current?.()) {
+            return
+          }
           go('home')
           return
         }
@@ -320,6 +404,7 @@ export function WorktreeMenu({
           setPage('home')
           setInto(1)
           setFailureState(null)
+          setPrefixSaveError(null)
         }
         setOpen(next)
       }}
@@ -353,8 +438,9 @@ export function WorktreeMenu({
       </PopoverTrigger>
       <PopoverContent
         side="top"
-        align="end"
+        align="center"
         sideOffset={8}
+        collisionPadding={12}
         className="w-85 max-w-[calc(100vw-24px)] gap-0 p-0"
       >
         <Pages page={activePage} into={into}>
@@ -394,6 +480,7 @@ export function WorktreeMenu({
               }}
               onPage={(next) => {
                 if (next === 'branch') setFailureState(null)
+                if (next === 'name') setPrefixSaveError(null)
                 go(next)
               }}
             />
@@ -448,7 +535,15 @@ export function WorktreeMenu({
               }}
             />
           ) : (
-            <NamePage projectPath={projectPath} onBack={() => go('home')} />
+            <NamePage
+              projectPath={projectPath}
+              settingsPath={settingsPath}
+              saveError={prefixSaveError}
+              onClearSaveError={() => setPrefixSaveError(null)}
+              onSaveTemplate={handleSaveTemplate}
+              cancelPrefixRef={cancelPrefixEditRef}
+              onBack={() => go('home')}
+            />
           )}
         </Pages>
       </PopoverContent>
@@ -728,9 +823,15 @@ function Home({
                     <Glyph icon={SparklesIcon} size={12} className="text-send" />
                     {t('worktree.auto')}
                   </span>
-                  <span className="min-w-0 truncate text-meta text-tertiary">
-                    {t('worktree.autoHint')}
-                  </span>
+                  {frame && (frame.before || frame.after('')) ? (
+                    <span className="min-w-0 truncate font-mono text-code text-tertiary">
+                      {frame.before}…{frame.after('')}
+                    </span>
+                  ) : (
+                    <span className="min-w-0 truncate text-meta text-tertiary">
+                      {t('worktree.autoHint')}
+                    </span>
+                  )}
                 </>
               )}
             </Row>
@@ -1264,16 +1365,122 @@ function BasePage({
   )
 }
 
-function NamePage({ projectPath, onBack }: { projectPath: string; onBack: () => void }) {
+function isComposingEvent(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229
+}
+
+function NamePage({
+  projectPath,
+  settingsPath,
+  saveError,
+  onClearSaveError,
+  onSaveTemplate,
+  cancelPrefixRef,
+  onBack,
+}: {
+  projectPath: string
+  settingsPath: string
+  saveError: string | null
+  onClearSaveError: () => void
+  onSaveTemplate: (nextTemplate: string) => Promise<boolean>
+  cancelPrefixRef: RefObject<(() => boolean) | null>
+  onBack: () => void
+}) {
   const { t } = useTranslation('session')
   const slug = useWorktreeChoice((s) => s.slug)
-  const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
   const failed = useWorktreeChoice((s) => s.templateError[projectPath] ?? null)
+  const remote = hostOfPath(settingsPath) !== null
+  const allowed = useTerminalAllowed(settingsPath) || !remote
   const input = useRef<HTMLInputElement>(null)
-  const frame = template === undefined ? null : slugFrame(template)
-  const invalid = !!branch && branchProblem(branch) !== null
+  const prefixInput = useRef<HTMLInputElement>(null)
+  const parts = useMemo(
+    () => (template === undefined ? null : splitBranchTemplatePrefix(template)),
+    [template],
+  )
+  const canEditPrefix = Boolean(parts?.editable && !failed && allowed)
+  const [prefixDraft, setPrefixDraft] = useState(() => parts?.prefix ?? '')
+  const [prefixDirty, setPrefixDirty] = useState(false)
+  const mountedRef = useRef(true)
+  const displayedPrefix = prefixDirty ? prefixDraft : (parts?.prefix ?? '')
+
+  const effectiveTemplate = useMemo(() => {
+    if (template === undefined) return undefined
+    if (!canEditPrefix || !prefixDirty) return template
+    return applyBranchTemplatePrefix(template, displayedPrefix)
+  }, [template, canEditPrefix, prefixDirty, displayedPrefix])
+
+  const frame = effectiveTemplate === undefined ? null : slugFrame(effectiveTemplate)
+  const prefixInvalid =
+    canEditPrefix &&
+    prefixDirty &&
+    effectiveTemplate !== undefined &&
+    branchTemplateProblem(effectiveTemplate) !== null
+  const branch = slug && frame !== null ? frame.before + slug + frame.after(slug) : null
+  const slugInvalid = !!branch && branchProblem(branch) !== null
+  const invalid = prefixInvalid || slugInvalid
   const example = frame ? frame.before + EXAMPLE_SLUG + frame.after(EXAMPLE_SLUG) : EXAMPLE_SLUG
+
+  const commitStateRef = useRef({
+    dirty: prefixDirty,
+    canEdit: canEditPrefix,
+    template,
+    persistedPrefix: parts?.prefix ?? '',
+    draft: displayedPrefix,
+    onSaveTemplate,
+  })
+  useLayoutEffect(() => {
+    commitStateRef.current = {
+      dirty: prefixDirty,
+      canEdit: canEditPrefix,
+      template,
+      persistedPrefix: parts?.prefix ?? '',
+      draft: displayedPrefix,
+      onSaveTemplate,
+    }
+  }, [prefixDirty, canEditPrefix, template, parts?.prefix, displayedPrefix, onSaveTemplate])
+
+  const commitPrefix = useCallback(() => {
+    const state = commitStateRef.current
+    if (!state.dirty || !state.canEdit || state.template === undefined) return
+    if (state.draft === state.persistedPrefix) {
+      commitStateRef.current.dirty = false
+      setPrefixDirty(false)
+      return
+    }
+    const nextTemplate = applyBranchTemplatePrefix(state.template, state.draft)
+    if (branchTemplateProblem(nextTemplate) !== null) return
+    const attemptedPrefix = state.draft
+    commitStateRef.current.dirty = false
+    setPrefixDirty(false)
+    void state.onSaveTemplate(nextTemplate).then((ok) => {
+      if (!ok && mountedRef.current) {
+        setPrefixDraft(attemptedPrefix)
+        setPrefixDirty(true)
+      }
+    })
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      commitPrefix()
+    }
+  }, [commitPrefix])
+
+  useEffect(() => {
+    cancelPrefixRef.current = () => {
+      if (!commitStateRef.current.dirty) return false
+      commitStateRef.current.dirty = false
+      setPrefixDirty(false)
+      onClearSaveError()
+      return true
+    }
+    return () => {
+      cancelPrefixRef.current = null
+    }
+  }, [cancelPrefixRef, onClearSaveError])
 
   useEffect(() => {
     const element = input.current
@@ -1282,15 +1489,128 @@ function NamePage({ projectPath, onBack }: { projectPath: string; onBack: () => 
     element.setSelectionRange(element.value.length, element.value.length)
   }, [])
 
+  const focusSlugAtStart = () => {
+    const slugEl = input.current
+    if (!slugEl) return
+    slugEl.focus({ preventScroll: true })
+    slugEl.setSelectionRange(0, 0)
+  }
+
+  const focusPrefixAtEnd = () => {
+    const prefixEl = prefixInput.current
+    if (!prefixEl) return
+    prefixEl.focus({ preventScroll: true })
+    const end = prefixEl.value.length
+    prefixEl.setSelectionRange(end, end)
+  }
+
   return (
     <>
-      <PageHeader title={t('worktree.branchName')} onBack={onBack} />
+      <PageHeader
+        title={t('worktree.branchName')}
+        onBack={() => {
+          commitPrefix()
+          onBack()
+        }}
+      />
       <div className="flex flex-col gap-2 px-0.5 pt-0.5 pb-1">
-        <InputGroup className="h-8.5">
-          {frame?.before && (
-            <InputGroupAddon className="pr-0 font-mono text-code font-normal text-tertiary">
-              {frame.before}
-            </InputGroupAddon>
+        <InputGroup className="h-8.5 has-[[data-slot][aria-invalid=true]]:shadow-none">
+          {canEditPrefix ? (
+            <>
+              <span
+                data-slot="worktree-prefix-field"
+                className={cn(
+                  'ml-1.75 inline-grid max-w-[48%] shrink-0 items-center rounded-sm px-1 py-0.5 font-mono text-code transition-colors',
+                  'hover:bg-accent focus-within:bg-accent',
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'invisible col-start-1 row-start-1 pr-px whitespace-pre',
+                    !displayedPrefix && 'font-sans',
+                  )}
+                >
+                  {displayedPrefix || t('worktree.prefixPlaceholder')}
+                </span>
+                <input
+                  ref={prefixInput}
+                  type="text"
+                  size={1}
+                  data-slot="input-group-control"
+                  value={displayedPrefix}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  maxLength={100}
+                  aria-label={t('worktree.branchPrefix')}
+                  aria-invalid={prefixInvalid || undefined}
+                  title={t('worktree.prefixHint')}
+                  placeholder={t('worktree.prefixPlaceholder')}
+                  onChange={(event) => {
+                    onClearSaveError()
+                    setPrefixDirty(true)
+                    setPrefixDraft(event.target.value.trim())
+                  }}
+                  onBlur={() => commitPrefix()}
+                  onKeyDown={(event) => {
+                    if (isComposingEvent(event)) return
+                    if (event.key === '/') {
+                      event.preventDefault()
+                      commitPrefix()
+                      focusSlugAtStart()
+                      return
+                    }
+                    if (
+                      event.key === 'ArrowRight' &&
+                      event.currentTarget.selectionStart === event.currentTarget.value.length &&
+                      event.currentTarget.selectionEnd === event.currentTarget.value.length
+                    ) {
+                      event.preventDefault()
+                      focusSlugAtStart()
+                      return
+                    }
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      if (!invalid) {
+                        commitPrefix()
+                        onBack()
+                      }
+                    }
+                  }}
+                  className={cn(
+                    'col-start-1 row-start-1 w-0 min-w-full bg-transparent font-mono text-code outline-none placeholder:font-sans placeholder:text-tertiary/65',
+                    prefixInvalid
+                      ? 'text-danger'
+                      : 'text-secondary hover:text-primary focus:text-primary',
+                  )}
+                />
+              </span>
+              <span
+                aria-hidden="true"
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  focusSlugAtStart()
+                }}
+                className={cn(
+                  'shrink-0 px-0.5 font-mono text-code transition-colors select-none',
+                  displayedPrefix ? 'text-tertiary' : 'text-tertiary/45',
+                )}
+              >
+                /
+              </span>
+              {parts?.literalBeforeSlug && (
+                <span className="shrink-0 font-mono text-code text-tertiary select-none">
+                  {parts.literalBeforeSlug}
+                </span>
+              )}
+            </>
+          ) : (
+            frame?.before && (
+              <InputGroupAddon className="pr-0 font-mono text-code font-normal text-tertiary">
+                {frame.before}
+              </InputGroupAddon>
+            )
           )}
           <InputGroupInput
             ref={input}
@@ -1300,18 +1620,31 @@ function NamePage({ projectPath, onBack }: { projectPath: string; onBack: () => 
             autoCorrect="off"
             maxLength={100}
             aria-label={t('worktree.branchName')}
-            aria-invalid={invalid || undefined}
+            aria-invalid={slugInvalid || undefined}
             placeholder={t('worktree.namedForYou')}
             onChange={(event) => writeSlug(event.target.value.trim())}
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229)
+              if (isComposingEvent(event)) return
+              if (
+                canEditPrefix &&
+                (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
+                event.currentTarget.selectionStart === 0 &&
+                event.currentTarget.selectionEnd === 0
+              ) {
+                event.preventDefault()
+                focusPrefixAtEnd()
                 return
+              }
+              if (event.key !== 'Enter') return
               event.preventDefault()
-              if (!invalid) onBack()
+              if (!invalid) {
+                commitPrefix()
+                onBack()
+              }
             }}
             className={cn(
               'font-mono text-code placeholder:font-sans',
-              frame?.before && 'pl-0!',
+              canEditPrefix ? 'pl-1!' : frame?.before && 'pl-0!',
               frame && slug && frame.after(slug) && 'pr-0!',
             )}
           />
@@ -1327,6 +1660,10 @@ function NamePage({ projectPath, onBack }: { projectPath: string; onBack: () => 
         {failed ? (
           <p className="text-meta text-danger" title={failed}>
             {t('worktree.templateFailed', { message: failed.split('\n')[0] })}
+          </p>
+        ) : saveError ? (
+          <p role="alert" className="text-meta text-danger" title={saveError}>
+            {saveError}
           </p>
         ) : invalid ? (
           <p className="text-meta text-danger">{t('worktree.branchInvalid')}</p>

@@ -32,10 +32,10 @@ interface CachedCapabilities {
   checkedAt: number
 }
 
-/** Caches `GET /v1` feature discovery for the configured self-hosted relay (with optional TLS pin). */
+/** Caches `GET /v1` feature discovery for multiple self-hosted relays (keyed by origin + TLS pin). */
 export class OwnRelayCapabilities {
-  private cached: CachedCapabilities | null = null
-  private inflight: { key: string; promise: Promise<string[] | null> } | null = null
+  private readonly cached = new Map<string, CachedCapabilities>()
+  private readonly inflight = new Map<string, Promise<string[] | null>>()
 
   constructor(
     private readonly fetchInfo: (url: string, pin?: string) => Promise<unknown> = readRelayInfo,
@@ -49,60 +49,65 @@ export class OwnRelayCapabilities {
   /** Seeds capabilities from a freshly completed `checkOwnRelay` handshake. */
   seed(url: string, pin: string | null, features: readonly string[] | undefined): void {
     if (!features) return
-    this.cached = {
-      key: this.cacheKey(url, pin),
+    const key = this.cacheKey(url, pin)
+    this.cached.set(key, {
+      key,
       features: [...features],
       checkedAt: this.now(),
-    }
+    })
   }
 
-  /** Synchronously returns cached features for `(url, pin)`, or null if uncached/different relay. */
+  /** Synchronously returns cached features for `(url, pin)`, or null if uncached. */
   peek(url: string, pin: string | null): string[] | null {
     const key = this.cacheKey(url, pin)
-    if (!this.cached || this.cached.key !== key) return null
-    return this.cached.features
+    return this.cached.get(key)?.features ?? null
   }
 
-  /** Clears cached capabilities (e.g. when the own relay is changed or removed). */
-  clear(): void {
-    this.cached = null
-    this.inflight = null
+  /** Clears cached capabilities (for one `(url, pin)` when given, or all cached entries). */
+  clear(url?: string, pin?: string | null): void {
+    if (url !== undefined) {
+      const key = this.cacheKey(url, pin ?? null)
+      this.cached.delete(key)
+      this.inflight.delete(key)
+      return
+    }
+    this.cached.clear()
+    this.inflight.clear()
   }
 
-  /** Ensures features for `(url, pin)` are fetched (reusing a 10-minute cache). */
+  /** Ensures features for `(url, pin)` are fetched (reusing a 10-minute cache per relay). */
   async ensure(url: string, pin: string | null): Promise<string[] | null> {
     const origin = url.replace(/\/+$/, '')
     const key = this.cacheKey(origin, pin)
-    if (
-      this.cached &&
-      this.cached.key === key &&
-      this.now() - this.cached.checkedAt < CAPABILITY_TTL_MS
-    ) {
-      return this.cached.features
+    const hit = this.cached.get(key)
+    if (hit && this.now() - hit.checkedAt < CAPABILITY_TTL_MS) {
+      return hit.features
     }
-    if (this.inflight && this.inflight.key === key) {
-      return this.inflight.promise
+    const existing = this.inflight.get(key)
+    if (existing) {
+      return existing
     }
-    const promise = (async (): Promise<string[] | null> => {
+    let promise: Promise<string[] | null> | null = null
+    promise = (async (): Promise<string[] | null> => {
       try {
         const raw = await this.fetchInfo(`${origin}${relayInfoPath()}`, pin ?? undefined)
         const info = parseRelayInfo(raw)
         if (!info) {
           // Do not poison the positive TTL cache on transient non-200/invalid responses so
           // on-demand re-probes can recover once the relay is ready.
-          return this.cached?.key === key ? this.cached.features : null
+          return this.cached.get(key)?.features ?? null
         }
         const features = [...info.features]
-        this.cached = { key, features, checkedAt: this.now() }
+        this.cached.set(key, { key, features, checkedAt: this.now() })
         return features
       } catch {
         // Keep last known features if any; otherwise leave null so callers can retry later.
-        return this.cached?.key === key ? this.cached.features : null
+        return this.cached.get(key)?.features ?? null
       } finally {
-        if (this.inflight?.key === key) this.inflight = null
+        if (this.inflight.get(key) === promise) this.inflight.delete(key)
       }
     })()
-    this.inflight = { key, promise }
+    this.inflight.set(key, promise)
     return promise
   }
 
@@ -138,6 +143,15 @@ export class OwnRelayCapabilities {
   }
 }
 
+export interface BotWebhookOwnRelayCandidate {
+  id: string
+  url: string
+  pin: string | null
+  enabled: boolean
+  key: string | null
+  features: readonly string[] | null
+}
+
 export interface ResolveBotWebhookRouteInput {
   officialUrl?: string
   cloudEnabled: boolean
@@ -148,6 +162,10 @@ export interface ResolveBotWebhookRouteInput {
   ownRelay: { url: string; pin: string | null } | null
   ownRelayKey: string | null
   ownRelayFeatures: readonly string[] | null
+  /** All configured self-hosted relays in host priority order, each with its own key & features. */
+  ownRelays?: readonly BotWebhookOwnRelayCandidate[]
+  /** Explicit self-hosted relay ID bound for Bot webhooks (`null` = auto first with `webhooks`). */
+  webhookRelayId?: string | null
 }
 
 export interface ResolvedBotWebhookRoute {
@@ -162,41 +180,79 @@ export function resolveBotWebhookRoute(
 ): ResolvedBotWebhookRoute {
   const officialOrigin = (input.officialUrl ?? officialConnectorsUrl()).replace(/\/+$/, '')
   const officialAvailable = input.cloudEnabled && input.signedIn
-  const ownOrigin = input.ownRelay?.url.trim().replace(/\/+$/, '') ?? ''
-  const ownActive = input.ownRelayEnabled && ownOrigin.length > 0 && Boolean(input.ownRelayKey)
+  const officialResult = (): ResolvedBotWebhookRoute => ({
+    info: {
+      mode: 'official',
+      baseUrl: `${officialOrigin}/hooks/`,
+      unavailable: null,
+    },
+    route: {
+      kind: 'official',
+      url: officialOrigin,
+      token: input.officialAccessToken,
+      pin: null,
+    },
+  })
 
-  if (ownActive && input.ownRelay) {
-    const supportsWebhooks = input.ownRelayFeatures?.includes(WEBHOOKS_FEATURE)
-    if (supportsWebhooks === true) {
+  const activeCandidates: {
+    id: string
+    origin: string
+    pin: string | null
+    key: string
+    features: readonly string[] | null
+  }[] = []
+  if (input.ownRelays !== undefined) {
+    for (const entry of input.ownRelays) {
+      const origin = entry.url.trim().replace(/\/+$/, '')
+      if (!entry.enabled || origin.length === 0 || !entry.key) continue
+      activeCandidates.push({
+        id: entry.id,
+        origin,
+        pin: entry.pin ?? null,
+        key: entry.key,
+        features: entry.features,
+      })
+    }
+  } else {
+    const ownOrigin = input.ownRelay?.url.trim().replace(/\/+$/, '') ?? ''
+    if (input.ownRelayEnabled && ownOrigin.length > 0 && input.ownRelayKey) {
+      activeCandidates.push({
+        id: 'default',
+        origin: ownOrigin,
+        pin: input.ownRelay?.pin ?? null,
+        key: input.ownRelayKey,
+        features: input.ownRelayFeatures,
+      })
+    }
+  }
+
+  const scopedCandidates = input.webhookRelayId
+    ? activeCandidates.filter((entry) => entry.id === input.webhookRelayId)
+    : activeCandidates
+
+  if (scopedCandidates.length > 0) {
+    const supported = scopedCandidates.find((entry) => entry.features?.includes(WEBHOOKS_FEATURE))
+    if (supported) {
       return {
         info: {
           mode: 'own-relay',
-          baseUrl: `${ownOrigin}/hooks/`,
+          baseUrl: `${supported.origin}/hooks/`,
           unavailable: null,
         },
         route: {
           kind: 'own-relay',
-          url: ownOrigin,
-          token: input.ownRelayKey,
-          pin: input.ownRelay.pin ?? null,
+          url: supported.origin,
+          token: supported.key,
+          pin: supported.pin,
         },
       }
     }
-    if (supportsWebhooks === false) {
+    const allProbedUnsupported = scopedCandidates.every(
+      (entry) => entry.features !== null && !entry.features.includes(WEBHOOKS_FEATURE),
+    )
+    if (allProbedUnsupported) {
       if (officialAvailable && input.officialRelayEnabled) {
-        return {
-          info: {
-            mode: 'official',
-            baseUrl: `${officialOrigin}/hooks/`,
-            unavailable: null,
-          },
-          route: {
-            kind: 'official',
-            url: officialOrigin,
-            token: input.officialAccessToken,
-            pin: null,
-          },
-        }
+        return officialResult()
       }
       return {
         info: {
@@ -207,21 +263,9 @@ export function resolveBotWebhookRoute(
         route: null,
       }
     }
-    // Capabilities not probed yet: prefer official if available & enabled; otherwise wait or use own-relay once probed.
+    // Capabilities not probed yet: fall back to official connectors if available & enabled.
     if (officialAvailable && input.officialRelayEnabled) {
-      return {
-        info: {
-          mode: 'official',
-          baseUrl: `${officialOrigin}/hooks/`,
-          unavailable: null,
-        },
-        route: {
-          kind: 'official',
-          url: officialOrigin,
-          token: input.officialAccessToken,
-          pin: null,
-        },
-      }
+      return officialResult()
     }
     return {
       info: {
@@ -234,19 +278,7 @@ export function resolveBotWebhookRoute(
   }
 
   if (officialAvailable) {
-    return {
-      info: {
-        mode: 'official',
-        baseUrl: `${officialOrigin}/hooks/`,
-        unavailable: null,
-      },
-      route: {
-        kind: 'official',
-        url: officialOrigin,
-        token: input.officialAccessToken,
-        pin: null,
-      },
-    }
+    return officialResult()
   }
 
   return {

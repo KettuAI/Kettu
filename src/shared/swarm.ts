@@ -1677,3 +1677,64 @@ export function deriveSwarmBoardMessages(
     }
   })
 }
+
+/** Visibility state for the two stacked sections in the unified Swarm pane. */
+export interface SwarmPaneVisibility {
+  lanesOpen: boolean
+  boardOpen: boolean
+}
+
+export const DEFAULT_SWARM_PANE_VISIBILITY: SwarmPaneVisibility = {
+  lanesOpen: true,
+  boardOpen: false,
+}
+
+/** Resolves effective visibility flags for a Swarm pane using defaults when unset. */
+export function resolveSwarmPaneVisibility(
+  lanesOpen: boolean | undefined,
+  boardOpen: boolean | undefined,
+): SwarmPaneVisibility {
+  return {
+    lanesOpen: lanesOpen ?? DEFAULT_SWARM_PANE_VISIBILITY.lanesOpen,
+    boardOpen: boardOpen ?? DEFAULT_SWARM_PANE_VISIBILITY.boardOpen,
+  }
+}
+
+/** Toggles the member lanes section while preserving the message board state. */
+export function toggleSwarmLanesVisibility(current: SwarmPaneVisibility): SwarmPaneVisibility {
+  return { ...current, lanesOpen: !current.lanesOpen }
+}
+
+/** Toggles the shared message board section while preserving the member lanes state. */
+export function toggleSwarmBoardVisibility(current: SwarmPaneVisibility): SwarmPaneVisibility {
+  return { ...current, boardOpen: !current.boardOpen }
+}
+
+/** Ensures the member lanes section is expanded when revealing a pending approval from the thread. */
+export function revealSwarmApprovalVisibility(current: SwarmPaneVisibility): SwarmPaneVisibility {
+  return current.lanesOpen ? current : { ...current, lanesOpen: true }
+}
+
+/** Ensures the shared message board is expanded when jumping to messages from a lane tooltip. */
+export function revealSwarmMessagesVisibility(current: SwarmPaneVisibility): SwarmPaneVisibility {
+  return current.boardOpen ? current : { ...current, boardOpen: true }
+}
+
+export interface SwarmLanesCollapsedSummary {
+  memberCount: number
+  workingCount: number
+  needsYouCount: number
+  status: 'needs' | 'running' | 'done'
+}
+
+/** Summarizes member count and active state for the compact single-line collapsed lanes bar. */
+export function deriveSwarmLanesCollapsedSummary(
+  lanes: Pick<SwarmLanesResult, 'agents' | 'workingCount' | 'needsYouCount'>,
+): SwarmLanesCollapsedSummary {
+  const memberCount = lanes.agents.length
+  const workingCount = Math.max(0, lanes.workingCount)
+  const needsYouCount = Math.max(0, lanes.needsYouCount)
+  const status: SwarmLanesCollapsedSummary['status'] =
+    needsYouCount > 0 ? 'needs' : workingCount > 0 ? 'running' : 'done'
+  return { memberCount, workingCount, needsYouCount, status }
+}

@@ -182,6 +182,8 @@
     "computer_scroll": "在应用中滚动",
     "computer_drag": "在应用中拖动",
     "computer_invoke_menu": "选择菜单项",
+    "computer_screen_snapshot": "截取整屏画面",
+    "computer_screen_act": "整屏键鼠操作",
     "list_memories": "列出记忆",
     "read_memory": "读取记忆",
     "remember": "记住",
@@ -566,7 +568,8 @@
   "computerBar": {
     "waiting": "等你允许使用 <app>{{app}}</app>",
     "stopping": "正在收回电脑…",
-    "stopLabel": "这一轮不再使用电脑，回合继续"
+    "stopLabel": "这一轮不再使用电脑，回合继续",
+    "viewRemoteScreen": "查看画面"
   },
   "computerPane": {
     "title": "电脑",
@@ -586,7 +589,15 @@
     "noPermissionHint": "在系统设置里允许，然后退出并重新打开 Kettu。",
     "allow": "打开系统设置",
     "retry": "重试",
-    "elsewhere": "只有在智能体使用其应用的那台电脑上才能显示窗口。"
+    "elsewhere": "只有在智能体使用其应用的那台电脑上才能显示窗口。",
+    "remoteTitle": "{{agent}} 正在操作 {{host}}",
+    "remoteHint": "打开远程桌面即可实时观看或接管 {{host}} 的屏幕。",
+    "openRemoteDesktop": "打开远程桌面",
+    "remoteConnecting": "正在连接 {{host}} 的实时画面…",
+    "remoteRelayBlocked": "远程桌面视频流禁走官方免费中继；请通过局域网/VPN、P2P 或自建中继以实时旁观 {{host}}。",
+    "remoteWatchNote": "正在实时旁观 {{host}}；点击「接管」即可直接在画面中操作。",
+    "remoteInteractiveNote": "你正在直接操控 {{host}}；完成后点击「交回」或「完成」即可继续。",
+    "remoteDisplayLabel": "显示器 {{index}}"
   },
   "computerSetup": {
     "label": "设置 Computer use",
@@ -1389,6 +1400,7 @@
       "notSignedIn": "未登录",
       "signedOut": "已退出 · 登录后使用",
       "noProvider": "未配置模型厂商 · 配置后使用",
+      "noModelSources": "未启用任何模型来源 · 前往智能体设置启用",
       "failed": "启动失败",
       "needsUpdate": "{{problem}} · 点击更新",
       "needsFix": "{{problem}} · 点击解决",
@@ -1413,8 +1425,7 @@
         "failed": "失败",
         "signIn": "登录",
         "addProvider": "配置厂商",
-        "signInEnding": "登录快到期",
-        "signInEnded": "登录可能已过期",
+        "noModelSources": "无模型来源",
         "installing": "正在安装…",
         "setsUp": "待配置",
         "noBalance": "余额用完",
@@ -1707,6 +1718,14 @@
     "outOfCredit": {
       "details": "详情",
       "copy": "复制原始信息"
+    },
+    "turnFailedRecovered": {
+      "summary": "上一轮曾出错，已恢复",
+      "expand": "展开详情",
+      "collapse": "收起详情",
+      "dismiss": "永久关闭此提示",
+      "dismissFailed": "没能关闭错误提示",
+      "copy": "复制错误信息"
     },
     "configWarning": {
       "title": "Codex 配置警告",
@@ -2104,6 +2123,11 @@
     "current": "当前",
     "branchesFailed": "没能列出分支：{{message}}",
     "branchName": "分支名",
+    "branchPrefix": "分支前缀",
+    "prefixPlaceholder": "前缀",
+    "prefixHint": "点击修改分支前缀",
+    "prefixSaveFailed": "没能保存分支前缀：{{message}}",
+    "prefixForbidden": "只有这台电脑的主人能修改分支前缀，除非主人允许已配对的设备使用终端。",
     "namedForYou": "由 Kettu 起名",
     "nameHelp": "可以不填。不填时 Kettu 按第一条消息起英文名，比如 <code>{{example}}</code>。",
     "branchInvalid": "Git 不接受这个分支名：不能有空格、..、~ ^ : ? * [ \\ 这些字符，也不能以 - 开头。",
@@ -3183,6 +3207,9 @@
       "branch": "独立克隆"
     },
     "lanes": {
+      "collapse": "收起成员泳道",
+      "expand": "展开成员泳道",
+      "members_other": "{{count}} 名成员",
       "running": "{{count}} 运行中",
       "needsYou_other": "{{count}} 需要你",
       "done": "已完成",

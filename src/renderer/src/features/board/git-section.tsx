@@ -15,10 +15,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { GitStatus, PullRequest } from '@shared/git'
+import { evaluateBoardPrAction, type GitStatus, type PullRequest } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
@@ -142,8 +143,7 @@ export function BoardGitSectionContent({
       ? `${t('git.pull')} ${t('git.behind', { count: behind })}`
       : t('git.pull')
 
-  const prEnabled =
-    !!branchPr || (!status.head.detached && !!status.head.oid && !!status.remote && !busy)
+  const prAction = evaluateBoardPrAction(status, branchPr, busy)
   const diffLabel = dirtyCount > 0 ? t('git.diffCount', { count: dirtyCount }) : t('git.diff')
 
   const opName = status.operation
@@ -160,6 +160,35 @@ export function BoardGitSectionContent({
     }
     return tg(`reason.${reason}`)
   }
+
+  const prLabel = branchPr ? t('git.openPr', { number: branchPr.number }) : t('git.createPr')
+  const prTooltip = (() => {
+    switch (prAction.kind) {
+      case 'open-existing':
+        return prLabel
+      case 'open-create':
+        return prAction.unpublished ? t('git.createPrUnpublishedHint') : t('git.createPr')
+      case 'default-branch-guide':
+        return t('git.createPrDefaultBranchGuideHint', { branch: prAction.defaultBranch })
+      case 'disabled':
+        switch (prAction.reason) {
+          case 'busy':
+            return tg('sync.waiting')
+          case 'noBranch':
+            return tg('reason.noBranch')
+          case 'noRemote':
+            return tg('reason.noRemote')
+          case 'operation':
+            return tg('reason.operation', { operation: opName })
+          case 'defaultBranchClean':
+            return t('git.createPrDefaultBranchCleanHint', {
+              branch: status.defaultBranch ?? currentBranch,
+            })
+          case 'defaultBranch':
+            return t('git.createPrDefaultBranchHint')
+        }
+    }
+  })()
 
   const openPane = (request: Omit<OpenGitPane, 'panel'>): void => {
     setHoverOpen(false)
@@ -331,21 +360,33 @@ export function BoardGitSectionContent({
           <span>{pushLabel}</span>
         </button>
 
-        <button
-          type="button"
-          className="kb-git-btn"
-          disabled={!prEnabled}
-          onClick={() =>
-            openGitPane(repoKey, {
-              tab: 'pr',
-              panel: sessionId,
-              repoRoot: status.repo?.root,
-            })
-          }
-        >
-          <PaneIcon icon={GitPullRequestIcon} size={12} />
-          <span>{branchPr ? t('git.openPr', { number: branchPr.number }) : t('git.createPr')}</span>
-        </button>
+        {prAction.enabled ? (
+          <button
+            type="button"
+            className="kb-git-btn"
+            title={prTooltip}
+            onClick={() =>
+              openGitPane(repoKey, {
+                tab: 'pr',
+                panel: sessionId,
+                repoRoot: status.repo?.root,
+              })
+            }
+          >
+            <PaneIcon icon={GitPullRequestIcon} size={12} />
+            <span>{prLabel}</span>
+          </button>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger render={<span className="kb-git-btn-wrap" />}>
+              <button type="button" className="kb-git-btn" disabled title={prTooltip}>
+                <PaneIcon icon={GitPullRequestIcon} size={12} />
+                <span>{prLabel}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{prTooltip}</TooltipContent>
+          </Tooltip>
+        )}
 
         <button
           type="button"

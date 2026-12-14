@@ -5,8 +5,16 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
+import {
+  agent as acpAgent,
+  methods as acpMethods,
+  RequestError as AcpRequestError,
+} from '@agentclientprotocol/sdk/unstable'
 import type { ThreadEntry } from '@shared/thread'
+import { DualAcpConnection } from '../acp/negotiate'
+import { inProcessTransport } from '../acp/connection'
 import { ClaudeConnection } from '../claude/connection'
+import { rewindForkAnchor } from '../sessions'
 import type { TranscriptRecord } from '../claude/rewind'
 import { ClineConnection } from '../cline/connection'
 import { METHOD as CLINE_METHOD } from '../cline/protocol'
@@ -2499,4 +2507,574 @@ it('clears bad Claude rewind state and lets subsequent messages succeed when jso
   await send('three continues')
   expect(said(window.entries(id))).toContain('three continues')
   expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+})
+
+it('preserves Claude Code Fable 5.2 model and effort across rewind instead of reverting to Haiku 5.5 / Xhigh (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  // User settings default to Haiku 5.5 + Xhigh; session explicitly uses Fable 5.2 + medium.
+  claude.sdk.settings = { model: 'haiku', effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+    options: { model: 'fable', effort: 'medium' },
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const modelOf = () => window.thread(id).session.config.find((o) => o.id === 'model')
+  const effortOf = () => window.thread(id).session.config.find((o) => o.id === 'effort')
+  expect(modelOf()?.value).toBe('fable')
+  expect(effortOf()?.value).toBe('medium')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('first prompt')
+  await send('second prompt')
+
+  // Simulate Claude CLI reopening with full model id `claude-fable-5-2` instead of alias `fable`.
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  // 1. Rewind to prompt #2 (forked resume) and resend: must preserve Fable 5.2 + medium.
+  const second = entryOf(window, id, 'second prompt')
+  await window.request('sessions.rewind', { sessionId: id, entryId: second.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  await send('second edited')
+
+  expect(modelOf()?.value).toBe('claude-fable-5-2')
+  expect(modelOf()?.choices?.find((c) => c.value === 'claude-fable-5-2')?.name).toBe('Fable 5.2')
+  expect(modelOf()?.choices?.some((c) => c.name === 'fable')).toBe(false)
+  expect(effortOf()?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+
+  // 2. Rewind to prompt #1 (renewed fresh session) and resend: must also preserve Fable 5.2 + medium.
+  const first = entryOf(window, id, 'first prompt')
+  await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 2)
+  await send('first edited')
+
+  expect(modelOf()?.value).toBe('claude-fable-5-2')
+  expect(effortOf()?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})
+
+it('resolves first click on alias fable while closed/rewound to Fable 5.2 immediately without lowercase fable (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  claude.sdk.settings = { model: 'haiku', effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'initial turn' }],
+  })
+  await window.until(
+    () =>
+      said(window.entries(id)).includes('initial turn') && window.summary(id)?.status === 'ready',
+  )
+
+  const initial = entryOf(window, id, 'initial turn')
+  await window.request('sessions.rewind', { sessionId: id, entryId: initial.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+
+  // Reopened process now lists `claude-fable-5-2` instead of alias `fable`, while the closed
+  // composer menu still displays pre-attach choice `fable` (Fable 5.2).
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  // First click sends pre-attach value 'fable'; host must resolve to 'claude-fable-5-2' immediately.
+  await window.request('sessions.setConfigOption', {
+    sessionId: id,
+    optionId: 'model',
+    value: 'fable',
+  })
+  await window.until(
+    () =>
+      window.thread(id).session.config.find((o) => o.id === 'model')?.value === 'claude-fable-5-2',
+  )
+  const modelOpt = window.thread(id).session.config.find((o) => o.id === 'model')
+  expect(modelOpt?.value).toBe('claude-fable-5-2')
+  expect(modelOpt?.choices?.find((c) => c.value === 'claude-fable-5-2')?.name).toBe('Fable 5.2')
+  expect(modelOpt?.choices?.some((c) => c.value === 'fable' || c.name === 'fable')).toBe(false)
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})
+
+it('preserves concrete Fable 5.2 across rewind when default drifted to Haiku 5.5 (#5838)', async () => {
+  const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+  const claude = await scriptedClaude()
+  // Initially default resolves to Fable 5.2 (medium).
+  claude.sdk.init = {
+    commands: [],
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Default (recommended)',
+        description: 'Fable 5.2',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'fable',
+        resolvedModel: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+    account: { email: 'ada@example.com', subscriptionType: 'max', apiProvider: 'firstParty' },
+    fast_mode_state: 'off',
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('turn one')
+  await send('turn two')
+
+  // Before rewind re-attaches, default drifts to Haiku 5.5 + Xhigh.
+  claude.sdk.settings = { effortLevel: 'xhigh' }
+  claude.sdk.init = {
+    ...claude.sdk.init,
+    models: [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'Strongest',
+        supportsEffort: true,
+        supportedEffortLevels: [...ALL_LEVELS],
+      },
+    ],
+  }
+
+  const second = entryOf(window, id, 'turn two')
+  await window.request('sessions.rewind', { sessionId: id, entryId: second.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  await send('turn two edited')
+
+  const modelOpt = window.thread(id).session.config.find((o) => o.id === 'model')
+  const effortOpt = window.thread(id).session.config.find((o) => o.id === 'effort')
+  expect(modelOpt?.value).toBe('claude-fable-5-2')
+  expect(effortOpt?.value).toBe('medium')
+  expect(
+    claude.sdk.last.calls.some(
+      (call) => call.method === 'setModel' && call.args[0] === 'claude-fable-5-2',
+    ),
+  ).toBe(true)
+})
+
+it('rewinds an Antigravity 1.5.28+ session via native turn-level session/fork, resets first message, and surfaces rewind.noPoint on missing or -32602 anchors (#5714)', async () => {
+  let nextSession = 0
+  let nextStep = 0
+  let emitMessageId = true
+  let rejectInvalidPoint = false
+  const newCalls: string[] = []
+  const forkCalls: Array<{ sessionId: string; _meta?: unknown; into: string }> = []
+  const resumedCalls: string[] = []
+
+  const modelConfigOption = {
+    type: 'select' as const,
+    id: 'model',
+    name: 'Model',
+    category: 'model' as const,
+    currentValue: 'gemini-4-neon',
+    options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+  }
+
+  const agyDriver: HostedDriver = {
+    kind: 'hosted',
+    connect: (context) => {
+      const app = acpAgent({ name: 'agy-1.5.28-test' })
+        .onRequest(acpMethods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { resume: {}, close: {}, fork: {} },
+          },
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' },
+          authMethods: [],
+        }))
+        .onRequest(acpMethods.agent.session.new, () => {
+          const sid = `agy-s-${++nextSession}`
+          newCalls.push(sid)
+          return { sessionId: sid, configOptions: [modelConfigOption] }
+        })
+        .onRequest(acpMethods.agent.session.resume, (ctx) => {
+          const sid = (ctx.params as { sessionId: string }).sessionId
+          resumedCalls.push(sid)
+          return { configOptions: [modelConfigOption] }
+        })
+        .onRequest(acpMethods.agent.session.close, () => ({}))
+        .onRequest(acpMethods.agent.session.fork, (ctx) => {
+          const params = ctx.params as { sessionId: string; _meta?: unknown }
+          if (rejectInvalidPoint) {
+            throw new AcpRequestError(-32602, 'Fork point step not found')
+          }
+          const into = `agy-fork-${++nextSession}`
+          forkCalls.push({ sessionId: params.sessionId, _meta: params._meta, into })
+          return { sessionId: into, configOptions: [modelConfigOption] }
+        })
+        .onRequest(acpMethods.agent.session.prompt, async (ctx) => {
+          const params = ctx.params as {
+            sessionId: string
+            prompt: Array<{ type: string; text?: string }>
+          }
+          const text =
+            params.prompt
+              .filter((b): b is { type: 'text'; text: string } => b.type === 'text' && !!b.text)
+              .at(-1)?.text ?? ''
+          const stepId = `step-${++nextStep}`
+          await ctx.client.notify(acpMethods.client.session.update, {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              ...(emitMessageId ? { messageId: stepId } : {}),
+              content: { type: 'text', text: `reply to ${text}` },
+            },
+          })
+          return { stopReason: 'end_turn' as const }
+        })
+
+      return DualAcpConnection.connect(inProcessTransport(app), {
+        ...context.hooks,
+        agentId: context.def.id,
+        name: context.def.name,
+        protocol: 1,
+        agyAppDataDir: async () => 'antigravity-cli',
+      })
+    },
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['antigravity'],
+    protocols: { antigravity: 'acp' },
+    programVersions: { antigravity: '1.5.28' },
+    drivers: { acp: agyDriver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'antigravity',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const [status] = (await window.request('agents.list', undefined)).filter(
+    (a) => a.id === 'antigravity',
+  )
+  expect(status?.capabilities.rewind).toBe(true)
+  expect(status?.capabilities.rewindFiles).toBeUndefined()
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () =>
+        window
+          .entries(id)
+          .some((e) => e.kind === 'agent' && e.markdown.includes(`reply to ${text}`)) &&
+        window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('first')
+  await send('second')
+  const origSessionId = window.thread(id).session.acpSessionId!
+  const two = entryOf(window, id, 'second')
+
+  // 1) Rewind enters edit state and putBack restores with zero fork RPCs.
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  expect(said(window.entries(id))).toEqual(['first'])
+  expect(forkCalls).toHaveLength(0)
+  await window.request('sessions.putBack', { sessionId: id })
+  await window.until(() => said(window.entries(id)).includes('second'))
+  expect(forkCalls).toHaveLength(0)
+
+  // 2) Scenario B: rewind to turn 2 and send edited prompt -> forks at turn 1 reply via forkPointMeta.
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  await send('second edited')
+  expect(forkCalls).toHaveLength(1)
+  expect(forkCalls[0]!.sessionId).toBe(origSessionId)
+  expect(forkCalls[0]!._meta).toMatchObject({
+    jetbrains: {
+      air: {
+        fork: {
+          version: 1,
+          messageId: 'step-1',
+          messageOccurrence: 1,
+        },
+      },
+    },
+  })
+  const forkedId = forkCalls[0]!.into
+  expect(window.thread(id).session.acpSessionId).toBe(forkedId)
+  expect(resumedCalls).toContain(forkedId)
+
+  // 3) Scenario C (-32602): upstream rejects fork point -> restores turns and surfaces rewind.noPoint.
+  rejectInvalidPoint = true
+  const twoEdited = entryOf(window, id, 'second edited')
+  await window.request('sessions.rewind', { sessionId: id, entryId: twoEdited.id, draft: [] })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'will fail' }],
+  })
+  await window.until(
+    () =>
+      window.thread(id).session.rewound === null &&
+      said(window.entries(id)).includes('second edited') &&
+      window.entries(id).some((e) => e.kind === 'notice' && e.severity === 'error'),
+  )
+  rejectInvalidPoint = false
+
+  // 4) Scenario A: rewind to first user message -> resets to empty sessionId and opens fresh session.
+  const first = entryOf(window, id, 'first')
+  const newCountBefore = newCalls.length
+  await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
+  await send('fresh start')
+  expect(newCalls.length).toBe(newCountBefore + 1)
+  expect(window.thread(id).session.acpSessionId).toBe(newCalls.at(-1))
+
+  // 5) Scenario C (missing messageId anchor): reply without messageId -> rewind to turn 2 fails cleanly.
+  emitMessageId = false
+  await send('no anchor turn')
+  emitMessageId = true
+  await send('after no anchor')
+  const afterNoAnchor = entryOf(window, id, 'after no anchor')
+  await window.request('sessions.rewind', { sessionId: id, entryId: afterNoAnchor.id, draft: [] })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'should reject missing anchor' }],
+  })
+  await window.until(
+    () =>
+      window.thread(id).session.rewound === null &&
+      said(window.entries(id)).includes('after no anchor') &&
+      window.entries(id).some((e) => e.kind === 'notice' && e.severity === 'error'),
+  )
+})
+
+it('computes rewindForkAnchor accurately for first turn, post-takeover first turn, middle turns, and missing anchors (#5714)', () => {
+  const entries: ThreadEntry[] = [
+    { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'old one' }] },
+    { kind: 'agent', id: 'm:old-1', markdown: 'same reply', attachments: [], streaming: false },
+    {
+      kind: 'takeover',
+      id: 'tk1',
+      agentId: 'antigravity',
+      turns: 1,
+      omitted: 0,
+      carried: 'summary',
+      after: 'm:old-1',
+    },
+    { kind: 'user', id: 'u2', content: [{ type: 'text', text: 'first after switch' }] },
+    { kind: 'agent', id: 'm:new-1', markdown: 'same reply', attachments: [], streaming: false },
+    { kind: 'user', id: 'u3', content: [{ type: 'text', text: 'second after switch' }] },
+    { kind: 'agent', id: 'e:no-id', markdown: 'legacy reply', attachments: [], streaming: false },
+    { kind: 'user', id: 'u4', content: [{ type: 'text', text: 'third after switch' }] },
+  ]
+  const thread = {
+    order: entries.map((e) => e.id),
+    byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+  }
+  const emptyRecord = {}
+
+  // First user message after takeover resets to an empty underlying session.
+  expect(rewindForkAnchor(thread, emptyRecord, 3)).toEqual({
+    isFirst: true,
+    previousForkPoint: null,
+  })
+  // Second user message after takeover anchors on m:new-1 with occurrence 1 (ignoring pre-takeover).
+  expect(rewindForkAnchor(thread, emptyRecord, 5)).toEqual({
+    isFirst: false,
+    previousForkPoint: { messageId: 'new-1', text: 'same reply', occurrence: 1 },
+  })
+  // Third user message after a reply with no native messageId reports null previousForkPoint.
+  expect(rewindForkAnchor(thread, emptyRecord, 7)).toEqual({
+    isFirst: false,
+    previousForkPoint: null,
+  })
 })

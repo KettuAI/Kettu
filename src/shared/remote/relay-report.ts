@@ -2,9 +2,18 @@
 // connected through each and how often that failed, sent to the main relay once the day is over,
 // with no host or device id. Imports nothing of Node.js, since browsers run it too.
 
+import type { P2pFailureReason } from './p2p'
 import { percentiles } from './relay-regions'
 
 export type ReportApp = 'desktop' | 'daemon' | 'web' | 'ios'
+
+export interface P2pDayStats {
+  attempts: number
+  opened: number
+  failedTimeout?: number
+  failedSymmetricNat?: number
+  failedUdpBlocked?: number
+}
 
 export interface RegionReport {
   id: string
@@ -22,7 +31,7 @@ export interface RelayReportBody {
   day: string
   app: ReportApp
   regions: RegionReport[]
-  p2p: { attempts: number; opened: number }
+  p2p: P2pDayStats
 }
 
 interface RegionDay {
@@ -35,7 +44,7 @@ interface RegionDay {
 export interface DayStats {
   day: string
   regions: Record<string, RegionDay>
-  p2p: { attempts: number; opened: number }
+  p2p: P2pDayStats
 }
 
 /** What is kept between runs. */
@@ -68,8 +77,36 @@ export function dayBefore(day: string): string {
   return localDay(new Date(year, month - 1, date - 1, 12).getTime())
 }
 
+/** Upper bound per daily P2P counter matching the report endpoint schema. */
+const MAX_P2P_COUNT = 1_000_000
+
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+const p2pCount = (value: unknown): number => (isCount(value) ? Math.min(value, MAX_P2P_COUNT) : 0)
+
+function normalizeP2pStats(value: unknown): P2pDayStats {
+  const { attempts, opened, failedTimeout, failedSymmetricNat, failedUdpBlocked } = (value ??
+    {}) as Record<string, unknown>
+  const parsedAttempts = p2pCount(attempts)
+  let remaining = parsedAttempts
+  const take = (raw: unknown): number => {
+    const count = Math.min(p2pCount(raw), remaining)
+    remaining -= count
+    return count
+  }
+  const parsedOpened = take(opened)
+  const parsedTimeout = take(failedTimeout)
+  const parsedSymmetric = take(failedSymmetricNat)
+  const parsedUdpBlocked = take(failedUdpBlocked)
+  return {
+    attempts: parsedAttempts,
+    opened: parsedOpened,
+    ...(parsedTimeout > 0 ? { failedTimeout: parsedTimeout } : {}),
+    ...(parsedSymmetric > 0 ? { failedSymmetricNat: parsedSymmetric } : {}),
+    ...(parsedUdpBlocked > 0 ? { failedUdpBlocked: parsedUdpBlocked } : {}),
+  }
+}
 
 function parseDay(value: unknown): DayStats | null {
   if (typeof value !== 'object' || value === null) return null
@@ -84,11 +121,10 @@ function parseDay(value: unknown): DayStats | null {
     }
     kept[id] = { rtts: rtts.filter(isCount).slice(-MAX_SAMPLES), connects, failures }
   }
-  const { attempts, opened } = (p2p ?? {}) as Record<string, unknown>
   return {
     day,
     regions: kept,
-    p2p: { attempts: isCount(attempts) ? attempts : 0, opened: isCount(opened) ? opened : 0 },
+    p2p: normalizeP2pStats(p2p),
   }
 }
 
@@ -116,7 +152,20 @@ export function reportBody(stats: DayStats, app: ReportApp): RelayReportBody {
       failures: entry.failures,
     })
   }
-  return { v: 1, day: stats.day, app, regions, p2p: { ...stats.p2p } }
+  const p2p = normalizeP2pStats(stats.p2p)
+  return {
+    v: 1,
+    day: stats.day,
+    app,
+    regions,
+    p2p: {
+      attempts: p2p.attempts,
+      opened: p2p.opened,
+      ...(p2p.failedTimeout ? { failedTimeout: p2p.failedTimeout } : {}),
+      ...(p2p.failedSymmetricNat ? { failedSymmetricNat: p2p.failedSymmetricNat } : {}),
+      ...(p2p.failedUdpBlocked ? { failedUdpBlocked: p2p.failedUdpBlocked } : {}),
+    },
+  }
 }
 
 export interface RelayStatsOptions {
@@ -153,11 +202,20 @@ export class RelayStats {
     this.save()
   }
 
-  /** A direct connection tried by punching through NAT, opened or not. */
-  punched(opened: boolean): void {
+  /** A direct connection tried by punching through NAT, opened or not, with optional failure bucket. */
+  punched(opened: boolean, reason?: P2pFailureReason): void {
     const day = this.today()
+    if (day.p2p.attempts >= MAX_P2P_COUNT) return
     day.p2p.attempts++
-    if (opened) day.p2p.opened++
+    if (opened) {
+      day.p2p.opened++
+    } else if (reason === 'timeout') {
+      day.p2p.failedTimeout = (day.p2p.failedTimeout ?? 0) + 1
+    } else if (reason === 'symmetric_nat') {
+      day.p2p.failedSymmetricNat = (day.p2p.failedSymmetricNat ?? 0) + 1
+    } else if (reason === 'udp_blocked') {
+      day.p2p.failedUdpBlocked = (day.p2p.failedUdpBlocked ?? 0) + 1
+    }
     this.save()
   }
 

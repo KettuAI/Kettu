@@ -22,6 +22,7 @@ import {
   browserExtensionDownloadUrl,
   type ExternalBrowserSessionState,
   type ExternalChromeTabChoice,
+  type ExternalExtensionInstance,
   type SessionBrowserEngine,
 } from '@shared/browser'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
@@ -48,17 +49,30 @@ export function BrowserEngineSwitcher({
   connected,
   browserName,
   profileName,
+  instanceId,
   onSwitch,
+  onSelectProfile,
 }: {
   engine: SessionBrowserEngine
   connected: boolean
   browserName: string | null
   profileName?: string | null
+  instanceId?: string | null
   onSwitch(next: SessionBrowserEngine): void
+  onSelectProfile?(instanceId: string): void
 }) {
   const { t } = useTranslation('browser')
+  const [extensionInstances, setExtensionInstances] = useState<ExternalExtensionInstance[]>([])
+
   useEffect(() => {
     void loadSources().catch(() => {})
+  }, [])
+
+  const refreshInstances = useCallback(() => {
+    void window.kettu.browser
+      .externalStatus()
+      .then((next) => setExtensionInstances(next.extensionInstances))
+      .catch(() => {})
   }, [])
 
   const shortName = browserName ? shortBrowserName(browserName) : null
@@ -73,8 +87,18 @@ export function BrowserEngineSwitcher({
         ? (shortName ?? t('external.engineChrome'))
         : t('external.engineBuiltin')
 
+  const labelCounts = new Map<string, number>()
+  for (const inst of extensionInstances) {
+    const base = `${shortBrowserName(inst.browserName)} · ${inst.profileName}`
+    labelCounts.set(base, (labelCounts.get(base) ?? 0) + 1)
+  }
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) refreshInstances()
+      }}
+    >
       <DropdownMenuTrigger
         render={
           <button
@@ -105,17 +129,19 @@ export function BrowserEngineSwitcher({
             <span className="flex-1">{t('external.engineBuiltin')}</span>
             {engine === 'builtin' && <PaneIcon icon={Tick02Icon} size={14} />}
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => {
-              if (engine !== 'extension') onSwitch('extension')
-            }}
-          >
-            <BrowserMark browser={browserMarkId(browserName)} size={15} />
-            <span className="flex-1 truncate">
-              {engine === 'extension' ? extLabel : t('external.engineExtension')}
-            </span>
-            {engine === 'extension' && <PaneIcon icon={Tick02Icon} size={14} />}
-          </DropdownMenuItem>
+          {extensionInstances.length === 0 && (
+            <DropdownMenuItem
+              onClick={() => {
+                if (engine !== 'extension') onSwitch('extension')
+              }}
+            >
+              <BrowserMark browser={browserMarkId(browserName)} size={15} />
+              <span className="flex-1 truncate">
+                {engine === 'extension' ? extLabel : t('external.engineExtension')}
+              </span>
+              {engine === 'extension' && <PaneIcon icon={Tick02Icon} size={14} />}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             onClick={() => {
               if (engine !== 'autoconnect') onSwitch('autoconnect')
@@ -126,6 +152,48 @@ export function BrowserEngineSwitcher({
             {engine === 'autoconnect' && <PaneIcon icon={Tick02Icon} size={14} />}
           </DropdownMenuItem>
         </DropdownMenuGroup>
+        {extensionInstances.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{t('external.engineExtension')}</DropdownMenuLabel>
+              {extensionInstances.map((inst) => {
+                const baseLabel = `${shortBrowserName(inst.browserName)} · ${inst.profileName}`
+                const duplicate = (labelCounts.get(baseLabel) ?? 0) > 1
+                const isActive =
+                  engine === 'extension' &&
+                  (instanceId ? inst.instanceId === instanceId : inst.isDefault)
+                return (
+                  <DropdownMenuItem
+                    key={inst.instanceId}
+                    title={`${inst.browserName} · ${inst.profileName}`}
+                    onClick={() => {
+                      if (isActive) return
+                      if (onSelectProfile) onSelectProfile(inst.instanceId)
+                      else if (engine !== 'extension') onSwitch('extension')
+                    }}
+                  >
+                    <BrowserMark
+                      browser={browserMarkId(inst.browserId ?? inst.browserName)}
+                      size={15}
+                    />
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="truncate">{baseLabel}</span>
+                      {duplicate && (
+                        <span className="k-ext-menu-id">{inst.instanceId.slice(0, 6)}</span>
+                      )}
+                    </span>
+                    {extensionInstances.length > 1 && inst.isDefault && (
+                      <span className="k-ext-menu-tag">{t('external.defaultTag')}</span>
+                    )}
+                    <span className="k-ext-dot" data-live="true" />
+                    {isActive && <PaneIcon icon={Tick02Icon} size={14} />}
+                  </DropdownMenuItem>
+                )
+              })}
+            </DropdownMenuGroup>
+          </>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openSettings('browser')}>
           <PaneIcon icon={Settings02Icon} size={15} />
@@ -141,11 +209,13 @@ export function ExternalBrowserPanel({
   agentName,
   state,
   onSwitchEngine,
+  onSelectProfile,
 }: {
   sessionId: string
   agentName: string
   state: ExternalBrowserSessionState
   onSwitchEngine(next: SessionBrowserEngine): void
+  onSelectProfile?(instanceId: string): void
 }) {
   const { t, i18n } = useTranslation('browser')
   const [connecting, setConnecting] = useState(false)
@@ -213,7 +283,9 @@ export function ExternalBrowserPanel({
           connected={state.connected}
           browserName={state.browserName}
           profileName={state.profileName}
+          instanceId={state.instanceId}
           onSwitch={onSwitchEngine}
+          onSelectProfile={onSelectProfile}
         />
         <div className="flex items-center gap-1">
           <DropdownMenu

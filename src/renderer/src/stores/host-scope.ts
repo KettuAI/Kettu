@@ -694,6 +694,11 @@ function createScope(hostId: string): OtherScope {
     retryRelay: () => done(admin('remote.retryRelay')),
     measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),
+    addOwnRelay: (input) => admin('remote.addOwnRelay', input),
+    updateOwnRelay: (input) => admin('remote.updateOwnRelay', input),
+    removeOwnRelay: (id) => done(admin('remote.removeOwnRelay', { id })),
+    reorderRelays: (order) => done(admin('remote.reorderRelays', { order })),
+    setRelayMode: (mode) => done(admin('remote.setRelayMode', { mode })),
     userForwardsStatus: () =>
       admin('forwards.status').catch(() => ({
         enabled: settings.getState().settings.remote.allowUserForwards,
@@ -831,6 +836,8 @@ function createScope(hostId: string): OtherScope {
         queryAudit: (query) => admin('sshVault.queryAudit', { query }),
         exportAudit: () => admin('sshVault.exportAudit'),
         openConfig: () => Promise.resolve(),
+        chooseKeyFile: () => Promise.resolve(null),
+        inspectKeyFile: (filePath) => admin('sshVault.inspectKeyFile', { filePath }),
         onChanged: (listener) => listen('sshVault.changed', (event) => listener(event.snapshot)),
       },
     },

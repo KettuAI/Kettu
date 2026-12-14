@@ -13,7 +13,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useReducedMotionConfig } from 'motion/react'
 import {
@@ -37,13 +40,19 @@ import {
   type PreviewBlockMetric,
 } from '@shared/markdown-scroll-anchor'
 import {
+  MAX_TOC_WIDTH,
   MIN_TOC_HEADINGS,
+  MIN_TOC_WIDTH,
+  clampTocWidth,
+  dragTocWidth,
   extractMarkdownHeadings,
   findActiveHeadingId,
+  stepTocWidth,
   type HeadingScrollPosition,
   type MarkdownHeading,
 } from '@shared/markdown-toc'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
@@ -53,6 +62,7 @@ import {
   handleSessionLinkClick,
 } from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
+import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import {
   codeBlockHeads,
   codeHighlight,
@@ -77,6 +87,7 @@ import {
   syncGrantedHtmlImages,
 } from './markdown-reader-html-images'
 import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
+import { MarkdownFindBar } from './markdown-find-bar'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
 const codec = new DocumentCodec()
@@ -280,7 +291,11 @@ export default function MarkdownReader({
   const shell = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
+  const doc = useRef<HTMLElement>(null)
+  const tocResizerRef = useRef<HTMLDivElement>(null)
+  const tocDragCleanupRef = useRef<(() => void) | null>(null)
   const [shellWidth, setShellWidth] = useState(0)
+  const tocWidth = useTocWidth((s) => s.width)
   const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
   const lineRanges = useMemo(() => blockLineRanges(text, spans), [text, spans])
@@ -466,6 +481,7 @@ export default function MarkdownReader({
       onSelect(passage)
       if (!passage || !range || !root) return setSelected(null)
       const rect = range.getBoundingClientRect()
+      const firstLine = firstLineSelectionRect(range.getClientRects(), rect) ?? rect
       const origin = root.getBoundingClientRect()
       setSelected({
         passage,
@@ -475,6 +491,11 @@ export default function MarkdownReader({
           y: rect.top - origin.top,
           width: rect.width,
           height: rect.height,
+          bar: {
+            x: firstLine.left - origin.left,
+            y: firstLine.top - origin.top,
+            width: firstLine.width,
+          },
           range: range.cloneRange(),
         },
       })
@@ -569,10 +590,130 @@ export default function MarkdownReader({
   }, [hasToc, tocOpen, editor, parsedHeadings, resolveHeadingElement])
 
   const scheduleActiveHeading = useCallback(() => {
-    if (!hasToc || !tocOpen) return
+    if (!hasToc || !tocOpen || shell.current?.dataset.tocResizing !== undefined) return
     cancelAnimationFrame(tocFrameRef.current)
     tocFrameRef.current = requestAnimationFrame(syncActiveHeading)
   }, [hasToc, tocOpen, syncActiveHeading])
+
+  useEffect(() => {
+    if (!hasToc || !tocOpen || tocPopped) {
+      tocDragCleanupRef.current?.()
+    }
+  }, [hasToc, tocOpen, tocPopped])
+
+  useEffect(() => () => tocDragCleanupRef.current?.(), [])
+
+  const onTocResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    tocDragCleanupRef.current?.()
+    const shellEl = shell.current
+    const handle = tocResizerRef.current
+    if (!shellEl || !handle) return
+
+    event.preventDefault()
+    const pointerId = event.pointerId
+    try {
+      handle.setPointerCapture?.(pointerId)
+    } catch {
+      // Fall back to window listeners if pointer capture is unavailable for this pointer.
+    }
+
+    const shellRect = shellEl.getBoundingClientRect()
+    const scale =
+      shellEl.offsetWidth > 0 && shellRect.width > 0 ? shellRect.width / shellEl.offsetWidth : 1
+    const panelEl = shellEl.querySelector<HTMLElement>('.k-toc-panel[data-docked]')
+    const panelRect = panelEl?.getBoundingClientRect()
+    const startWidth =
+      panelRect && panelRect.width > 0
+        ? clampTocWidth(panelRect.width / (scale || 1))
+        : useTocWidth.getState().width
+    const startX = event.clientX
+    let latest = startWidth
+    let moved = false
+    let finished = false
+
+    shellEl.dataset.tocResizing = ''
+    handle.dataset.separator = 'active'
+    handle.setAttribute('aria-valuenow', String(startWidth))
+
+    const finish = (commit: boolean) => {
+      if (finished) return
+      finished = true
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      window.removeEventListener('keydown', onEscape, true)
+      tocDragCleanupRef.current = null
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) {
+          handle.releasePointerCapture?.(pointerId)
+        }
+      } catch {
+        // Ignore if capture was already released.
+      }
+      delete shellEl.dataset.tocResizing
+      delete handle.dataset.separator
+      const applied = commit && moved ? setTocWidth(latest) : useTocWidth.getState().width
+      shellEl.style.setProperty('--k-toc-width', `${applied}px`)
+      handle.setAttribute('aria-valuenow', String(applied))
+      scheduleActiveHeading()
+    }
+
+    // Update the CSS variable directly on pointermove (no rAF or React re-renders) for 120Hz drags.
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.isTrusted && moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = dragTocWidth(startWidth, (moveEvent.clientX - startX) / (scale || 1))
+      if (next === latest) return
+      moved = true
+      latest = next
+      shellEl.style.setProperty('--k-toc-width', `${next}px`)
+      handle.setAttribute('aria-valuenow', String(next))
+    }
+
+    const onUp = (upEvent: Event) => {
+      if (upEvent instanceof PointerEvent && upEvent.pointerId !== pointerId) return
+      finish(true)
+    }
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return
+      finish(false)
+    }
+    const onEscape = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      finish(false)
+    }
+
+    tocDragCleanupRef.current = () => finish(false)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
+    window.addEventListener('keydown', onEscape, true)
+  }
+
+  const onTocResizeDoubleClick = () => {
+    tocDragCleanupRef.current?.()
+    const next = resetTocWidth()
+    shell.current?.style.setProperty('--k-toc-width', `${next}px`)
+    tocResizerRef.current?.setAttribute('aria-valuenow', String(next))
+  }
+
+  const onTocResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = stepTocWidth(useTocWidth.getState().width, event.key, event.shiftKey)
+    if (next === undefined) return
+    event.preventDefault()
+    const applied = setTocWidth(next)
+    shell.current?.style.setProperty('--k-toc-width', `${applied}px`)
+    tocResizerRef.current?.setAttribute('aria-valuenow', String(applied))
+  }
 
   useEffect(() => {
     if (!hasToc || !tocOpen) return
@@ -682,7 +823,13 @@ export default function MarkdownReader({
   }
 
   return (
-    <div ref={shell} className="absolute inset-0 flex min-h-0 min-w-0 bg-app">
+    <div
+      ref={shell}
+      data-markdown-reader={viewKey}
+      className="absolute inset-0 flex min-h-0 min-w-0 bg-app"
+      style={{ '--k-toc-width': `${tocWidth}px` } as CSSProperties}
+    >
+      <MarkdownFindBar readerKey={viewKey} contentKey={text} viewportRef={box} contentRef={doc} />
       {hasToc && (
         <MarkdownTocPanel
           id={tocPanelId}
@@ -694,9 +841,27 @@ export default function MarkdownReader({
           onClose={() => onTocOpenChange?.(false)}
         />
       )}
+      {hasToc && tocOpen && !tocPopped && (
+        <div
+          ref={tocResizerRef}
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t('common:toc.resize')}
+          aria-valuemin={MIN_TOC_WIDTH}
+          aria-valuemax={MAX_TOC_WIDTH}
+          aria-valuenow={tocWidth}
+          title={t('common:toc.resizeHint')}
+          className="k-toc-resizer app-region-no-drag"
+          onPointerDown={onTocResizePointerDown}
+          onDoubleClick={onTocResizeDoubleClick}
+          onKeyDown={onTocResizeKeyDown}
+        />
+      )}
       <div
         ref={box}
-        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-app"
+        tabIndex={-1}
+        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-app outline-none"
         data-selectable=""
         onWheel={releasePickLock}
         onTouchStart={releasePickLock}
@@ -707,6 +872,7 @@ export default function MarkdownReader({
       >
         <div ref={page} className="kd-page">
           <article
+            ref={doc}
             className="kd-doc"
             data-mode="view"
             data-compact=""

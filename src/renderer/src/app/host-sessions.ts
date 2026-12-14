@@ -14,6 +14,7 @@ import {
   fromHostTerminalEvent,
   hostAt,
   learnSessionHosts,
+  qualifySessionBot,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -246,6 +247,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
   const kept = readJson<HostLists>(CACHE_KEY, {})
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
+    for (const summary of lists.sessions) qualifySessionBot(hostId, summary)
     learnSessionHosts(
       hostId,
       lists.sessions.map((summary) => summary.id),

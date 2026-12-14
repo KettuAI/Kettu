@@ -31,8 +31,14 @@ export const REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES = 65_536
 /** Length header bytes for `rd/control` framing (uint32 Big-Endian). */
 export const REMOTE_DESKTOP_CONTROL_HEADER_BYTES = 4
 
-/** Maximum unacknowledged video frames per viewer on the JSON/base64 RPC path. */
+/** Maximum unacknowledged video frames per viewer on the JSON/base64 RPC path (legacy constant). */
 export const REMOTE_DESKTOP_MAX_IN_FLIGHT_FRAMES = 2
+
+/** Extreme runaway unacked frame ceiling on the RPC path before dropping cleanly to the next IDR once. */
+export const REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES = 45
+
+/** Maximum underlying Data Lane / SCTP send buffer bytes before dropping whole delta frames to next IDR once. */
+export const REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES = 1_572_864
 
 /** Maximum display index allowed in the 24-byte video packet header. */
 export const REMOTE_DESKTOP_MAX_DISPLAY_INDEX = 15
@@ -100,8 +106,12 @@ export const REMOTE_DESKTOP_CLOSE_REASONS = [
   'kicked_by_owner',
   'plugin_stopped',
   'disabled',
+  'idle_timeout',
 ] as const
 export type RemoteDesktopCloseReason = (typeof REMOTE_DESKTOP_CLOSE_REASONS)[number]
+
+/** Idle keep-alive timeout before a suspended background viewer session disconnects automatically. */
+export const REMOTE_DESKTOP_IDLE_SUSPEND_MS = 5 * 60_000
 
 export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
 export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]
@@ -136,23 +146,43 @@ export interface RemoteDesktopDisplay {
   primary: boolean
 }
 
+export type RemoteDesktopRouteKind =
+  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay'
+
+export type RemoteDesktopTransportHint = 'direct' | 'p2p' | 'relay'
+
 export interface RemoteDesktopControllerInfo {
   viewerId: string
   deviceId: string
   deviceName: string
-  via: 'direct' | 'relay' | 'local'
+  via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Distinguishes human viewers from automated `caller.kind = 'agent'` vision sessions. */
+  callerKind?: 'local' | 'remote' | 'agent'
+  /** Present when `callerKind === 'agent'`. */
+  agentName?: string
+  /** Display name of the paired computer driving an automated session, when cross-host. */
+  sourceHostName?: string
 }
 
 export interface RemoteDesktopAgentOperator {
   sessionId: string
   agentName: string
+  /** Display name of the paired computer whose local Agent is automating this host, if cross-host. */
+  sourceHostName?: string
+  /** Origin session id on the paired computer, if cross-host. */
+  sourceSessionId?: string
 }
 
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
 export interface RemoteDesktopIndicatorState {
   mode: RemoteDesktopMode
+  deviceId?: string
   deviceName: string
   viewerCount: number
+  /** Present when the active controller is an Agent using Remote Desktop full-screen vision. */
+  agentName?: string
+  /** Present when a paired computer's Agent holds control via Remote Desktop vision. */
+  sourceHostName?: string
 }
 
 export interface RemoteDesktopHostStatus {
@@ -175,6 +205,43 @@ export interface RemoteDesktopOpenParams {
   codec?: RemoteDesktopCodec
   displayIndex?: number
   mapPrimaryModifier?: boolean
+  /** Request local cursor rendering (`cursorIncluded === false` on video frames); defaults to `true`. */
+  localCursor?: boolean
+}
+
+export interface RemoteDesktopIdrReasons {
+  initial: number
+  reconfigure: number
+  viewerRequest: number
+  postEncodeDrop: number
+}
+
+export interface RemoteDesktopFrameTiming {
+  captureToEncodeMs: number
+  encodeMs: number
+  encodeToSendMs: number
+  sendMs: number
+}
+
+/** Periodic (~1 Hz) encoder and transport diagnostics emitted by the native Remote Desktop plugin. */
+export interface RemoteDesktopSessionStats {
+  fps: number
+  bitrateBps: number
+  estimatedBandwidthBps: number
+  width: number
+  height: number
+  rttMs: number
+  minRttMs: number
+  queueDelayMs: number
+  decodeMs: number
+  inFlightFrames: number
+  inFlightBytes: number
+  droppedFrames: number
+  keyframesLastMinute: number
+  idrReasons: RemoteDesktopIdrReasons
+  timing: RemoteDesktopFrameTiming
+  hardware: boolean
+  localCursor: boolean
 }
 
 export interface RemoteDesktopOpenResult {
@@ -232,15 +299,97 @@ export type RemoteDesktopHostToPluginControl =
       codec: RemoteDesktopCodec
       displayIndex: number
       mapPrimaryModifier: boolean
+      localCursor?: boolean
+      transportHint?: RemoteDesktopTransportHint
     }
   | { type: 'session.setMode'; mode: RemoteDesktopMode }
   | { type: 'session.setQuality'; quality: RemoteDesktopQuality }
   | { type: 'session.selectDisplay'; displayIndex: number }
   | { type: 'session.setModifierMap'; mapPrimaryModifier: boolean }
+  | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'video.pause'; paused: boolean }
   | { type: 'video.requestKeyframe' }
-  | { type: 'video.ack'; seq: number; decodeMs?: number }
+  | {
+      type: 'video.ack'
+      seq: number
+      /** Viewer monotonic receive timestamp in microseconds (immediate receive-ack). */
+      recvAtUs?: number
+      /** Wire packet byte length received for BWE estimation. */
+      bytes?: number
+      /** Optional decode latency reported asynchronously after decode completes. */
+      decodeMs?: number
+    }
   | { type: 'input'; event: RemoteDesktopInputEvent }
+
+/** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
+export type RemoteDesktopViewerToHostControl =
+  | { type: 'input'; event: RemoteDesktopInputEvent }
+  | {
+      type: 'video.ack'
+      seq: number
+      recvAtUs?: number
+      bytes?: number
+      decodeMs?: number
+    }
+  | { type: 'video.pause'; paused: boolean }
+  | { type: 'video.requestKeyframe' }
+  | { type: 'session.setQuality'; quality: RemoteDesktopQuality }
+  | { type: 'session.selectDisplay'; displayIndex: number }
+  | { type: 'session.setMode'; mode: RemoteDesktopMode }
+  | { type: 'session.setLocalCursor'; localCursor: boolean }
+  | { type: 'session.takeOver' }
+  | { type: 'session.ping'; id: number; sentAtMs: number }
+
+/** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
+export type RemoteDesktopHostToViewerControl =
+  | {
+      type: 'session.ready'
+      viewerId: string
+      mode?: RemoteDesktopMode
+      displays: RemoteDesktopDisplay[]
+      activeDisplayIndex: number
+      codec: RemoteDesktopCodec
+      hardware: boolean
+      width: number
+      height: number
+      activeController?: RemoteDesktopControllerInfo | null
+      agentOperator?: RemoteDesktopAgentOperator | null
+    }
+  | {
+      type: 'displays.changed'
+      displays: RemoteDesktopDisplay[]
+      activeDisplayIndex: number
+    }
+  | {
+      type: 'cursor.state'
+      x: number
+      y: number
+      visible: boolean
+      shape: RemoteDesktopCursorShape
+    }
+  | {
+      type: 'mode.changed'
+      viewerId: string
+      mode: RemoteDesktopMode
+      activeController: RemoteDesktopControllerInfo | null
+    }
+  | {
+      type: 'notice'
+      code: RemoteDesktopNoticeCode
+      message: string
+    }
+  | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
+  | {
+      type: 'session.closed'
+      viewerId: string
+      reason: RemoteDesktopCloseReason
+    }
+  | {
+      type: 'session.pong'
+      id: number
+      sentAtMs: number
+      hostTimeMs: number
+    }
 
 /** Control messages sent from the native Remote Desktop plugin to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
@@ -271,6 +420,7 @@ export type RemoteDesktopPluginToHostControl =
       code: RemoteDesktopNoticeCode
       message: string
     }
+  | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
 
 /** RPC methods exposed to paired owner clients and local renderer windows. */
 export interface RemoteDesktopRemoteContract {
@@ -308,7 +458,13 @@ export interface RemoteDesktopRemoteContract {
     result: { ok: true }
   }
   'remoteDesktop.ack': {
-    params: { viewerId: string; seq: number; decodeMs?: number }
+    params: {
+      viewerId: string
+      seq: number
+      recvAtUs?: number
+      bytes?: number
+      decodeMs?: number
+    }
     result: { ok: true }
   }
   'remoteDesktop.input': {
@@ -423,10 +579,58 @@ export type RemoteDesktopEvent =
       message: string
     }
   | {
+      type: 'remoteDesktop.stats'
+      viewerId: string
+      stats: RemoteDesktopSessionStats
+    }
+  | {
       type: 'remoteDesktop.closed'
       viewerId: string
       reason: RemoteDesktopCloseReason
     }
+
+/** Error payload returned when a binary Remote Desktop viewer session fails or is restricted. */
+export interface RemoteDesktopViewerError {
+  code: string
+  message: string
+  officialRelayRestricted?: boolean
+  p2pReason?: string
+  retryAfterMs?: number
+}
+
+/** Parameters passed when opening a binary Data Lane Remote Desktop viewer session. */
+export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenParams {
+  bypassP2pBackoff?: boolean
+}
+
+/** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
+export type RemoteDesktopViewerInbound =
+  | {
+      type: 'phase'
+      phase: 'connecting' | 'p2p' | 'live'
+      routeKind?: RemoteDesktopRouteKind
+    }
+  | { type: 'control'; message: RemoteDesktopHostToViewerControl }
+  | { type: 'video'; packet: RemoteDesktopVideoPacket }
+  | { type: 'fallback-rpc'; routeKind: RemoteDesktopRouteKind }
+  | { type: 'error'; error: RemoteDesktopViewerError }
+  | {
+      type: 'closed'
+      reason?: RemoteDesktopCloseReason
+      transportDropped?: boolean
+      routeKind?: RemoteDesktopRouteKind
+    }
+
+/** Messages flowing from the viewer UI to the binary viewer bridge. */
+export type RemoteDesktopViewerOutbound =
+  { type: 'control'; message: RemoteDesktopViewerToHostControl } | { type: 'close' }
+
+/** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
+export interface RemoteDesktopBinaryViewerHandle {
+  send(message: RemoteDesktopViewerToHostControl): void
+  onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
+  close(): void
+}
 
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
@@ -436,6 +640,14 @@ export interface RemoteDesktopApi {
   ): Promise<RemoteDesktopResult<M>>
   onEvent(listener: (event: RemoteDesktopEvent) => void): () => void
   onConnection(listener: (state: PortConnectionState) => void): () => void
+  /**
+   * Opens a zero-base64 binary Data Lane viewer session (`rd/control` + `rd/video`).
+   * On Desktop, `hostId` is the target paired host; on Web, `hostId` is `null` (the active host).
+   */
+  openBinaryViewer?(
+    hostId: string | null,
+    params?: RemoteDesktopBinaryViewerOpenParams,
+  ): RemoteDesktopBinaryViewerHandle
 }
 
 const textEncoder = new TextEncoder()
@@ -1115,4 +1327,79 @@ export function planRemoteDesktopKeyEvent(
       }
     : null
   return { event, intercept: false }
+}
+
+export interface RemoteDesktopSize {
+  width: number
+  height: number
+}
+
+export interface RemoteDesktopRectLike {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/**
+ * Computes the largest aspect-ratio-preserving (`contain`) viewport size inside `stage` for a
+ * video frame of size `frame`. Scales both down (native/high-DPI frames) and up (low-resolution
+ * smooth frames) so the viewport always fills the constraining stage axis.
+ */
+export function fitRemoteDesktopViewport(
+  stage: RemoteDesktopSize | null | undefined,
+  frame: RemoteDesktopSize | null | undefined,
+): RemoteDesktopSize | null {
+  if (!stage || !frame) return null
+  const { width: stageWidth, height: stageHeight } = stage
+  const { width: frameWidth, height: frameHeight } = frame
+  if (
+    !Number.isFinite(stageWidth) ||
+    !Number.isFinite(stageHeight) ||
+    !Number.isFinite(frameWidth) ||
+    !Number.isFinite(frameHeight) ||
+    stageWidth <= 0 ||
+    stageHeight <= 0 ||
+    frameWidth <= 0 ||
+    frameHeight <= 0
+  ) {
+    return null
+  }
+  if (stageWidth * frameHeight <= stageHeight * frameWidth) {
+    return {
+      width: stageWidth,
+      height: Math.min(stageHeight, (stageWidth * frameHeight) / frameWidth),
+    }
+  }
+  return {
+    width: Math.min(stageWidth, (stageHeight * frameWidth) / frameHeight),
+    height: stageHeight,
+  }
+}
+
+/**
+ * Maps client pointer coordinates onto normalized `[0, 1]` remote desktop coordinates relative to
+ * `rect`, clamping out-of-bounds and non-finite inputs.
+ */
+export function normalizeRemoteDesktopCoords(
+  rect: RemoteDesktopRectLike,
+  clientX: number,
+  clientY: number,
+): { x: number; y: number } {
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return { x: 0, y: 0 }
+  }
+  const clamp01 = (value: number): number =>
+    Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
+  return {
+    x: clamp01((clientX - rect.left) / rect.width),
+    y: clamp01((clientY - rect.top) / rect.height),
+  }
 }

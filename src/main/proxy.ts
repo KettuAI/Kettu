@@ -206,15 +206,48 @@ export function sessionProxy(
   proxy: ProxySettings,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  ownRelayUrls?: readonly string[],
 ): ProxyConfig {
+  const relayHosts = (ownRelayUrls ?? [])
+    .map((raw) => {
+      const parsed = URL.parse(raw.trim())
+      return parsed?.hostname
+        ? parsed.hostname
+            .replace(/^\[|\]$/g, '')
+            .replace(/\.$/, '')
+            .toLowerCase()
+        : null
+    })
+    .filter((host): host is string => host !== null && host.length > 0)
+  const mergeBypass = (existing: string | undefined): string => {
+    if (relayHosts.length === 0) return existing ?? ''
+    const parts = (existing ?? '')
+      .split(/[,;\r\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    const seen = new Set(parts.map((item) => item.toLowerCase()))
+    for (const host of relayHosts) {
+      if (!seen.has(host)) {
+        seen.add(host)
+        parts.push(host)
+      }
+    }
+    return parts.join(',')
+  }
   if (proxy.mode === 'off') return { mode: 'direct' }
   if (proxy.mode !== 'custom') {
-    return resolveEnvironmentSessionProxy(env, platform) ?? { mode: 'system' }
+    const resolved = resolveEnvironmentSessionProxy(env, platform)
+    if (!resolved) return { mode: 'system' }
+    if (relayHosts.length === 0) return resolved
+    return { ...resolved, proxyBypassRules: mergeBypass(resolved.proxyBypassRules) }
   }
   // Chromium 要求 proxyRules 仅包含 scheme://host:port，不能带路径或账密凭据。
   const url = URL.parse(proxy.url.trim())
   if (!url || !url.hostname) return { mode: 'system' }
-  return { proxyRules: `${url.protocol}//${url.host}`, proxyBypassRules: proxy.noProxy }
+  return {
+    proxyRules: `${url.protocol}//${url.host}`,
+    proxyBypassRules: mergeBypass(proxy.noProxy),
+  }
 }
 
 /**

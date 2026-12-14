@@ -11,6 +11,7 @@ import { Popover } from '@base-ui/react/popover'
 import { useTranslation } from 'react-i18next'
 import { isSkillCommand, type SlashCommand } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
 import { usePane } from '@renderer/features/split/pane-context'
 import { onHost } from '@renderer/lib/host-paths'
@@ -455,133 +456,139 @@ export function usePromptChips({
       {links.dialog}
       <Popover.Root open={!!hover}>
         <Popover.Portal>
-          <Popover.Positioner
-            anchor={hover?.element}
-            side="top"
-            align="start"
-            sideOffset={8}
-            collisionBoundary={hoverBoundary}
-            collisionPadding={collisionPadding}
-            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-            className={cn(
-              'isolate z-(--layer-menu) outline-none',
-              !interactiveHover && 'pointer-events-none',
-            )}
-          >
-            <Popover.Popup
-              data-overlay-layer=""
-              initialFocus={false}
-              finalFocus={false}
-              onPointerEnter={
-                interactiveHover ? () => window.clearTimeout(closeTimer.current) : undefined
-              }
-              onPointerLeave={
-                interactiveHover
-                  ? () => {
-                      window.clearTimeout(closeTimer.current)
-                      closeTimer.current = window.setTimeout(
-                        () => setHover(null),
-                        FILE_HOVER_CLOSE_DELAY_MS,
-                      )
-                    }
-                  : undefined
-              }
+          <HostPopoverTopLayer>
+            <Popover.Positioner
+              anchor={hover?.element}
+              side="top"
+              align="start"
+              sideOffset={8}
+              collisionBoundary={hoverBoundary}
+              collisionPadding={collisionPadding}
+              collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
               className={cn(
-                POPUP,
-                scrollableFileHover
-                  ? cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)
-                  : interactiveQuoteHover
-                    ? 'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden'
-                    : 'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+                'isolate z-(--layer-menu) outline-none',
+                !interactiveHover && 'pointer-events-none',
               )}
             >
-              {hover && (
-                <ChipPreview
-                  chip={hover.chip}
-                  item={attachments.find(
-                    (a) => 'attachmentKey' in hover.chip && a.key === hover.chip.attachmentKey,
-                  )}
-                  commands={commands}
-                  agentName={agentName}
-                  sessionId={sessionId}
-                  projectPath={projectPath}
-                  hostId={hostId}
-                  inSession={!!panelBrowserSession(panel) && !isWeb}
-                  onOpen={() => open(hover.chip)}
-                />
-              )}
-            </Popover.Popup>
-          </Popover.Positioner>
+              <Popover.Popup
+                data-overlay-layer=""
+                initialFocus={false}
+                finalFocus={false}
+                onPointerEnter={
+                  interactiveHover ? () => window.clearTimeout(closeTimer.current) : undefined
+                }
+                onPointerLeave={
+                  interactiveHover
+                    ? () => {
+                        window.clearTimeout(closeTimer.current)
+                        closeTimer.current = window.setTimeout(
+                          () => setHover(null),
+                          FILE_HOVER_CLOSE_DELAY_MS,
+                        )
+                      }
+                    : undefined
+                }
+                className={cn(
+                  POPUP,
+                  scrollableFileHover
+                    ? cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)
+                    : interactiveQuoteHover
+                      ? 'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden'
+                      : 'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+                )}
+              >
+                {hover && (
+                  <ChipPreview
+                    chip={hover.chip}
+                    item={attachments.find(
+                      (a) => 'attachmentKey' in hover.chip && a.key === hover.chip.attachmentKey,
+                    )}
+                    commands={commands}
+                    agentName={agentName}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    hostId={hostId}
+                    inSession={!!panelBrowserSession(panel) && !isWeb}
+                    onOpen={() => open(hover.chip)}
+                  />
+                )}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </HostPopoverTopLayer>
         </Popover.Portal>
       </Popover.Root>
       <Popover.Root open={!!pasted}>
         <Popover.Portal>
-          <Popover.Positioner
-            anchor={() =>
-              pasted ? (editor.current?.chipElement(pasted.from) ?? anchor.current) : null
-            }
-            side="top"
-            align="start"
-            sideOffset={4}
-            collisionBoundary={pastedBoundary}
-            collisionPadding={collisionPadding}
-            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-            className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-          >
-            <Popover.Popup
-              data-overlay-layer=""
-              initialFocus={false}
-              finalFocus={false}
-              className="flex items-center gap-2.5 rounded-lg bg-toast py-1.5 pr-1.5 pl-2.5 text-hint text-toast-foreground shadow-toast outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 motion-reduce:animate-none"
+          <HostPopoverTopLayer>
+            <Popover.Positioner
+              anchor={() =>
+                pasted ? (editor.current?.chipElement(pasted.from) ?? anchor.current) : null
+              }
+              side="top"
+              align="start"
+              sideOffset={4}
+              collisionBoundary={pastedBoundary}
+              collisionPadding={collisionPadding}
+              collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
+              className="isolate z-(--layer-menu) outline-none app-region-no-drag"
             >
-              {t('chips.pastedLink')}
-              <button
-                type="button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={keepPasted}
-                className="flex h-5.5 items-center gap-1.5 rounded-lg bg-toast-foreground/12 px-1.75 text-small font-semibold outline-none focus-ring hover:bg-toast-foreground/20"
+              <Popover.Popup
+                data-overlay-layer=""
+                initialFocus={false}
+                finalFocus={false}
+                className="flex items-center gap-2.5 rounded-lg bg-toast py-1.5 pr-1.5 pl-2.5 text-hint text-toast-foreground shadow-toast outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 motion-reduce:animate-none"
               >
-                {t('chips.pasteAsText')}
-                <span className="opacity-80">{formatShortcut('Mod+Shift+V')}</span>
-              </button>
-            </Popover.Popup>
-          </Popover.Positioner>
+                {t('chips.pastedLink')}
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={keepPasted}
+                  className="flex h-5.5 items-center gap-1.5 rounded-lg bg-toast-foreground/12 px-1.75 text-small font-semibold outline-none focus-ring hover:bg-toast-foreground/20"
+                >
+                  {t('chips.pasteAsText')}
+                  <span className="opacity-80">{formatShortcut('Mod+Shift+V')}</span>
+                </button>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </HostPopoverTopLayer>
         </Popover.Portal>
       </Popover.Root>
       <Popover.Root open={strip}>
         <Popover.Portal>
-          <Popover.Positioner
-            anchor={anchor}
-            side="top"
-            align="start"
-            sideOffset={4}
-            className="pointer-events-none isolate z-(--layer-menu) w-(--anchor-width) outline-none"
-          >
-            <Popover.Popup
-              data-overlay-layer=""
-              initialFocus={false}
-              finalFocus={false}
-              className={cn(
-                POPUP,
-                'pointer-events-none flex items-center gap-2 rounded-code px-2.5 py-1.75 text-hint text-secondary',
-              )}
+          <HostPopoverTopLayer>
+            <Popover.Positioner
+              anchor={anchor}
+              side="top"
+              align="start"
+              sideOffset={4}
+              className="pointer-events-none isolate z-(--layer-menu) w-(--anchor-width) outline-none"
             >
-              {activeCommand && commandChip && (
-                <>
-                  <ChipView chip={commandChip} />
-                  <span className="min-w-0 flex-1 truncate">{activeCommand.description}</span>
-                  <span className="shrink-0 text-tertiary">
-                    {[
-                      commandSourceName(activeCommand.source, t) ?? agentName,
-                      activeCommand.inputHint,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                </>
-              )}
-            </Popover.Popup>
-          </Popover.Positioner>
+              <Popover.Popup
+                data-overlay-layer=""
+                initialFocus={false}
+                finalFocus={false}
+                className={cn(
+                  POPUP,
+                  'pointer-events-none flex items-center gap-2 rounded-code px-2.5 py-1.75 text-hint text-secondary',
+                )}
+              >
+                {activeCommand && commandChip && (
+                  <>
+                    <ChipView chip={commandChip} />
+                    <span className="min-w-0 flex-1 truncate">{activeCommand.description}</span>
+                    <span className="shrink-0 text-tertiary">
+                      {[
+                        commandSourceName(activeCommand.source, t) ?? agentName,
+                        activeCommand.inputHint,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </>
+                )}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </HostPopoverTopLayer>
         </Popover.Portal>
       </Popover.Root>
     </>

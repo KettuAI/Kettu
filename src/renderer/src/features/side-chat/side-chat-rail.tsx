@@ -30,6 +30,7 @@ import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, sentBytes } from '@shared/attachments'
 import type {
   AgentId,
   ConfigOption,
+  SessionProviderView,
   SideChatEntry,
   SideChatImage,
   SideChatQueuedItem,
@@ -70,6 +71,7 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -105,6 +107,7 @@ interface Props {
   agentId: AgentId
   hostId: string | null
   projectPath: string | null
+  summaryProvider: SessionProviderView | null
 }
 
 /** What the session's Side chat tab shows in the side panel. */
@@ -117,6 +120,7 @@ export default function SideChatPane({ sessionId }: { sessionId: string }) {
       agentId={summary.agentId}
       hostId={hostOfSession(summary)}
       projectPath={summary.projectPath ?? null}
+      summaryProvider={summary.provider ?? null}
     />
   )
 }
@@ -125,12 +129,15 @@ export default function SideChatPane({ sessionId }: { sessionId: string }) {
  * The session's side chat: questions asked beside the session, answered from its conversation
  * and never part of it. It says how its agent answers and what that costs, since the ways differ.
  */
-function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
+function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: Props) {
   const { t } = useTranslation('session')
   const { t: tComposer } = useTranslation('composer')
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat ?? null)
   const sessionConfig = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.config ?? NO_CONFIG,
+  )
+  const sessionProvider = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.provider ?? summaryProvider,
   )
   const draft = useSideChatStore((s) => s.drafts[sessionId] ?? NO_DRAFT)
   const override = useSideChatStore((s) => s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE)
@@ -517,7 +524,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
 
   const isCrossAgent = override.agentId !== null && override.agentId !== agentId
   const claudeForked =
-    !isCrossAgent && route === 'claude' && sideOverridesDifferFromSession(sessionConfig, override)
+    !isCrossAgent &&
+    route === 'claude' &&
+    sideOverridesDifferFromSession(sessionConfig, override, sessionProvider)
   const note = isCrossAgent
     ? t('sideChat.note.other', { agent: agentName(override.agentId!, hostId) })
     : route === 'none'
@@ -611,7 +620,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
         <div className="kc-box">
           {draft.quote && (
             <div className="kc-box__quote">
-              <blockquote aria-label={t('sideChat.quoted')}>{draft.quote}</blockquote>
+              <blockquote aria-label={t('sideChat.quoted')} data-selectable="">
+                {draft.quote}
+              </blockquote>
               <button
                 type="button"
                 className="kp-tool"
@@ -688,12 +699,13 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
               route={route}
               fallbackAgent={answerAgent}
               sessionConfig={sessionConfig}
+              sessionProvider={sessionProvider}
               override={override}
               otherAgents={otherAgents}
               disabled={sending}
               onOpenModels={refreshOtherAgents}
             />
-            <div className="kc-box__send">
+            <div className="kc-box__send" data-ready={canSubmitDraft ? '' : undefined}>
               {answering && canSubmitDraft ? (
                 <QueueButton
                   steering={canSteer}
@@ -707,6 +719,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
                 <SendButton
                   disabled={!canSubmitDraft}
                   busy={sending}
+                  className="kc-send"
                   label={
                     addingImages
                       ? tComposer('attachments.adding')
@@ -721,11 +734,15 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
           </div>
         </div>
         {error ? (
-          <p role="alert" className="kc-error">
+          <p role="alert" className="kc-error" data-selectable="">
             {error}
           </p>
         ) : imageBlockMessage ? (
-          <p role="status" className={unsupportedImages ? 'kc-notice' : 'kc-error'}>
+          <p
+            role="status"
+            className={unsupportedImages ? 'kc-notice' : 'kc-error'}
+            data-selectable=""
+          >
             {imageBlockMessage}
           </p>
         ) : null}
@@ -919,6 +936,7 @@ function SideEntry({
 }) {
   const { t } = useTranslation('session')
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers: hostProviders } = useHostModelProviders(hostId)
   const [copied, setCopied] = useState(false)
   const waiting = entry.status === 'answering'
   const seconds =
@@ -927,7 +945,14 @@ function SideEntry({
   const saw = entry.saw
   const overrideParts = [
     entry.model
-      ? sideModelLabel(entry.agentId, entry.model, ownAgent, sessionConfig, allOptions)
+      ? sideModelLabel(
+          entry.agentId,
+          entry.model,
+          ownAgent,
+          sessionConfig,
+          allOptions,
+          hostProviders,
+        )
       : null,
     entry.effort ?? null,
     entry.fast === true
@@ -977,7 +1002,7 @@ function SideEntry({
 
   return (
     <section className="kc-entry">
-      <div className="kc-q">
+      <div className="kc-q" data-selectable="">
         {entry.quote && <blockquote className="kc-q__quote">{entry.quote}</blockquote>}
         {entry.images && entry.images.length > 0 && (
           <SideSentImages
@@ -1038,7 +1063,7 @@ function SideEntry({
         <div className="kc-steers">
           {entry.steers.map((steer) => (
             <div key={steer.id} className="kc-steer">
-              <div className="kc-q">
+              <div className="kc-q" data-selectable="">
                 {steer.quote && <blockquote className="kc-q__quote">{steer.quote}</blockquote>}
                 {steer.images && steer.images.length > 0 && (
                   <SideSentImages
@@ -1091,7 +1116,7 @@ function SideEntry({
       )}
       {entry.status === 'failed' && (
         <div className="kc-fail" role="alert">
-          <span>{entry.error}</span>
+          <span data-selectable="">{entry.error}</span>
           <button type="button" className="kc-link" disabled={!canRetry} onClick={onRetry}>
             {t('sideChat.retry')}
           </button>
@@ -1182,6 +1207,7 @@ function SideQueue({
                 )}
                 <p
                   className="kc-qi__text"
+                  data-selectable=""
                   title={item.quote ? `> ${item.quote}\n\n${label}` : label}
                 >
                   {label}

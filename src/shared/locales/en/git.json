@@ -396,7 +396,42 @@
       "draft": "Open as a draft",
       "action": "Create pull request",
       "notOnGitHub": "The branch isn’t on GitHub yet.",
-      "pushesFirst": "Pushes first"
+      "pushesFirst": "Pushes first",
+      "sameBranchNotice": "Base and head branches are both {{branch}}, so a pull request can’t be created. Choose a different base branch or switch to a feature branch first.",
+      "sameBranchTitlePlaceholder": "Base and head branches are identical",
+      "sameBranchBodyPlaceholder": "Choose a different base branch or switch to a feature branch to draft automatically…",
+      "guide": {
+        "summaryChanges_one": "You’re on default branch {{branch}} with {{count}} uncommitted change. Create a feature branch, commit, push and draft a PR in one step.",
+        "summaryChanges_other": "You’re on default branch {{branch}} with {{count}} uncommitted changes. Create a feature branch, commit, push and draft a PR in one step.",
+        "summaryCommits_one": "You’re on default branch {{branch}} with {{count}} unpushed commit. Create a feature branch, push and draft a PR in one step.",
+        "summaryCommits_other": "You’re on default branch {{branch}} with {{count}} unpushed commits. Create a feature branch, push and draft a PR in one step.",
+        "summaryBoth": "You’re on default branch {{branch}} with {{changes}} uncommitted changes and {{commits}} unpushed commits. Create a feature branch, commit, push and draft a PR in one step.",
+        "summaryResume": "Switched to {{branch}}. Finish the remaining steps to draft your PR.",
+        "branchLabel": "New feature branch",
+        "branchPlaceholder": "e.g. feat/my-changes",
+        "branchExists": "A local branch with this name already exists.",
+        "branchSameAsBase": "The new branch name must differ from the base branch.",
+        "commitLabel": "Commit message",
+        "commitPlaceholder": "Describe your changes, or click the sparkle icon to draft with AI",
+        "step": {
+          "createBranch": "New branch",
+          "commit": "Commit",
+          "push": "Push",
+          "draftPr": "Draft PR"
+        },
+        "running": {
+          "createBranch": "Creating and switching branch…",
+          "commit": "Committing changes…",
+          "push": "Pushing branch to remote…"
+        },
+        "failedBranch": "Couldn’t create the feature branch.",
+        "failedCommit": "Couldn’t commit the working tree changes.",
+        "failedPush": "Couldn’t push the feature branch.",
+        "actionCommit": "Branch, commit & draft PR",
+        "actionPush": "Branch, push & draft PR",
+        "retry": "Retry remaining steps",
+        "continueToForm": "Continue to PR form"
+      }
     },
     "log": {
       "title": "{{operation}} log",

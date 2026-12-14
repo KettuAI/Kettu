@@ -25,9 +25,13 @@ import {
   type AgentInboxOptionPreview,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
+import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
+import { Markdown } from '@renderer/features/session/markdown'
+import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { longAgo } from '@renderer/lib/format'
@@ -57,6 +61,35 @@ function linkHostOf(url: string): string {
   } catch {
     return url
   }
+}
+
+function HomeContextMarkdown({
+  markdown,
+  done,
+  projectPath,
+  sessionId,
+}: {
+  markdown: string
+  done?: boolean
+  projectPath?: string | null
+  sessionId?: string | null
+}) {
+  const body = <Markdown markdown={markdown} className="markdown-compact" />
+  const withSession = sessionId ? (
+    <SessionIdContext value={sessionId}>{body}</SessionIdContext>
+  ) : (
+    body
+  )
+  const content = projectPath ? (
+    <ProjectPathContext value={projectPath}>{withSession}</ProjectPathContext>
+  ) : (
+    withSession
+  )
+  return (
+    <div className={done ? 'k-home-context k-home-context--done' : 'k-home-context'} dir="auto">
+      {content}
+    </div>
+  )
 }
 
 export function HomeFacts({ facts }: { facts: readonly AgentInboxFact[] }) {
@@ -296,39 +329,31 @@ export function HomeAgentMessageBody({
 }: HomeAgentMessageBodyProps) {
   const { t } = useTranslation('overview')
   const hasVisualPreviews = Boolean(item.options?.some((o) => Boolean(o.preview)))
-  const isQuestion =
-    item.renderKind === 'question' || (item.kind === 'hand_off' && !item.options?.length)
-  const isPick = item.renderKind === 'pick' && Boolean(item.options?.length)
-  const isDecision =
-    (item.renderKind === 'decision' || (!isPick && !isQuestion)) && Boolean(item.options?.length)
-  const isApproval = item.renderKind === 'approval' && !item.options?.length
+  const mode = homeMessageViewModeOf(item)
+  const isQuestion = mode === 'question'
+  const isPick = mode === 'pick' && Boolean(item.options?.length)
+  const isDecision = mode === 'decision' && Boolean(item.options?.length)
+  const isApproval = mode === 'approval'
+  const isReport = mode === 'report'
 
-  const recommendedOpt = item.options?.find((o) => o.recommended)
-  const keepingRecommendedDefault =
-    item.kind === 'default_chosen' &&
-    Boolean(recommendedOpt) &&
-    draft.option === recommendedOpt?.id &&
-    draft.text.trim() === ''
-
+  const primary = resolveHomeMessagePrimary(item, draft)
   const primaryLabel =
-    isApproval && draft.text.trim() === ''
-      ? t('home.actions.approve')
-      : keepingRecommendedDefault
-        ? t('home.actions.keepDefault')
-        : t('home.actions.send')
-
-  const primaryReady = isApproval
-    ? true
-    : isQuestion
-      ? draft.text.trim().length > 0
-      : Boolean(draft.option || draft.text.trim())
+    primary.action === 'archive'
+      ? t('home.actions.archive')
+      : primary.action === 'approve'
+        ? t('home.actions.approve')
+        : primary.action === 'keep_default'
+          ? t('home.actions.keepDefault')
+          : t('home.actions.send')
 
   return (
     <>
       {item.context && (
-        <p className="k-home-context" dir="auto">
-          {item.context}
-        </p>
+        <HomeContextMarkdown
+          markdown={item.context}
+          projectPath={item.projectPath}
+          sessionId={item.sessionId}
+        />
       )}
 
       {item.kind === 'default_chosen' && (
@@ -456,7 +481,7 @@ export function HomeAgentMessageBody({
             <button type="button" className="k-home-btn" disabled={busy} onClick={onDecline}>
               <span>{t('home.actions.decline')}</span>
             </button>
-          ) : (
+          ) : !isReport ? (
             <button
               type="button"
               className="k-home-btn k-home-btn--quiet"
@@ -467,11 +492,11 @@ export function HomeAgentMessageBody({
               <Icon icon={Archive01Icon} size={14} />
               <span>{t('home.actions.archive')}</span>
             </button>
-          )}
+          ) : null}
           <button
             type="button"
             className="k-home-btn k-home-btn--send"
-            aria-disabled={!primaryReady || busy || undefined}
+            aria-disabled={!primary.ready || busy || undefined}
             disabled={busy}
             onClick={onSend}
           >
@@ -592,9 +617,12 @@ export function HomeDoneMessageView({
   return (
     <div className="k-home-done">
       {item.context && (
-        <p className="k-home-context k-home-context--done" dir="auto">
-          {item.context}
-        </p>
+        <HomeContextMarkdown
+          markdown={item.context}
+          done
+          projectPath={item.projectPath}
+          sessionId={item.sessionId}
+        />
       )}
 
       <div className="k-home-chosen">
@@ -683,9 +711,12 @@ export function HomeDoneBlockingView({ item }: { item: DoneBlockingItem }) {
   return (
     <div className="k-home-done">
       {item.context && (
-        <p className="k-home-context k-home-context--done" dir="auto">
-          {item.context}
-        </p>
+        <HomeContextMarkdown
+          markdown={item.context}
+          done
+          projectPath={item.projectPath}
+          sessionId={item.sessionId}
+        />
       )}
       <div className="k-home-chosen">
         <div className="k-home-chosen__row" data-declined={item.declined || undefined}>

@@ -114,6 +114,9 @@
     "blockedTitle": "{{agent}} 暂时无法运行",
     "failedTitle": "{{agent}} 启动失败",
     "openSettings": "打开设置",
+    "openAgentSettings": "前往智能体设置",
+    "noModelSourcesTitle": "{{agent}} 未启用任何模型来源",
+    "noModelSourcesDesc": "已停用官方来源且尚未开启任何可用模型 API。前往智能体设置重新启用官方来源，或打开至少一个模型 API。",
     "useAgent": "使用 {{agent}}",
     "reading": "正在读取 {{agent}} 的模型…",
     "readFailed": "没能读取 {{agent}} 的模型",
@@ -172,7 +175,8 @@
       "tokens": "{{tokens}} tokens",
       "cacheHit": "缓存命中",
       "details": "详情",
-      "hideDetails": "收起"
+      "hideDetails": "收起",
+      "suggestionSkippedLimit": "上下文已达 {{limit}} tokens，本轮已跳过 Tab 下一条消息建议以节省开销。"
     },
     "breakdown": {
       "loading": "正在读取上下文明细",
@@ -720,7 +724,8 @@
     "localGroupName": "{{name}} · 本机反代",
     "notRunning": "未运行",
     "balanceShort": "余额 {{amount}}",
-    "balanceUnlimited": "无限额",
+    "keyQuotaShort": "密钥限额 {{amount}}",
+    "balanceUnlimited": "密钥不限额",
     "authErrorShort": "key 异常",
     "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型 API」里更换 key。",
     "downCaptionLocal": "{{name}} 未在 {{host}} 运行。先启动它，或先选另一个模型。",

@@ -11,8 +11,11 @@ import { ACCOUNT_URL } from '@shared/account-api'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
+  isOwnRelaySyncBackendId,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
+  ownRelaySyncBackendId,
+  parseOwnRelaySyncBackendId,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
   type ConfigSyncConflictItem,
@@ -34,6 +37,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { SYNC_FEATURE } from '@shared/remote/relay'
+import type { OwnRelayConfig } from '@shared/settings'
 import type {
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
@@ -93,15 +97,44 @@ interface PersistedSyncConfig {
   lastKeyVerifiedAt: number | null
 }
 
-/** 自建 Relay 零知识同步后端配置（仅使用自建 Relay 访问密钥，严格隔离官方云 OAuth Token）。 */
+/** Self-hosted relay zero-knowledge sync backend configuration (strictly isolated to its own key). */
 export interface OwnRelaySyncConfig {
+  /** Self-hosted relay entry ID (for `'own-relay:<id>'` multi-relay binding). */
+  id?: string
+  /** Optional display name shown in backend selectors. */
+  name?: string | null
   url: string
   pin: string | null
   supportsSync: boolean
-  /** 当 `supportsSync === false` 时的结构化不可用原因（供设置页渲染禁用态选项与原因）。 */
+  /** Structured reason when `supportsSync === false`. */
   unavailableReason?: SyncBackendUnavailableReason
   getAccessKey: () => Promise<string | null>
   fetch?: typeof fetch
+}
+
+/** Builds sync backend configs for all enabled self-hosted relays in priority order. */
+export function resolveOwnRelaySyncConfigs(input: {
+  ownRelays: readonly OwnRelayConfig[]
+  accessKeys: Readonly<Record<string, string>>
+  featuresFor: (relay: OwnRelayConfig) => readonly string[] | null
+  createFetch?: (pin: string | null) => typeof fetch
+}): OwnRelaySyncConfig[] {
+  const out: OwnRelaySyncConfig[] = []
+  for (const entry of input.ownRelays) {
+    if (!entry.enabled || !entry.url.trim()) continue
+    const key = input.accessKeys[entry.id] ?? null
+    const base = resolveOwnRelaySyncConfig({
+      ownRelayEnabled: true,
+      ownRelay: { url: entry.url, pin: entry.pin },
+      accessKey: key,
+      features: input.featuresFor(entry),
+      ...(input.createFetch ? { createFetch: input.createFetch } : {}),
+    })
+    if (base) {
+      out.push({ ...base, id: entry.id, name: entry.name })
+    }
+  }
+  return out
 }
 
 /** 根据当前自建中继设置、访问密钥与能力缓存构造同步后端配置（未启用时返回 null；启用但暂不可用时保留禁用态原因）。 */
@@ -201,9 +234,11 @@ export interface ConfigSyncServiceDeps {
   createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
   /** 可选：列出已安装的第三方同步后端插件选项。 */
   listPluginBackends?: () => ConfigSyncBackendOption[]
-  /** 可选：读取已启用自建 Relay 的同步配置（支持本地模式 / 未登录同步；暂不可用时返回 `supportsSync: false` 与原因）。 */
+  /** Legacy single enabled self-hosted relay sync config callback. */
   getOwnRelaySyncConfig?: () => OwnRelaySyncConfig | null
-  /** 可选：打开云同步设置页或拉取状态时按需幂等重探自建 Relay 能力（缓存未命中或启动探测失败时恢复）。 */
+  /** Lists all enabled self-hosted relay sync configs (each bound to `'own-relay:<id>'`). */
+  listOwnRelaySyncConfigs?: () => OwnRelaySyncConfig[]
+  /** On-demand capability re-probe for enabled self-hosted relays. */
   ensureOwnRelaySyncCapabilities?: () => Promise<void>
   /** 可选：列出当前在线、可发起 Noise 密钥转交的已配对主机。 */
   listOnlinePeers?: () => ConfigSyncOnlinePeer[]
@@ -528,12 +563,36 @@ export class ConfigSyncService {
     return this.buildState()
   }
 
+  private ownRelayConfigs(): OwnRelaySyncConfig[] {
+    if (this.deps.listOwnRelaySyncConfigs) {
+      return this.deps.listOwnRelaySyncConfigs().filter((cfg) => Boolean(cfg?.url))
+    }
+    const single = this.deps.getOwnRelaySyncConfig?.()
+    return single?.url ? [single] : []
+  }
+
+  private resolveOwnRelayForBackend(backendId: string): OwnRelaySyncConfig | null {
+    const relayId = parseOwnRelaySyncBackendId(backendId)
+    if (relayId === null) return null
+    const configs = this.ownRelayConfigs()
+    if (configs.length === 0) return null
+    if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+      // Legacy `'own-relay'` binds to `'default'` if present & sync-capable, else first sync-capable, else `'default'` or first.
+      const defaultEntry = configs.find((cfg) => (cfg.id ?? 'default') === 'default')
+      if (defaultEntry?.supportsSync) return defaultEntry
+      const firstSupported = configs.find((cfg) => cfg.supportsSync)
+      return firstSupported ?? defaultEntry ?? configs[0] ?? null
+    }
+    return configs.find((cfg) => (cfg.id ?? 'default') === relayId) ?? null
+  }
+
   private async ensureOwnRelayCapabilitiesIfNeeded(): Promise<void> {
     if (!this.deps.ensureOwnRelaySyncCapabilities) return
-    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
-    if (!ownRelay || ownRelay.supportsSync || ownRelay.unavailableReason === 'missing_access_key') {
-      return
-    }
+    const configs = this.ownRelayConfigs()
+    const needsProbe = configs.some(
+      (cfg) => !cfg.supportsSync && cfg.unavailableReason !== 'missing_access_key',
+    )
+    if (!needsProbe) return
     try {
       await this.deps.ensureOwnRelaySyncCapabilities()
     } catch (error) {
@@ -799,18 +858,28 @@ export class ConfigSyncService {
   /** 切换离线密文存储后端（官方 Kettu Cloud、自建 Relay 或已安装的社区同步后端插件）。 */
   async setBackend(backendId: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
-    if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+    if (isOwnRelaySyncBackendId(backendId)) {
       await this.ensureOwnRelayCapabilitiesIfNeeded()
     }
     const available = this.listAvailableBackends()
-    const target = available.find((b) => b.id === backendId)
+    let resolvedId = backendId
+    let target = available.find((b) => b.id === backendId)
+    if (!target && backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+      // Map legacy `'own-relay'` selection onto `'own-relay:default'` or first sync-capable own relay.
+      const resolved = this.resolveOwnRelayForBackend(backendId)
+      if (resolved?.id) {
+        const candidateId = ownRelaySyncBackendId(resolved.id)
+        target = available.find((b) => b.id === candidateId)
+        if (target) resolvedId = candidateId
+      }
+    }
     if (!target) {
       throw new Error(`Unknown sync storage backend: ${backendId}`)
     }
     if (target.disabled) {
       throw new Error(unavailableBackendErrorMessage(target))
     }
-    this.config.backendId = backendId
+    this.config.backendId = resolvedId
     await this.saveConfig()
     await this.reconcileManager(true)
     return this.emitChanged()
@@ -959,22 +1028,43 @@ export class ConfigSyncService {
     }
     const out: ConfigSyncBackendOption[] = [official]
     const seen = new Set<string>([official.id])
-    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
-    if (ownRelay?.url) {
-      out.push({
-        id: OWN_RELAY_SYNC_BACKEND_ID,
-        name: 'Self-hosted Relay',
-        kind: 'own-relay',
-        description: ownRelay.url,
-        requiresPro: false,
-        ...(!ownRelay.supportsSync
-          ? {
-              disabled: true,
-              unavailableReason: ownRelay.unavailableReason ?? 'sync_unsupported',
-            }
-          : {}),
-      })
-      seen.add(OWN_RELAY_SYNC_BACKEND_ID)
+    if (this.deps.listOwnRelaySyncConfigs) {
+      for (const ownRelay of this.ownRelayConfigs()) {
+        const id = ownRelaySyncBackendId(ownRelay.id ?? 'default')
+        if (seen.has(id)) continue
+        seen.add(id)
+        out.push({
+          id,
+          name: ownRelay.name?.trim() || ownRelay.url,
+          kind: 'own-relay',
+          description: ownRelay.url,
+          requiresPro: false,
+          ...(!ownRelay.supportsSync
+            ? {
+                disabled: true,
+                unavailableReason: ownRelay.unavailableReason ?? 'sync_unsupported',
+              }
+            : {}),
+        })
+      }
+    } else {
+      const ownRelay = this.deps.getOwnRelaySyncConfig?.()
+      if (ownRelay?.url) {
+        out.push({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          name: 'Self-hosted Relay',
+          kind: 'own-relay',
+          description: ownRelay.url,
+          requiresPro: false,
+          ...(!ownRelay.supportsSync
+            ? {
+                disabled: true,
+                unavailableReason: ownRelay.unavailableReason ?? 'sync_unsupported',
+              }
+            : {}),
+        })
+        seen.add(OWN_RELAY_SYNC_BACKEND_ID)
+      }
     }
     const plugins = this.deps.listPluginBackends?.() ?? []
     for (const item of plugins) {
@@ -1022,10 +1112,11 @@ export class ConfigSyncService {
   private async reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
     const accountId = this.storageAccountId()
     const backendId = this.config.backendId
-    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
+    const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
+    const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
     if (
-      backendId === OWN_RELAY_SYNC_BACKEND_ID &&
-      this.deps.getOwnRelaySyncConfig &&
+      targetsOwnRelay &&
+      (this.deps.listOwnRelaySyncConfigs || this.deps.getOwnRelaySyncConfig) &&
       !ownRelay?.supportsSync
     ) {
       this.manager?.stopPeerListening()
@@ -1034,8 +1125,8 @@ export class ConfigSyncService {
       return null
     }
     const ownRelaySuffix =
-      backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelay
-        ? `\0${ownRelay.url}\0${ownRelay.pin ?? ''}`
+      targetsOwnRelay && ownRelay
+        ? `\0${ownRelay.id ?? 'default'}\0${ownRelay.url}\0${ownRelay.pin ?? ''}`
         : ''
     const key = `${accountId}\0${backendId}${ownRelaySuffix}`
     if (!forceRebuild && this.manager && this.managerKey === key) {
@@ -1049,9 +1140,9 @@ export class ConfigSyncService {
     this.manager?.stopPeerListening()
     const backend: SyncStorageBackend = this.deps.createBackend
       ? this.deps.createBackend(backendId, accountId)
-      : backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelay?.supportsSync
+      : targetsOwnRelay && ownRelay?.supportsSync
         ? new KettuCloudSyncBackend({
-            id: OWN_RELAY_SYNC_BACKEND_ID,
+            id: backendId,
             syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
             getAccessToken: () => ownRelay.getAccessKey(),
             deviceId: this.deps.getDeviceId(),

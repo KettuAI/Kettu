@@ -5,6 +5,7 @@ import {
   buildModelLevels,
   buildModelSpeeds,
   ConfigValueError,
+  effortFor,
   FAST_ID,
   fastTier,
   findModel,
@@ -452,5 +453,56 @@ describe('codex speed tiers config', () => {
     // Explicit empty custom levels (e.g. non-reasoning provider model) omits thought_level.
     const noEffortConfig = buildConfig(settings, MODELS, [])
     expect(noEffortConfig.find((o) => o.category === 'thought_level')).toBeUndefined()
+  })
+
+  it('falls back to customEffortLevels when a catalog entry only advertises none effort on a custom provider', () => {
+    const noneOnlyModel: Model = {
+      id: 'gpt-6.3-astra',
+      model: 'gpt-6.3-astra',
+      displayName: 'gpt-6.3-astra',
+      description: 'Custom relay model with placeholder effort',
+      hidden: false,
+      supportedReasoningEfforts: [{ reasoningEffort: 'none', description: 'None' }],
+      defaultReasoningEffort: 'none',
+      isDefault: false,
+    }
+    const catalog = [...MODELS, noneOnlyModel]
+    const customLevels = ['low', 'medium', 'high', 'xhigh']
+    const settings: Settings = {
+      mode: 'agent',
+      collaboration: 'default',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      serviceTier: null,
+    }
+
+    expect(effortFor(noneOnlyModel, 'high', customLevels)).toBe('high')
+    const config = buildConfig(settings, catalog, customLevels)
+    const effortOpt = config.find((o) => o.category === 'thought_level')
+    expect(effortOpt?.value).toBe('high')
+    expect(effortOpt?.choices?.map((c) => c.value)).toEqual(customLevels)
+
+    const updated = applyOption(settings, catalog, 'reasoning_effort', 'xhigh', customLevels)
+    expect(updated.effort).toBe('xhigh')
+
+    // Explicit empty custom levels (reasoning: false) still disable effort even for a listed model.
+    expect(effortFor(MODELS[0], 'high', [])).toBeNull()
+    expect(
+      buildConfig({ ...settings, model: MODELS[0]!.id }, catalog, []).find(
+        (o) => o.category === 'thought_level',
+      ),
+    ).toBeUndefined()
+    expect(() =>
+      applyOption({ ...settings, model: MODELS[0]!.id }, catalog, 'reasoning_effort', 'high', []),
+    ).toThrow()
+
+    // Official built-in models (customEffortLevels omitted) keep their catalog efforts unchanged.
+    const officialConfig = buildConfig(
+      { ...settings, model: noneOnlyModel.id, effort: 'none' },
+      catalog,
+    )
+    expect(
+      officialConfig.find((o) => o.category === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(['none'])
   })
 })

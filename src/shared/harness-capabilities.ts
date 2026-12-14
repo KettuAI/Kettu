@@ -42,6 +42,8 @@ export type CapabilityNoteKey =
   | 'acpStdioOnlyNoHttp'
   | 'agyForkHistoryFallback'
   | 'agyForkMinVersion'
+  | 'agyRewindMinVersion'
+  | 'agyRewindViaFork'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -84,6 +86,7 @@ export interface HarnessCapabilitySummary {
  */
 export interface RuntimeCapabilitiesSnapshot {
   readonly steering?: boolean
+  readonly rewind?: boolean
   readonly forkSession?: boolean
   readonly forkAtMessage?: boolean
   readonly forkAtMessageFallback?: boolean
@@ -319,6 +322,10 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   },
   antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,
+    rewind: {
+      status: 'supported',
+      note: 'agyRewindViaFork',
+    },
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
@@ -404,6 +411,13 @@ function refineWithRuntime(
 
   if (id === 'steering' && entry === UNAVAILABLE && runtime.steering === true) {
     return SUPPORTED
+  }
+
+  if (id === 'rewind' && harness === 'antigravity') {
+    if (runtime.rewind === true) return entry
+    if (observed || runtime.forkSession === true) {
+      return { status: 'unavailable', gapReason: 'upstream', note: 'agyRewindMinVersion' }
+    }
   }
 
   if (id === 'fork' && entry.note === 'dependsOnAcpAdapter' && observed) {

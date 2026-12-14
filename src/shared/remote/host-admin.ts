@@ -16,8 +16,12 @@ import {
   isRemotePreventSleep,
   isValidInboxMinFreeBytes,
   normalizeNewSessionWorkspace,
+  normalizeRelayOrder,
+  syncLegacyRelayFields,
   type AgentColor,
+  type OwnRelayConfig,
   type RelayChoice,
+  type RelayRoutingMode,
   type RemoteInboxSettings,
   type SettingsFile,
   type SettingsPatch,
@@ -40,6 +44,7 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
@@ -77,8 +82,13 @@ import type {
   StorageScanResult,
 } from '../storage-cleanup'
 import type { HostInboxStatus } from './inbox'
-import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
-import { MAX_REGIONS } from './relay'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from './own-relay'
+import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
@@ -121,8 +131,9 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: 'all',
+  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
+  notifications: ['botWork'],
   usage: ['fromComputer'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -133,11 +144,18 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
+  computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
     'terminal',
     'direct',
     'relay',
+    'relayMode',
+    'officialRelay',
+    'communityRelay',
+    'ownRelays',
+    'relayOrder',
+    'webhookRelayId',
     'ownRelayEnabled',
     'ownRelay',
     'discoverable',
@@ -151,7 +169,16 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
  * update on a headless daemon when `webRemoteAdmin` is explicitly enabled on that host.
  */
 export const WEB_REMOTE_ADMIN_SETTING_KEYS = {
-  remote: ['relay', 'ownRelayEnabled', 'discoverable'],
+  remote: [
+    'relay',
+    'relayMode',
+    'officialRelay',
+    'communityRelay',
+    'relayOrder',
+    'webhookRelayId',
+    'ownRelayEnabled',
+    'discoverable',
+  ],
 } as const satisfies Partial<Record<keyof SettingsFile, readonly string[]>>
 
 /** Options controlling whether delegated web-admin remote settings are treated as writable. */
@@ -226,6 +253,12 @@ export interface HostSettingsPart {
   remote: Omit<
     SettingsFile['remote'],
     | 'relay'
+    | 'relayMode'
+    | 'officialRelay'
+    | 'communityRelay'
+    | 'ownRelays'
+    | 'relayOrder'
+    | 'webhookRelayId'
     | 'relayRegions'
     | 'relayPreference'
     | 'autoUpdateSshDaemons'
@@ -238,6 +271,12 @@ export interface HostSettingsPart {
     | 'inbox'
   > & {
     relay: boolean
+    relayMode?: RelayRoutingMode
+    officialRelay?: boolean
+    communityRelay?: boolean
+    ownRelays?: OwnRelayConfig[]
+    relayOrder?: string[]
+    webhookRelayId?: string | null
     relayRegions?: SettingsFile['remote']['relayRegions']
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
@@ -264,6 +303,8 @@ export interface HostSettingsPart {
   computerUse?: SettingsFile['computerUse']
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
   remoteDesktop?: SettingsFile['remoteDesktop']
+  /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
+  notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
 }
 
 type Keys = 'all' | readonly string[]
@@ -333,6 +374,12 @@ function remoteOf(
   const {
     relayChoice,
     relay,
+    relayMode,
+    officialRelay,
+    communityRelay,
+    ownRelays,
+    relayOrder,
+    webhookRelayId,
     relayRegions,
     ownRelay,
     ownRelayEnabled,
@@ -344,16 +391,43 @@ function remoteOf(
     ...rest
   } = part
   const hasDual = ownRelayEnabled !== undefined
-  const official = hasDual
+  const cloudActive = hasDual
     ? Boolean(relay)
     : relayChoice === 'kettu'
       ? true
       : relayChoice === 'own' || relayChoice === 'off'
         ? false
         : Boolean(relay)
+  const resolvedOfficial =
+    hasDual && cloudActive && typeof officialRelay === 'boolean' ? officialRelay : false
+  const resolvedCommunity = !cloudActive
+    ? false
+    : !hasDual
+      ? true
+      : typeof communityRelay === 'boolean'
+        ? communityRelay || !resolvedOfficial
+        : typeof officialRelay === 'boolean'
+          ? !resolvedOfficial
+          : true
   const ownOn = hasDual
     ? ownRelayEnabled && Boolean(ownRelay)
     : relayChoice === 'own' && Boolean(ownRelay)
+  const resolvedOwnRelays: OwnRelayConfig[] =
+    hasDual && Array.isArray(ownRelays) && ownRelays.length > 0
+      ? structuredClone(ownRelays)
+      : ownRelay
+        ? [{ id: 'default', name: null, url: ownRelay.url, pin: ownRelay.pin, enabled: ownOn }]
+        : []
+  const resolvedMode: RelayRoutingMode = isRelayRoutingMode(relayMode)
+    ? relayMode
+    : (resolvedOfficial || resolvedCommunity) && resolvedOwnRelays.some((r) => r.enabled)
+      ? 'auto'
+      : 'priority'
+  const resolvedOrder = Array.isArray(relayOrder)
+    ? normalizeRelayOrder(relayOrder, resolvedOwnRelays)
+    : normalizeRelayOrder(DEFAULT_SETTINGS.remote.relayOrder, resolvedOwnRelays)
+  const resolvedWebhookRelayId =
+    webhookRelayId === null || isOwnRelayId(webhookRelayId) ? webhookRelayId : null
   const selectedRegions: string[] | null = Array.isArray(relayRegions)
     ? [
         ...new Set(relayRegions.filter((id): id is string => isRegionId(id) && id !== 'main')),
@@ -378,10 +452,16 @@ function remoteOf(
             : DEFAULT_REMOTE_INBOX_SETTINGS.minFreeBytes,
         }
       : { ...DEFAULT_REMOTE_INBOX_SETTINGS }
-  return {
+  const out: SettingsFile['remote'] = {
     ...structuredClone(rest),
     direct,
-    relay: official,
+    relay: resolvedOfficial || resolvedCommunity,
+    relayMode: resolvedMode,
+    officialRelay: resolvedOfficial,
+    communityRelay: resolvedCommunity,
+    ownRelays: resolvedOwnRelays,
+    relayOrder: resolvedOrder,
+    webhookRelayId: resolvedWebhookRelayId,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
@@ -395,6 +475,8 @@ function remoteOf(
     allowLanForwards: allowLanForwards === true,
     inbox: resolvedInbox,
   }
+  syncLegacyRelayFields(out)
+  return out
 }
 
 /** The host's cloud section as a client keeps it, from a host of any version. */
@@ -413,6 +495,10 @@ function computerUseOf(
   }
   return {
     enabled: part.enabled,
+    allowRemoteAgentAutomation:
+      typeof part.allowRemoteAgentAutomation === 'boolean'
+        ? part.allowRemoteAgentAutomation
+        : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
     allowedApps: Array.isArray(part.allowedApps)
       ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
       : [],
@@ -461,13 +547,27 @@ export function assertRemoteSettingsPatchAllowed(
   patch: Record<string, unknown>,
 ): void {
   const rd = patch.remoteDesktop
-  if (typeof rd !== 'object' || rd === null || Array.isArray(rd)) return
-  const enabled = (rd as Record<string, unknown>).enabled
-  if (enabled === true && !current.remoteDesktop.enabled) {
-    throw new PortRequestError({
-      code: 'forbidden',
-      message: 'Remote desktop can only be enabled locally on the host computer',
-    })
+  if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
+    const enabled = (rd as Record<string, unknown>).enabled
+    if (enabled === true && !current.remoteDesktop.enabled) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote desktop can only be enabled locally on the host computer',
+      })
+    }
+  }
+  const cu = patch.computerUse
+  if (typeof cu === 'object' && cu !== null && !Array.isArray(cu)) {
+    const allowRemote = (cu as Record<string, unknown>).allowRemoteAgentAutomation
+    if (
+      allowRemote !== undefined &&
+      allowRemote !== current.computerUse.allowRemoteAgentAutomation
+    ) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote Agent automation can only be changed locally on the host computer',
+      })
+    }
   }
 }
 
@@ -562,6 +662,14 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
+      }
+      continue
+    }
+    if (section === 'notifications') {
+      const hostNotifications = (value as HostSettingsPart['notifications'] | undefined) ?? {}
+      next.notifications = {
+        ...own,
+        botWork: hostNotifications.botWork ?? DEFAULT_SETTINGS.notifications.botWork,
       }
       continue
     }
@@ -719,6 +827,8 @@ export interface HostInfo extends AppInfo {
   ownRelay?: boolean
   /** Supporting independent official and own relay toggles; absent from older hosts. */
   dualRelay?: boolean
+  /** Supporting multi-relay combinations (official/community pools + up to 5 own relays); absent from older hosts. */
+  multiRelay?: boolean
   /** Measuring official relay region latency and selecting host relay regions; absent from older hosts. */
   relayMeasure?: boolean
   /**
@@ -928,6 +1038,11 @@ export interface HostAdminContract {
   'remote.measureRelays': { params: undefined; result: null }
   /** Allowed only for authenticated web clients on headless daemons with `webRemoteAdmin` enabled. */
   'remote.useOwnRelay': { params: OwnRelayInput; result: OwnRelayCheck }
+  'remote.addOwnRelay': { params: AddOwnRelayInput; result: OwnRelayCheck }
+  'remote.updateOwnRelay': { params: UpdateOwnRelayInput; result: OwnRelayCheck }
+  'remote.removeOwnRelay': { params: { id: string }; result: null }
+  'remote.reorderRelays': { params: { order: string[] }; result: null }
+  'remote.setRelayMode': { params: { mode: RelayRoutingMode }; result: null }
   'host.info': { params: undefined; result: HostInfo }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }
   'sharing.status': { params: undefined; result: SharingStatus }
@@ -1096,6 +1211,7 @@ export interface HostAdminContract {
   }
   'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
   'sshVault.exportAudit': { params: undefined; result: string }
+  'sshVault.inspectKeyFile': { params: { filePath: string }; result: SshKeyFileInspection }
   /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
   'avatars.load': { params: { url: string }; result: string | null }
   /** Remote management of port forwards and file inbox for paired owner devices. */
@@ -1154,6 +1270,11 @@ const METHODS: Record<HostAdminMethod, true> = {
   'remote.retryRelay': true,
   'remote.measureRelays': true,
   'remote.useOwnRelay': true,
+  'remote.addOwnRelay': true,
+  'remote.updateOwnRelay': true,
+  'remote.removeOwnRelay': true,
+  'remote.reorderRelays': true,
+  'remote.setRelayMode': true,
   'host.info': true,
   'host.restart': true,
   'sharing.status': true,
@@ -1218,6 +1339,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.importServers': true,
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
+  'sshVault.inspectKeyFile': true,
   'avatars.load': true,
   'forwards.status': true,
   'forwards.disconnectAll': true,

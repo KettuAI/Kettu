@@ -4,6 +4,7 @@
 import { DEFAULT_BRANCH_TEMPLATE } from './git'
 
 export const MAX_BRANCH_LENGTH = 100
+export const MAX_BRANCH_TEMPLATE_LENGTH = 200
 
 export interface TemplateValues {
   slug: string
@@ -12,6 +13,7 @@ export interface TemplateValues {
 }
 
 const PLACEHOLDER = /\{([^{}]*)\}/g
+const HAS_PLACEHOLDER = /\{[^{}]*\}/
 const KNOWN = new Set(['slug', 'type', 'issue'])
 
 /** The first placeholder of the template other than `{slug}`, `{type}` and `{issue}`, or null. */
@@ -78,6 +80,78 @@ export function branchFormatProblem(name: string): Exclude<BranchProblem, 'tooLo
  */
 export function branchProblem(name: string): BranchProblem | null {
   return branchFormatProblem(name) ?? (name.length > MAX_BRANCH_LENGTH ? 'tooLong' : null)
+}
+
+/**
+ * Validates a project's branch template using the same rules the host applies on save: length,
+ * known placeholders, and valid branch names both with and without an `{issue}` value.
+ */
+export function branchTemplateProblem(template: string): BranchProblem | 'placeholder' | null {
+  if (template.length > MAX_BRANCH_TEMPLATE_LENGTH) return 'tooLong'
+  if (unknownPlaceholder(template) !== null) return 'placeholder'
+  for (const issue of ['', '1']) {
+    const filled = fillBranchTemplate(template, { slug: 'slug', type: 'feat', issue })
+    if (filled === null) return 'placeholder'
+    const problem = branchProblem(filled)
+    if (problem !== null) return problem
+  }
+  return null
+}
+
+export interface BranchTemplatePrefixParts {
+  /** Whether the template contains `{slug}` and can have its `/`-delimited prefix edited inline. */
+  editable: boolean
+  /** Current prefix before `/` (with `{type}` resolved to its default when present). */
+  prefix: string
+  /** True when the raw prefix before `/` holds a placeholder such as `{type}` or `{issue}`. */
+  dynamicPrefix: boolean
+  /** Remaining template after the prefix and its `/`, e.g. `{slug}` or `{issue}-{slug}`. */
+  rest: string
+  /** Rendered literal text sitting between `/` and `{slug}` inside `rest` (empty for common templates). */
+  literalBeforeSlug: string
+}
+
+/**
+ * Splits a branch template into an editable `/`-delimited prefix and the rest around `{slug}`.
+ * Templates without `{slug}` are marked non-editable so inline editing does not break them.
+ */
+export function splitBranchTemplatePrefix(template: string): BranchTemplatePrefixParts {
+  const raw = templateOf(template)
+  const slugIndex = raw.indexOf('{slug}')
+  if (slugIndex === -1) {
+    return { editable: false, prefix: '', dynamicPrefix: false, rest: raw, literalBeforeSlug: '' }
+  }
+  const head = raw.slice(0, slugIndex)
+  const slashIndex = head.lastIndexOf('/')
+  if (slashIndex === -1) {
+    const literalBeforeSlug = head === '' ? '' : (fillBranchTemplate(head, { slug: '' }) ?? head)
+    return {
+      editable: true,
+      prefix: '',
+      dynamicPrefix: false,
+      rest: raw,
+      literalBeforeSlug,
+    }
+  }
+  const rawPrefix = head.slice(0, slashIndex)
+  const between = head.slice(slashIndex + 1)
+  const prefix = rawPrefix === '' ? '' : (fillBranchTemplate(rawPrefix, { slug: '' }) ?? rawPrefix)
+  const literalBeforeSlug =
+    between === '' ? '' : (fillBranchTemplate(between, { slug: '' }) ?? between)
+  return {
+    editable: true,
+    prefix,
+    dynamicPrefix: HAS_PLACEHOLDER.test(rawPrefix),
+    rest: raw.slice(slashIndex + 1),
+    literalBeforeSlug,
+  }
+}
+
+/** Replaces the `/`-delimited prefix of a branch template, preserving `{slug}` and any suffix/placeholders after `/`. */
+export function applyBranchTemplatePrefix(template: string, nextPrefix: string): string {
+  const parts = splitBranchTemplatePrefix(template)
+  if (!parts.editable) return templateOf(template)
+  return nextPrefix === '' ? parts.rest : `${nextPrefix}/${parts.rest}`
 }
 
 function templateOf(template: string): string {

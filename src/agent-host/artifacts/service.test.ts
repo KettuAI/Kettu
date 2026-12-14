@@ -100,6 +100,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',
       'start_session',
@@ -214,6 +215,7 @@ describe('the servers a session attaches with', () => {
       'terminal_stop',
       'computer_list_windows',
       'computer_get_window_state',
+      'computer_screen_snapshot',
     ]
     const guarded = [
       'delete_artifact',
@@ -227,6 +229,7 @@ describe('the servers a session attaches with', () => {
       'computer_scroll',
       'computer_drag',
       'computer_invoke_menu',
+      'computer_screen_act',
     ]
     for (const server of [
       ...service.servers('s1', '/repo'),
@@ -387,7 +390,12 @@ describe('what an agent reads before it searches its tools', () => {
     expect(tools.length).toBeGreaterThan(0)
     expect(tools.every((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)).toBe(true)
     expect(tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(['read_kettu_guide', 'list_skills', 'call_kettu_tool']),
+      expect.arrayContaining([
+        'read_kettu_guide',
+        'list_skills',
+        'archive_session',
+        'call_kettu_tool',
+      ]),
     )
   })
 
@@ -1635,6 +1643,8 @@ describe('MCP tool exposure by session role', () => {
         'get_session',
         'read_session_history',
         'list_sessions',
+        'archive_session',
+        'archive_completed_subsessions',
       ]),
     )
     expect(top.instructions).not.toContain('Session scope:')
@@ -1642,11 +1652,17 @@ describe('MCP tool exposure by session role', () => {
     // 2. Derived leaf session omits dispatch tools but explains why in MCP instructions & guide.
     const derived = await inspectSession('codex-derived', 'all')
     expect(derived.listed).toEqual(
-      expect.arrayContaining(['get_session', 'read_session_history', 'list_sessions']),
+      expect.arrayContaining([
+        'get_session',
+        'read_session_history',
+        'list_sessions',
+        'archive_session',
+      ]),
     )
     expect(derived.listed).not.toContain('start_session')
     expect(derived.listed).not.toContain('list_targets')
     expect(derived.listed).not.toContain('list_agents')
+    expect(derived.listed).not.toContain('archive_completed_subsessions')
     expect(derived.instructions).toContain('Session scope:')
     expect(derived.instructions).toContain('start_session')
     expect(derived.instructions).toContain('list_targets')
@@ -2989,5 +3005,50 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
         after: null,
       }),
     ).toBe(false)
+  })
+})
+
+describe('browser and terminal lifecycle guidance (#5907)', () => {
+  it('documents reuse and cleanup expectations across guides, service instructions, and tool descriptions', async () => {
+    const service = await everythingOn()
+    const { instructions } = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(instructions).toContain('browser_tabs (action: "close")')
+    expect(instructions).toContain('reuse idle terminals')
+    expect(instructions).toContain('terminal_stop close: true')
+
+    const browserGuide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    const browserBody = browserGuide.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(browserBody).toContain('browser_tabs(action: "new")')
+    expect(browserBody).toContain('browser_tabs(action: "close")')
+    expect(browserBody).toContain('Kettu` tab group')
+    expect(browserBody).toContain('Never close user-shared tabs')
+
+    const terminalGuide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'terminals' },
+    })
+    const terminalBody = terminalGuide.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(terminalBody).toContain('ordinary one-shot commands')
+    expect(terminalBody).toContain('reusing the previous idle terminal')
+    expect(terminalBody).toContain('terminal_stop(close: true)')
+
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const byName = new Map(tools.map((tool) => [tool.name, tool.description ?? '']))
+    expect(byName.get('browser_navigate')).toContain('reusing your active tab')
+    expect(byName.get('browser_navigate')).toContain('browser_tabs (action: "close")')
+    expect(byName.get('browser_tabs')).toContain('Kettu tab group')
+    expect(byName.get('browser_tabs')).toContain('Never close user-shared tabs')
+    expect(byName.get('terminal_run')).toContain('ordinary one-shot commands')
+    expect(byName.get('terminal_run')).toContain('reusing the previous idle terminal')
+    expect(byName.get('terminal_stop')).toContain('close temporary agent terminals')
   })
 })

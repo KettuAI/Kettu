@@ -48,6 +48,62 @@ export const MAX_RELAY_MESSAGE = 64 * 1024
 export const MAX_DEVICE_CONNECTIONS = 16
 /** The most regions a client takes from one list. */
 export const MAX_REGIONS = 8
+/** Maximum saved self-hosted relay entries in host configuration. */
+export const MAX_SAVED_OWN_RELAYS = 8
+/** Maximum simultaneously enabled self-hosted relays on one host. */
+export const MAX_ENABLED_OWN_RELAYS = 5
+
+/** Cloud relay pool tier advertised in the signed region list and relay tokens. */
+export type RelayGroup = 'official' | 'community'
+
+/** Host-level routing mode across configured relay groups and self-hosted relays. */
+export type RelayRoutingMode = 'priority' | 'auto'
+
+/** Wire routing policy advertised by a host in welcomes, pairing links, and `relay.own`. */
+export interface RelayPolicy {
+  mode: RelayRoutingMode
+  /** Ordered slot tokens: `'official'`, `'community'`, or `'own:<origin>'`. */
+  order: string[]
+}
+
+const OWN_RELAY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const MAX_OWN_RELAY_NAME = 64
+
+export const isRelayGroup = (value: unknown): value is RelayGroup =>
+  value === 'official' || value === 'community'
+
+export const isRelayRoutingMode = (value: unknown): value is RelayRoutingMode =>
+  value === 'priority' || value === 'auto'
+
+export const isOwnRelayId = (value: unknown): value is string =>
+  typeof value === 'string' && OWN_RELAY_ID_RE.test(value)
+
+export const isPolicySlot = (value: unknown): value is string => {
+  if (value === 'official' || value === 'community') return true
+  if (typeof value !== 'string' || !value.startsWith('own:')) return false
+  const origin = value.slice('own:'.length)
+  return origin.length > 0 && relayOrigin(origin) === origin
+}
+
+export function parseRelayGroups(value: unknown): RelayGroup[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: RelayGroup[] = []
+  for (const entry of value) {
+    if (isRelayGroup(entry) && !out.includes(entry)) out.push(entry)
+  }
+  return out
+}
+
+export function parseRelayPolicy(value: unknown): RelayPolicy | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { mode, order } = value as Record<string, unknown>
+  if (!isRelayRoutingMode(mode) || !Array.isArray(order)) return undefined
+  const normalized: string[] = []
+  for (const slot of order.slice(0, 16)) {
+    if (isPolicySlot(slot) && !normalized.includes(slot)) normalized.push(slot)
+  }
+  return { mode, order: normalized }
+}
 
 /** A host's id on the relay: the first 16 bytes of its Ed25519 key's SHA-256, in base32. */
 export const RELAY_HOST_ID = /^[a-z2-7]{26}$/
@@ -216,8 +272,10 @@ export interface RelayRegion {
    * vouches for a region at an IP address; only a verified signed list gives one.
    */
   pin?: string
-  /** 是否支持大流量数据面（Data Lane）转发；仅当签名区域清单显式标记为 true 时携带。 */
+  /** Whether this region supports high-bandwidth Data Lane traffic; omitted when false. */
   bulk?: boolean
+  /** Cloud relay tier (`'official'` or `'community'`); omitted on main or older region lists. */
+  group?: RelayGroup
 }
 
 /** What `GET /v1` answers. */
@@ -546,73 +604,138 @@ export function newRelayToken(): string {
 }
 
 /**
- * The owner's own relay advertised on a host alongside official relays, or alone.
+ * A self-hosted relay endpoint advertised on a host alongside cloud relays, or alone.
  */
 export interface OwnRelayEndpoint {
+  id?: string
+  name?: string
   url: string
   pin?: string
 }
 
 /**
  * Where a host is on the relay: its id and its relays' origins in order. A legacy pure-own host
- * carries the own relay as `urls: [origin]` with optional `pin`; when running alongside official
- * relays, `own` carries the own relay endpoint separately so account tokens never leak to it.
+ * carries the own relay as `urls: [origin]` with optional `pin`; when running alongside cloud
+ * relays, `own` and `owns` carry self-hosted relay endpoints separately so account tokens never
+ * leak to them.
  */
 export interface HostRelay {
   id: string
   urls: string[]
   /** The pin of the first relay's certificate, which alone vouches for it. */
   pin?: string
-  /** The host's enabled own relay, independent of the official relay list in `urls`. */
+  /** The host's primary enabled self-hosted relay, preserved for legacy compatibility. */
   own?: OwnRelayEndpoint
+  /** Up to 5 enabled self-hosted relays in host priority order. */
+  owns?: OwnRelayEndpoint[]
+  /** Cloud relay groups actively served by the host (`'official'`, `'community'`). */
+  groups?: RelayGroup[]
+  /** Host routing policy (`mode` and priority slot order). */
+  policy?: RelayPolicy
 }
 
 function parseOwnRelayEndpoint(value: unknown): OwnRelayEndpoint | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const { url, pin } = value as Record<string, unknown>
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const { id, name, url, pin } = value as Record<string, unknown>
   if (typeof url !== 'string' || relayOrigin(url) !== url) return undefined
   const pinned =
     typeof pin === 'string' && decodeRelayBytes(pin)?.length === 32 && url.startsWith('https:')
-  return pinned ? { url, pin } : { url }
+  const validId = isOwnRelayId(id) ? id : undefined
+  const validName =
+    typeof name === 'string' &&
+    name.trim().length > 0 &&
+    name.trim().length <= MAX_OWN_RELAY_NAME &&
+    !CONTROL.test(name.trim())
+      ? name.trim()
+      : undefined
+  return {
+    ...(validId ? { id: validId } : {}),
+    ...(validName ? { name: validName } : {}),
+    url,
+    ...(pinned ? { pin: pin as string } : {}),
+  }
 }
 
 /** A host's relay as a welcome or a stored host carries it, or null when it is not one. */
 export function parseHostRelay(value: unknown): HostRelay | null {
-  if (typeof value !== 'object' || value === null) return null
-  const { id, urls, pin, own } = value as Record<string, unknown>
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { id, urls, pin, own, owns, groups, policy } = value as Record<string, unknown>
   if (typeof id !== 'string' || !RELAY_HOST_ID.test(id) || !Array.isArray(urls)) return null
   const kept = urls
-    .slice(0, MAX_REGIONS)
+    .slice(0, MAX_REGIONS * 2)
     .filter((url): url is string => typeof url === 'string' && relayOrigin(url) === url)
   const pinned =
     typeof pin === 'string' && decodeRelayBytes(pin)?.length === 32 && kept[0]?.startsWith('https:')
   const ownEndpoint = parseOwnRelayEndpoint(own)
+  let parsedOwns: OwnRelayEndpoint[] | undefined
+  if (Array.isArray(owns)) {
+    const list: OwnRelayEndpoint[] = []
+    for (const raw of owns) {
+      if (list.length >= MAX_ENABLED_OWN_RELAYS) break
+      const ep = parseOwnRelayEndpoint(raw)
+      if (!ep || list.some((item) => item.url === ep.url)) continue
+      list.push(ep)
+    }
+    if (list.length > 0) parsedOwns = list
+  }
+  const parsedGroups = parseRelayGroups(groups)
+  const parsedPolicy = parseRelayPolicy(policy)
+  const effectiveOwn = ownEndpoint ?? parsedOwns?.[0]
   return {
     id,
     urls: kept,
     ...(pinned ? { pin: pin as string } : {}),
-    ...(ownEndpoint ? { own: ownEndpoint } : {}),
+    ...(effectiveOwn ? { own: effectiveOwn } : {}),
+    ...(parsedOwns ? { owns: parsedOwns } : {}),
+    ...(parsedGroups !== undefined ? { groups: parsedGroups } : {}),
+    ...(parsedPolicy ? { policy: parsedPolicy } : {}),
   }
 }
 
 /**
- * Whether a host's relay uses ONLY the owner's own relay rather than the Kettu relay: none of
- * the relays it names is under the main relay's domain, or only `own` is set.
+ * Whether a host's relay uses ONLY self-hosted relays rather than the Kettu cloud relays: none of
+ * the relays it names is under the main relay's domain, or only `own`/`owns` are set.
  */
 export function isOwnRelay(relay: HostRelay, main: string): boolean {
-  if (relay.urls.length === 0) return relay.own !== undefined
+  if (relay.urls.length === 0) {
+    return relay.own !== undefined || (relay.owns !== undefined && relay.owns.length > 0)
+  }
   return !relay.urls.some((url) => trustedRelay(url, main))
 }
 
 /**
- * Returns the host's own relay endpoint from either `relay.own` or legacy own-only `relay.urls`.
+ * Returns the host's primary self-hosted relay endpoint from `relay.own`, `relay.owns[0]`, or
+ * legacy own-only `relay.urls`.
  */
 export function hostOwnRelay(relay: HostRelay, main: string): OwnRelayEndpoint | null {
   if (relay.own) return relay.own
+  if (relay.owns?.[0]) return relay.owns[0]
   if (isOwnRelay(relay, main) && relay.urls[0]) {
     return relay.pin ? { url: relay.urls[0], pin: relay.pin } : { url: relay.urls[0] }
   }
   return null
+}
+
+/**
+ * Returns all distinct self-hosted relay endpoints advertised by `relay` in host priority order
+ * (never returning origins trusted under `main`).
+ */
+export function hostOwnRelays(relay: HostRelay, main: string): OwnRelayEndpoint[] {
+  const out: OwnRelayEndpoint[] = []
+  const add = (ep: OwnRelayEndpoint | null | undefined): void => {
+    if (!ep || out.length >= MAX_ENABLED_OWN_RELAYS) return
+    if (trustedRelay(ep.url, main)) return
+    if (out.some((existing) => existing.url === ep.url)) return
+    out.push(ep)
+  }
+  if (relay.owns) {
+    for (const ep of relay.owns) add(ep)
+  }
+  add(relay.own)
+  if (out.length === 0 && isOwnRelay(relay, main) && relay.urls[0]) {
+    add(relay.pin ? { url: relay.urls[0], pin: relay.pin } : { url: relay.urls[0] })
+  }
+  return out
 }
 
 /**
@@ -719,12 +842,7 @@ export async function signInMessage(
   }
 }
 
-/**
- * The account client id (`token_family.id`) in a Kettu relay token's payload, or null when the
- * token is not a well-formed `kr1.<payload>.<signature>` relay token. Does not verify the
- * signature; only used by a host reading its own token to share its stable client id in welcomes.
- */
-export function relayTokenFamily(token: string | null | undefined): string | null {
+function parseRelayTokenPayload(token: string | null | undefined): Record<string, unknown> | null {
   if (typeof token !== 'string' || !token.startsWith(RELAY_TOKEN_PREFIX)) return null
   const parts = token.slice(RELAY_TOKEN_PREFIX.length).split('.')
   if (parts.length !== 2) return null
@@ -741,6 +859,29 @@ export function relayTokenFamily(token: string | null | undefined): string | nul
     return null
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-  const family = (parsed as Record<string, unknown>).f
+  return parsed as Record<string, unknown>
+}
+
+/**
+ * The account client id (`token_family.id`) in a Kettu relay token's payload, or null when the
+ * token is not a well-formed `kr1.<payload>.<signature>` relay token. Does not verify the
+ * signature; only used by a host reading its own token to share its stable client id in welcomes.
+ */
+export function relayTokenFamily(token: string | null | undefined): string | null {
+  const parsed = parseRelayTokenPayload(token)
+  if (!parsed) return null
+  const family = parsed.f
   return typeof family === 'string' && TOKEN_FAMILY_ID.test(family) ? family : null
+}
+
+/**
+ * The relay groups (`g` array) carried in a Kettu relay token's payload, or null when the token
+ * is not a well-formed `kr1.<payload>.<signature>` token or omits `g`. Does not verify the
+ * signature; used by clients to reflect entitled cloud relay tiers in UI and routing gates.
+ */
+export function relayTokenGroups(token: string | null | undefined): RelayGroup[] | null {
+  const parsed = parseRelayTokenPayload(token)
+  if (!parsed) return null
+  const groups = parseRelayGroups(parsed.g)
+  return groups && groups.length > 0 ? groups : null
 }

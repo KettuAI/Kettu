@@ -137,7 +137,9 @@ async function setup(
     openSocket: relays.openSocket,
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
-      void webSocketTransport(socket, true).then((transport) => server.accept(transport, 'relay')),
+      void webSocketTransport(socket, true).then((transport) =>
+        server.accept(transport, 'official-relay'),
+      ),
     profile: () =>
       discovery.on ? hostProfile(hostKey.publicKey, server.options.host.name, 'darwin') : null,
     changed: () => {},
@@ -603,7 +605,7 @@ describe('pairing with a host of the account through the relay', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          daemonServer.accept(transport, 'relay'),
+          daemonServer.accept(transport, 'official-relay'),
         ),
       profile: () =>
         daemonDiscovery.on
@@ -728,7 +730,7 @@ describe('pairing with a host of the account through the relay', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then(
-          (transport) => server.accept(transport, 'relay'),
+          (transport) => server.accept(transport, 'official-relay'),
           () => {},
         ),
       profile: () => (discovery.on ? hostProfile(hostKey.publicKey, 'HomeNAS', 'linux') : null),

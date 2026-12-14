@@ -20,7 +20,12 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { describe, expect, it, vi } from 'vitest'
-import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../../connection'
+import {
+  RewindPointMissingError,
+  type PermissionAnswer,
+  type PermissionRequest,
+  type SessionTarget,
+} from '../../connection'
 import { SUGGEST_QUESTION } from '../../next-message'
 import { forkPrompt } from '../../side-chat'
 import {
@@ -717,6 +722,7 @@ describe('ACP v2 connection end-to-end', () => {
     const init = await conn.initialize('1.0.0')
     expect(init.capabilities.forkSession).toBe(true)
     expect(init.capabilities.forkAtMessage).toBe(false)
+    expect(init.capabilities.rewind).toBeUndefined()
     expect(conn.offersFullAccess?.()).toBe(true)
 
     const main = await conn.newSession('/repo')
@@ -782,6 +788,7 @@ describe('ACP v2 connection end-to-end', () => {
     const init = await conn.initialize('1.0.0')
     expect(init.capabilities.forkSession).toBe(true)
     expect(init.capabilities.forkAtMessage).toBe(true)
+    expect(init.capabilities.rewind).toBe(true)
 
     await conn.forkSession(
       's1',
@@ -792,6 +799,43 @@ describe('ACP v2 connection end-to-end', () => {
     expect(seenMeta).toMatchObject({
       jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
     })
+
+    // ACP v2 rewindSession resets first prompt, forks middle turns via forkPointMeta, and maps
+    // missing anchors to RewindPointMissingError.
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'first', occurrence: 1, isFirst: true, previousForkPoint: null },
+        null,
+      ),
+    ).toEqual({ sessionId: '' })
+    seenMeta = null
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        {
+          ref: null,
+          text: 'second',
+          occurrence: 1,
+          isFirst: false,
+          previousForkPoint: { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+        },
+        null,
+      ),
+    ).toEqual({ sessionId: 's2' })
+    expect(seenMeta).toMatchObject({
+      jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
+    })
+    await expect(
+      conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'second', occurrence: 1, isFirst: false, previousForkPoint: null },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
     conn.close()
   })
 
@@ -979,6 +1023,114 @@ describe('ACP v2 connection end-to-end', () => {
       options,
     })
     expect(lateOutcome).toEqual({ outcome: { outcome: 'cancelled' } })
+
+    await conn.removeHidden(forked.sessionId, () => {})
+    conn.close()
+  })
+
+  it('retries once in plain text after a denied hidden permission yields empty end_turn and downgrades binary resource blobs for agy (#5722, #5798)', async () => {
+    const promptsSent: unknown[] = []
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let turn = 0
+    const app = v2Agent({ name: 'agy-v2-recover-and-pdf' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: {
+          session: { fork: {}, prompt: { image: {}, audio: {}, embeddedContext: {} } },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'v2-main-r' }))
+      .onRequest(v2Methods.agent.session.fork, () => ({ sessionId: 'v2-fork-r' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        const sid = ctx.params.sessionId
+        promptsSent.push(ctx.params.prompt)
+        const current = ++turn
+        void (async () => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          if (sid === 'v2-fork-r' && current === 1) {
+            const outcome = await ctx.client.request(v2Methods.client.session.requestPermission, {
+              sessionId: sid,
+              title: 'Run shell command',
+              subject: { type: 'command', command: 'gh issue view 5722', cwd: '/repo' },
+              options,
+            })
+            expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+            return
+          }
+          if (sid === 'v2-fork-r' && current === 2) {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message',
+                messageId: 'm-recover-1',
+                content: [{ type: 'text', text: 'Plain-text v2 recovery answer.' }],
+              },
+            })
+          }
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+        return { messageId: `u-r-${current}` }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: '/Users/dev',
+      platform: 'darwin',
+      agyCleaner: async () => {},
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.prompt.embeddedMedia).toBeUndefined()
+    const main = await conn.newSession('/repo')
+    const forked = await conn.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const recovered = await conn.collectWithUsage(forked.sessionId, 'Check issue #5722')
+    expect(recovered.texts).toEqual(['Plain-text v2 recovery answer.'])
+    expect(promptsSent).toHaveLength(2)
+    expect(JSON.stringify(promptsSent[1])).toContain('command')
+    expect(JSON.stringify(promptsSent[1])).toContain('Do not call any tools on this turn.')
+
+    await conn.prompt(main.sessionId, [
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/spec.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: 'hello' },
+      },
+    ])
+    expect(promptsSent[2]).toEqual([
+      {
+        type: 'resource_link',
+        uri: 'file:///tmp/spec.pdf',
+        name: 'spec.pdf',
+        mimeType: 'application/pdf',
+        size: 5,
+      },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: 'hello' },
+      },
+    ])
 
     await conn.removeHidden(forked.sessionId, () => {})
     conn.close()

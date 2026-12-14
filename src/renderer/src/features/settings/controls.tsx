@@ -1,10 +1,12 @@
 import { useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   Cancel01Icon,
   Copy01Icon,
   FolderOpenIcon,
+  RefreshIcon,
   Search01Icon,
   Tick02Icon,
   UnfoldMoreIcon,
@@ -15,7 +17,7 @@ import { Button, css as buttonCss, type ButtonProps } from '@renderer/components
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { LIMIT_FILL, LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -38,6 +40,40 @@ export function ControlError({ error, wrap }: { error: string | null; wrap?: boo
     <span role="alert" className="k-error" data-wrap={wrap || undefined} title={error}>
       {error}
     </span>
+  )
+}
+
+/**
+ * In-place recovery notice shown when main revoked this window's IPC access: reassures the user
+ * that running background tasks are unaffected and optionally offers a primary Reload window CTA.
+ */
+export function WindowRevokedNotice({
+  showAction = true,
+  className,
+}: {
+  showAction?: boolean
+  className?: string
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div className={cn('k-alert', className)} data-tone="red" role="alert">
+      <Icon icon={Alert02Icon} size={18} />
+      <span className="k-alert__body">
+        <b>{t('errors.windowRevokedTitle')}</b>
+        <small>{t('errors.windowRevokedHint')}</small>
+      </span>
+      {showAction && (
+        <SetButton
+          variant="primary"
+          size="sm"
+          className="shrink-0"
+          icon={<Icon icon={RefreshIcon} size={14} />}
+          onClick={reloadAppWindow}
+        >
+          {t('errors.reloadWindow')}
+        </SetButton>
+      )}
+    </div>
   )
 }
 

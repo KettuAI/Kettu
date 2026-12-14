@@ -1019,6 +1019,8 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
     }
   }
 
+  const isFolderMigration =
+    !ask.ssh && !ask.registerProjectOnly && Boolean(ask.existingFolderGrantLevel)
   const what =
     ask.projectName === null
       ? t('targetAccess.askHost')
@@ -1029,8 +1031,13 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
     ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
     : ask.registerProjectOnly
       ? t('targetAccess.askRowRegisterProject', { name })
-      : t('targetAccess.askRow', { what, name })
+      : isFolderMigration
+        ? t('targetAccess.askRowMigrateProject', { name })
+        : t('targetAccess.askRow', { what, name })
   const meta = [
+    ...(isFolderMigration && ask.existingFolderGrantLevel
+      ? [t('grants.folderKind'), t(`grants.levels.${ask.existingFolderGrantLevel}`)]
+      : []),
     hostName,
     ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
   ]
@@ -1068,6 +1075,22 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
               onClick={() => void answerTarget('allow_permanent', true)}
             >
               {t('targetAccess.addAsProjectAndAllow')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : canAnswerTarget && isFolderMigration ? (
+          <>
+            <SetButton
+              variant="primary"
+              disabled={busy}
+              onClick={() => void answerTarget('allow_permanent')}
+            >
+              {t('targetAccess.migrateToProject')}
+            </SetButton>
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
+              {t('profile.allowOnce')}
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
               {t('targetAccess.decline')}
@@ -1161,7 +1184,7 @@ function AccessSection({
       servers={servers}
       tabs={tabs}
       label={label}
-      onAdd={(added) => setGrants(mergeGrants(grants, added))}
+      onAdd={(added) => setGrants(mergeGrants(grants, added, targets))}
     />
   )
 
@@ -1514,7 +1537,7 @@ function CallersSection({
           count={hooks.length}
           badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
         />
-        <WebhookRows bot={bot} onOpen={onOpenHook} onNew={onNewHook} />
+        <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
       </section>
 
       {/* 5. Routines */}

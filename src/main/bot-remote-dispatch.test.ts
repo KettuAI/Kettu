@@ -20,6 +20,7 @@ import {
   dispatchRemoteBotSession,
   handleBotRemoteCall,
   listRemoteBotTargets,
+  REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
   stopRemoteBotSession,
   type BotDispatchRemoteCall,
 } from './bot-remote-dispatch'
@@ -262,6 +263,96 @@ describe('dispatchRemoteBotSession', () => {
       callHost,
     })
     expect(oldAuto.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it('preserves full-access permissionMode for handoff dispatches while keeping non-full handoffs scoped (#5780)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-handoff-1', branch: 'kettu/handoff' }))
+
+    const fullHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(fullHandoff.ok).toBe(true)
+    const fullPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(fullPayload?.permissionMode).toBe('full-access')
+    expect(fullPayload?.worktree).toEqual({ base: 'HEAD' })
+
+    // Non-full handoff stays scope-gated without forwarding an owner permissionMode.
+    callHost.mockClear()
+    const autoHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(autoHandoff.ok).toBe(true)
+    const autoPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(autoPayload?.permissionMode).toBeUndefined()
+    expect(autoPayload?.worktree).toEqual({ base: 'HEAD' })
+  })
+
+  it('narrows explicit read-only mode to read scope and skips worktree allocation (#5701)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-ro-1', branch: null }))
+
+    const roRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'read-only',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(roRes.ok).toBe(true)
+    const payload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(payload?.permissionMode).toBeUndefined()
+    expect(payload?.scope).toEqual({ level: 'read', web: true })
+    expect(payload?.worktree).toBeUndefined()
+    expect(payload?.options).toEqual({ model: 'o3', mode: 'read-only' })
+
+    // Explicit read-only still fails closed against older hosts without SESSION_SCOPE_FEATURE.
+    callHost.mockClear()
+    const oldHost = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'read-only',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldHost.ok).toBe(false)
     expect(callHost).not.toHaveBeenCalled()
   })
 
@@ -571,6 +662,188 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       agents: [],
       load: null,
     })
+  })
+
+  it('bounds discovery per host so one hung remote host degrades only itself without blocking healthy hosts (#5862)', async () => {
+    vi.useFakeTimers()
+    try {
+      const healthyHost: HostStatus = {
+        ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        id: 'host-healthy-1',
+        name: 'Healthy Linux',
+        platform: 'linux',
+      }
+      const hungHost: HostStatus = {
+        ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        id: 'host-hung-2',
+        name: 'Stalled Mac',
+        platform: 'darwin',
+      }
+      const partialHost: HostStatus = {
+        ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        id: 'host-partial-3',
+        name: 'Slow Sessions Box',
+        platform: 'linux',
+      }
+
+      const lateRejectors: ((err: Error) => void)[] = []
+      const callHost = vi.fn((hostId: string, method: string): Promise<unknown> => {
+        if (hostId === hungHost.id) {
+          if (method === 'projects.list') {
+            return new Promise((_resolve, reject) => {
+              lateRejectors.push(reject)
+            })
+          }
+          return new Promise(() => {})
+        }
+        if (hostId === partialHost.id) {
+          if (method === 'projects.list') {
+            return Promise.resolve([{ path: '/srv/partial', name: 'partial', missing: false }])
+          }
+          if (method === 'agents.list') {
+            return Promise.resolve([
+              {
+                id: 'codex',
+                name: 'Codex',
+                state: 'ready',
+                disabled: false,
+                uninstalled: false,
+                kettuServer: { runs: true },
+                capabilities: { mcpHttp: true },
+              },
+            ])
+          }
+          return new Promise(() => {})
+        }
+        if (method === 'projects.list') {
+          return Promise.resolve([{ path: '/srv/api', name: 'api', missing: false }])
+        }
+        if (method === 'agents.list') {
+          return Promise.resolve([
+            {
+              id: 'claude-code',
+              name: 'Claude Code',
+              state: 'ready',
+              disabled: false,
+              uninstalled: false,
+              kettuServer: { runs: true },
+              capabilities: { mcpHttp: true },
+            },
+          ])
+        }
+        if (method === 'sessions.list') {
+          return Promise.resolve([{ id: 's1', status: 'running', origin: 'user' }])
+        }
+        return Promise.resolve([])
+      })
+
+      expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeGreaterThan(0)
+      expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeLessThan(10_000)
+
+      const pending = listRemoteBotTargets({
+        hosts: [healthyHost, hungHost, partialHost],
+        openHostIds: new Set([healthyHost.id, hungHost.id, partialHost.id]),
+        callHost,
+        perHostTimeoutMs: 250,
+      })
+
+      await vi.advanceTimersByTimeAsync(250)
+      const targets = await pending
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(targets).toHaveLength(3)
+      expect(targets[0]).toMatchObject({
+        hostId: healthyHost.id,
+        name: 'Healthy Linux',
+        online: true,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 1 },
+      })
+      expect(targets[1]).toEqual({
+        hostId: hungHost.id,
+        name: 'Stalled Mac',
+        platform: 'darwin',
+        online: false,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      })
+      expect(targets[2]).toMatchObject({
+        hostId: partialHost.id,
+        name: 'Slow Sessions Box',
+        online: true,
+        projects: [{ path: '/srv/partial', name: 'partial' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      })
+
+      // Late rejection after timeout must be safely absorbed without unhandled rejection.
+      for (const reject of lateRejectors) reject(new Error('late disconnect'))
+      await Promise.resolve()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears discovery timers immediately when hosts settle early and degrades all-failed probes to offline (#5862)', async () => {
+    vi.useFakeTimers()
+    try {
+      const okHost: HostStatus = { ...makeHost(), id: 'host-ok', name: 'Fast Box' }
+      const failingHost: HostStatus = { ...makeHost(), id: 'host-fail', name: 'Broken Box' }
+
+      const callHost = vi.fn(async (hostId: string, method: string) => {
+        if (hostId === failingHost.id) {
+          throw new PortRequestError({ code: 'host_offline', message: 'Host disconnected' })
+        }
+        if (method === 'projects.list') return [{ path: '/srv/fast', name: 'fast', missing: false }]
+        return []
+      })
+
+      const res = await handleBotRemoteCall({
+        call: { kind: 'list_targets' },
+        hosts: [okHost, failingHost],
+        openHostIds: new Set([okHost.id, failingHost.id]),
+        getAccountContext: async () => ({
+          hostId: 'home',
+          accessToken: null,
+          webhookRoute: null,
+          webhookUnavailable: null,
+        }),
+        callHost,
+        perHostTimeoutMs: 5_000,
+      })
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(res.ok).toBe(true)
+      if (res.ok) {
+        expect(res.data).toEqual([
+          {
+            hostId: 'host-ok',
+            name: 'Fast Box',
+            platform: 'linux',
+            online: true,
+            self: false,
+            projects: [{ path: '/srv/fast', name: 'fast' }],
+            agents: [],
+            load: { cpuPct: null, memPct: null, workingSessions: 0 },
+          },
+          {
+            hostId: 'host-fail',
+            name: 'Broken Box',
+            platform: 'linux',
+            online: false,
+            self: false,
+            projects: [],
+            agents: [],
+            load: null,
+          },
+        ])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

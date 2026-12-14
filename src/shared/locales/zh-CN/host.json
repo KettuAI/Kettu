@@ -2088,7 +2088,9 @@
     "showHere": "“显示应用”只能在这台电脑上使用。",
     "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
-    "agentStopping": "智能体正在停止"
+    "agentStopping": "智能体正在停止",
+    "noticeNotFound": "这条提示已不存在",
+    "noticeCannotDismiss": "只有已恢复的本轮失败提示可以关闭"
   },
   "agentFile": {
     "foreign": "{{file}} 不属于这个会话的智能体",

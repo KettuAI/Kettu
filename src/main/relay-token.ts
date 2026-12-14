@@ -4,7 +4,12 @@
 // within the hour. Both are refreshed before they stop being used and gone once signed out. The
 // renderer never sees either.
 
-import { parseRelayInfo, relayInfoPath } from '@shared/remote/relay'
+import {
+  parseRelayInfo,
+  relayInfoPath,
+  relayTokenGroups,
+  type RelayGroup,
+} from '@shared/remote/relay'
 
 /** Tried again this soon after a token could not be had, as without the network. */
 const RETRY_MS = 60_000
@@ -20,6 +25,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 export interface Expiring {
   token: string
   expiresAt: number
+  /** Optional cloud relay groups carried alongside a relay-only token response. */
+  relayGroups?: RelayGroup[]
 }
 
 export interface RelayTokenOptions {
@@ -111,6 +118,12 @@ export class RelayToken {
 
   private now(): number {
     return (this.options.now ?? Date.now)()
+  }
+
+  /** Cloud relay groups reported by the latest relay token, or null when unknown/signed out. */
+  relayGroups(): RelayGroup[] | null {
+    if (!this.relay) return null
+    return this.relay.relayGroups ?? relayTokenGroups(this.relay.token)
   }
 
   /** The sign-in or what uses the relay changed: reads tokens now, or hands on none. */

@@ -716,7 +716,9 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
       openSocket: relays.openSocket,
       fetchInfo: relays.fetchInfo,
       accepted: (socket) => {
-        void webSocketTransport(socket, true).then((transport) => server.accept(transport, 'relay'))
+        void webSocketTransport(socket, true).then((transport) =>
+          server.accept(transport, 'official-relay'),
+        )
       },
       changed: () => {},
       log,

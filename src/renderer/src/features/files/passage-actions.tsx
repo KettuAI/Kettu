@@ -25,6 +25,8 @@ export interface PassageAt {
   y: number
   width: number
   height: number
+  /** First-line selection box for anchoring the floating toolbar above multi-line selections. */
+  bar?: { x: number; y: number; width: number }
   /** The words themselves, marked while their comment is written. */
   range: Range | null
 }
@@ -107,14 +109,18 @@ export function PassageActions({
     )
   }
 
-  const center = at.x + at.width / 2
+  const barBox = at.bar ?? at
+  const center = barBox.x + barBox.width / 2
   return (
     <div
       ref={bar}
       role="toolbar"
       aria-label={t('doc.selection')}
       className="ads-selbar"
-      style={{ left: Math.max(half, Math.min(width - half, center)), top: Math.max(4, at.y - 44) }}
+      style={{
+        left: Math.max(half, Math.min(width - half, center)),
+        top: Math.max(4, barBox.y - 44),
+      }}
       onMouseDown={(event) => event.preventDefault()}
     >
       {canComment && (

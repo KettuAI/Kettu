@@ -11,7 +11,8 @@ import {
   Tick02Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { BotSshGrantLevel } from '@shared/bots'
 import type { BotSshAccessDecision, BotSshAccessEntry as Entry } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
