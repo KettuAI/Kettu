@@ -72,20 +72,20 @@
   ::selection {
     background-color: var(--selection);
   }
-  ::highlight(reply-quote) {
+  :root::highlight(reply-quote) {
     background-color: var(--selection);
   }
-  ::highlight(reply-quote-reveal) {
+  :root::highlight(reply-quote-reveal) {
     background-color: var(--selection);
   }
   /* The passages that comments waiting in the composer are on, and the one whose row is pointed at. */
-  ::highlight(reply-comment) {
+  :root::highlight(reply-comment) {
     background-color: var(--comment-mark);
   }
-  ::highlight(reply-comment-hover) {
+  :root::highlight(reply-comment-hover) {
     background-color: var(--comment-mark-hover);
   }
-  ::highlight(file-note) {
+  :root::highlight(file-note) {
     background-color: var(--comment-mark);
   }
   input,
@@ -189,13 +189,6 @@
 
 @utility checkerboard {
   background: repeating-conic-gradient(var(--checker) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
-}
-
-/* Marks a reply's last block for its children's style query (.markdown); not inherited, so only
-   the block's own children see it. */
-@property --markdown-last-block {
-  syntax: '*';
-  inherits: false;
 }
 
 /* The color of a thread link's line, registered so a hover can fade it. */
@@ -874,12 +867,12 @@ span[data-slot='spinner'] {
   &
     .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
   &
     .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(ul, ol):last-child
     > li:last-child::after,
   & .ui-ansc__glint,
@@ -1042,18 +1035,15 @@ span[data-slot='spinner'] {
   & > :first-child > :first-child > :first-child {
     margin-top: 0;
   }
-  /* Adding a child to a parent whose children a structural pseudo-class was tested on restyles
-     all of them in Chromium, with their whole subtrees when the selector goes on after it. So the
-     chunk class keeps the chunks out of that test, and the last block's own last child finds the
-     block by its mark, not by position; otherwise each new chunk restyled the whole reply. */
-  & > :where(.markdown-chunk):last-child > :nth-last-child(1 of :not([data-media-block]:empty)) {
+  /* The component marks the trailing chunk with data-chunk-last (markdown-impl.tsx) so appending
+     chunks never triggers structural :last-child invalidation across settled chunks and avoids
+     allocating Blink container query evaluators for every streamed block. */
+  & > .markdown-chunk[data-chunk-last] > :nth-last-child(1 of :not([data-media-block]:empty)),
+  &
+    > .markdown-chunk[data-chunk-last]
+    > :nth-last-child(1 of :not([data-media-block]:empty))
+    > :last-child {
     margin-bottom: 0;
-    --markdown-last-block: 1;
-  }
-  @container style(--markdown-last-block: 1) {
-    & > :where(.markdown-chunk):last-child > :not([data-media-block]:empty) > :last-child {
-      margin-bottom: 0;
-    }
   }
   /* Media a block's file references name, under it (markdown-impl.tsx). Its captions and
      buttons are interface, so they stay Inter. */

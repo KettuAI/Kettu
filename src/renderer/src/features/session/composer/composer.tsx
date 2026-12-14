@@ -229,6 +229,7 @@ export function Composer({
     isSwarmWorker ? (s.byId[sessionId]?.agentWorktree ?? null) : null,
   )
   const botsById = useBotsStore((s) => s.byId)
+  const botHomes = useBotsStore((s) => s.homes)
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
@@ -510,8 +511,11 @@ export function Composer({
     isBotMain || isSwarmWorker ? null : (parseLeadingBotMention(text)?.handle ?? null),
   )
   const mentionedBot = useMemo(
-    () => (!activeDelegate && leadingBotHandle ? botByHandle(botsById, leadingBotHandle) : null),
-    [activeDelegate, leadingBotHandle, botsById],
+    () =>
+      !activeDelegate && leadingBotHandle
+        ? botByHandle(botsById, leadingBotHandle, { homes: botHomes, preferredHostId: hostId })
+        : null,
+    [activeDelegate, leadingBotHandle, botsById, botHomes, hostId],
   )
   const { canDelegateSend, canSend, canQueue } = can(holdsMessage, blocked)
   // Starting a message, not opening the session with a draft in it, attaches a closed session.
@@ -804,7 +808,11 @@ export function Composer({
     const raw = box.editor.current?.text() ?? box.source.text
     const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (!parsed) return false
-    const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
+    const botsState = useBotsStore.getState()
+    const target = botByHandle(botsState.byId, parsed.handle, {
+      homes: botsState.homes,
+      preferredHostId: hostId,
+    })
     if (!target) return false
     const hasResources =
       attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
