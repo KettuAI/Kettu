@@ -183,7 +183,7 @@ export function buildAutoTurnReport(input: AutoTurnReportInput): CreateAgentInbo
   return {
     ...input.meta,
     kind: 'report',
-    renderKind: 'approval',
+    renderKind: 'report',
     title,
     ...(context !== undefined ? { context } : {}),
     unread: input.unread,

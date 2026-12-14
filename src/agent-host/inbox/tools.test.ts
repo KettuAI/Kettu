@@ -152,4 +152,43 @@ describe('InboxTools (post_inbox)', () => {
     })
     expect(fakeImg.isError).toBe(true)
   })
+
+  it('defaults plain report posts to report renderKind while preserving explicit approval and options', async () => {
+    const dir = await makeTempDir()
+    const posted: PostInboxRequest[] = []
+    const tools = new InboxTools({
+      resolveArtifactFrame: async () => ({ error: 'not found' }),
+      post: (_sessionId, req) => {
+        posted.push(req)
+        return { id: `ibx-${posted.length}`, title: req.title, status: 'open' }
+      },
+    })
+    const caller: Caller = { sessionId: 'sess-1', project: dir, folder: dir }
+
+    const plainReport = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'report',
+      title: 'Finished migration',
+      context: '**All checks passed**\n- `typecheck` green',
+    })
+    expect(plainReport.isError).toBeUndefined()
+
+    const explicitApproval = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'report',
+      renderKind: 'approval',
+      title: 'Ready to deploy to staging?',
+    })
+    expect(explicitApproval.isError).toBeUndefined()
+
+    const reportWithOptions = await tools.call(caller, POST_INBOX_TOOL, {
+      kind: 'report',
+      title: 'Tests pass; pick next step',
+      options: [
+        { id: 'merge', title: 'Merge PR', recommended: true },
+        { id: 'wait', title: 'Hold for review' },
+      ],
+    })
+    expect(reportWithOptions.isError).toBeUndefined()
+
+    expect(posted.map((p) => p.renderKind)).toEqual(['report', 'approval', 'decision'])
+  })
 })

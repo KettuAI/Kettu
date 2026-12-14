@@ -5550,7 +5550,9 @@ export class AgentHost {
         ? 'Archived'
         : open.kind === 'default_chosen' && params.answer !== 'decline'
           ? 'Kept the default'
-          : 'Declined'
+          : params.answer === 'decline'
+            ? 'Declined'
+            : 'Archived'
     const item = this.agentInbox.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
