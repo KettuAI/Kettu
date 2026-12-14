@@ -7,6 +7,7 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
   strongestSignal,
@@ -20,6 +21,7 @@ import { useViewStore } from '@renderer/stores/view'
 import {
   NavShortcut,
   OverviewBadge,
+  RemoteDesktopSignalMark,
   RoutineSignalMark,
   TightestLimit,
   TodayCost,
@@ -36,6 +38,7 @@ import { OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavigate'> {
   const { t } = useTranslation('sidebar')
   const { t: tu } = useTranslation('usage')
+  const { t: trd } = useTranslation('remoteDesktop')
   const labels = {
     newSession: t('nav.newSession'),
     more: t('nav.more'),
@@ -44,10 +47,12 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     routines: t('nav.routines'),
     marketplace: t('nav.marketplace'),
     usage: tu('nav.usage'),
+    remoteDesktop: trd('title'),
   }
   const routines = useRoutinesRow()
   const usageEnd = useUsageEnd()
   const overviewBadge = useOverviewBadge()
+  const remoteDesktop = useRemoteDesktopAvailability()
   const focusedPaneId = useViewStore((s) => s.layout.focus)
   const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))
   const current = useViewStore((s) => {
@@ -60,6 +65,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     if (main.kind === 'routines' || main.kind === 'routine') return 'routines'
     if (main.kind === 'marketplace') return 'marketplace'
     if (main.kind === 'usage') return 'usage'
+    if (main.kind === 'remote-desktop-hub' || main.kind === 'remote-desktop') return 'remoteDesktop'
     return null
   })
   const routineRun = useRoutineRunShown()
@@ -81,8 +87,22 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     routines: { end: routines.end, ariaLabel: routines.name },
     marketplace: {},
     usage: { end: usageEnd },
+    remoteDesktop: {
+      end: (
+        <RemoteDesktopSignalMark
+          liveCount={remoteDesktop.liveCount}
+          pausedCount={remoteDesktop.pausedCount}
+          agentCount={remoteDesktop.agentCount}
+        />
+      ),
+    },
   }
-  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(order, hidden)
+  const unavailable: SidebarPage[] = remoteDesktop.available ? [] : ['remoteDesktop']
+  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(
+    order,
+    hidden,
+    unavailable,
+  )
   const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
   const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
   const nav: ShellNavItem[] = [

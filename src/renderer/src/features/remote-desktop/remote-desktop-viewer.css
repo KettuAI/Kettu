@@ -47,11 +47,11 @@
   margin-left: auto;
 }
 
-.k-rd-back {
+.k-rd-back,
+.k-rd-back-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
   height: 28px;
   border-radius: var(--radius);
   background: transparent;
@@ -61,9 +61,28 @@
     color var(--duration-xs) ease;
 }
 
-.k-rd-back:hover {
+.k-rd-back {
+  width: 28px;
+}
+
+.k-rd-back-pill {
+  gap: 4px;
+  padding: 0 8px 0 5px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.k-rd-back:hover,
+.k-rd-back-pill:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.k-rd-crumb-sep {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  user-select: none;
 }
 
 .k-rd-host-name {

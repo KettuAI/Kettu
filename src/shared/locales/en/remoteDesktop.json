@@ -3,6 +3,8 @@
   "entry": {
     "open": "Open Remote Desktop",
     "close": "Close remote desktop",
+    "resume": "Resume Remote Desktop",
+    "return": "Return to Remote Desktop",
     "rowTitle": "Remote Desktop",
     "readyDesc": "View and control {{host}}’s screen over an end-to-end encrypted stream.",
     "activeDesc_one": "{{count}} viewer connected right now.",
@@ -15,6 +17,7 @@
   },
   "viewer": {
     "back": "Back",
+    "backToHubHint": "Return to Remote Desktop hub (keeps connection paused for 5 min)",
     "connecting": "Connecting to {{host}}…",
     "connectingP2p": "Establishing direct P2P connection to {{host}}…",
     "reconnectingP2p": "Direct P2P connection dropped. Reconnecting P2P…",
@@ -91,9 +94,76 @@
       "host_disconnected": "The remote desktop session was disconnected from the host computer.",
       "kicked_by_owner": "Disconnected by the computer owner.",
       "plugin_stopped": "The Remote Desktop helper stopped on the host computer.",
-      "disabled": "Remote Desktop was turned off on the host computer."
+      "disabled": "Remote Desktop was turned off on the host computer.",
+      "idle_timeout": "Disconnected after 5 minutes of background inactivity."
     },
     "errorTitle": "Couldn’t start Remote Desktop",
     "canvasLabel": "Remote desktop screen of {{host}}"
+  },
+  "hub": {
+    "subtitle": "Manage paired remote desktops, suspended keep-alive sessions, and host access.",
+    "refresh": "Refresh",
+    "addComputer": "Add computer",
+    "nav": {
+      "liveCount_one": "{{count}} active remote desktop",
+      "liveCount_other": "{{count}} active remote desktops",
+      "pausedCount_one": "{{count}} paused remote desktop (click to resume)",
+      "pausedCount_other": "{{count}} paused remote desktops (click to resume)",
+      "agentActive_one": "Agent operating {{count}} remote computer",
+      "agentActive_other": "Agent operating {{count}} remote computers"
+    },
+    "active": {
+      "title": "Active and suspended",
+      "keepAliveHint": "Leaving the viewer pauses video (0 KB/s) and keeps the connection alive for 5 minutes",
+      "pausedCountdown": "Paused · {{time}} left",
+      "pausedDesc": "Video paused, connection kept alive"
+    },
+    "hosts": {
+      "title": "Computers",
+      "headlessOmitted_one": "{{count}} headless daemon omitted",
+      "headlessOmitted_other": "{{count}} headless daemons omitted",
+      "displays_one": "{{count}} display",
+      "displays_other": "{{count}} displays",
+      "p2pHint": "Official relay does not carry video; connecting attempts direct P2P",
+      "emptyTitle": "No paired desktop computers yet",
+      "emptyDesc": "Pair another Mac or Windows computer with the Remote Desktop plugin installed to view and control it from here."
+    },
+    "local": {
+      "title": "This computer",
+      "pluginRow": "Remote Desktop plugin and host access",
+      "pluginDesc": "Install, system permissions, default quality, and auto-lock are managed on the plugin page.",
+      "notInstalled": "Not installed",
+      "permissionsRequired": "Permissions needed",
+      "off": "Off",
+      "ready": "Ready",
+      "connectedCount_one": "{{count}} viewer connected",
+      "connectedCount_other": "{{count}} viewers connected",
+      "controlledBy": "{{device}} is controlling this computer",
+      "activeNotice": "The top-of-screen indicator bar stays visible while any device is connected.",
+      "disconnectAll": "Disconnect all",
+      "manage": "Manage ›",
+      "install": "Install ›"
+    },
+    "state": {
+      "live": "Live",
+      "paused": "Paused",
+      "connecting": "Connecting",
+      "ready": "Ready",
+      "p2pNeeded": "Direct P2P required",
+      "offline": "Offline",
+      "agentActive": "{{agent}} operating"
+    },
+    "actions": {
+      "open": "Open",
+      "resume": "Resume",
+      "return": "Return",
+      "connect": "Connect",
+      "connectP2p": "Connect via P2P"
+    },
+    "activity": {
+      "title": "Recent activity",
+      "ended": "Disconnected",
+      "idleEnded": "Timed out"
+    }
   }
 }

@@ -9,18 +9,21 @@ export interface PartitionedSidebarPages {
 
 /**
  * Splits `order` into directly visible sidebar pages and hidden pages reachable via the restrained
- * "More" trigger, preserving `order` and avoiding duplicates.
+ * "More" trigger, preserving `order`, avoiding duplicates, and omitting conditionally unavailable
+ * pages (such as Remote Desktop when no local or paired host has installed the plugin).
  */
 export function partitionSidebarPages(
   order: readonly SidebarPage[],
   hidden: readonly SidebarPage[],
+  unavailable: readonly SidebarPage[] = [],
 ): PartitionedSidebarPages {
   const hiddenSet = new Set(hidden)
+  const unavailableSet = new Set(unavailable)
   const seen = new Set<SidebarPage>()
   const visible: SidebarPage[] = []
   const hiddenOrdered: SidebarPage[] = []
   for (const page of order) {
-    if (seen.has(page)) continue
+    if (seen.has(page) || unavailableSet.has(page)) continue
     seen.add(page)
     if (hiddenSet.has(page)) hiddenOrdered.push(page)
     else visible.push(page)
@@ -45,6 +48,7 @@ const ACTION_TO_SIDEBAR_PAGE: Readonly<Record<string, SidebarPage>> = {
   openArtifacts: 'artifacts',
   openRoutines: 'routines',
   openMarketplace: 'marketplace',
+  openRemoteDesktop: 'remoteDesktop',
 }
 
 /** Maps a Command Palette (`Cmd/Ctrl+K`) navigation action to its corresponding `SidebarPage`, if any. */

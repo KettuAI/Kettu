@@ -41,6 +41,7 @@ import {
 } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { isFolderMissing } from '@renderer/stores/projects'
+import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
@@ -127,6 +128,8 @@ type PageView =
   | { kind: 'task'; taskId: string; flow?: true }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
+  // Unified Remote Desktop hub listing active/paused connections, paired desktop hosts, and local status.
+  | { kind: 'remote-desktop-hub' }
   // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
   | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
 
@@ -2491,6 +2494,30 @@ export function closeRemoteDesktop(hostId: string | null, canShow: CanShow): voi
   }
 }
 
+/**
+ * Opens the unified Remote Desktop hub, or smartly re-enters the last active/suspended viewer when
+ * navigating from another page/session (unless `forceList` is set or already inside a viewer).
+ */
+export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
+  const before = useViewStore.getState()
+  const forceList = options?.forceList === true
+  const inViewer = before.main.kind === 'remote-desktop' && !before.settings.open
+  const inHub = before.main.kind === 'remote-desktop-hub' && !before.settings.open
+
+  if (!forceList && !inViewer && !inHub) {
+    const active = getReenterableRemoteDesktopSession()
+    if (active) {
+      openRemoteDesktop(active.hostId, active.hostName || undefined)
+      return
+    }
+  }
+
+  useViewStore.setState((s) => ({
+    main: { kind: 'remote-desktop-hub' },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -4187,6 +4214,8 @@ export function viewKey(view: HistoryView): string {
       return `task:${view.taskId}`
     case 'workflow-editor':
       return `workflow-editor:${view.hostId ?? ''}:${view.workflowId ?? 'new'}`
+    case 'remote-desktop-hub':
+      return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
     default:

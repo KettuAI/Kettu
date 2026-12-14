@@ -53,6 +53,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { sidebarPageForSearchAction } from '@shared/sidebar-nav-hidden'
+import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import { useGitHubStarStore } from '@renderer/stores/github-star'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -792,6 +793,7 @@ function useActionEntries(): SearchEntry[] {
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
+  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
@@ -801,7 +803,9 @@ function useActionEntries(): SearchEntry[] {
       ]),
     )
     const listed = (action: SearchAction): boolean =>
-      !(isWeb && action === 'openProject') && !(starred && action === 'starKettu')
+      !(isWeb && action === 'openProject') &&
+      !(starred && action === 'starKettu') &&
+      !(!remoteDesktopAvailable && action === 'openRemoteDesktop')
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
       const title = t(`search.action.${action}`)
       const shortcut = ACTION_SHORTCUT[action]
@@ -825,7 +829,7 @@ function useActionEntries(): SearchEntry[] {
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [overrides, sidebarHidden, t, starred])
+  }, [overrides, sidebarHidden, t, starred, remoteDesktopAvailable])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
