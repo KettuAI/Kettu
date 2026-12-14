@@ -2566,6 +2566,6 @@ describe('device-list-watch negotiation and watch lifecycle', () => {
     )
     expect(port.received.at(-1)?.method).toBe('devices.unwatchList')
     await t.server.stop('stopping')
-    expect(port.closed).toBe(true)
+    await expect.poll(() => port.closed).toBe(true)
   })
 })
