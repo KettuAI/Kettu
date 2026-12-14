@@ -25,7 +25,8 @@ import {
   SquareLockPasswordIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
   isConfigSshServer,
   serverSignInMode,

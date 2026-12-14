@@ -13,7 +13,8 @@ import {
   Layers01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'

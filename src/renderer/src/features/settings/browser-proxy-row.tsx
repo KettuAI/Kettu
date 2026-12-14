@@ -1,7 +1,8 @@
 // 设置 › 浏览器 › 网络 › 代理：内置浏览器三态独立代理（跟随全局 / 不使用代理 / 自定义）。
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { DEFAULT_BROWSER_PROXY, DEFAULT_SETTINGS, type BrowserProxyMode } from '@shared/settings'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'

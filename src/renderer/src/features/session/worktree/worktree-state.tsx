@@ -5,7 +5,8 @@ import {
   FolderRemoveIcon,
   InformationCircleIcon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { SessionWorktree, WorktreeFailure } from '@shared/git'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'

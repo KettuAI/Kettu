@@ -9,7 +9,8 @@ import {
   Plug01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
