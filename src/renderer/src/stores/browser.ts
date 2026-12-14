@@ -59,6 +59,8 @@ interface BrowserStore {
   bySession: Record<string, BrowserState>
   /** What main last said about each session's external Chrome state. */
   externalBySession: Record<string, ExternalBrowserSessionState>
+  /** Sessions whose external browser tab is currently open in the side-panel tab strip. */
+  externalTabOpen: Record<string, true>
   /** A still of the page, shown in its place while an overlay would cover the view. */
   stills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
@@ -67,6 +69,7 @@ interface BrowserStore {
   consoleErrors: Record<string, { tabId: string | null; items: BrowserConsoleError[] }>
   receive(state: BrowserState): void
   receiveExternal(state: ExternalBrowserSessionState): void
+  setExternalTabOpen(sessionId: string, open: boolean): void
   setConsoleErrors(sessionId: string, tabId: string | null, items: BrowserConsoleError[]): void
   setStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
@@ -77,6 +80,7 @@ interface BrowserStore {
 export const useBrowserStore = create<BrowserStore>()((set) => ({
   bySession: {},
   externalBySession: {},
+  externalTabOpen: {},
   stills: {},
   unseen: {},
   consoleErrors: {},
@@ -84,9 +88,30 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
     set((s) => ({ bySession: { ...s.bySession, [state.sessionId]: state } }))
   },
   receiveExternal(state) {
-    set((s) => ({
-      externalBySession: { ...s.externalBySession, [state.sessionId]: state },
-    }))
+    set((s) => {
+      const externalBySession = { ...s.externalBySession, [state.sessionId]: state }
+      const wasOpen = s.externalTabOpen[state.sessionId] === true
+      let externalTabOpen = s.externalTabOpen
+      if (state.engine === 'builtin') {
+        if (wasOpen) {
+          externalTabOpen = { ...s.externalTabOpen }
+          delete externalTabOpen[state.sessionId]
+        }
+      } else if (!wasOpen && useViewStore.getState().sidePane[state.sessionId] === 'browser') {
+        externalTabOpen = { ...s.externalTabOpen, [state.sessionId]: true }
+      }
+      return { externalBySession, externalTabOpen }
+    })
+  },
+  setExternalTabOpen(sessionId, open) {
+    set((s) => {
+      const has = s.externalTabOpen[sessionId] === true
+      if (has === open) return s
+      const externalTabOpen = { ...s.externalTabOpen }
+      if (open) externalTabOpen[sessionId] = true
+      else delete externalTabOpen[sessionId]
+      return { externalTabOpen }
+    })
   },
   setConsoleErrors(sessionId, tabId, items) {
     set((s) => ({
@@ -113,15 +138,17 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
     set((s) => {
       const bySession = { ...s.bySession }
       const externalBySession = { ...s.externalBySession }
+      const externalTabOpen = { ...s.externalTabOpen }
       const stills = { ...s.stills }
       const unseen = { ...s.unseen }
       const consoleErrors = { ...s.consoleErrors }
       delete bySession[sessionId]
       delete externalBySession[sessionId]
+      delete externalTabOpen[sessionId]
       delete stills[sessionId]
       delete unseen[sessionId]
       delete consoleErrors[sessionId]
-      return { bySession, externalBySession, stills, unseen, consoleErrors }
+      return { bySession, externalBySession, externalTabOpen, stills, unseen, consoleErrors }
     })
   },
 }))
@@ -274,6 +301,7 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
   useBrowserStore.setState((s) => {
     const bySession = { ...s.bySession }
     const externalBySession = { ...s.externalBySession }
+    const externalTabOpen = { ...s.externalTabOpen }
     const stills = { ...s.stills }
     const unseen = { ...s.unseen }
     const consoleErrors = { ...s.consoleErrors }
@@ -290,6 +318,11 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
     }
     delete externalBySession[fromPanel]
 
+    if (externalTabOpen[fromPanel]) {
+      externalTabOpen[toSessionId] = true
+    }
+    delete externalTabOpen[fromPanel]
+
     if (stills[fromPanel] && !stills[toSessionId]) {
       stills[toSessionId] = stills[fromPanel]
     }
@@ -305,7 +338,7 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
     }
     delete consoleErrors[fromPanel]
 
-    return { bySession, externalBySession, stills, unseen, consoleErrors }
+    return { bySession, externalBySession, externalTabOpen, stills, unseen, consoleErrors }
   })
 }
 

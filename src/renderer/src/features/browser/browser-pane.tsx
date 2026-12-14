@@ -201,7 +201,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       void window.kettu.browser
         .setSessionEngine(sessionId, next)
         .then((updated) => {
-          useBrowserStore.getState().receiveExternal(updated)
+          const store = useBrowserStore.getState()
+          store.receiveExternal(updated)
+          store.setExternalTabOpen(sessionId, updated.engine !== 'builtin')
           if (next !== 'builtin') void window.kettu.browser.hide(sessionId)
           else void window.kettu.browser.show(sessionId, agent, readOnly)
         })
@@ -431,9 +433,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   useEffect(() => {
     if (!sessionId) return
     if (externalMode) {
+      lastReportedBounds.current = null
+      lastReportedDevToolsBounds.current = null
       void window.kettu.browser.hide(sessionId)
       return
     }
+    lastReportedBounds.current = null
+    lastReportedDevToolsBounds.current = null
     const controller = attachBrowserGlideController({
       element: body.current,
       reportBounds: onReportBounds,

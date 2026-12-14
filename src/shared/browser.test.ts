@@ -19,11 +19,14 @@ import {
   classifyExternalChromeError,
   desktopViewportFor,
   DRAFT_BROWSER_PREFIX,
+  effectiveBrowserPanelEngine,
+  EXTERNAL_BROWSER_TAB_ID,
   EXTERNAL_CHROME_ERROR_CODES,
   extensionInstanceMatchesBrowser,
   filterRemainingInstalledBrowsers,
   fitPageViewport,
   fitViewport,
+  hasOpenBrowserSurfaceTab,
   inferExternalBrowserIdFromName,
   isAgentOwnedBrowserTab,
   isDraftBrowserSession,
@@ -37,11 +40,13 @@ import {
   pageSizeOf,
   parseSessionBrowserTabs,
   reconcileDraftBrowserSessions,
+  resolveBrowserSurfaceStripMode,
   resolveExtensionBrowserIdentity,
   sameBrowserUrl,
   samePageSize,
   sameSessionBrowserTabs,
   sessionBrowserTabsOf,
+  shouldFoldBrowserSurface,
   SIZE_LINE_ROOM,
   type BrowserBounds,
   type DetectedDesktopBrowser,
@@ -813,5 +818,127 @@ describe('classifyExternalChromeError (#4212)', () => {
       }
       expect(locale.browser.engine.errors.unknown).toContain('{{detail}}')
     }
+  })
+})
+
+describe('browser side-panel tab availability across external engine switches (#5853)', () => {
+  it('keeps the browser side-panel tab active and prevents auto-folding when switching to a disconnected external engine', () => {
+    for (const targetEngine of ['autoconnect', 'extension'] as const) {
+      const effective = effectiveBrowserPanelEngine({ engine: targetEngine })
+      expect(effective).toBe(targetEngine)
+
+      // Switching from built-in (with 1+ open tabs) to a disconnected external engine must never
+      // fold the side panel away from the browser tab.
+      expect(
+        shouldFoldBrowserSurface(
+          { panel: 'sess-1', engine: 'builtin', builtinPages: 2 },
+          { panel: 'sess-1', engine: targetEngine, builtinPages: 0, shown: 'browser' },
+        ),
+      ).toBe(false)
+
+      // Strip shows the synthetic external browser tab while active, and keeps it selectable when
+      // viewing another side-panel tab so the user can always click back to reconnect or switch.
+      expect(
+        resolveBrowserSurfaceStripMode({
+          engine: targetEngine,
+          shown: 'browser',
+          externalTabOpen: true,
+        }),
+      ).toBe('external-tab')
+      expect(
+        resolveBrowserSurfaceStripMode({
+          engine: targetEngine,
+          shown: 'terminal',
+          externalTabOpen: true,
+        }),
+      ).toBe('external-tab')
+      expect(
+        hasOpenBrowserSurfaceTab({
+          builtinTabCount: 0,
+          external: { engine: targetEngine },
+          externalTabOpen: true,
+        }),
+      ).toBe(true)
+
+      // Clicking back to the browser tab from another tab never triggers an auto-fold bounce-out.
+      expect(
+        shouldFoldBrowserSurface(
+          { panel: 'sess-1', engine: targetEngine, builtinPages: 0 },
+          { panel: 'sess-1', engine: targetEngine, builtinPages: 0, shown: 'browser' },
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('allows explicitly closing the external browser tab without resurrecting hidden built-in tabs', () => {
+    expect(EXTERNAL_BROWSER_TAB_ID).toBe('__external__')
+    expect(
+      resolveBrowserSurfaceStripMode({
+        engine: 'autoconnect',
+        shown: 'terminal',
+        externalTabOpen: false,
+      }),
+    ).toBe('none')
+    expect(
+      hasOpenBrowserSurfaceTab({
+        builtinTabCount: 2,
+        external: { engine: 'autoconnect' },
+        externalTabOpen: false,
+      }),
+    ).toBe(false)
+    // Re-opening the browser pane immediately reveals the external tab again.
+    expect(
+      resolveBrowserSurfaceStripMode({
+        engine: 'extension',
+        shown: 'browser',
+        externalTabOpen: false,
+      }),
+    ).toBe('external-tab')
+  })
+
+  it('keeps the browser tab open when switching back to built-in and only folds when built-in loses its last tab', () => {
+    // Switching back from a disconnected external engine to built-in with zero built-in tabs stays
+    // on the built-in empty state instead of folding away.
+    expect(
+      shouldFoldBrowserSurface(
+        { panel: 'sess-1', engine: 'autoconnect', builtinPages: 0 },
+        { panel: 'sess-1', engine: 'builtin', builtinPages: 0, shown: 'browser' },
+      ),
+    ).toBe(false)
+    expect(
+      resolveBrowserSurfaceStripMode({
+        engine: 'builtin',
+        shown: 'browser',
+        externalTabOpen: false,
+      }),
+    ).toBe('builtin')
+
+    // Closing the last built-in tab while remaining on the built-in engine in the same panel still
+    // folds away as before.
+    expect(
+      shouldFoldBrowserSurface(
+        { panel: 'sess-1', engine: 'builtin', builtinPages: 1 },
+        { panel: 'sess-1', engine: 'builtin', builtinPages: 0, shown: 'browser' },
+      ),
+    ).toBe(true)
+
+    // Switching panels never folds the newly focused panel.
+    expect(
+      shouldFoldBrowserSurface(
+        { panel: 'sess-1', engine: 'builtin', builtinPages: 1 },
+        { panel: 'sess-2', engine: 'builtin', builtinPages: 0, shown: 'browser' },
+      ),
+    ).toBe(false)
+
+    // Read-only Bot work sessions remain locked to built-in mode.
+    expect(effectiveBrowserPanelEngine({ engine: 'autoconnect' }, true)).toBe('builtin')
+    expect(
+      hasOpenBrowserSurfaceTab({
+        builtinTabCount: 1,
+        external: { engine: 'autoconnect' },
+        externalTabOpen: false,
+        readOnly: true,
+      }),
+    ).toBe(true)
   })
 })

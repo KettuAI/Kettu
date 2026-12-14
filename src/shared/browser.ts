@@ -918,6 +918,71 @@ export type BrowserEngineMode = (typeof BROWSER_ENGINE_MODES)[number]
 export const SESSION_BROWSER_ENGINES = ['builtin', 'extension', 'autoconnect'] as const
 export type SessionBrowserEngine = (typeof SESSION_BROWSER_ENGINES)[number]
 
+/** Synthetic side-panel tab id representing an externally controlled desktop browser. */
+export const EXTERNAL_BROWSER_TAB_ID = '__external__'
+
+/** Effective browser engine shown by a session's browser panel (read-only sessions stay built-in). */
+export function effectiveBrowserPanelEngine(
+  external: Pick<ExternalBrowserSessionState, 'engine'> | undefined,
+  readOnly = false,
+): SessionBrowserEngine {
+  if (readOnly || !external) return 'builtin'
+  return external.engine
+}
+
+export type BrowserSurfaceStripMode = 'builtin' | 'external-tab' | 'none'
+
+/**
+ * Decides what the side-panel tab strip displays for the browser surface:
+ * - `'builtin'`: built-in browser tabs.
+ * - `'external-tab'`: the synthetic external browser tab, kept visible and selectable while open
+ *   even when the external engine is disconnected or another side-panel tab is active.
+ * - `'none'`: external engine is active, another side-panel tab is shown, and the user closed the
+ *   external browser tab.
+ */
+export function resolveBrowserSurfaceStripMode(input: {
+  engine: SessionBrowserEngine
+  shown: string | undefined
+  externalTabOpen: boolean
+}): BrowserSurfaceStripMode {
+  if (input.engine === 'builtin') return 'builtin'
+  return input.shown === 'browser' || input.externalTabOpen ? 'external-tab' : 'none'
+}
+
+export interface BrowserSurfaceFoldSnapshot {
+  panel: string
+  engine: SessionBrowserEngine
+  builtinPages: number
+}
+
+/**
+ * Whether the side panel should fold away from `'browser'` after a tab-count update.
+ * Folds only when the same panel stays on the `'builtin'` engine and loses its last built-in tab;
+ * switching to or from an external engine (connected or disconnected) or changing panels never folds.
+ */
+export function shouldFoldBrowserSurface(
+  prev: BrowserSurfaceFoldSnapshot,
+  next: BrowserSurfaceFoldSnapshot & { shown: string | undefined },
+): boolean {
+  if (next.shown !== 'browser') return false
+  if (prev.panel !== next.panel) return false
+  if (prev.engine !== 'builtin' || next.engine !== 'builtin') return false
+  return prev.builtinPages > 0 && next.builtinPages === 0
+}
+
+/** Whether the session currently holds an open browser tab in its side-panel strip. */
+export function hasOpenBrowserSurfaceTab(input: {
+  builtinTabCount: number
+  external: Pick<ExternalBrowserSessionState, 'engine'> | undefined
+  externalTabOpen: boolean
+  readOnly?: boolean
+}): boolean {
+  if (effectiveBrowserPanelEngine(input.external, input.readOnly) !== 'builtin') {
+    return input.externalTabOpen
+  }
+  return input.builtinTabCount > 0
+}
+
 /** When external browser CDP debugging detaches after a turn goes idle. */
 export const BROWSER_IDLE_DETACH_MODES = ['immediate', '60s', '5m', 'manual'] as const
 export type BrowserIdleDetachMode = (typeof BROWSER_IDLE_DETACH_MODES)[number]

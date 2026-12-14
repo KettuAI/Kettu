@@ -500,11 +500,15 @@ export class BrowserTools {
   ): Promise<BrowserCallAnswer> {
     const builtinOnline = this.deps.views.hasWindow()
     if (this.deps.external) {
-      return this.deps.external.selectTarget(sessionId, target, {
+      const answer = await this.deps.external.selectTarget(sessionId, target, {
         isolated,
         builtinOnline,
         allowTarget,
       })
+      if ('result' in answer && this.deps.external.engineOf(sessionId) === 'builtin') {
+        this.deps.views.reattachVisibleWindow?.(sessionId)
+      }
+      return answer
     }
     const lower = target.trim().toLowerCase()
     if (isolated && lower !== 'builtin') {

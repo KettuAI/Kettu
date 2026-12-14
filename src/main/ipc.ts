@@ -1932,7 +1932,11 @@ export function registerIpcHandlers({
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
       throw new Error('A session browser engine must be builtin, extension or autoconnect')
     }
-    return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    const state = externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    if (state.engine === 'builtin') {
+      browserViews.reattachVisibleWindow(page)
+    }
+    return state
   })
   handle('browser:external-chrome-tabs', 1, (_, id) =>
     externalBrowser.listUserChromeTabs(sessionId(id)),
