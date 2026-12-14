@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildBuiltinRootFallbackCss,
   computeClippedViewportRect,
+  createToastFloorStore,
   createTopLayerCoordinator,
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
@@ -11,6 +12,7 @@ import {
   PROTECTED_ROOT_CLASS,
   PROTECTED_SURFACE_BASE_CSS,
   resolveToastAnchorLayout,
+  resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
@@ -508,5 +510,144 @@ describe('resolveToastAnchorLayout', () => {
       elevatedRects: [topCard],
     })
     expect(layout.placement).toBe('bottom')
+  })
+
+  it('lifts bottom-centered toasts above a visible scroll-to-bottom pill and restores when hidden', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottomVisible = { top: 634, height: 34 }
+
+    const liftedFloor = resolveToastFloorTop(area.bottom, [composer, scrollBottomVisible])
+    expect(liftedFloor).toBe(634)
+    expect(
+      resolveToastAnchorLayout({
+        area,
+        floorTop: liftedFloor,
+        elevatedRects: [],
+      }),
+    ).toEqual({
+      placement: 'bottom',
+      anchorTop: 634,
+      left: 260,
+      width: 1000,
+    })
+
+    const restoredFloor = resolveToastFloorTop(area.bottom, [composer])
+    expect(restoredFloor).toBe(680)
+    expect(
+      resolveToastAnchorLayout({
+        area,
+        floorTop: restoredFloor,
+        elevatedRects: [],
+      }),
+    ).toEqual({
+      placement: 'bottom',
+      anchorTop: 680,
+      left: 260,
+      width: 1000,
+    })
+  })
+
+  it('shifts to top-center when lifting above the scroll-to-bottom pill collides with an inline approval card', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottom = { top: 634, height: 34 }
+    // Card sits at [390, 496]: clear of the composer-only bottom zone ([552, 680] with 24px gap -> 528),
+    // but collides with the lifted bottom zone ([506, 634] with 24px gap -> 482).
+    const approvalCard = { left: 440, top: 390, right: 1080, bottom: 496, width: 640, height: 106 }
+
+    const withoutPill = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer]),
+      elevatedRects: [approvalCard],
+    })
+    expect(withoutPill.placement).toBe('bottom')
+    expect(withoutPill.anchorTop).toBe(680)
+
+    const withPill = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [approvalCard],
+    })
+    expect(withPill).toEqual({
+      placement: 'top',
+      anchorTop: 84,
+      left: 260,
+      width: 1000,
+    })
+
+    // Once the approval card resolves while the pill stays visible, toasts settle back above the pill.
+    const afterApproval = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [],
+    })
+    expect(afterApproval.placement).toBe('bottom')
+    expect(afterApproval.anchorTop).toBe(634)
+  })
+})
+
+describe('resolveToastFloorTop', () => {
+  it('reserves the untransformed resting top immediately while a scroll-bottom pill slides in', () => {
+    const composer = { top: 680, height: 120 }
+    // On frame 0 of translate-y-full -> translate-y-0, bounding rect top is still 668 while restingTop is 634.
+    const slidingPill = { top: 668, height: 34, restingTop: 634 }
+    expect(resolveToastFloorTop(800, [composer, slidingPill])).toBe(634)
+  })
+
+  it('picks the highest active floor among composer, open tray, and scroll-bottom pill', () => {
+    const composer = { top: 680, height: 120 }
+    const scrollBottom = { top: 634, height: 34, restingTop: 634 }
+    const openTray = { top: 520, height: 160 }
+    expect(resolveToastFloorTop(800, [composer, scrollBottom, openTray])).toBe(520)
+  })
+
+  it('ignores hidden zero-height or non-finite floor candidates', () => {
+    expect(
+      resolveToastFloorTop(800, [
+        { top: 400, height: 0 },
+        { top: 420, height: -4 },
+        { top: Number.NaN, height: 34 },
+        { top: 680, height: 120 },
+      ]),
+    ).toBe(680)
+  })
+})
+
+describe('createToastFloorStore', () => {
+  it('tracks slot registration with stable snapshots and guards release across split-pane focus handoff', () => {
+    const store = createToastFloorStore<'composer' | 'tray' | 'scroll-bottom', string>([
+      'composer',
+      'tray',
+      'scroll-bottom',
+    ])
+    let notifications = 0
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1
+    })
+
+    const initial = store.snapshot()
+    expect(initial).toEqual([])
+    expect(store.snapshot()).toBe(initial)
+
+    store.set('composer', 'pane-a-composer')
+    store.set('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer', 'pane-a-jump'])
+    expect(notifications).toBe(2)
+
+    // Setting the same element is a no-op and preserves snapshot identity.
+    const beforeNoop = store.snapshot()
+    store.set('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toBe(beforeNoop)
+    expect(notifications).toBe(2)
+
+    // Pane B registers before Pane A's cleanup runs; Pane A's release must not clear Pane B.
+    store.set('scroll-bottom', 'pane-b-jump')
+    store.release('scroll-bottom', 'pane-a-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer', 'pane-b-jump'])
+
+    // Scrolling back to bottom releases Pane B's pill cleanly.
+    store.release('scroll-bottom', 'pane-b-jump')
+    expect(store.snapshot()).toEqual(['pane-a-composer'])
+
+    unsubscribe()
   })
 })

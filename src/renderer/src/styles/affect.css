@@ -16426,10 +16426,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 }
 .kettu-agent-picker__head-id {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: baseline;
   gap: calc(6px * var(--spacing-scale));
-  max-width: 62%;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -16442,11 +16442,15 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-radius: 50%;
 }
 .kettu-agent-picker__head-name {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: var(--weight-medium);
   color: var(--ui-mdpc-ink);
 }
 .kettu-agent-picker__head-sub {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -16456,14 +16460,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   content: '·';
   margin-right: 6px;
 }
-/* With model providers the head tells the source of the pointed (or chosen) row. */
-.kettu-agent-picker__head-id[data-source] {
-  flex: 0 1 auto;
-  max-width: 100%;
-}
+/* Reserve space for the Speed/Quality/Cost headers while pointing at rated model rows. */
 .ui-mdpc__card:has(.ui-mdpc__list[data-pointing])
   .ui-mdpc__head:has(.kettu-agent-picker__cols)
-  .kettu-agent-picker__head-id[data-source] {
+  .kettu-agent-picker__head-id {
   max-width: calc(100% - 148px);
 }
 .kettu-agent-picker__head-id[data-source='row'] .kettu-agent-picker__head-sub {
@@ -16503,8 +16503,6 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker__tag[data-tone] {
   flex: none;
   margin-left: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
@@ -16522,7 +16520,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker__head-end {
   position: relative;
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 2 auto;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
