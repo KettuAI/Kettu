@@ -14159,6 +14159,28 @@ export class SessionManager {
         }
       }
     }
+    if (!def && cfg && cfg.bindings.length > 0) {
+      const status = this.deps.agents.status(agentId)
+      const isAdded = status.isDefault === false
+      const nativeClaudeCustom =
+        harnessOf(agentId) === 'claude-code' &&
+        this.deps.agentProviders?.inspectClaudeNativeEndpoint(agentId).customBaseUrl === true
+      const missingNativeSignIn =
+        status.signIn === 'required' ||
+        status.account?.kind === 'none' ||
+        (isAdded && !nativeClaudeCustom && status.signIn !== 'signed-in' && status.account === null)
+      if (missingNativeSignIn) {
+        const binding = cfg.bindings.find((b) => Boolean(b.mainModel?.trim()))
+        const model = binding?.mainModel?.trim() || ''
+        if (binding && model) {
+          return {
+            provider: { providerId: binding.providerId, model },
+            explicitOfficial: false,
+            options: cleanOptions,
+          }
+        }
+      }
+    }
     const hasKettuTerminalWrite = cfg?.bindings.some((b) => b.terminal?.enabled) === true
     return {
       provider: null,
@@ -17462,6 +17484,7 @@ export class SessionManager {
   private async runPrepare(live: Live, picks: Record<string, string | boolean>): Promise<void> {
     const { agentId } = live.record
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
     if (gone()) throw removedWhileStarting()
     const runtime = await this.deps.agents.ensureReady(agentId)
@@ -18011,6 +18034,7 @@ export class SessionManager {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
       await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
         live.record.agentId,
         live.record.provider,
@@ -19301,6 +19325,7 @@ export class SessionManager {
     this.touch(live.id)
     let runtime: AgentRuntime
     try {
+      await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
       await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
         live.record.agentId,
         live.record.provider,
@@ -21757,6 +21782,7 @@ export class SessionManager {
   ): Promise<AgentConnection> {
     const { record } = live
     const own = live.thread.session.config
+    await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
     const runtime = await this.deps.agents.ensureReady(record.agentId)
     const caps = runtime.init.capabilities

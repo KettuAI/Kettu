@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { AgentOptionsStore, type AgentOptionsFile } from './agent-options'
 import { AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import type { AgentConnection, AgentInit, ConnectionHooks, SessionOptions } from './connection'
@@ -20,6 +21,7 @@ import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
+import { DEVIN } from './agents/devin'
 import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -30,7 +32,7 @@ import type { AgentDefinition, Detection } from './catalog'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
-import type { AgentsFile } from './storage'
+import type { AgentsFile, JsonFile } from './storage'
 import { tempFolder } from './testing/temp'
 
 /** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
@@ -2239,5 +2241,286 @@ describe('AgentManager.cachedUsageLimits', () => {
       observedAt: 1_770_000_060_000,
     })
     expect(agents.limitsOf('codex~ent').map((l) => l.window)).toEqual(['seven_day'])
+  })
+
+  it('refreshes stale cached options for a non-running generic agent like Devin on age or binary update (#5582)', async () => {
+    const dir = await tempFolder('kettu-devin-stale-options-')
+    const binaryFile = path.join(dir, 'devin')
+    await writeFile(binaryFile, '#!/bin/sh\necho 3000.17.16\n', 'utf8')
+    await chmod(binaryFile, 0o755)
+
+    let currentVersion = '3000.17.16'
+    let now = Date.now()
+    let diskSaves = 0
+    let launches = 0
+    let unprompted = true
+    let serverChoices = [
+      { value: 'gpt-6-2-astra-medium', name: 'GPT-6.2 Astra' },
+      { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+    ]
+
+    const savedFiles: AgentOptionsFile[] = []
+    const optionsFile = {
+      file: path.join(dir, 'agent-options.json'),
+      load: async () => ({
+        version: 1 as const,
+        agents: {
+          devin: {
+            agentId: 'devin' as const,
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model' as const,
+                type: 'select' as const,
+                value: 'gpt-6-2-astra-medium',
+                choices: [{ value: 'gpt-6-2-astra-medium', name: 'GPT-6.2 Astra' }],
+              },
+            ],
+            levels: {},
+            remembered: {},
+            // Two days stale at test start (matching a cached entry from before a model rollout).
+            observedAt: now - 48 * 60 * 60_000,
+          },
+        },
+      }),
+      save: (data: AgentOptionsFile) => {
+        diskSaves++
+        savedFiles.push(structuredClone(data))
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+
+    const optionsStore = new AgentOptionsStore({
+      file: optionsFile,
+      changed: () => {},
+      now: () => now,
+    })
+    await optionsStore.load()
+
+    const settings = makeSettings({
+      agents: { devin: { enabled: true } },
+    })
+
+    const env = new EnvironmentService({
+      platform: process.platform === 'win32' ? 'win32' : process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: '', HOME: dir },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [DEVIN],
+      platform: process.platform === 'win32' ? 'win32' : process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.71',
+      env,
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: binaryFile,
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: binaryFile, args: ['acp'], env: {} },
+        },
+        adapter: null,
+        cli: { path: binaryFile, version: currentVersion, variable: null, problem: null },
+      }),
+      launcher: {
+        launch: (): SpawnedAgent => {
+          launches++
+          let resolveExited!: (info: ExitInfo) => void
+          let exitedFlag = false
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExited = resolve
+          })
+          const finish = (): void => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+            pid: 9000 + launches,
+            startedAt: now,
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              unpromptedSessions: unprompted,
+              hiddenSessions: unprompted,
+              initialize: async () => ({
+                name: 'Devin',
+                version: currentVersion,
+                capabilities: {
+                  loadSession: true,
+                  listSessions: true,
+                  resumeSession: false,
+                  closeSession: true,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: false,
+                  mcpHttp: true,
+                  mcpSse: false,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+                authMethods: [],
+                raw: {},
+              }),
+              authenticate: async () => {},
+              newSession: async () => ({
+                sessionId: `devin-opt-${launches}`,
+                config: [
+                  {
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    type: 'select',
+                    value: serverChoices[serverChoices.length - 1]!.value,
+                    choices: [...serverChoices],
+                  },
+                ],
+              }),
+              loadSession: async () => ({ config: [] }),
+              listSessions: async () => ({ sessions: [], nextCursor: null }),
+              prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+              cancel: async () => {},
+              setConfigOption: async () => [],
+              closeSession: async () => {},
+              removeHidden: async () => {},
+              register: () => () => {},
+              close: () => {},
+              isClosed: false,
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      probeCli: async () => ({ version: currentVersion }),
+      timings: { idleMs: 60_000, optionsStaleMs: 6 * 60 * 60_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      activeSessions: () => 0,
+      busySessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsMeta: (id) => {
+        const entry = optionsStore.get(id)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: optionsStore.configFingerprint(id),
+        }
+      },
+      optionsFingerprintSeen: (id, fp) => {
+        optionsStore.setConfigFingerprint(id, fp)
+      },
+      optionsSeen: (id, config) => {
+        optionsStore.started(id, config)
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+      expect(agents.runtime('devin')).toBeNull()
+
+      // 1. Stale 48h-old cache is flagged even while Devin is not running.
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      // 2. readOptions() starts Devin on demand and refreshes GPT-6.3 Astra into agent-options.json.
+      await agents.readOptions('devin')
+      expect(launches).toBe(1)
+      expect(optionsStore.get('devin')?.config[0]?.choices?.map((c) => c.value)).toContain(
+        'gpt-6-3-astra-medium',
+      )
+      expect(optionsStore.configFingerprint('devin')).toContain('3000.17.16')
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      // Stop Devin to simulate returning to non-running state.
+      await agents.stop('devin')
+      expect(agents.runtime('devin')).toBeNull()
+
+      // 3. While fresh and binary unchanged, readOptions() does not respawn Devin.
+      await agents.readOptions('devin')
+      expect(launches).toBe(1)
+
+      // 4. Upgrading the Devin binary immediately invalidates the cache and refreshes on demand.
+      currentVersion = '3000.17.17'
+      serverChoices = [
+        ...serverChoices,
+        { value: 'gpt-6-3-astra-fusion', name: 'GPT-6.3 Astra Fusion' },
+      ]
+      await writeFile(binaryFile, '#!/bin/sh\necho 3000.17.17\n# updated binary\n', 'utf8')
+      await agents.check('devin')
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(true)
+      await agents.readFirstOptions('devin')
+      expect(launches).toBe(2)
+      expect(optionsStore.get('devin')?.config[0]?.choices?.map((c) => c.value)).toContain(
+        'gpt-6-3-astra-fusion',
+      )
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      // 5. Even when models stay identical after an age refresh, AgentOptionsStore persists observedAt.
+      const savesBefore = diskSaves
+      now += 2 * 60 * 60_000
+      optionsStore.started('devin', optionsStore.get('devin')!.config)
+      expect(diskSaves).toBe(savesBefore + 1)
+      expect(savedFiles.at(-1)?.agents.devin?.observedAt).toBe(now)
+
+      // 6. An agent whose connection reports unpromptedSessions=false is not repeatedly spawned.
+      await agents.stop('devin')
+      unprompted = false
+      currentVersion = '3000.17.18'
+      await agents.check('devin')
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(true)
+      await agents.readOptions('devin')
+      expect(launches).toBe(3)
+      expect(await agents.hasStaleConfigOptions('devin')).toBe(false)
+      await agents.stop('devin')
+      await agents.readOptions('devin')
+      expect(launches).toBe(3)
+    } finally {
+      await agents.stopAll()
+    }
   })
 })

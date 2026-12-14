@@ -622,7 +622,12 @@ export class AgentOptionsStore {
   private put(next: AgentOptions): void {
     const before = this.byAgent.get(next.agentId)
     this.byAgent.set(next.agentId, next)
-    if (before && contentOf(before) === contentOf(next)) return
+    if (before && contentOf(before) === contentOf(next)) {
+      if (next.observedAt - before.observedAt >= OBSERVED_AT_PERSIST_MS) {
+        this.saveFile()
+      }
+      return
+    }
     this.saveFile()
     this.deps.changed(next)
   }
@@ -642,6 +647,8 @@ export class AgentOptionsStore {
   }
 }
 
+// Persist an unchanged entry's refreshed observedAt once it ages past an hour so restarts do not re-probe.
+const OBSERVED_AT_PERSIST_MS = 60 * 60_000
 // Everything but the time it was seen, which alone is no reason to write or send.
 const contentOf = (o: AgentOptions): string =>
   JSON.stringify([

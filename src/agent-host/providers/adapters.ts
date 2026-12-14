@@ -4,7 +4,7 @@
 // 3) 只读扫描既有配置文件中的第三方服务商或本机反代（绝不因环回地址丢弃令牌）。
 
 import { readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { applyEdits, modify, parse as parseJsonc, type ParseError } from 'jsonc-parser'
@@ -905,7 +905,7 @@ function applyJsoncChanges(
  */
 export async function writeTerminalProviderConfig(
   params: TerminalWriteParams,
-): Promise<{ file: string; backupId: string | null }> {
+): Promise<{ file: string; backupId: string | null; written: boolean }> {
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
@@ -924,7 +924,7 @@ export async function writeTerminalProviderConfig(
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
 
-  const { backupId } = await params.backups.writeFile({
+  const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
     file,
     reason: 'write',
@@ -1057,7 +1057,99 @@ export async function writeTerminalProviderConfig(
     },
   })
 
-  return { file, backupId }
+  return { file, backupId, written }
+}
+
+/**
+ * Whether an added Codex instance's isolated `configDir` can safely receive an auto-injected
+ * Kettu provider `config.toml` without overriding an explicit `codex login` (`auth.json`) or a
+ * user-authored non-Kettu `model_provider`.
+ */
+export async function canAutoInjectAddedCodexConfig(ctx: TerminalConfigContext): Promise<boolean> {
+  if (ctx.harnessId !== 'codex') return false
+  const file = terminalConfigPath(ctx)
+  if (!file) return false
+  const p = pathMod(ctx.platform)
+  const authExists = await stat(p.join(p.dirname(file), 'auth.json')).then(
+    (info) => info.isFile(),
+    () => false,
+  )
+  if (authExists) return false
+
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  if (text.trim() === '') return true
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return false
+  }
+  if (!isObject(parsed)) return false
+  const active = nonEmpty(parsed.model_provider)
+  if (active === null) return true
+  return active.startsWith('kettu_')
+}
+
+/**
+ * Removes Kettu-managed `kettu_*` provider entries from a Codex `config.toml`, keeping any
+ * provider ids listed in `keepProviderIds` and leaving all non-Kettu settings untouched.
+ */
+export async function clearManagedCodexProviderConfig(
+  params: TerminalConfigContext & {
+    backups: SealedConfigBackups
+    keepProviderIds?: readonly string[]
+  },
+): Promise<boolean> {
+  if (params.harnessId !== 'codex') return false
+  const file = terminalConfigPath(params)
+  if (!file) return false
+  const keepKeys = new Set((params.keepProviderIds ?? []).map((id) => managedProviderKey(id)))
+
+  const { written } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'clear',
+    nextText: (before) => {
+      if (!before || before.trim() === '') return null
+      let parsed: unknown
+      try {
+        parsed = parseToml(before)
+      } catch {
+        return null
+      }
+      if (!isObject(parsed)) return null
+      const nextObj: Record<string, unknown> = { ...parsed }
+      let changed = false
+      if (isObject(nextObj.model_providers)) {
+        const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
+        for (const key of Object.keys(providers)) {
+          if (key.startsWith('kettu_') && !keepKeys.has(key)) {
+            delete providers[key]
+            changed = true
+          }
+        }
+        if (Object.keys(providers).length === 0) delete nextObj.model_providers
+        else nextObj.model_providers = providers
+      }
+      const active = nonEmpty(nextObj.model_provider)
+      if (active && active.startsWith('kettu_') && !keepKeys.has(active)) {
+        delete nextObj.model_provider
+        delete nextObj.model
+        delete nextObj.model_context_window
+        changed = true
+      }
+      if (!changed) return null
+      const next = patchToml(before, nextObj)
+      return next.endsWith('\n') ? next : `${next}\n`
+    },
+  })
+
+  return written
 }
 
 /**
