@@ -122,6 +122,14 @@ interface ViewerRecord {
   inFlightSeqs: number[]
   pendingFrame: RemoteDesktopVideoPacket | null
   skippedSinceAck: boolean
+  /** Latest `avcC` config packet cached for replay before recovery keyframes. */
+  lastConfigPacket: RemoteDesktopVideoPacket | null
+  /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
+  needsConfigReplay: boolean
+  /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
+  lastDeliveredWasConfig: boolean
+  /** Deferred `session.start` control frame flushed right after `remoteDesktop.open` responds. */
+  pendingStart: RemoteDesktopHostToPluginControl | null
   closing: boolean
 }
 
@@ -651,6 +659,22 @@ export class RemoteDesktopHostService {
         return { paused: viewer.paused }
       }
 
+      case 'remoteDesktop.requestKeyframe': {
+        const record = asRecord(params)
+        const viewerId = requireViewerId(record)
+        const viewer = this.requireOwnedViewer(caller, viewerId)
+        viewer.needsConfigReplay = true
+        // Clear stale RPC backpressure so the recovery keyframe is never wedged behind lost frames.
+        viewer.inFlightSeqs = []
+        viewer.pendingFrame = null
+        viewer.skippedSinceAck = false
+        if (!viewer.dataLaneVideo && viewer.lastConfigPacket !== null) {
+          this.deliverRpcVideoPacket(viewer, viewer.lastConfigPacket)
+        }
+        await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        return { ok: true }
+      }
+
       case 'remoteDesktop.ack': {
         const record = asRecord(params)
         const viewerId = requireViewerId(record)
@@ -717,8 +741,18 @@ export class RemoteDesktopHostService {
       const { id, method, params } = msg
       void this.handleRequest(caller, method, params, entry).then(
         (result) => {
+          const openedViewer =
+            method === 'remoteDesktop.open' &&
+            result &&
+            typeof result === 'object' &&
+            typeof (result as { viewerId?: unknown }).viewerId === 'string'
+              ? this.viewers.get((result as { viewerId: string }).viewerId)
+              : undefined
           if (this.ports.has(entry)) {
             port.send({ type: 'response', id, result })
+            if (openedViewer) this.flushViewerStart(openedViewer)
+          } else if (openedViewer) {
+            void this.closeViewer(openedViewer, 'host_disconnected', false)
           }
         },
         (error) => {
@@ -1089,6 +1123,10 @@ export class RemoteDesktopHostService {
       inFlightSeqs: [],
       pendingFrame: null,
       skippedSinceAck: false,
+      lastConfigPacket: null,
+      needsConfigReplay: true,
+      lastDeliveredWasConfig: false,
+      pendingStart: null,
       closing: false,
     }
 
@@ -1123,11 +1161,13 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
     }
-    try {
-      await pluginStreams.sendControl(startMsg)
-    } catch (error) {
-      await this.closeViewer(viewer, 'plugin_stopped', false)
-      throw error
+    // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
+    // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.
+    viewer.pendingStart = startMsg
+    if (portEntry === null) {
+      queueMicrotask(() => {
+        this.flushViewerStart(viewer)
+      })
     }
 
     this.syncIndicator()
@@ -1262,6 +1302,9 @@ export class RemoteDesktopHostService {
 
     // Release acknowledged frames (cumulative up to `seq`).
     viewer.inFlightSeqs = viewer.inFlightSeqs.filter((s) => s > seq)
+    if (viewer.lastConfigPacket !== null && seq >= viewer.lastConfigPacket.seq) {
+      viewer.needsConfigReplay = false
+    }
 
     if (
       viewer.pendingFrame !== null &&
@@ -1390,6 +1433,8 @@ export class RemoteDesktopHostService {
    */
   private enqueueRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
     if (packet.kind === 'config') {
+      viewer.lastConfigPacket = packet
+      viewer.needsConfigReplay = true
       this.deliverRpcVideoPacket(viewer, packet)
       return
     }
@@ -1409,9 +1454,26 @@ export class RemoteDesktopHostService {
   }
 
   private deliverRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
-    if (packet.kind !== 'config') {
-      viewer.inFlightSeqs.push(packet.seq)
+    if (packet.kind === 'config') {
+      viewer.lastDeliveredWasConfig = true
+      this.emitRpcVideoPacket(viewer, packet)
+      return
     }
+    if (
+      packet.kind === 'key' &&
+      viewer.needsConfigReplay &&
+      viewer.lastConfigPacket !== null &&
+      !viewer.lastDeliveredWasConfig &&
+      packet.seq > viewer.lastConfigPacket.seq + 1
+    ) {
+      this.emitRpcVideoPacket(viewer, viewer.lastConfigPacket)
+    }
+    viewer.lastDeliveredWasConfig = false
+    viewer.inFlightSeqs.push(packet.seq)
+    this.emitRpcVideoPacket(viewer, packet)
+  }
+
+  private emitRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
     this.emitToViewer(viewer, {
       type: 'remoteDesktop.frame',
       viewerId: viewer.viewerId,
@@ -1424,6 +1486,17 @@ export class RemoteDesktopHostService {
       cursorIncluded: packet.cursorIncluded,
       hardwareEncoded: packet.hardwareEncoded,
       data: packet.payload,
+    })
+  }
+
+  private flushViewerStart(viewer: ViewerRecord): void {
+    const startMsg = viewer.pendingStart
+    if (!startMsg || viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) return
+    viewer.pendingStart = null
+    void viewer.pluginStreams.sendControl(startMsg).catch(() => {
+      if (!viewer.closing) {
+        void this.closeViewer(viewer, 'plugin_stopped', true)
+      }
     })
   }
 

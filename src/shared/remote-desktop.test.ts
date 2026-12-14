@@ -1,20 +1,28 @@
 import { describe, expect, it } from 'vitest'
+import { isOtherHostMethod } from './host-sessions'
 import { describePermission, isPluginPermission } from './plugins'
 import {
   avcCodecFromConfig,
   decodeRemoteDesktopVideoFrame,
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
+  isRemoteDesktopLocalMethod,
+  isRemoteDesktopMethod,
+  isRemoteDesktopRemoteMethod,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
   RemoteDesktopControlDecoder,
   RemoteDesktopFrameKindByte,
+  RemoteDesktopOpenEventBuffer,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
+  type RemoteDesktopEvent,
+  type RemoteDesktopHostStatus,
   type RemoteDesktopVideoPacket,
 } from './remote-desktop'
 
@@ -242,5 +250,174 @@ describe('remote-desktop protocol codecs & validators', () => {
         text: 'a'.repeat(REMOTE_DESKTOP_MAX_TEXT_BYTES + 1),
       }),
     ).toBeNull()
+  })
+
+  it('exposes remoteDesktop.requestKeyframe as a paired remote method (not local-only)', () => {
+    expect(isRemoteDesktopRemoteMethod('remoteDesktop.requestKeyframe')).toBe(true)
+    expect(isRemoteDesktopMethod('remoteDesktop.requestKeyframe')).toBe(true)
+    expect(isRemoteDesktopLocalMethod('remoteDesktop.requestKeyframe')).toBe(false)
+    expect(isOtherHostMethod('remoteDesktop.requestKeyframe')).toBe(true)
+  })
+
+  it('buffers pre-open H.264 config and key frames arriving before open resolves and replays matching events in order', () => {
+    const buffer = new RemoteDesktopOpenEventBuffer()
+    const dispatched: RemoteDesktopEvent[] = []
+    const dispatch = (event: RemoteDesktopEvent): void => {
+      dispatched.push(event)
+    }
+
+    const hostStatus: RemoteDesktopHostStatus = {
+      supported: true,
+      installed: true,
+      enabled: true,
+      permissions: { screenRecording: true, accessibility: true },
+      permissionsReady: true,
+      hardwareEncoder: true,
+      displays: [],
+      activeController: null,
+      viewerCount: 1,
+      agentOperator: null,
+    }
+
+    const makeFrame = (
+      viewerId: string,
+      kind: 'config' | 'key' | 'delta',
+      seq: number,
+    ): Extract<RemoteDesktopEvent, { type: 'remoteDesktop.frame' }> => ({
+      type: 'remoteDesktop.frame',
+      viewerId,
+      kind,
+      displayIndex: 0,
+      seq,
+      timestampUs: seq * 16_667,
+      width: 1920,
+      height: 1080,
+      cursorIncluded: true,
+      hardwareEncoded: true,
+      data: new Uint8Array([seq]),
+    })
+
+    // Host-scoped status always applies immediately even before open settles.
+    buffer.push({ type: 'remoteDesktop.status', status: hostStatus }, dispatch)
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0]!.type).toBe('remoteDesktop.status')
+
+    // Fast-path H264_CONFIG + H264_KEY arrive before remoteDesktop.open resolves.
+    buffer.push(makeFrame('rd_target', 'config', 1), dispatch)
+    buffer.push(makeFrame('rd_other', 'config', 1), dispatch)
+    buffer.push(makeFrame('rd_target', 'key', 2), dispatch)
+    buffer.push(
+      {
+        type: 'remoteDesktop.cursor',
+        viewerId: 'rd_target',
+        x: 0.4,
+        y: 0.6,
+        visible: true,
+        shape: 'arrow',
+      },
+      dispatch,
+    )
+    expect(dispatched).toHaveLength(1)
+    expect(buffer.pendingCount).toBe(4)
+
+    // Once open resolves, only events matching rd_target replay synchronously in arrival order.
+    const replayed = buffer.resolve('rd_target', dispatch)
+    expect(replayed).toBe(3)
+    expect(buffer.pendingCount).toBe(0)
+    expect(
+      dispatched
+        .slice(1)
+        .map((e) => (e.type === 'remoteDesktop.frame' ? `${e.kind}:${e.seq}` : e.type)),
+    ).toEqual(['config:1', 'key:2', 'remoteDesktop.cursor'])
+
+    // Post-open events route directly and filter non-matching viewerIds.
+    buffer.push(makeFrame('rd_other', 'delta', 3), dispatch)
+    buffer.push(makeFrame('rd_target', 'delta', 3), dispatch)
+    expect(dispatched.at(-1)).toMatchObject({
+      type: 'remoteDesktop.frame',
+      viewerId: 'rd_target',
+      kind: 'delta',
+      seq: 3,
+    })
+  })
+
+  it('caps pre-open buffering at 64 events preserving initial config/key and stops replay when cleared', () => {
+    const buffer = new RemoteDesktopOpenEventBuffer()
+    const dispatched: RemoteDesktopEvent[] = []
+
+    for (let i = 0; i < REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT + 10; i++) {
+      buffer.push(
+        {
+          type: 'remoteDesktop.frame',
+          viewerId: 'rd_cap',
+          kind: i === 0 ? 'config' : i === 1 ? 'key' : 'delta',
+          displayIndex: 0,
+          seq: i + 1,
+          timestampUs: (i + 1) * 16_667,
+          width: 1280,
+          height: 720,
+          cursorIncluded: true,
+          hardwareEncoded: true,
+          data: new Uint8Array([i & 0xff]),
+        },
+        (e) => dispatched.push(e),
+      )
+    }
+    expect(buffer.pendingCount).toBe(REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT)
+
+    const replayed = buffer.resolve('rd_cap', (e) => dispatched.push(e))
+    expect(replayed).toBe(REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT)
+    expect(dispatched[0]).toMatchObject({ type: 'remoteDesktop.frame', kind: 'config', seq: 1 })
+    expect(dispatched[1]).toMatchObject({ type: 'remoteDesktop.frame', kind: 'key', seq: 2 })
+    expect(dispatched.at(-1)).toMatchObject({
+      type: 'remoteDesktop.frame',
+      kind: 'delta',
+      seq: REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT,
+    })
+
+    // Clearing on failed or cancelled open drops buffered frames and ignores later events.
+    const failedBuffer = new RemoteDesktopOpenEventBuffer()
+    const afterClear: RemoteDesktopEvent[] = []
+    failedBuffer.push(
+      {
+        type: 'remoteDesktop.closed',
+        viewerId: 'rd_fail',
+        reason: 'plugin_stopped',
+      },
+      (e) => afterClear.push(e),
+    )
+    failedBuffer.clear()
+    expect(failedBuffer.pendingCount).toBe(0)
+    failedBuffer.push(
+      {
+        type: 'remoteDesktop.closed',
+        viewerId: 'rd_fail',
+        reason: 'plugin_stopped',
+      },
+      (e) => afterClear.push(e),
+    )
+    expect(afterClear).toHaveLength(0)
+
+    // Calling clear() mid-replay (e.g. buffered remoteDesktop.closed) halts remaining queued events.
+    const closedMidReplay = new RemoteDesktopOpenEventBuffer()
+    const seen: string[] = []
+    closedMidReplay.push(
+      { type: 'remoteDesktop.closed', viewerId: 'rd_end', reason: 'disabled' },
+      () => {},
+    )
+    closedMidReplay.push(
+      {
+        type: 'remoteDesktop.notice',
+        viewerId: 'rd_end',
+        code: 'permission_lost',
+        message: 'lost',
+      },
+      () => {},
+    )
+    closedMidReplay.resolve('rd_end', (e) => {
+      seen.push(e.type)
+      if (e.type === 'remoteDesktop.closed') closedMidReplay.clear()
+    })
+    expect(seen).toEqual(['remoteDesktop.closed'])
   })
 })

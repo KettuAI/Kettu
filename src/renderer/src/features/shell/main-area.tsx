@@ -367,13 +367,15 @@ function MainAreaContent() {
   }
   if (main.kind === 'remote-desktop') {
     return (
-      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
-        <RemoteDesktopViewer
-          key={main.hostId ?? 'self'}
-          hostId={main.hostId}
-          hostName={main.hostName}
-        />
-      </Suspense>
+      <PageSheet>
+        <Suspense fallback={null}>
+          <RemoteDesktopViewer
+            key={main.hostId ?? 'self'}
+            hostId={main.hostId}
+            hostName={main.hostName}
+          />
+        </Suspense>
+      </PageSheet>
     )
   }
   if (main.kind === 'task') {

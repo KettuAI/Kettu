@@ -303,6 +303,10 @@ export interface RemoteDesktopRemoteContract {
     params: { viewerId: string; paused: boolean }
     result: { paused: boolean }
   }
+  'remoteDesktop.requestKeyframe': {
+    params: { viewerId: string }
+    result: { ok: true }
+  }
   'remoteDesktop.ack': {
     params: { viewerId: string; seq: number; decodeMs?: number }
     result: { ok: true }
@@ -345,6 +349,7 @@ export const REMOTE_DESKTOP_REMOTE_METHODS = [
   'remoteDesktop.selectDisplay',
   'remoteDesktop.setQuality',
   'remoteDesktop.pause',
+  'remoteDesktop.requestKeyframe',
   'remoteDesktop.ack',
   'remoteDesktop.input',
 ] as const satisfies readonly RemoteDesktopRemoteMethod[]
@@ -952,4 +957,63 @@ export function avcCodecFromConfig(avcC: Uint8Array): string {
   if (avcC.byteLength < 4) return 'avc1.42e01e'
   const hex = (byte: number): string => byte.toString(16).padStart(2, '0')
   return `avc1.${hex(avcC[1]!)}${hex(avcC[2]!)}${hex(avcC[3]!)}`
+}
+
+/** Maximum viewer-scoped events buffered while `remoteDesktop.open` is still in flight. */
+export const REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT = 64
+
+type ViewerScopedRemoteDesktopEvent = Exclude<RemoteDesktopEvent, { type: 'remoteDesktop.status' }>
+
+/**
+ * Buffers viewer-scoped `remoteDesktop.*` events that arrive on fast event lanes before
+ * `remoteDesktop.open` resolves with its `viewerId`, then replays matching events synchronously
+ * once `open` settles.
+ */
+export class RemoteDesktopOpenEventBuffer {
+  private settled = false
+  private viewerId: string | null = null
+  private readonly buffered: ViewerScopedRemoteDesktopEvent[] = []
+
+  constructor(private readonly maxBuffered = REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT) {}
+
+  push(event: RemoteDesktopEvent, dispatch: (event: RemoteDesktopEvent) => void): void {
+    if (event.type === 'remoteDesktop.status') {
+      dispatch(event)
+      return
+    }
+    if (!this.settled && this.viewerId === null) {
+      if (this.buffered.length < this.maxBuffered) {
+        this.buffered.push(event)
+      }
+      return
+    }
+    if (this.viewerId !== null && event.viewerId === this.viewerId) {
+      dispatch(event)
+    }
+  }
+
+  resolve(viewerId: string, dispatch: (event: RemoteDesktopEvent) => void): number {
+    this.settled = true
+    this.viewerId = viewerId
+    const queued = this.buffered.splice(0)
+    let replayed = 0
+    for (const event of queued) {
+      if (this.viewerId !== viewerId) break
+      if (event.viewerId === viewerId) {
+        dispatch(event)
+        replayed++
+      }
+    }
+    return replayed
+  }
+
+  clear(): void {
+    this.settled = true
+    this.viewerId = null
+    this.buffered.length = 0
+  }
+
+  get pendingCount(): number {
+    return this.buffered.length
+  }
 }
