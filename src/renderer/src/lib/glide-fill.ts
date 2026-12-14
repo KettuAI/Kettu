@@ -16,7 +16,22 @@ export interface GlideFillOptions {
 const WATCH: MutationObserverInit = {
   childList: true,
   subtree: true,
-  attributeFilter: ['aria-current', 'aria-checked', 'data-popup-open', 'data-multi-selected'],
+  attributeFilter: [
+    'aria-current',
+    'aria-checked',
+    'data-popup-open',
+    'data-multi-selected',
+    'disabled',
+  ],
+}
+
+/** Whether the current environment supports fine-pointer hover (disabled on touch/phone layouts). */
+export function supportsFineHover(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  )
 }
 
 /**
@@ -98,7 +113,13 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     if (!pointer) observer.observe(container, WATCH)
     pointer = { x: event.clientX, y: event.clientY }
     if (!(event.target instanceof Element)) return
-    const row = options.resolve(event.target)
+    // Disabled buttons may retarget pointermove to the parent list; inspect the hit element directly.
+    const hit =
+      event.target === container
+        ? document.elementFromPoint(event.clientX, event.clientY)
+        : event.target
+    const target = hit && container.contains(hit) ? hit : event.target
+    const row = options.resolve(target)
     if (row !== undefined) place(row ?? options.rest?.() ?? null, row !== null)
   }
   const onLeave = () => {
@@ -110,10 +131,16 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     if (pointer) resync()
   }
   const onFocus = (event: FocusEvent) => {
-    if (!(event.target instanceof Element)) return
+    if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return
     const row = options.resolve(event.target)
     // A menu focuses its chosen row as it opens, which is not someone pointing yet.
     if (row) place(row, row !== options.rest?.())
+  }
+  const onBlur = (event: FocusEvent) => {
+    if (pointer) return
+    const next = event.relatedTarget
+    if (next instanceof Node && container.contains(next)) return
+    place(options.rest?.() ?? null, false)
   }
 
   container.addEventListener('pointermove', onMove, { passive: true })
@@ -122,7 +149,10 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   // A row's menu opening on a click gives it its own fill.
   container.addEventListener('click', resync)
   container.addEventListener('contextmenu', resync)
-  if (options.followFocus) container.addEventListener('focusin', onFocus)
+  if (options.followFocus) {
+    container.addEventListener('focusin', onFocus)
+    container.addEventListener('focusout', onBlur)
+  }
   if (options.rest) {
     // A menu keeps watching while open: its chosen row can change under the fill.
     observer.observe(container, WATCH)
@@ -136,6 +166,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.removeEventListener('pointerleave', onLeave)
     container.removeEventListener('scroll', onScroll, { capture: true })
     container.removeEventListener('focusin', onFocus)
+    container.removeEventListener('focusout', onBlur)
     container.removeEventListener('click', resync)
     container.removeEventListener('contextmenu', resync)
     current?.removeAttribute('data-glide-active')
