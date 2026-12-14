@@ -1556,6 +1556,8 @@ export interface BotGrantAsk {
   expiresAt: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /** Existing exact same-path permanent folder grant level when migrating to a project grant. */
+  existingFolderGrantLevel?: BotGrantLevel
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
   ssh?: { alias: string; level: BotSshGrantLevel }
 }

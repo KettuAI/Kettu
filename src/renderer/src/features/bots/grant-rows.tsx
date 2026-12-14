@@ -6,6 +6,7 @@ import {
   Add01Icon,
   ArrowDown01Icon,
   Cancel01Icon,
+  CodeFolderIcon,
   ComputerIcon,
   Folder01Icon,
   FolderAddIcon,
@@ -15,6 +16,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { botGrantRowDisplay } from '@shared/bot-grants'
 import {
   BOT_GRANT_LEVELS,
   BOT_SSH_GRANT_LEVELS,
@@ -167,7 +169,8 @@ export function GrantRow({
     home,
   )
   if (grant.kind === 'mcp_tool') return null
-  let icon = Folder01Icon
+  const display = botGrantRowDisplay(grant, { detail })
+  let icon: typeof Folder01Icon
   let name: string
   let line: string
   let production = false
@@ -191,6 +194,7 @@ export function GrantRow({
         : t('grants.wholeComputer')
     } else {
       const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
+      icon = display.iconKind === 'project' ? CodeFolderIcon : Folder01Icon
       name = grant.name ?? botProjectBasename(grant.path, platform)
       line = detail
         ? `${host} · ${grant.path}`
@@ -199,15 +203,24 @@ export function GrantRow({
           : `${host} · ${t('grants.folderKind')}`
     }
   }
+  const kindBadge =
+    display.badgeKind === 'project'
+      ? t('grants.projectKind')
+      : display.badgeKind === 'folder'
+        ? t('grants.folderKind')
+        : null
   return (
     <div className="k-row">
-      <div className="ui-sg-row kbg-row">
+      <div className="ui-sg-row kbg-row" data-grant-kind={grant.kind}>
         <span className="kbg-row__lead" aria-hidden>
           <Icon icon={icon} size={16} />
         </span>
         <span className="ui-sg-label">
           <b>
-            {name}
+            <span className="kbg-row__name" title={name}>
+              {name}
+            </span>
+            {kindBadge && <Pill>{kindBadge}</Pill>}
             {production && <Pill tone="warning">{t('grants.production')}</Pill>}
           </b>
           <small title={line}>{line}</small>
@@ -550,7 +563,7 @@ function AddGrantPanel({
                     return (
                       <PickRow
                         key={project.path}
-                        icon={Folder01Icon}
+                        icon={CodeFolderIcon}
                         name={project.name}
                         title={project.path}
                         granted={isGranted(

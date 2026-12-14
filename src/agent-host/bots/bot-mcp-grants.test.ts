@@ -1,11 +1,13 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot, type BotRemoteAnswer, type BotView } from '@shared/bots'
+import { botWorktreeForLevel } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
+import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -1280,6 +1282,312 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         path: thirdDir,
         name: 'third-repo',
         level: 'write',
+      },
+    ])
+
+    // 5. Missing projects are skipped so reconciliation does not turn valid folders into hidden missing projects.
+    const fourthDir = path.join(workspaceDir, 'fourth-repo')
+    await mkdir(fourthDir, { recursive: true })
+    const botMissing = await manager.create({
+      name: 'Bot Missing',
+      handle: 'botmissing',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'write' },
+      ],
+    })
+    await manager.reconcileRegisteredProjects([
+      { path: fourthDir, name: 'fourth-repo', missing: true, lastOpenedAt: Date.now() },
+    ])
+    expect((await manager.get(botMissing.id)).grants).toEqual([
+      { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'write' },
+    ])
+  })
+
+  it('restores project worktree isolation for dispatch and routines, marks context dirty, and detects paired remote folder migration (#5513)', async () => {
+    const workspaceDir = path.join(fakeHome, 'worktree-space')
+    const repoDir = path.join(workspaceDir, 'app-repo')
+    const repoLink = path.join(workspaceDir, 'app-repo-link')
+    await mkdir(repoDir, { recursive: true })
+    await symlink(repoDir, repoLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const dirtySessions: string[] = []
+    const { manager, projectList } = await createBotManager({
+      projects: [],
+      markBotContextDirty: (sessionId) => dirtySessions.push(sessionId),
+      remoteTargets: [
+        {
+          hostId: 'remote-1',
+          name: 'Build Box',
+          platform: 'linux',
+          online: true,
+          projects: [{ path: '/srv/demo-repo', name: 'demo-repo' }],
+        },
+        {
+          hostId: 'remote-win',
+          name: 'Win Box',
+          platform: 'win32',
+          online: true,
+          projects: [{ path: 'C:\\Work\\WinRepo', name: 'WinRepo' }],
+        },
+      ],
+    })
+
+    const botLocal = await manager.create({
+      name: 'Local Worker',
+      handle: 'localworker',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: repoLink, level: 'commands' },
+      ],
+    })
+    // Give the Bot an open main chat session so markBotContextDirty can be observed.
+    const internalBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(botLocal.id)!
+    internalBot.mainSessionId = 'main-sess-local'
+
+    const makeRoutine = (projectPath: string): Routine => ({
+      id: 'r-000000000001',
+      name: 'Nightly Check',
+      prompt: 'Run checks',
+      projectPath,
+      agentId: 'claude-code',
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'commands', web: true },
+      enabled: true,
+      timeLimitMinutes: 15,
+      keptRunSessions: 10,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      checkedThrough: Date.now(),
+      botId: botLocal.id,
+    })
+
+    // Before registration: dispatch target falls back to extra_folder and routine skips worktree.
+    const beforeCheck = await manager.checkDispatchTarget({
+      botId: botLocal.id,
+      targetHostId: null,
+      projectPath: repoLink,
+    })
+    expect(beforeCheck.verdict.ok).toBe(true)
+    if (beforeCheck.verdict.ok) {
+      expect(beforeCheck.verdict.source).toBe('extra_folder')
+      expect(botWorktreeForLevel('commands', { extraFolder: true })).toBe(false)
+    }
+    const beforeRoutine = await manager.prepareRoutineRun(botLocal.id, makeRoutine(repoLink))
+    expect(beforeRoutine.ok).toBe(true)
+    if (beforeRoutine.ok) expect(beforeRoutine.worktree).toBe(false)
+
+    // Register repoDir as a sidebar project (Projects.add stores canonical realpath) and reconcile.
+    const canonicalRepoDir = await realpath(repoDir)
+    projectList.push({
+      path: canonicalRepoDir,
+      name: 'app-repo',
+      missing: false,
+      lastOpenedAt: Date.now(),
+    })
+    dirtySessions.length = 0
+    await manager.reconcileRegisteredProjects(projectList)
+    expect(dirtySessions).toContain('main-sess-local')
+
+    // After reconciliation: listTargetsForBot, checkDispatchTarget, and prepareRoutineRun
+    // (including symlinked routine path) immediately see the upgraded project grant and restore worktree: true.
+    const listed = await manager.listTargetsForBot(botLocal.id)
+    const localListed = listed.authorized.find((h) => h.hostId === null)
+    expect(localListed?.projects.map((p) => p.path)).toEqual([canonicalRepoDir])
+    expect(listed.authorizedHosts.find((h) => h.hostId === null)?.extraFolders ?? []).toEqual([])
+
+    const afterCheck = await manager.checkDispatchTarget({
+      botId: botLocal.id,
+      targetHostId: null,
+      projectPath: canonicalRepoDir,
+    })
+    expect(afterCheck.verdict.ok).toBe(true)
+    if (afterCheck.verdict.ok) {
+      expect(afterCheck.verdict.source).toBe('project')
+      expect(botWorktreeForLevel('commands', { extraFolder: false })).toBe(true)
+    }
+    const afterCheckLink = await manager.checkDispatchTarget({
+      botId: botLocal.id,
+      targetHostId: null,
+      projectPath: repoLink,
+    })
+    expect(afterCheckLink.verdict.ok).toBe(true)
+    if (afterCheckLink.verdict.ok) {
+      expect(afterCheckLink.verdict.source).toBe('project')
+    }
+    const afterRoutineCanonical = await manager.prepareRoutineRun(botLocal.id, makeRoutine(repoDir))
+    expect(afterRoutineCanonical.ok).toBe(true)
+    if (afterRoutineCanonical.ok) expect(afterRoutineCanonical.worktree).toBe(true)
+
+    const afterRoutineSymlink = await manager.prepareRoutineRun(botLocal.id, makeRoutine(repoLink))
+    expect(afterRoutineSymlink.ok).toBe(true)
+    if (afterRoutineSymlink.ok) expect(afterRoutineSymlink.worktree).toBe(true)
+
+    // Paired remote host migration detection: exact same-path folder grant surfaces
+    // existingFolderGrantLevel on the authorization card; parent-folder grants do NOT.
+    const remoteExactBot = await manager.create({
+      name: 'Remote Exact',
+      handle: 'remoteexact',
+      agentId: 'claude-code',
+      grants: [
+        {
+          kind: 'folder',
+          hostId: 'remote-1',
+          hostName: 'Build Box',
+          path: '/srv/demo-repo/',
+          level: 'commands',
+        },
+      ],
+    })
+    const remoteParentBot = await manager.create({
+      name: 'Remote Parent',
+      handle: 'remoteparent',
+      agentId: 'claude-code',
+      grants: [
+        {
+          kind: 'folder',
+          hostId: 'remote-1',
+          hostName: 'Build Box',
+          path: '/srv',
+          level: 'commands',
+        },
+      ],
+    })
+
+    const inspectedExact = await manager.inspectTargetAccess({
+      botId: remoteExactBot.id,
+      sessionId: 's-remote-exact',
+      hostId: 'remote-1',
+      projectPath: '/srv/demo-repo',
+      reason: 'Run tests in demo-repo',
+      level: 'read',
+    })
+    expect(inspectedExact.kind).toBe('ask')
+    if (inspectedExact.kind === 'ask') {
+      expect(inspectedExact.card.requestedProjectPath).toBe('/srv/demo-repo')
+      expect(inspectedExact.card.existingFolderGrantLevel).toBe('commands')
+
+      // pendingBotTargetAsks preserves existingFolderGrantLevel for Bot settings / task rows.
+      const { sessions } = await createSessionHarness({ botManager: manager })
+      const wsDir = path.join(tmpDir, 'ws-remote-exact')
+      await mkdir(wsDir, { recursive: true })
+      const { sessionId: sid } = await sessions.createBotMainSession({
+        bot: {
+          id: remoteExactBot.id,
+          name: remoteExactBot.name,
+          handle: remoteExactBot.handle,
+          description: '',
+          avatar: remoteExactBot.avatar,
+          agentId: 'claude-code',
+          model: null,
+          effort: null,
+          grants: remoteExactBot.grants,
+          limits: remoteExactBot.limits,
+          paused: false,
+          mainSessionId: null,
+          createdAt: remoteExactBot.createdAt,
+          updatedAt: remoteExactBot.updatedAt,
+        },
+        workspaceDir: wsDir,
+        workspaceScoped: true,
+        title: remoteExactBot.name,
+      })
+      sessions.botTargetAccessAsked(sid, inspectedExact.card, 60_000)
+      const pending = sessions.pendingBotTargetAsks(remoteExactBot.id)
+      expect(pending).toHaveLength(1)
+      expect(pending[0]?.existingFolderGrantLevel).toBe('commands')
+    }
+
+    const inspectedParent = await manager.inspectTargetAccess({
+      botId: remoteParentBot.id,
+      sessionId: 's-remote-parent',
+      hostId: 'remote-1',
+      projectPath: '/srv/demo-repo',
+      reason: 'Run tests in demo-repo',
+      level: 'commands',
+    })
+    expect(inspectedParent.kind).toBe('ask')
+    if (inspectedParent.kind === 'ask') {
+      expect(inspectedParent.card.existingFolderGrantLevel).toBeUndefined()
+    }
+
+    // One-click migration preserves higher existing folder grant level in both stored grants and return value.
+    const migrated = await manager.applyTargetAccessGrant({
+      botId: remoteExactBot.id,
+      sessionId: 's-remote-exact',
+      hostId: 'remote-1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/demo-repo'],
+      level: 'read',
+    })
+    expect(migrated.level).toBe('commands')
+    expect((await manager.get(remoteExactBot.id)).grants).toEqual([
+      {
+        kind: 'project',
+        hostId: 'remote-1',
+        hostName: 'Build Box',
+        path: '/srv/demo-repo',
+        name: 'demo-repo',
+        level: 'commands',
+      },
+    ])
+
+    // BotManager.update() (grantsOfInput) deduplicates Windows case-insensitive same-path folder +
+    // project grants when target platform is cached, keeping the project grant at the higher level.
+    const winBot = await manager.create({
+      name: 'Win Bot',
+      handle: 'winbot',
+      agentId: 'claude-code',
+      grants: [
+        {
+          kind: 'folder',
+          hostId: 'remote-win',
+          hostName: 'Win Box',
+          path: 'C:\\Work\\WinRepo',
+          level: 'commands',
+        },
+        {
+          kind: 'folder',
+          hostId: 'remote-win',
+          hostName: 'Win Box',
+          path: 'C:\\Work',
+          level: 'read',
+        },
+      ],
+    })
+    const updatedWin = await manager.update(winBot.id, {
+      grants: [
+        ...winBot.grants,
+        {
+          kind: 'project',
+          hostId: 'remote-win',
+          hostName: 'Win Box',
+          path: 'c:/work/winrepo',
+          name: 'WinRepo',
+          level: 'write',
+        },
+      ],
+    })
+    expect(updatedWin.grants).toEqual([
+      {
+        kind: 'folder',
+        hostId: 'remote-win',
+        hostName: 'Win Box',
+        path: 'C:\\Work',
+        level: 'read',
+      },
+      {
+        kind: 'project',
+        hostId: 'remote-win',
+        hostName: 'Win Box',
+        path: 'c:/work/winrepo',
+        name: 'WinRepo',
+        level: 'commands',
       },
     ])
   })
