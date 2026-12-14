@@ -1253,6 +1253,11 @@ function withoutEntry(state: ThreadState, entryId: string): ThreadState {
   return { ...state, byId, order: state.order.filter((id) => id !== entryId) }
 }
 
+/** Permanently dismisses a recovered `turn_failed` notice entry via the agent host. */
+export async function dismissTurnFailedNotice(sessionId: string, entryId: string): Promise<void> {
+  await host('sessions.dismissNotice', { sessionId, entryId })
+}
+
 /** Clears the skipped-project-config banner state for one session replica (e.g. non-live stored session). */
 export function clearProjectConfigSkipped(sessionId: string): void {
   const replica = useThreadsStore.getState().replicas[sessionId]

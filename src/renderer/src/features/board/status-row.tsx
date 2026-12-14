@@ -71,9 +71,16 @@ export function StatusRow({
       <div className="kb-st-main">
         <div className="kb-st-row1">
           <div className="kb-st-head">
-            <span className="kb-st-title">{title}</span>
+            <span className="kb-st-title" title={typeof title === 'string' ? title : undefined}>
+              {title}
+            </span>
             {subinfo !== undefined && subinfo !== null && subinfo !== '' && (
-              <span className="kb-st-subinfo">{subinfo}</span>
+              <span
+                className="kb-st-subinfo"
+                title={typeof subinfo === 'string' ? subinfo : undefined}
+              >
+                {subinfo}
+              </span>
             )}
           </div>
           {hasRight && (

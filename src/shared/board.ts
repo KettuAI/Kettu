@@ -118,3 +118,40 @@ export function normalizeBoardSectionOrder(order: unknown): BoardSectionId[] {
   }
   return out
 }
+
+export interface ProjectCardRowMetrics {
+  rowWidth: number
+  rowGap: number
+  tagsGap: number
+  markWidth: number
+  nameNatural: number
+  scopeWidth: number
+  branchWidth: number
+  endWidth: number
+}
+
+export interface ProjectCardRowLayout {
+  wrapTags: boolean
+  overflowPx: number
+}
+
+/**
+ * Decides whether the Board project card keeps its scope and branch tags inline on Row 1 or wraps
+ * them onto a dedicated full-width tag row so long branch names use available horizontal space
+ * rather than truncating early behind a narrow fixed cap.
+ */
+export function computeProjectCardRowLayout(metrics: ProjectCardRowMetrics): ProjectCardRowLayout {
+  const { rowWidth, rowGap, tagsGap, markWidth, nameNatural, scopeWidth, branchWidth, endWidth } =
+    metrics
+  const tagsWidth = branchWidth > 0 ? Math.ceil(scopeWidth + tagsGap + branchWidth) : scopeWidth
+  // 4 inline items (mark, name, tags, end) take 3 flex gaps; wrapped Row 1 (3 items) takes 2 gaps.
+  const inlineGapTotal = Math.ceil(rowGap * 3)
+  const wrappedGapTotal = Math.ceil(rowGap * 2)
+  const fitsInline = markWidth + nameNatural + tagsWidth + endWidth + inlineGapTotal <= rowWidth
+  const wrapTags = !fitsInline
+  const availableForName = wrapTags
+    ? Math.max(0, rowWidth - markWidth - endWidth - wrappedGapTotal)
+    : Math.max(0, rowWidth - markWidth - tagsWidth - endWidth - inlineGapTotal)
+  const overflowPx = Math.max(0, Math.ceil(nameNatural - availableForName))
+  return { wrapTags, overflowPx }
+}

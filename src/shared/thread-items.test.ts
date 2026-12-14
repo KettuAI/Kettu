@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isStepInfoNotice, type ThreadEntry } from './thread'
-import { buildItems, findItemForEntry } from './thread-items'
+import { buildItems, findItemForEntry, withoutHidden } from './thread-items'
 
 describe('isStepInfoNotice', () => {
   it('matches plain agent/extension info notices and excludes warnings, errors, and Kettu notices', () => {
@@ -136,6 +136,21 @@ describe('buildItems info notice grouping (#4559)', () => {
       { type: 'turn_steps', ids: ['t1'] },
       { type: 'entry', id: 'a1' },
       { type: 'entry', id: 'i1', char: 'i' },
+      { type: 'reply', agentIds: ['a1'], toolIds: ['t1'] },
+    ])
+  })
+
+  it('strips dismissed notices (char d) in withoutHidden so no blank thread item remains', () => {
+    const filtered = withoutHidden(['u1', 'f1', 't1', 'a1', 'e1'], 'udtae')
+    expect(filtered).toEqual({
+      order: ['u1', 't1', 'a1', 'e1'],
+      signature: 'utae',
+    })
+    const items = buildItems(filtered.order, filtered.signature, false, false)
+    expect(items).toMatchObject([
+      { type: 'entry', id: 'u1', char: 'u' },
+      { type: 'run', ids: ['t1'], signature: 't' },
+      { type: 'entry', id: 'a1', char: 'a' },
       { type: 'reply', agentIds: ['a1'], toolIds: ['t1'] },
     ])
   })

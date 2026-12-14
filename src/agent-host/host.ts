@@ -9415,6 +9415,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissInterrupted(sessionId)
       },
+      'sessions.dismissNotice': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissNotice(sessionId, entryId)
+      },
       'sessions.rewind': ({ sessionId, entryId, draft }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.rewind(sessionId, entryId, draft)

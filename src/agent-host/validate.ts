@@ -4096,6 +4096,10 @@ export function createValidators(platform: Platform): Validators {
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,
     'sessions.dismissInterrupted': session,
+    'sessions.dismissNotice': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
     'sessions.rewind': (params) => {
       const o = fields(params)
       // An empty composer keeps nothing for Put back.

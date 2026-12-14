@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { computeProjectCardRowLayout } from '@shared/board'
 import { Button } from '@renderer/components/ui/button'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { contextSummary, shownUsage } from '@renderer/features/session/composer/context-bar'
@@ -34,11 +35,8 @@ function shortenDisplayPath(raw: string): string {
   return raw.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
 }
 
-/** Matches `.kb-proj__branch` inline `max-width` in `board.css` when tags stay on Row 1. */
-const INLINE_BRANCH_MAX_WIDTH = 140
-
 /** Computes a pill's natural width from its unclipped text width so wrap checks never latch on container width. */
-function measurePillWidth(pill: HTMLElement, textEl: HTMLElement, inlineMaxWidth?: number): number {
+function measurePillWidth(pill: HTMLElement, textEl: HTMLElement): number {
   const style = getComputedStyle(pill)
   const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
   const gapX = parseFloat(style.columnGap) || 0
@@ -51,8 +49,7 @@ function measurePillWidth(pill: HTMLElement, textEl: HTMLElement, inlineMaxWidth
       extrasWidth += child.getBoundingClientRect().width
     }
   }
-  const natural = Math.ceil(padX + extrasWidth + textWidth + Math.max(0, childCount - 1) * gapX)
-  return inlineMaxWidth !== undefined ? Math.min(natural, inlineMaxWidth) : natural
+  return Math.ceil(padX + extrasWidth + textWidth + Math.max(0, childCount - 1) * gapX)
 }
 
 /**
@@ -210,20 +207,17 @@ export function ProjectCard({
       const scopeWidth = measurePillWidth(scope, scopeTextEl)
       const branchEl = branchRef.current
       const branchTextEl = branchTextRef.current
-      const branchWidth =
-        branchEl && branchTextEl
-          ? measurePillWidth(branchEl, branchTextEl, INLINE_BRANCH_MAX_WIDTH)
-          : 0
-      const tagsWidth = branchWidth > 0 ? Math.ceil(scopeWidth + tagsGap + branchWidth) : scopeWidth
-      // 4 inline items (mark, name, tags, end) take 3 flex gaps; wrapped Row 1 (3 items) takes 2 gaps.
-      const inlineGapTotal = Math.ceil(rowGap * 3)
-      const wrappedGapTotal = Math.ceil(rowGap * 2)
-      const fitsInline = markWidth + nameNatural + tagsWidth + endWidth + inlineGapTotal <= rowWidth
-      const wrapTags = !fitsInline
-      const availableForName = wrapTags
-        ? Math.max(0, rowWidth - markWidth - endWidth - wrappedGapTotal)
-        : Math.max(0, rowWidth - markWidth - tagsWidth - endWidth - inlineGapTotal)
-      const overflowPx = Math.max(0, Math.ceil(nameNatural - availableForName))
+      const branchWidth = branchEl && branchTextEl ? measurePillWidth(branchEl, branchTextEl) : 0
+      const { wrapTags, overflowPx } = computeProjectCardRowLayout({
+        rowWidth,
+        rowGap,
+        tagsGap,
+        markWidth,
+        nameNatural,
+        scopeWidth,
+        branchWidth,
+        endWidth,
+      })
       setRowLayout((current) =>
         current.wrapTags === wrapTags && current.overflowPx === overflowPx
           ? current

@@ -5149,4 +5149,19 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates sessions.dismissNotice', () => {
+    const fn = posix['sessions.dismissNotice']
+    expect(fn({ sessionId: 'sess-1', entryId: 'e:42', extra: true })).toEqual({
+      sessionId: 'sess-1',
+      entryId: 'e:42',
+    })
+    rejects(() => fn({}))
+    rejects(() => fn({ sessionId: 'sess-1' }))
+    rejects(() => fn({ entryId: 'e:42' }))
+    rejects(() => fn({ sessionId: '', entryId: 'e:42' }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: '' }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: 42 }))
+    rejects(() => fn({ sessionId: 'sess-1', entryId: 'x'.repeat(1_025) }))
+  })
 })

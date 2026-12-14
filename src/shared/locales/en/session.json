@@ -1776,6 +1776,14 @@
       "details": "Details",
       "copy": "Copy the message"
     },
+    "turnFailedRecovered": {
+      "summary": "Previous turn failed, recovered",
+      "expand": "Details",
+      "collapse": "Hide details",
+      "dismiss": "Dismiss error notice",
+      "dismissFailed": "Couldn't dismiss error notice",
+      "copy": "Copy error details"
+    },
     "configWarning": {
       "title": "Codex configuration warning",
       "impact": {
