@@ -166,11 +166,11 @@
       "lockedByRemote": "远程访问开启时保持开启。"
     },
     "openAtLogin": {
-      "name": "登录时打开",
-      "description": "定时任务只在 Kettu 打开时运行。",
+      "name": "开机自启动",
+      "description": "登录系统时自动启动 Kettu，让定时任务和远程访问等后台功能保持运行。",
       "approval": "请在“系统设置”>“通用”>“登录项”中允许 Kettu。",
       "unavailable": "仅在已安装的应用中可用。",
-      "keywords": "登录 启动 开机 定时任务 login startup launch routine"
+      "keywords": "开机自启动 开机启动 自动启动 自动打开 登录时打开 登录时启动 登录项 定时任务 autostart auto-start launch startup boot login routine"
     },
     "trayIcon": {
       "nameMac": "显示菜单栏图标",
