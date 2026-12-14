@@ -1,3 +1,4 @@
+import { FLEET_UPDATE_ROW, resolveFleetUpdatesNavigation } from '@shared/fleet-harness-updates'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import {
   openSettings,
@@ -70,3 +71,11 @@ export function openHostSettingsRow(
 
 /** The row of an agent's page that holds its favorite models. */
 export const FAVORITE_MODELS_ROW = 'favorite-models'
+
+export { FLEET_UPDATE_ROW }
+
+/** Opens Settings › Remote access on this computer and focuses the cross-computer updates card. */
+export function openFleetUpdatesSettings(): void {
+  const target = resolveFleetUpdatesNavigation(useSettingsHostStore.getState().hostId)
+  openHostSettingsRow(target.hostId, target.section, target.item, target.row)
+}

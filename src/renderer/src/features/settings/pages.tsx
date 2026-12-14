@@ -10,12 +10,15 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { FleetUpdateCard } from '@renderer/features/updates/fleet-update-card'
+import { RemoteHostUpdateCard } from '@renderer/features/updates/remote-host-update'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
@@ -111,19 +114,29 @@ function edge(section: SectionDef | null | undefined, which: 'hero' | 'footer'):
   ]
 }
 
-/** The Updates group over the Computers list when paired remote computers exist. */
-function fleetRow(hosts: SectionDef, hasRemoteHosts: boolean, label: string): RowDef[] {
+/**
+ * The Updates group in Settings › Remote access: renders the cross-computer fleet card when
+ * viewing this computer, or the single-host Kettu update card when scoped to a paired remote host.
+ */
+function fleetRow(
+  hosts: SectionDef,
+  hostId: string | null,
+  hasRemoteHosts: boolean,
+  label: string,
+): RowDef[] {
   const setting = hosts.rows[0]?.setting
-  if (isWeb || !hasRemoteHosts || !setting) return []
+  if (isWeb || !setting) return []
+  if (hostId === null && !hasRemoteHosts) return []
   return [
     {
-      id: 'fleet-update',
+      id: FLEET_UPDATE_ROW,
       setting,
       unsearched: true,
       group: {
-        id: 'fleet-update',
+        id: FLEET_UPDATE_ROW,
         label,
-        card: () => <FleetUpdateCard />,
+        card: () =>
+          hostId === null ? <FleetUpdateCard /> : <RemoteHostUpdateCard hostId={hostId} />,
       },
       render: () => null,
     },
@@ -240,6 +253,7 @@ export type ClientParts = ReturnType<typeof useClientParts>
 export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const { t } = useTranslation(['settings', 'updates'])
   const onHost = useHostContext()
+  const { hostId } = useHostScope()
   const hasRemoteHosts = useHostsStore((s) => (s.status?.hosts?.length ?? 0) > 0)
   const {
     cloudOff,
@@ -401,12 +415,11 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     },
     [
       ...part(remote),
-      // What this client connects to: another host's page leaves it out.
-      ...here([
-        ...(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
-        ...fleetRow(hosts, hasRemoteHosts, t('updates:fleet.groupTitle')),
-        ...part(hosts),
-      ]),
+      // What this client connects to: another host's page leaves it out, while keeping updates
+      // visible for the selected paired remote host.
+      ...here(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
+      ...fleetRow(hosts, hostId, hasRemoteHosts, t('updates:fleet.groupTitle')),
+      ...here(part(hosts)),
     ],
     [remote, hosts],
   )
