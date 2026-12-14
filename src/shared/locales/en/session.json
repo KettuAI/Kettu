@@ -3333,6 +3333,10 @@
       "branch": "Isolated clone"
     },
     "lanes": {
+      "collapse": "Collapse member lanes",
+      "expand": "Expand member lanes",
+      "members_one": "{{count}} member",
+      "members_other": "{{count}} members",
       "running": "{{count}} running",
       "needsYou_one": "{{count}} needs you",
       "needsYou_other": "{{count}} need you",

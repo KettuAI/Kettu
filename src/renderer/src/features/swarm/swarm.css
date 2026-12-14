@@ -62,16 +62,14 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 6px 12px 12px;
   background: var(--bg-app);
   color: var(--text-primary);
 }
 .ksw-pane--wide {
   padding: 10px 20px 16px;
-}
-.ksw-pane[data-board-open='false'] {
-  overflow-y: auto;
 }
 
 .ksw-combo {
@@ -81,10 +79,20 @@
   height: 100%;
   min-height: 0;
 }
-.ksw-pane[data-board-open='false'] .ksw-combo {
-  height: auto;
-}
 .ksw-combo__lanes {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+/* Cap expanded lanes height so the board toggle and stream always stay reachable with 20+ members. */
+.ksw-pane[data-lanes-open='true'][data-board-open='true'] .ksw-combo__lanes {
+  max-height: min(45%, max(116px, calc(100% - 176px)));
+}
+.ksw-pane[data-lanes-open='true'][data-board-open='false'] .ksw-combo__lanes {
+  max-height: calc(100% - 40px);
+}
+.ksw-pane[data-lanes-open='false'] .ksw-combo__lanes {
   flex: none;
 }
 .ksw-combo__board-section {
@@ -95,7 +103,8 @@
   min-height: 0;
 }
 .ksw-pane[data-board-open='true'] .ksw-combo__board-section {
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 160px;
 }
 .ksw-combo__board {
   flex: 1;
@@ -162,6 +171,7 @@
 }
 .ksw-board-toggle__count {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   min-width: 18px;
@@ -175,6 +185,7 @@
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  white-space: nowrap;
 }
 .ksw-board-toggle__meta {
   display: inline-flex;
@@ -211,29 +222,106 @@
     opacity: 0.35;
   }
 }
+/* Compact leading collapse trigger inside the expanded AgentLanes header bar. */
+.ksw-lanes-collapse {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: calc(var(--radius) - 1px);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ksw-lanes-collapse:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ksw-pane .ksw-lanes-collapse:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.ksw-lanes-toggle__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ksw-lanes-toggle__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-tertiary);
+}
+.ksw-lanes-toggle__status[data-kind='needs'] {
+  color: var(--ksw-fox-ink);
+}
+.ksw-lanes-toggle__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex: none;
+}
+.ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot {
+  background: var(--ksw-fox);
+  animation: ksw-board-pulse 1400ms ease-in-out infinite;
+}
+.ksw-lanes-toggle__status[data-kind='done'] .ksw-lanes-toggle__dot {
+  background: var(--ksw-ok);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ksw-board-toggle,
   .ksw-board-toggle__chev,
-  .ksw-board-toggle__pulse {
+  .ksw-board-toggle__pulse,
+  .ksw-lanes-collapse,
+  .ksw-lanes-toggle__dot {
     animation: none;
     transition: none;
   }
 }
 :root[data-reduce-motion='always'] .ksw-board-toggle,
 :root[data-reduce-motion='always'] .ksw-board-toggle__chev,
-:root[data-reduce-motion='always'] .ksw-board-toggle__pulse {
+:root[data-reduce-motion='always'] .ksw-board-toggle__pulse,
+:root[data-reduce-motion='always'] .ksw-lanes-collapse,
+:root[data-reduce-motion='always'] .ksw-lanes-toggle__dot {
   animation: none;
   transition: none;
 }
 
-/* Fill the panel width instead of capping at 760px. */
+/* Fill the panel width and flex vertically so the inner lanes list scrolls independently. */
 .ksw-pane .ui-alc {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
   max-width: none;
+  max-height: 100%;
+}
+.ksw-pane .ui-alc__card {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+.ksw-pane .ui-alc__bar {
+  padding: 10px 14px;
 }
 /* Room for member name and state tag side by side at >= 700px. */
 @container (min-width: 700px) {
-  .ksw-pane .ui-alc__body {
-    grid-template-columns: 200px minmax(0, 1fr);
+  .ksw-pane .ui-alc__card {
+    --ui-alc-col: 200px;
   }
 }
 /* Narrow lanes (< 700px): hide state tags next to the name so the name and model keep room. */
@@ -241,8 +329,8 @@
   .ksw-pane .ui-alc__state {
     display: none;
   }
-  .ksw-pane .ui-alc__body {
-    grid-template-columns: 180px minmax(0, 1fr);
+  .ksw-pane .ui-alc__card {
+    --ui-alc-col: 180px;
   }
 }
 /* <= 520px: avatars only. */
@@ -250,11 +338,11 @@
   .ksw-pane .ui-alc__state {
     display: none;
   }
-  .ksw-pane .ui-alc__body {
-    grid-template-columns: 48px minmax(0, 1fr);
+  .ksw-pane .ui-alc__card {
+    --ui-alc-col: 48px;
   }
 }
-/* Maximized: the board and its disclosure bar read as one centered column, max 880px. */
+/* Maximized: collapsed toggles and the board read as one centered column, max 880px. */
 .ksw-pane--wide .ksw-board-toggle,
 .ksw-pane--wide .ksw-combo__board .ui-crsc {
   max-width: 880px;

@@ -392,7 +392,40 @@
       "draft": "作为草稿创建",
       "action": "创建拉取请求",
       "notOnGitHub": "此分支还不在 GitHub 上。",
-      "pushesFirst": "会先推送"
+      "pushesFirst": "会先推送",
+      "sameBranchNotice": "源分支与目标分支相同（{{branch}}），无法创建拉取请求。请切换目标分支，或先新建特性分支后再提交。",
+      "sameBranchTitlePlaceholder": "源分支与目标分支相同",
+      "sameBranchBodyPlaceholder": "选择不同目标分支或切换到特性分支后会自动起草描述…",
+      "guide": {
+        "summaryChanges_other": "当前位于默认分支 {{branch}}，有 {{count}} 处未提交改动。可一步新建特性分支、提交、推送并自动起草 PR。",
+        "summaryCommits_other": "当前位于默认分支 {{branch}}，有 {{count}} 个未推送提交。可一步新建特性分支、推送并自动起草 PR。",
+        "summaryBoth": "当前位于默认分支 {{branch}}，有 {{changes}} 处未提交改动和 {{commits}} 个未推送提交。可一步新建特性分支、提交、推送并自动起草 PR。",
+        "summaryResume": "已切换到分支 {{branch}}，继续完成剩余步骤即可起草 PR。",
+        "branchLabel": "新特性分支名",
+        "branchPlaceholder": "例如 feat/my-changes",
+        "branchExists": "本地已存在同名分支，请更换名称。",
+        "branchSameAsBase": "新分支名不能与目标分支相同。",
+        "commitLabel": "提交信息",
+        "commitPlaceholder": "填写本次提交说明，或点击右上角用 AI 生成",
+        "step": {
+          "createBranch": "新建分支",
+          "commit": "提交改动",
+          "push": "推送分支",
+          "draftPr": "AI 起草 PR"
+        },
+        "running": {
+          "createBranch": "正在新建并切换分支…",
+          "commit": "正在提交未提交改动…",
+          "push": "正在推送分支到远端…"
+        },
+        "failedBranch": "新建特性分支失败。",
+        "failedCommit": "提交未提交改动失败。",
+        "failedPush": "推送特性分支失败。",
+        "actionCommit": "新建分支、提交并起草 PR",
+        "actionPush": "新建分支、推送并起草 PR",
+        "retry": "重试剩余步骤",
+        "continueToForm": "前往 PR 表单"
+      }
     },
     "log": {
       "title": "{{operation}}日志",
