@@ -674,6 +674,87 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
   }
 }
 
+export interface ToastFloorCandidate {
+  /** Current viewport top edge of the floor element. */
+  top: number
+  /** Active element height; zero or negative values are ignored. */
+  height: number
+  /**
+   * Untransformed resting viewport top when the floor element enters via CSS transforms (such as
+   * the scroll-to-bottom pill sliding in from translate-y-full), so toasts clear its resting
+   * bounds immediately without waiting for the enter transition to complete.
+   */
+  restingTop?: number | null
+}
+
+export interface ToastFloorStore<Slot extends string, T> {
+  set(slot: Slot, value: T | null): void
+  release(slot: Slot, expected: T | null): void
+  snapshot(): readonly T[]
+  subscribe(listener: () => void): () => void
+}
+
+// Tracks active bottom floor elements per slot with reference-stable snapshots for React
+// external-store subscriptions and owner-checked cleanup across split-pane focus switches.
+export function createToastFloorStore<Slot extends string, T>(
+  slots: readonly Slot[],
+): ToastFloorStore<Slot, T> {
+  const entries = new Map<Slot, T | null>(slots.map((slot) => [slot, null]))
+  const listeners = new Set<() => void>()
+  let current: readonly T[] = []
+
+  const rebuild = () => {
+    const next: T[] = []
+    for (const value of entries.values()) {
+      if (value !== null) next.push(value)
+    }
+    current = next
+    for (const listener of [...listeners]) listener()
+  }
+
+  return {
+    set(slot, value) {
+      if (entries.get(slot) === value) return
+      entries.set(slot, value)
+      rebuild()
+    },
+    release(slot, expected) {
+      if (entries.get(slot) !== expected || expected === null) return
+      entries.set(slot, null)
+      rebuild()
+    },
+    snapshot() {
+      return current
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+// Resolves the highest (smallest Y) bottom floor boundary across all active floor elements
+// (composer, open tray, visible scroll-to-bottom button) within the active content area.
+export function resolveToastFloorTop(
+  areaBottom: number,
+  candidates: readonly ToastFloorCandidate[],
+): number {
+  let floorTop = areaBottom
+  for (const candidate of candidates) {
+    if (!(candidate.height > 0)) continue
+    const effectiveTop =
+      candidate.restingTop !== null &&
+      candidate.restingTop !== undefined &&
+      Number.isFinite(candidate.restingTop)
+        ? Math.min(candidate.top, candidate.restingTop)
+        : candidate.top
+    if (Number.isFinite(effectiveTop) && effectiveTop < floorTop) {
+      floorTop = effectiveTop
+    }
+  }
+  return floorTop
+}
+
 export interface ToastAnchorInput {
   area: RectBox
   floorTop: number

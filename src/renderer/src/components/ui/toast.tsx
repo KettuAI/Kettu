@@ -26,8 +26,12 @@ import {
   registerOverlayShadowRoot,
 } from '@renderer/lib/protected-surface'
 import {
+  createToastFloorStore,
   PROTECTED_TOP_LAYER_CLASS,
   resolveToastAnchorLayout,
+  resolveToastFloorTop,
+  type ToastAnchorLayout,
+  type ToastFloorCandidate,
 } from '@renderer/lib/protected-surface-core'
 import {
   activateTopLayer,
@@ -37,6 +41,7 @@ import {
   subscribeTopLayerChange,
 } from '@renderer/lib/top-layer'
 import { useOverlayStore } from '@renderer/stores/overlays'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 
 /** What a toast reports, which picks its icon and its color. */
 export type ToastTone = 'success' | 'warning' | 'info'
@@ -299,26 +304,18 @@ export function useToastArea(
   }, [slot, element, enabled])
 }
 
-// What toasts sit above at the bottom of the area, such as the active composer and its open tray,
-// so bottom toasts never cover the composer input focus area.
-type ToastFloorSlot = 'composer' | 'tray'
-const floors: Record<ToastFloorSlot, HTMLElement | null> = { composer: null, tray: null }
-let floorSnapshot: readonly HTMLElement[] = []
-const floorListeners = new Set<() => void>()
-const subscribeFloor = (listener: () => void) => {
-  floorListeners.add(listener)
-  return () => floorListeners.delete(listener)
-}
-const currentFloors = () => floorSnapshot
+// What toasts sit above at the bottom of the area, such as the active composer, its open tray,
+// and the visible scroll-to-bottom pill, so bottom toasts never cover interactive bottom controls.
+export type ToastFloorSlot = 'composer' | 'tray' | 'scroll-bottom'
+const floorStore = createToastFloorStore<ToastFloorSlot, HTMLElement>([
+  'composer',
+  'tray',
+  'scroll-bottom',
+])
+const subscribeFloor = (listener: () => void) => floorStore.subscribe(listener)
+const currentFloors = () => floorStore.snapshot()
 
-function setFloor(slot: ToastFloorSlot, element: HTMLElement | null) {
-  if (floors[slot] === element) return
-  floors[slot] = element
-  floorSnapshot = Object.values(floors).filter((el): el is HTMLElement => el !== null)
-  floorListeners.forEach((listener) => listener())
-}
-
-/** Keeps bottom toasts above `element` while `enabled`, clear of the composer and open tray. */
+/** Keeps bottom toasts above `element` while `enabled`, clear of composer, tray, and jump pill. */
 export function useToastFloor(
   slot: ToastFloorSlot,
   element: RefObject<HTMLElement | null>,
@@ -327,11 +324,36 @@ export function useToastFloor(
   useLayoutEffect(() => {
     if (!enabled) return
     const target = element.current
-    setFloor(slot, target)
+    floorStore.set(slot, target)
     return () => {
-      if (floors[slot] === target) setFloor(slot, null)
+      floorStore.release(slot, target)
     }
   }, [slot, element, enabled])
+}
+
+function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null {
+  if (!el.isConnected) return null
+  const floorRect = el.getBoundingClientRect()
+  const height = Math.max(floorRect.height, el.offsetHeight)
+  if (!(height > 0)) return null
+  let restingTop: number | null = null
+  const parent = el.offsetParent
+  if (parent instanceof HTMLElement && typeof window !== 'undefined') {
+    const style = window.getComputedStyle(el)
+    const hasOwnTransform =
+      (style.transform !== '' && style.transform !== 'none') ||
+      (style.translate !== '' && style.translate !== 'none') ||
+      (style.scale !== '' && style.scale !== 'none')
+    if (hasOwnTransform) {
+      const parentRect = parent.getBoundingClientRect()
+      restingTop = parentRect.top + parent.clientTop + el.offsetTop - parent.scrollTop
+    }
+  }
+  return {
+    top: floorRect.top,
+    height,
+    restingTop,
+  }
 }
 
 interface ToastHostRecord {
@@ -374,6 +396,8 @@ export function Toaster() {
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
   const hostRef = useRef<ToastHostRecord | null>(null)
   const frame = useRef<HTMLDivElement>(null)
+  const prevLayoutRef = useRef<ToastAnchorLayout | null>(null)
+  const floorAnimRef = useRef<Animation | null>(null)
 
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
@@ -382,6 +406,9 @@ export function Toaster() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sync shadow portal container lifecycle
     setPortalRoot(record.rootEl)
     return () => {
+      floorAnimRef.current?.cancel()
+      floorAnimRef.current = null
+      prevLayoutRef.current = null
       deactivateTopLayer(record.layerId)
       hideTopLayer(record.topLayer)
       record.cleanupOverlayRegistry()
@@ -433,6 +460,9 @@ export function Toaster() {
           floorTop: viewportRect.bottom,
           elevatedRects,
         })
+        prevLayoutRef.current = null
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = null
         setPlacement((prev) => (prev === resolved.placement ? prev : resolved.placement))
         box.style.inset =
           resolved.placement === 'top' ? `${resolved.anchorTop}px 0 auto 0` : 'auto 0 0 0'
@@ -441,12 +471,12 @@ export function Toaster() {
         return
       }
       const rect = area.getBoundingClientRect()
-      let floorTop = rect.bottom
+      const candidates: ToastFloorCandidate[] = []
       for (const el of floorElements) {
-        if (!el.isConnected) continue
-        const floorRect = el.getBoundingClientRect()
-        if (floorRect.height > 0 && floorRect.top < floorTop) floorTop = floorRect.top
+        const measured = measureToastFloorCandidate(el)
+        if (measured) candidates.push(measured)
       }
+      const floorTop = resolveToastFloorTop(rect.bottom, candidates)
       const resolved = resolveToastAnchorLayout({
         area: {
           left: rect.left,
@@ -459,10 +489,38 @@ export function Toaster() {
         floorTop,
         elevatedRects,
       })
+      const prevLayout = prevLayoutRef.current
+      prevLayoutRef.current = resolved
       setPlacement((prev) => (prev === resolved.placement ? prev : resolved.placement))
       box.style.inset = `${resolved.anchorTop}px auto auto ${resolved.left}px`
       box.style.width = `${resolved.width}px`
       box.style.height = '0px'
+      const shouldGlide =
+        shown &&
+        prevLayout !== null &&
+        prevLayout.placement === 'bottom' &&
+        resolved.placement === 'bottom' &&
+        prevLayout.left === resolved.left &&
+        prevLayout.width === resolved.width &&
+        Math.abs(prevLayout.anchorTop - resolved.anchorTop) > 0.5 &&
+        typeof box.animate === 'function' &&
+        !prefersReducedMotion()
+      if (shouldGlide) {
+        const deltaY = prevLayout.anchorTop - resolved.anchorTop
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = box.animate(
+          [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+          { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        )
+      } else if (
+        prevLayout !== null &&
+        (prevLayout.placement !== resolved.placement ||
+          prevLayout.left !== resolved.left ||
+          prevLayout.width !== resolved.width)
+      ) {
+        floorAnimRef.current?.cancel()
+        floorAnimRef.current = null
+      }
     }
     fit()
     const resizeDefer = area ? createShellResizeDeferrer(area, fit) : null
@@ -471,7 +529,19 @@ export function Toaster() {
       fit()
     })
     if (area) observer.observe(area)
-    for (const el of floorElements) observer.observe(el)
+    const observedParents = new Set<HTMLElement>()
+    const onFloorTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === event.currentTarget) fit()
+    }
+    for (const el of floorElements) {
+      observer.observe(el)
+      el.addEventListener('transitionend', onFloorTransitionEnd)
+      const parent = el.offsetParent
+      if (parent instanceof HTMLElement && parent !== area && !observedParents.has(parent)) {
+        observedParents.add(parent)
+        observer.observe(parent)
+      }
+    }
     const shell = area?.closest<HTMLElement>('.ui-as-app')
     const onShellTransitionEnd = (event: TransitionEvent) => {
       if (event.target === shell && event.propertyName === 'grid-template-columns') fit()
@@ -482,6 +552,9 @@ export function Toaster() {
     return () => {
       resizeDefer?.dispose()
       observer.disconnect()
+      for (const el of floorElements) {
+        el.removeEventListener('transitionend', onFloorTransitionEnd)
+      }
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)
       unsubscribeTopLayer()

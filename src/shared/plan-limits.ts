@@ -978,3 +978,19 @@ export function formatExhaustedSecondaryPools(
   }
   return catalog.manyUsedUp(exhausted.map((entry) => entry.pool).join(catalog.separator))
 }
+
+export interface PlanCardFaceLayout {
+  /** Whether the card renders window amount or balance rows below the rings. */
+  hasFooterRows: boolean
+  /** Whether the ring + metrics row expands with flex-1 to stay vertically centered in grid rows. */
+  centerBody: boolean
+}
+
+/** Resolves footer presence and body centering for a compact plan-limit card face. */
+export function resolvePlanCardFaceLayout(input: {
+  amountCount: number
+  balanceCount: number
+}): PlanCardFaceLayout {
+  const hasFooterRows = input.amountCount > 0 || input.balanceCount > 0
+  return { hasFooterRows, centerBody: !hasFooterRows }
+}

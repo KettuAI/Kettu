@@ -2386,7 +2386,11 @@ function UnifiedHead({
               style={{ backgroundColor: `var(--agent-${status.color})` }}
             />
           )}
-          {!aboutRow && <span className="kettu-agent-picker__head-name">{status.name}</span>}
+          {!aboutRow && (
+            <span className="kettu-agent-picker__head-name" title={status.name}>
+              {status.name}
+            </span>
+          )}
           <span className="kettu-agent-picker__head-sub" title={source.title}>
             {source.title}
           </span>
@@ -2432,7 +2436,9 @@ function UnifiedHead({
             style={{ backgroundColor: `var(--agent-${status.color})` }}
           />
         )}
-        <span className="kettu-agent-picker__head-name">{status.name}</span>
+        <span className="kettu-agent-picker__head-name" title={status.name}>
+          {status.name}
+        </span>
         {subText && <span className="kettu-agent-picker__head-sub">{subText}</span>}
         {headTagText && tag && (
           <span
