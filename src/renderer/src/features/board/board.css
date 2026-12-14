@@ -834,6 +834,20 @@
   cursor: default;
 }
 
+.kb-git-btn-wrap {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-git-btn-wrap > .kb-git-btn {
+  width: 100%;
+}
+
+.kb-git-btn-wrap > .kb-git-btn:disabled {
+  pointer-events: none;
+}
+
 /* 多仓库看板紧凑排布：无左侧彩色竖条，全量基于主题 token 适配窄宽度与明暗双主题。 */
 .kb-git-refresh-all {
   white-space: nowrap;

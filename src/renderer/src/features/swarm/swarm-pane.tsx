@@ -3,9 +3,11 @@ import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   computeSwarmTimelineSpan,
+  DEFAULT_SWARM_CHANNEL,
+  DEFAULT_SWARM_PANE_VISIBILITY,
   deriveSwarmBoardMessages,
   deriveSwarmLanes,
-  DEFAULT_SWARM_CHANNEL,
+  deriveSwarmLanesCollapsedSummary,
   type SwarmLaneTask,
 } from '@shared/swarm'
 import {
@@ -32,7 +34,9 @@ import {
   clearSwarmApprovalOpen,
   setSwarmBoardOpen,
   setSwarmFocus,
+  setSwarmLanesOpen,
   toggleSwarmBoard,
+  toggleSwarmLanes,
   useSwarmUiStore,
 } from './swarm-store'
 import { useSwarmContext } from './use-swarm'
@@ -49,6 +53,7 @@ const BOARD_HEADER_CHROME_PX = 44
  */
 export function SwarmPane({ panel, maximized = false }: { panel: string; maximized?: boolean }) {
   const { t } = useTranslation('session')
+  const lanesPanelId = useId()
   const boardPanelId = useId()
   const sessionId = panelSession(panel)
   const ctx = useSwarmContext(sessionId)
@@ -56,7 +61,12 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
   const swarmId = snapshot?.swarmId ?? ctx.coordinatorSessionId ?? panel
 
   const focus = useSwarmUiStore((s) => s.focusBySwarm[swarmId] ?? null)
-  const boardOpen = useSwarmUiStore((s) => s.boardOpenBySwarm[swarmId] ?? false)
+  const lanesOpen = useSwarmUiStore(
+    (s) => s.lanesOpenBySwarm[swarmId] ?? DEFAULT_SWARM_PANE_VISIBILITY.lanesOpen,
+  )
+  const boardOpen = useSwarmUiStore(
+    (s) => s.boardOpenBySwarm[swarmId] ?? DEFAULT_SWARM_PANE_VISIBILITY.boardOpen,
+  )
   const approvalOpenRequest = useSwarmUiStore((s) => s.approvalOpenRequest)
 
   const { approvals, memberTurnStartedAt } = useSwarmApprovals(ctx.coordinatorSessionId, snapshot)
@@ -144,6 +154,13 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
       lanes.tasks.find((task) => task.status === 'waiting')
     return match?.id ?? null
   }, [approvalOpenRequest, swarmId, lanes])
+
+  // Expand lanes automatically when an approval open request matches a waiting task.
+  useEffect(() => {
+    if (requestedApprovalTaskId !== null && !lanesOpen) {
+      setSwarmLanesOpen(swarmId, true)
+    }
+  }, [requestedApprovalTaskId, lanesOpen, swarmId])
 
   // Clear stale store requests once the lanes have loaded and no matching waiting task remains.
   useEffect(() => {
@@ -329,35 +346,92 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
   const swarmTitle = snapshot.title || t('swarm.untitled')
   const live = lanes.workingCount > 0 || lanes.needsYouCount > 0
   const focusedAgent = focus ? (laneAgents.find((a) => a.id === focus) ?? null) : null
+  const lanesSummary = deriveSwarmLanesCollapsedSummary(lanes)
 
   return (
     <div
       className={cn('ksw-pane', maximized && 'ksw-pane--wide')}
       data-swarm-pane={swarmId}
+      data-lanes-open={lanesOpen ? 'true' : 'false'}
       data-board-open={boardOpen ? 'true' : 'false'}
     >
       <div className="ksw-combo">
         <div className="ksw-combo__lanes">
-          <AgentLanes
-            key={swarmId}
-            title={swarmTitle}
-            agents={laneAgents}
-            tasks={laneTasks}
-            span={span}
-            now={lanes.now}
-            highlight={focus}
-            opened={effectiveOpenedTaskId}
-            onOpenedChange={handleOpenedChange}
-            onApprove={(task) => handleDecide(task, true)}
-            onReject={(task) => handleDecide(task, false)}
-            onOpen={(task) => {
-              handleOpenedChange(null)
-              handleFocusChange(task.agentId)
-              setSwarmBoardOpen(swarmId, true)
-            }}
-            openLabel={t('swarm.lanes.showMessages')}
-            labels={laneLabels}
-          />
+          {lanesOpen ? (
+            <AgentLanes
+              key={swarmId}
+              bodyId={lanesPanelId}
+              title={swarmTitle}
+              agents={laneAgents}
+              tasks={laneTasks}
+              span={span}
+              now={lanes.now}
+              highlight={focus}
+              opened={effectiveOpenedTaskId}
+              onOpenedChange={handleOpenedChange}
+              onApprove={(task) => handleDecide(task, true)}
+              onReject={(task) => handleDecide(task, false)}
+              onOpen={(task) => {
+                handleOpenedChange(null)
+                handleFocusChange(task.agentId)
+                setSwarmBoardOpen(swarmId, true)
+              }}
+              openLabel={t('swarm.lanes.showMessages')}
+              labels={laneLabels}
+              headerLeading={
+                <button
+                  type="button"
+                  className="ksw-lanes-collapse"
+                  aria-expanded={true}
+                  aria-controls={lanesPanelId}
+                  aria-label={t('swarm.lanes.collapse')}
+                  title={t('swarm.lanes.collapse')}
+                  onClick={() => toggleSwarmLanes(swarmId)}
+                >
+                  <Glyph icon={ArrowDown01Icon} size={12} className="ksw-lanes-collapse__chev" />
+                </button>
+              }
+            />
+          ) : (
+            <button
+              type="button"
+              className="ksw-board-toggle ksw-lanes-toggle"
+              aria-expanded={false}
+              aria-controls={lanesPanelId}
+              title={t('swarm.lanes.expand')}
+              onClick={() => toggleSwarmLanes(swarmId)}
+            >
+              <span className="ksw-board-toggle__lead">
+                <Glyph icon={ArrowRight01Icon} size={12} className="ksw-board-toggle__chev" />
+                <span className="ksw-lanes-toggle__title" title={swarmTitle}>
+                  {swarmTitle}
+                </span>
+                <span className="ksw-board-toggle__count">
+                  {t('swarm.lanes.members', { count: lanesSummary.memberCount })}
+                </span>
+              </span>
+              <span className="ksw-board-toggle__meta">
+                {lanesSummary.needsYouCount > 0 && (
+                  <span className="ksw-lanes-toggle__status" data-kind="needs">
+                    <span className="ksw-lanes-toggle__dot" aria-hidden />
+                    {t('swarm.lanes.needsYou', { count: lanesSummary.needsYouCount })}
+                  </span>
+                )}
+                {lanesSummary.workingCount > 0 && (
+                  <span className="ksw-lanes-toggle__status" data-kind="running">
+                    <span className="ksw-board-toggle__pulse" aria-hidden />
+                    {t('swarm.lanes.running', { count: lanesSummary.workingCount })}
+                  </span>
+                )}
+                {lanesSummary.status === 'done' && (
+                  <span className="ksw-lanes-toggle__status" data-kind="done">
+                    <span className="ksw-lanes-toggle__dot" aria-hidden />
+                    {t('swarm.lanes.done')}
+                  </span>
+                )}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="ksw-combo__board-section">
@@ -404,7 +478,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 task={swarmTitle}
                 title={t('swarm.board.title')}
                 live={live}
-                maxHeight={Math.max(200, boardHeight - BOARD_HEADER_CHROME_PX)}
+                maxHeight={Math.max(120, boardHeight - BOARD_HEADER_CHROME_PX)}
                 selected={selectedMessage}
                 onSelectedChange={setSelectedMessage}
                 focusAgent={focus}

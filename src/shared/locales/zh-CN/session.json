@@ -3185,6 +3185,9 @@
       "branch": "独立克隆"
     },
     "lanes": {
+      "collapse": "收起成员泳道",
+      "expand": "展开成员泳道",
+      "members_other": "{{count}} 名成员",
       "running": "{{count}} 运行中",
       "needsYou_other": "{{count}} 需要你",
       "done": "已完成",

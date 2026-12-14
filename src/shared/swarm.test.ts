@@ -4,9 +4,11 @@ import {
   computeSwarmTimelineSpan,
   countSwarmActivity,
   DEFAULT_SWARM_CHANNEL,
+  DEFAULT_SWARM_PANE_VISIBILITY,
   deriveSwarmBadgeSummary,
   deriveSwarmBoardMessages,
   deriveSwarmLanes,
+  deriveSwarmLanesCollapsedSummary,
   deriveSwarmOverview,
   deriveSwarmStatus,
   inferSwarmMemberRole,
@@ -22,10 +24,15 @@ import {
   parseSwarmMentions,
   parseSwarmRefs,
   parseSwarmTimestamp,
+  resolveSwarmPaneVisibility,
+  revealSwarmApprovalVisibility,
+  revealSwarmMessagesVisibility,
   stripSwarmPostTitle,
   SWARM_MAX_MAX_SPAN_MS,
   SWARM_MAX_MIN_SPAN_MS,
   SWARM_PANEL_SPAN_MS,
+  toggleSwarmBoardVisibility,
+  toggleSwarmLanesVisibility,
   type SwarmMember,
   type SwarmPendingApproval,
   type SwarmPost,
@@ -888,6 +895,126 @@ describe('Swarm 共享模型纯函数', () => {
           makePost({ seq: 1, agent: 'coordinator', time: '2026-12-14 02:49:52', text: 'hi' }),
         ]),
       ).toBeNull()
+    })
+  })
+
+  describe('Swarm pane lanes collapse and summary helpers', () => {
+    it('resolves default visibility and toggles lanes and board independently', () => {
+      expect(DEFAULT_SWARM_PANE_VISIBILITY).toEqual({ lanesOpen: true, boardOpen: false })
+      expect(resolveSwarmPaneVisibility(undefined, undefined)).toEqual({
+        lanesOpen: true,
+        boardOpen: false,
+      })
+      expect(resolveSwarmPaneVisibility(false, true)).toEqual({
+        lanesOpen: false,
+        boardOpen: true,
+      })
+
+      const boardOpened = toggleSwarmBoardVisibility(DEFAULT_SWARM_PANE_VISIBILITY)
+      expect(boardOpened).toEqual({ lanesOpen: true, boardOpen: true })
+
+      const lanesCollapsed = toggleSwarmLanesVisibility(boardOpened)
+      expect(lanesCollapsed).toEqual({ lanesOpen: false, boardOpen: true })
+
+      const lanesReopened = toggleSwarmLanesVisibility(lanesCollapsed)
+      expect(lanesReopened).toEqual({ lanesOpen: true, boardOpen: true })
+
+      const boardClosed = toggleSwarmBoardVisibility(lanesCollapsed)
+      expect(boardClosed).toEqual({ lanesOpen: false, boardOpen: false })
+    })
+
+    it('auto-expands lanes for pending approvals and board for show-messages jumps', () => {
+      const collapsedLanes = { lanesOpen: false, boardOpen: true }
+      expect(revealSwarmApprovalVisibility(collapsedLanes)).toEqual({
+        lanesOpen: true,
+        boardOpen: true,
+      })
+      expect(revealSwarmApprovalVisibility({ lanesOpen: true, boardOpen: false })).toEqual({
+        lanesOpen: true,
+        boardOpen: false,
+      })
+
+      const collapsedBoard = { lanesOpen: true, boardOpen: false }
+      expect(revealSwarmMessagesVisibility(collapsedBoard)).toEqual({
+        lanesOpen: true,
+        boardOpen: true,
+      })
+      expect(revealSwarmMessagesVisibility({ lanesOpen: false, boardOpen: true })).toEqual({
+        lanesOpen: false,
+        boardOpen: true,
+      })
+    })
+
+    it('derives collapsed lanes summary for 20+ members across needs, running, and done states', () => {
+      const manyMembers: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'working' }),
+        ...Array.from({ length: 21 }, (_, idx) =>
+          makeMember({
+            name: `worker-${idx + 1}`,
+            role: 'worker',
+            state: idx < 4 ? 'working' : 'waiting',
+          }),
+        ),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          time: '2026-12-14T10:00:05Z',
+          text: '@worker-1 start shard 1',
+        }),
+      ]
+      const overview = deriveSwarmOverview(manyMembers, posts)
+      const snapshot: SwarmSnapshot = {
+        swarmId: 'swarm-large',
+        title: 'Large Sharded Run',
+        status: deriveSwarmStatus(manyMembers, overview, posts.length),
+        createdAt: '2026-12-14T10:00:00Z',
+        source: 'disk',
+        members: manyMembers,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview,
+      }
+      const now = Date.parse('2026-12-14T10:05:00Z')
+
+      const runningLanes = deriveSwarmLanes(snapshot, [], now)
+      expect(deriveSwarmLanesCollapsedSummary(runningLanes)).toEqual({
+        memberCount: 22,
+        workingCount: 5,
+        needsYouCount: 0,
+        status: 'running',
+      })
+
+      const approval: SwarmPendingApproval = {
+        memberName: 'worker-1',
+        sessionId: 'conv-worker-1',
+        entryId: 'entry-1',
+        requestId: 'req-1',
+        title: 'Approve command',
+        ask: 'Run integration checks?',
+        requestedAt: Date.parse('2026-12-14T10:04:00Z'),
+      }
+      const waitingLanes = deriveSwarmLanes(snapshot, [approval], now)
+      expect(deriveSwarmLanesCollapsedSummary(waitingLanes)).toEqual({
+        memberCount: 22,
+        workingCount: 4,
+        needsYouCount: 1,
+        status: 'needs',
+      })
+
+      const idleSnapshot: SwarmSnapshot = {
+        ...snapshot,
+        members: manyMembers.map((m) => ({ ...m, state: 'waiting' })),
+      }
+      const idleLanes = deriveSwarmLanes(idleSnapshot, [], now)
+      expect(deriveSwarmLanesCollapsedSummary(idleLanes)).toEqual({
+        memberCount: 22,
+        workingCount: 0,
+        needsYouCount: 0,
+        status: 'done',
+      })
     })
   })
 })

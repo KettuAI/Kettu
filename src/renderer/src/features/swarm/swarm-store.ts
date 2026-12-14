@@ -1,9 +1,18 @@
 import { create } from 'zustand'
+import {
+  DEFAULT_SWARM_PANE_VISIBILITY,
+  resolveSwarmPaneVisibility,
+  revealSwarmApprovalVisibility,
+  toggleSwarmBoardVisibility,
+  toggleSwarmLanesVisibility,
+} from '@shared/swarm'
 
-/** Non-persisted Swarm panel UI state (shared member focus, board disclosure, one-shot approval open, auto-reveal guards). */
+/** Non-persisted Swarm panel UI state (shared member focus, section disclosures, one-shot approval open, auto-reveal guards). */
 interface SwarmUiState {
   /** Shared "who am I looking at" member id per Swarm (lanes highlight + board focusAgent). */
   focusBySwarm: Record<string, string | null>
+  /** Whether the member lanes timeline card is expanded per Swarm (expanded by default). */
+  lanesOpenBySwarm: Record<string, boolean>
   /** Whether the shared message board below the lanes timeline is expanded per Swarm (collapsed by default). */
   boardOpenBySwarm: Record<string, boolean>
   /** One-shot request from the thread's approval row to pop open a specific waiting approval block. */
@@ -23,6 +32,7 @@ let openNonce = 0
 
 export const useSwarmUiStore = create<SwarmUiState>()(() => ({
   focusBySwarm: {},
+  lanesOpenBySwarm: {},
   boardOpenBySwarm: {},
   approvalOpenRequest: null,
   autoRevealed: {},
@@ -38,10 +48,31 @@ export function setSwarmFocus(swarmId: string, memberId: string | null): void {
   )
 }
 
+/** Sets whether the member lanes card is expanded for a Swarm. */
+export function setSwarmLanesOpen(swarmId: string, open: boolean): void {
+  useSwarmUiStore.setState((s) =>
+    (s.lanesOpenBySwarm[swarmId] ?? DEFAULT_SWARM_PANE_VISIBILITY.lanesOpen) === open
+      ? s
+      : { lanesOpenBySwarm: { ...s.lanesOpenBySwarm, [swarmId]: open } },
+  )
+}
+
+/** Toggles whether the member lanes card is expanded for a Swarm. */
+export function toggleSwarmLanes(swarmId: string): void {
+  useSwarmUiStore.setState((s) => {
+    const current = resolveSwarmPaneVisibility(
+      s.lanesOpenBySwarm[swarmId],
+      s.boardOpenBySwarm[swarmId],
+    )
+    const next = toggleSwarmLanesVisibility(current)
+    return { lanesOpenBySwarm: { ...s.lanesOpenBySwarm, [swarmId]: next.lanesOpen } }
+  })
+}
+
 /** Sets whether the shared message board is expanded for a Swarm. */
 export function setSwarmBoardOpen(swarmId: string, open: boolean): void {
   useSwarmUiStore.setState((s) =>
-    (s.boardOpenBySwarm[swarmId] ?? false) === open
+    (s.boardOpenBySwarm[swarmId] ?? DEFAULT_SWARM_PANE_VISIBILITY.boardOpen) === open
       ? s
       : { boardOpenBySwarm: { ...s.boardOpenBySwarm, [swarmId]: open } },
   )
@@ -50,8 +81,12 @@ export function setSwarmBoardOpen(swarmId: string, open: boolean): void {
 /** Toggles whether the shared message board is expanded for a Swarm. */
 export function toggleSwarmBoard(swarmId: string): void {
   useSwarmUiStore.setState((s) => {
-    const next = !(s.boardOpenBySwarm[swarmId] ?? false)
-    return { boardOpenBySwarm: { ...s.boardOpenBySwarm, [swarmId]: next } }
+    const current = resolveSwarmPaneVisibility(
+      s.lanesOpenBySwarm[swarmId],
+      s.boardOpenBySwarm[swarmId],
+    )
+    const next = toggleSwarmBoardVisibility(current)
+    return { boardOpenBySwarm: { ...s.boardOpenBySwarm, [swarmId]: next.boardOpen } }
   })
 }
 
@@ -61,8 +96,19 @@ export function requestSwarmApprovalOpen(
   sessionId: string,
   entryId?: string,
 ): void {
-  useSwarmUiStore.setState({
-    approvalOpenRequest: { swarmId, sessionId, entryId, nonce: ++openNonce },
+  useSwarmUiStore.setState((s) => {
+    const current = resolveSwarmPaneVisibility(
+      s.lanesOpenBySwarm[swarmId],
+      s.boardOpenBySwarm[swarmId],
+    )
+    const next = revealSwarmApprovalVisibility(current)
+    return {
+      lanesOpenBySwarm:
+        next.lanesOpen === current.lanesOpen
+          ? s.lanesOpenBySwarm
+          : { ...s.lanesOpenBySwarm, [swarmId]: next.lanesOpen },
+      approvalOpenRequest: { swarmId, sessionId, entryId, nonce: ++openNonce },
+    }
   })
 }
 
