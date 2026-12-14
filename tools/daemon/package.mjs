@@ -192,18 +192,20 @@ export async function packageDaemon({
       }
     }
     for (const name of runtime) await copyPackage(name, root)
-    // The remote host's WebRTC: its loader, and the one prebuilt addon pnpm installed for this
-    // platform among its optional dependencies.
+    // The remote host's WebRTC: its loader, and every prebuilt addon pnpm installed for this
+    // platform among its optional dependencies (Linux installs both gnu and musl variants).
     await copyPackage('node-datachannel', root)
     const datachannel = realpathSync(/** @type {string} */ (installed('node-datachannel', root)))
     const { optionalDependencies = {} } = JSON.parse(
       readFileSync(path.join(datachannel, 'package.json'), 'utf8'),
     )
     const addons = Object.keys(optionalDependencies).filter((name) => installed(name, datachannel))
-    if (addons.length !== 1) {
-      throw new Error(`node-datachannel has ${addons.length} prebuilt addons installed, not one`)
+    if (addons.length === 0) {
+      throw new Error('node-datachannel has no prebuilt addon installed')
     }
-    await copyPackage(/** @type {string} */ (addons[0]), datachannel)
+    for (const addon of addons) {
+      await copyPackage(addon, datachannel)
+    }
     // The helpers built by tools/install/device-helpers.mjs into out/helpers. The protocol bridge
     // is not among them: the daemon downloads it when a provider needs it.
     await cp(path.join(build, 'helpers'), path.join(dir, 'helpers'), {
