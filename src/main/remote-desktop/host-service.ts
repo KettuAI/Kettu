@@ -42,6 +42,7 @@ import {
   type RemoteDesktopOpenResult,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
+  type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
@@ -184,6 +185,12 @@ function requireViewerId(record: Record<string, unknown>): string {
     })
   }
   return id
+}
+
+function transportHintFromVia(via: RemoteDesktopCaller['via']): RemoteDesktopTransportHint {
+  if (via === 'p2p') return 'p2p'
+  if (via === 'relay') return 'relay'
+  return 'direct'
 }
 
 function toPortError(error: unknown): PortError {
@@ -352,6 +359,7 @@ export class RemoteDesktopHostService {
     if (controller) {
       return {
         mode: 'control',
+        deviceId: controller.deviceId,
         deviceName: controller.deviceName,
         viewerCount: this.viewers.size,
       }
@@ -360,6 +368,7 @@ export class RemoteDesktopHostService {
     if (!first) return null
     return {
       mode: 'view',
+      deviceId: first.caller.deviceId,
       deviceName: first.caller.deviceName,
       viewerCount: this.viewers.size,
     }
@@ -1347,6 +1356,7 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
       localCursor,
+      transportHint: transportHintFromVia(caller.via),
     }
     // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
     // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.

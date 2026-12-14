@@ -400,6 +400,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(pausedSessions).toEqual(['sess-cu-1'])
     expect(indicators.at(-1)).toEqual({
       mode: 'control',
+      deviceId: '11111111111111111111111111111111',
       deviceName: 'MacBook Air',
       viewerCount: 1,
     })
@@ -439,6 +440,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(takeOver.activeController.viewerId).toBe(open2.viewerId)
     expect(indicators.at(-1)).toEqual({
       mode: 'control',
+      deviceId: '22222222222222222222222222222222',
       deviceName: 'iPad Pro',
       viewerCount: 2,
     })
@@ -1841,6 +1843,167 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       ['delta', 2],
       ['key', 5],
     ])
+
+    offLane()
+    await service.dispose()
+  })
+
+  it('forwards transportHint in session.start on both legacy RPC and binary Data Lane paths', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      bridge,
+    })
+
+    // 1. Legacy RPC paths: direct, p2p, relay, and local (-> direct).
+    const rpcCases: Array<{
+      kind: 'local' | 'remote'
+      via: 'direct' | 'p2p' | 'relay' | 'local'
+      expected: 'direct' | 'p2p' | 'relay'
+    }> = [
+      { kind: 'remote', via: 'direct', expected: 'direct' },
+      { kind: 'remote', via: 'p2p', expected: 'p2p' },
+      { kind: 'remote', via: 'relay', expected: 'relay' },
+      { kind: 'local', via: 'local', expected: 'direct' },
+    ]
+
+    for (const [idx, tc] of rpcCases.entries()) {
+      const pair = createMemoryPortPair()
+      if (tc.kind === 'local') {
+        service.connectLocalPort(pair.host)
+      } else {
+        service.connectRemotePort(
+          {
+            deviceId: `dev-rpc-${idx}`,
+            deviceName: `Client ${tc.via}`,
+            via: tc.via,
+          },
+          pair.host,
+        )
+      }
+      const openRes = (await pair.rpc('remoteDesktop.open', {
+        mode: 'view',
+        quality: 'auto',
+      })) as { viewerId: string }
+      const handle = bridge.viewerHandles.get(openRes.viewerId)!
+      expect(handle.sentControls[0]).toMatchObject({
+        type: 'session.start',
+        viewerId: openRes.viewerId,
+        transportHint: tc.expected,
+      })
+      pair.client.close()
+    }
+
+    // 2. Binary Data Lane paths via DataLaneRouter: direct, p2p (acceptVia), and own-relay.
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+
+    const laneCases: Array<{
+      viewerId: string
+      via: 'direct' | 'relay'
+      acceptVia?: 'p2p'
+      expected: 'direct' | 'p2p' | 'relay'
+    }> = [
+      { viewerId: 'rd_lane_direct', via: 'direct', expected: 'direct' },
+      { viewerId: 'rd_lane_p2p', via: 'direct', acceptVia: 'p2p', expected: 'p2p' },
+      { viewerId: 'rd_lane_relay', via: 'relay', expected: 'relay' },
+    ]
+
+    for (const [idx, tc] of laneCases.entries()) {
+      const target: LaneTarget = {
+        kind: 'plugin',
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+      }
+      const device: PairedDevice = {
+        id: `lane-dev-${idx}`.padEnd(32, '0'),
+        publicKey: `pk-${idx}`,
+        name: `Lane ${tc.expected}`,
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+        addedAt: 0,
+        lastConnectedAt: Date.now(),
+        account: null,
+      }
+      const noopStream: MuxStream = {
+        id: idx + 10,
+        target,
+        sendCredit: 262_144,
+        receiveWindow: 262_144,
+        localEnded: false,
+        remoteEnded: false,
+        closed: false,
+        done: Promise.resolve(),
+        write: async () => {},
+        end: async () => {},
+        cancel: async () => {},
+        consume: () => {},
+        grantCredit: () => {},
+        onData: () => () => {},
+        onEnd: () => () => {},
+        onClose: () => () => {},
+      }
+      await router.dispatch({
+        streamId: idx + 10,
+        device,
+        via: tc.via,
+        ...(tc.acceptVia ? { acceptVia: tc.acceptVia } : {}),
+        viaMainRelay: false,
+        viaOfficialRelay: false,
+        target,
+        meta: { viewerId: tc.viewerId, mode: 'view', quality: 'auto' },
+        initWindow: 262_144,
+        accept: () => noopStream,
+        reject: (err) => {
+          throw new Error(`Unexpected lane reject (${tc.viewerId}): ${err?.message ?? 'unknown'}`)
+        },
+      })
+    }
+
+    await new Promise((r) => setTimeout(r, 15))
+    for (const tc of laneCases) {
+      const handle = bridge.viewerHandles.get(tc.viewerId)!
+      expect(handle).toBeDefined()
+      expect(handle.sentControls[0]).toMatchObject({
+        type: 'session.start',
+        viewerId: tc.viewerId,
+        transportHint: tc.expected,
+      })
+    }
+
+    // 3. Cross-process binary Data Lane port bridge (`connectDataLanePort`).
+    const lanePortAcks: unknown[] = []
+    let closeLanePort: (() => void) | null = null
+    const bridgePort: PortChannel<import('./host-service').RemoteDesktopLanePortMessage> = {
+      send: (msg) => {
+        if (msg.type === 'lane.ack') lanePortAcks.push(msg)
+      },
+      onMessage: () => {},
+      onClose: (cb) => {
+        closeLanePort = cb
+      },
+      close: () => {
+        closeLanePort?.()
+      },
+    }
+    service.connectDataLanePort(
+      { deviceId: 'bridge-dev-1', deviceName: 'Bridge P2P', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_port_p2p', mode: 'view', quality: 'auto' },
+      bridgePort,
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    expect(lanePortAcks).toEqual([{ type: 'lane.ack', ok: true }])
+    expect(bridge.viewerHandles.get('rd_port_p2p')!.sentControls[0]).toMatchObject({
+      type: 'session.start',
+      viewerId: 'rd_port_p2p',
+      transportHint: 'p2p',
+    })
 
     offLane()
     await service.dispose()
