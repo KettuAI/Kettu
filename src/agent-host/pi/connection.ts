@@ -222,6 +222,10 @@ interface Proc {
   used: boolean
   /** The end of what it wrote to stderr, which says why a start failed. */
   stderr: string
+  /** Last non-JSON line written to stdout before startup completed, as fallback start context. */
+  stdoutGarbage: string | null
+  /** Last error notification emitted by an extension before the process exited. */
+  lastNotifyError: string | null
 }
 
 /** Outcome emitted by Kettu's Pi extension after invoking `ctx.navigateTree`. */
@@ -760,8 +764,18 @@ export class PiConnection implements AgentConnection {
       if (session.proc === proc) session.proc = null
       const failure = signal?.aborted
         ? (signal.reason ?? new Error('Aborted'))
-        : this.startError(error, proc)
+        : this.startError(error, proc, start)
       void this.stop(session, proc)
+      if (!signal?.aborted && start.kind === 'resume' && session.id) {
+        this.dropPending(session.id)
+        if (
+          error instanceof PiClosed ||
+          (failure instanceof AgentRequestError && failure.code === RESOURCE_NOT_FOUND)
+        ) {
+          this.files.delete(session.id)
+          this.selectedLeaves.delete(session.id)
+        }
+      }
       if (start.kind === 'fork' && session.file && session.file !== start.file) {
         const file = session.file
         session.file = null
@@ -1598,6 +1612,8 @@ export class PiConnection implements AgentConnection {
       coldStartMs: null,
       used: false,
       stderr: '',
+      stdoutGarbage: null,
+      lastNotifyError: null,
     }
     child.stderr?.on('data', (chunk: Buffer | string) => {
       proc.stderr = `${proc.stderr}${String(chunk)}`.slice(-STDERR_TAIL)
@@ -1605,8 +1621,13 @@ export class PiConnection implements AgentConnection {
     proc.rpc = new PiRpc(child.stdin!, child.stdout!, {
       event: (event) => this.enqueue(session, proc, event),
       traffic: (direction, message) => this.hooks.traffic(direction, message),
-      garbage: (line) =>
-        this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`),
+      garbage: (line) => {
+        const trimmed = line.trim()
+        if (trimmed !== '' && proc.coldStartMs === null) {
+          proc.stdoutGarbage = trimmed.slice(0, 300)
+        }
+        this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`)
+      },
     })
     void proc.rpc.closed.then(() => this.exited(session, proc))
     proc.ready = this.handshake(session, proc, start).then(() => {
@@ -1746,7 +1767,8 @@ export class PiConnection implements AgentConnection {
       return session.proc
     }
     const file = session.hidden ? null : await this.fileOf(session.id, session.cwd)
-    const proc = await this.launch(session, { kind: 'resume', file })
+    const start: Start = { kind: 'resume', file }
+    const proc = await this.launch(session, start)
     session.proc = proc
     try {
       await proc.ready
@@ -1756,22 +1778,39 @@ export class PiConnection implements AgentConnection {
       }
     } catch (error) {
       if (session.proc === proc) session.proc = null
-      const failure = this.startError(error, proc)
+      const failure = this.startError(error, proc, start)
       void this.stop(session, proc)
+      if (!session.hidden && session.id) {
+        this.dropPending(session.id)
+        if (
+          error instanceof PiClosed ||
+          (failure instanceof AgentRequestError && failure.code === RESOURCE_NOT_FOUND)
+        ) {
+          this.files.delete(session.id)
+          this.selectedLeaves.delete(session.id)
+        }
+      }
       throw failure
     }
     return proc
   }
 
   /** Why a start failed, with what pi wrote about it when it went without answering. */
-  private startError(error: unknown, proc: Proc): Error {
+  private startError(error: unknown, proc: Proc, start?: Start): Error {
     if (error instanceof AgentRequestError) return error
     if (error instanceof PiClosed) {
-      const said = proc.stderr.trim().split('\n').pop()?.trim()
+      const said =
+        proc.stderr.trim().split('\n').pop()?.trim() ||
+        proc.lastNotifyError ||
+        proc.stdoutGarbage ||
+        ''
+      const notFound = /no (?:\w+\s+)?session found/i.test(proc.stderr)
+      const resumeExited = start?.kind === 'resume' && !this.done && !proc.stopping
       return new AgentRequestError(
         'agent_error',
         said ? t('pi.start.failedWith', { reason: said }) : t('pi.start.failed'),
-        /no session found/i.test(proc.stderr) ? RESOURCE_NOT_FOUND : null,
+        notFound ? RESOURCE_NOT_FOUND : null,
+        resumeExited ? { piResumeExited: true } : undefined,
       )
     }
     return commandError(error)
@@ -2340,6 +2379,13 @@ export class PiConnection implements AgentConnection {
         }
         return true
       case 'notify':
+        if (
+          request.notifyType === 'error' &&
+          typeof request.message === 'string' &&
+          request.message.trim() !== ''
+        ) {
+          proc.lastNotifyError = request.message.trim().slice(0, 300)
+        }
         return false
       case 'select':
       case 'confirm':

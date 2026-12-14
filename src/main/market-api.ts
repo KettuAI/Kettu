@@ -363,7 +363,12 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
   for (const [lang, raw] of Object.entries(fields)) {
     const entry = record(raw)
     if (!entry) continue
-    const title = text(entry.title) ?? undefined
+    const rawTitle = text(entry.title)
+    const rawName = text(entry.name)
+    const title =
+      (rawTitle !== null && rawTitle.trim() !== '' ? rawTitle : null) ??
+      (rawName !== null && rawName.trim() !== '' ? rawName : null) ??
+      undefined
     const description = text(entry.description) ?? undefined
     const about = text(entry.about) ?? undefined
     if (title !== undefined || description !== undefined || about !== undefined) {

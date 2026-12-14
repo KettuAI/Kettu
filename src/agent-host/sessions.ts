@@ -1729,6 +1729,8 @@ interface Live {
   opening: Promise<void> | null
   /** `session/resume` for a session brought back from its stored thread, shared by its callers. */
   attaching: Promise<AgentConnection> | null
+  /** Aborts an in-flight `attachStored` when the turn is cancelled or the session closes. */
+  attachAbort: AbortController | null
   /** Teardown of a stale or unresponsive connection that the next attach waits on. */
   detaching: Promise<void> | null
   /** Set while the session's tree closes, so no late update brings a child back. */
@@ -10144,10 +10146,24 @@ export class SessionManager {
     return null
   }
 
-  /** 判断 live 会话是否存在阻止自动清理或释放的活跃持仓（含后台命令、定时任务与子代理）。 */
+  /** Returns the active hold reason preventing automatic worktree cleanup, or null when idle. */
   private activeSessionHoldReason(live: Live): string | null {
     const held = this.holdReason(live)
-    if (held !== null) return held
+    if (held !== null) {
+      // A failed session with no running turn, attach, background work, subagents, or active Bot
+      // request is no longer active and must not block undelivered worktree cleanup.
+      if (held !== 'failed') return held
+      if (live.turn || live.agentTurn) return 'turn'
+      if (live.opening || live.attaching) return 'attach'
+      if (live.detaching) return 'detach'
+      if (live.background || live.thread.session.waitingBackground === true) return 'background'
+      if (live.scheduled > 0) return 'scheduled'
+      const [first] = this.workingSubagents(live)
+      if (first) return first.waiting ? 'subagent waiting' : 'subagent'
+      if (live.record.origin === 'bot_work' && this.deps.botWorkHasActiveRequest?.(live.id)) {
+        return 'bot work'
+      }
+    }
     if (live.thread.session.waitingBackground === true) return 'background'
     for (const task of live.thread.session.background ?? []) {
       if (task.status !== 'running') continue
@@ -13801,6 +13817,7 @@ export class SessionManager {
       target,
       opening: null,
       attaching: null,
+      attachAbort: null,
       detaching: null,
       closing: false,
       removing: false,
@@ -15828,11 +15845,12 @@ export class SessionManager {
       }
       case 'backgroundRunning': {
         const changed = live.background !== effect.running
+        const listedChanged = live.backgroundListed !== effect.listed
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
         this.syncRunningSnapshot()
-        if (changed && this.underBot(live.id)) this.touch(live.id)
+        if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
         break
       }
       case 'scheduled':
@@ -19979,17 +19997,21 @@ export class SessionManager {
           }
         } else {
           const checked = this.otherConfig(live, error)
+          const piResumeExited =
+            harnessOf(live.record.agentId) === 'pi' && isPiResumeStartExit(error)
           if (
             canRenewEmpty &&
             error instanceof AgentRequestError &&
-            unknownSession(error) &&
+            (unknownSession(error) || piResumeExited) &&
             checked === error
           ) {
             let freshAttach: SessionOptions | undefined
             try {
               connection.unregister(acpSessionId, live.target)
               live.partial = false
-              freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+              freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+                preservePromptPrefix: piResumeExited,
+              })
               const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
               config = renewedSetup.config
               modelLevels = renewedSetup.modelLevels
@@ -19999,7 +20021,14 @@ export class SessionManager {
               renewed = true
             } catch (renewError) {
               freshAttach?.providerLaunch?.bridgeLease?.release()
-              throw this.failStart(live, renewError, { action: 'create' })
+              const surface =
+                piResumeExited &&
+                !(renewError instanceof AgentRequestError && renewError.kind === 'auth_required')
+                  ? checked
+                  : renewError
+              throw this.failStart(live, surface, {
+                action: piResumeExited ? (useLoad ? 'load' : 'resume') : 'create',
+              })
             }
           } else {
             throw this.failStart(live, checked, { action: useLoad ? 'load' : 'resume' })
@@ -22620,15 +22649,27 @@ export class SessionManager {
       })
       return live.attaching
     }
-    if (live.connection) return Promise.resolve(live.connection)
-    live.attaching ??= (async () => {
-      if (live.detaching) await live.detaching.catch(() => {})
-      return this.attachStored(live, targetMode, options)
-    })().finally(() => {
-      live.attaching = null
-      // A turn that ended while it attached, cancelled or held back, armed no release.
-      this.refreshRelease(live)
-    })
+    if (live.connection && !live.connection.isClosed) return Promise.resolve(live.connection)
+    if (live.connection?.isClosed) {
+      live.connection = null
+      this.releaseLiveBridgeLease(live)
+      this.syncIdleRelease()
+    }
+    if (!live.attaching) {
+      const abort = new AbortController()
+      live.attachAbort = abort
+      const run = (async () => {
+        if (live.detaching) await live.detaching.catch(() => {})
+        abort.signal.throwIfAborted()
+        return this.attachStored(live, targetMode, { ...options, signal: abort.signal })
+      })().finally(() => {
+        if (live.attaching === run) live.attaching = null
+        if (live.attachAbort === abort) live.attachAbort = null
+        // A turn that ended while it attached, cancelled or held back, armed no release.
+        this.refreshRelease(live)
+      })
+      live.attaching = run
+    }
     return live.attaching
   }
 
@@ -22645,6 +22686,7 @@ export class SessionManager {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      signal?: AbortSignal
     },
   ): Promise<AgentConnection> {
     const { record } = live
@@ -22691,6 +22733,7 @@ export class SessionManager {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
         this.adoptBridgeLease(live, attach.providerLaunch)
@@ -22718,6 +22761,7 @@ export class SessionManager {
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const setup = await connection.resumeSession(
           record.acpSessionId,
@@ -22743,6 +22787,7 @@ export class SessionManager {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
+        if (options?.signal?.aborted) throw error
         if (carry) {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
@@ -22836,6 +22881,41 @@ export class SessionManager {
                 `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
               )
             }
+          } else if (harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
+            const unanswered = this.hasNeverAnswered(live)
+            if (!unanswered && options?.recoverMissingHistory === false) throw error
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+              preservePromptPrefix: true,
+            })
+            try {
+              const renewedSetup = await this.renew(
+                live,
+                connection,
+                freshAttach,
+                runtime,
+                resolvedCwd,
+              )
+              this.adoptBridgeLease(live, freshAttach.providerLaunch)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+            } catch (renewErr) {
+              freshAttach.providerLaunch?.bridgeLease?.release()
+              throw renewErr instanceof AgentRequestError && renewErr.kind === 'auth_required'
+                ? renewErr
+                : error
+            }
+            if (!unanswered) {
+              // Resuming Pi on its previous session file or id exited before answering (for
+              // example, a corrupted session file or a session-scoped extension restore failure).
+              // Start a clean Pi session and carry Kettu's stored conversation into the next turn.
+              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              this.save(live)
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): Pi exited before replying on resume; renewed with carried context`,
+              )
+            }
           } else {
             throw error
           }
@@ -22845,6 +22925,7 @@ export class SessionManager {
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const loaded = await this.loadQuietly(live, connection, attach)
         this.adoptBridgeLease(live, attach.providerLaunch)
@@ -22901,17 +22982,23 @@ export class SessionManager {
       )
     }
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    const aborted = (): boolean => Boolean(options?.signal?.aborted)
     const restored = await this.restoreAttachedConfig(live, connection, own, config, {
       takeover,
       carry,
       resumed,
       targetMode,
-      gone,
+      gone: () => gone() || aborted(),
     })
     config = restored.config
     const wanted = restored.wanted
-    if (gone()) {
-      await this.closeUnseen(live, runtime)
+    if (gone() || aborted()) {
+      const replacedByNextAttach =
+        !gone() && aborted() && (live.attaching !== null || live.connection !== null)
+      if (!replacedByNextAttach) {
+        await this.closeUnseen(live, runtime)
+      }
+      if (aborted()) throw options!.signal!.reason ?? new Error('Aborted')
       throw new HostError('busy', t('session.openFirst'))
     }
     if (connection.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
@@ -23445,8 +23532,13 @@ export class SessionManager {
     live: Live,
     runtime: AgentRuntime,
     previous: SessionOptions,
+    options?: { preservePromptPrefix?: boolean },
   ): Promise<SessionOptions> {
-    if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
+    if (
+      !options?.preservePromptPrefix &&
+      this.clearPromptPrefix(live.record) &&
+      this.records.get(live.id) === live.record
+    ) {
       this.saveIndex(live.id)
     }
     const fresh = await this.attachOptions(live.id, live.record, runtime, { freshPrefix: true })
@@ -23454,6 +23546,7 @@ export class SessionManager {
       ...fresh,
       ...(previous.fullAccess ? { fullAccess: true } : {}),
       ...(previous.afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
+      ...(previous.signal ? { signal: previous.signal } : {}),
     }
   }
 
@@ -23621,10 +23714,10 @@ export class SessionManager {
     modelSpeeds?: Record<string, ConfigOption | null>
     modelProvider?: string
   }> {
+    const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     if (this.clearPromptPrefix(live.record) && this.records.get(live.id) === live.record) {
       this.saveIndex(live.id)
     }
-    const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
     live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
@@ -28144,6 +28237,31 @@ export class SessionManager {
       } catch (error) {
         this.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
+        if (
+          attempt === 0 &&
+          !turn.hadOutput &&
+          !turn.cancelRequested &&
+          !live.closing &&
+          !live.removing &&
+          !this.stopped &&
+          harnessOf(live.record.agentId) === 'pi' &&
+          isPiResumeStartExit(error)
+        ) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} (${live.record.agentId}): Pi exited before replying while restarting its process; detaching to renew with carried context`,
+          )
+          await this.detachStale(live)
+          if (turn.ended || live.turn !== turn || live.closing || live.removing || this.stopped) {
+            return
+          }
+          if (turn.cancelRequested) {
+            this.endTurn(live, turn, 'cancelled', null)
+            return
+          }
+          attempt++
+          continue
+        }
         const backoffMs = this.timings.agyPoisonRetryBackoffMs
         if (
           !turn.hadOutput &&
@@ -31801,8 +31919,13 @@ export class SessionManager {
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
     if (!live.connection) {
-      // Still attaching: the prompt never reached the agent.
+      // Still attaching: abort any in-flight attach so a stalled or failing startup process stops
+      // immediately and subsequent sends start a clean attach.
       cancelTrace.dispatchOutcome = 'no_connection'
+      const abort = live.attachAbort
+      live.attachAbort = null
+      live.attaching = null
+      if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
@@ -39115,7 +39238,16 @@ export class SessionManager {
     options?: { recoverGone?: boolean; hintText?: string },
   ): Promise<string> {
     const { worktree } = live.record
-    if (!worktree) return live.record.projectPath
+    if (!worktree) {
+      if (
+        this.isScratchRecord(live.record) &&
+        this.deps.scratch.contains(live.record.projectPath) &&
+        !(await isFolder(live.record.projectPath))
+      ) {
+        await mkdir(live.record.projectPath, { recursive: true, mode: 0o700 })
+      }
+      return live.record.projectPath
+    }
     if (worktree.removed === 'branch') {
       if (options?.recoverGone === true && !isWorktreeUnreadable(worktree)) {
         const fresh = await this.recoverGoneWorktree(live, options.hintText)
@@ -40044,6 +40176,9 @@ export class SessionManager {
   private async closeOne(sessionId: string, kept: boolean): Promise<void> {
     const live = this.live.get(sessionId)
     if (!live) return
+    const attachAbort = live.attachAbort
+    live.attachAbort = null
+    if (attachAbort && !attachAbort.signal.aborted) attachAbort.abort(new Error('Session closed'))
     const connection = live.connection
     const stopped = live.turn && !live.turn.ended ? live.turn : null
     if (stopped) {
@@ -41783,6 +41918,13 @@ const RESOURCE_NOT_FOUND = -32002
 /** The agent does not have the session it was asked to resume. */
 export function unknownSession(error: AgentRequestError): boolean {
   return error.code === RESOURCE_NOT_FOUND
+}
+
+/** Pi exited before completing its RPC startup handshake while resuming an existing session. */
+function isPiResumeStartExit(error: unknown): boolean {
+  if (!(error instanceof AgentRequestError)) return false
+  const data = error.data as { piResumeExited?: unknown } | null | undefined
+  return data?.piResumeExited === true
 }
 
 /**

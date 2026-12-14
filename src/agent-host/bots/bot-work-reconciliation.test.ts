@@ -1,0 +1,560 @@
+// Unit tests for Bot work hold release, cut-off resume recovery, deferred undelivered worktree
+// cleanup, superseded request cleanup, and startup/on-view reconciliation (#5864).
+
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_BOT_LIMITS, type BotWorkSessionState } from '@shared/bots'
+import type { AgentId } from '@shared/agents'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { FromSession, UserContent } from '@shared/thread'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+
+function makeHostSettings(): HostSettings {
+  return {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: [] } },
+    marketplace: { mcp: [], skills: [] },
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    bots: { maxConcurrent: 6, allowAgentHandoff: true },
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: 'claude-code',
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
+
+function fakeAgent(id: AgentId, name: string): ReturnType<BotManagerDeps['agents']>[number] {
+  return {
+    id,
+    name,
+    shortName: name,
+    category: 'cli',
+    state: 'ready',
+    installed: true,
+    authenticated: true,
+    kettuServer: { runs: true, ready: true },
+    capabilities: { mcp: true, mcpHttp: true, resumeSession: true, forkSession: false },
+    version: '1.0.0',
+    message: null,
+  } as unknown as ReturnType<BotManagerDeps['agents']>[number]
+}
+
+function createFakeBridge() {
+  let seq = 1
+  const mainSessions = new Map<string, { botId: string; nonEmpty: boolean }>()
+  const workStates = new Map<string, BotWorkSessionState>()
+  const holdReasons = new Map<string, string>()
+  const runningSessions = new Set<string>()
+  const repliesBySession = new Map<string, string | null>()
+  const removedWorktrees: Array<{ sessionId: string; why: 'merged' | 'discarded' }> = []
+  const refreshReleases: string[] = []
+  const sent: Array<{ sessionId: string; text: string; kettu?: true; from?: FromSession }> = []
+  const reports: Array<{ sessionId: string; text: string; from: FromSession }> = []
+  const stopped: string[] = []
+  const archived: string[] = []
+  let nextWorktreeResult: 'removed' | 'merged_kept' | 'kept' | 'gone' = 'removed'
+
+  const bridge: BotSessionBridge = {
+    createMainSession: vi.fn(async ({ bot }) => {
+      const sessionId = `main-${seq++}`
+      mainSessions.set(sessionId, { botId: bot.id, nonEmpty: false })
+      return { sessionId }
+    }),
+    createWorkSession: vi.fn(async () => {
+      const sessionId = `work-${seq++}`
+      return { sessionId, branch: `bot/${sessionId}` }
+    }),
+    sendMessage: vi.fn(async (sessionId, content: readonly UserContent[], options) => {
+      const text = content.map((c) => (c.type === 'text' ? (c.text ?? '') : '')).join('\n')
+      sent.push({
+        sessionId,
+        text,
+        ...(options?.kettu ? { kettu: true as const } : {}),
+        ...(options?.from ? { from: options.from } : {}),
+      })
+      const main = mainSessions.get(sessionId)
+      if (main) main.nonEmpty = true
+    }),
+    deliverReport: vi.fn(async (sessionId, text, from) => {
+      reports.push({ sessionId, text, from })
+      return true
+    }),
+    readLatestReply: vi.fn(async (sessionId) =>
+      repliesBySession.has(sessionId) ? repliesBySession.get(sessionId)! : 'Work completed.',
+    ),
+    archiveSession: vi.fn(async (sessionId) => {
+      archived.push(sessionId)
+    }),
+    deleteSession: vi.fn(async () => {}),
+    stopSession: vi.fn(async (sessionId) => {
+      stopped.push(sessionId)
+    }),
+    refreshRelease: vi.fn((sessionId) => {
+      refreshReleases.push(sessionId)
+    }),
+    sessionHoldReason: vi.fn((sessionId) => holdReasons.get(sessionId) ?? null),
+    isSessionRunning: vi.fn((sessionId) => runningSessions.has(sessionId)),
+    isSessionWaiting: vi.fn(() => false),
+    workState: vi.fn((sessionId) => workStates.get(sessionId) ?? null),
+    hasActiveMainSession: vi.fn((sessionId, botId) => mainSessions.get(sessionId)?.botId === botId),
+    isBotMainNonEmpty: vi.fn((sessionId) => mainSessions.get(sessionId)?.nonEmpty ?? false),
+    countBotWorkSessions: vi.fn(() => 0),
+    countBotMainSessions: vi.fn(() => 1),
+    countWorkingSessions: vi.fn(() => runningSessions.size),
+    removeBotWorktree: vi.fn(async (sessionId, why) => {
+      removedWorktrees.push({ sessionId, why })
+      return nextWorktreeResult
+    }),
+    upsertReceiptJob: vi.fn(() => {}),
+    upsertRequestCard: vi.fn(async () => {}),
+    addHandoffEntry: vi.fn(() => `handoff-entry-${seq++}`),
+    updateHandoffEntry: vi.fn(() => {}),
+    deleteBotSessions: vi.fn(async () => []),
+  }
+
+  return {
+    bridge,
+    mainSessions,
+    workStates,
+    holdReasons,
+    runningSessions,
+    repliesBySession,
+    removedWorktrees,
+    refreshReleases,
+    sent,
+    reports,
+    stopped,
+    archived,
+    setWorktreeResult(result: 'removed' | 'merged_kept' | 'kept' | 'gone') {
+      nextWorktreeResult = result
+    },
+  }
+}
+
+describe('Bot work hold release and reconciliation (#5864)', () => {
+  let tmpDir: string
+  let clock: number
+  let fake: ReturnType<typeof createFakeBridge>
+  let logs: Array<{ level: string; message: string }>
+  const managers: BotManager[] = []
+
+  function makeManager(): BotManager {
+    const made = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [
+        fakeAgent('antigravity', 'Antigravity'),
+        fakeAgent('claude-code', 'Claude Code'),
+      ],
+      sessions: fake.bridge,
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+    managers.push(made)
+    return made
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5864-'))
+    clock = 1_765_000_000_000
+    fake = createFakeBridge()
+    logs = []
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('retries skipped request-failed worktree cleanup once idle and releases bot work hold after cut-off resume', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await first.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    const { sessionId: mainId } = await first.sendMain({ botId: bot.id, text: 'Run work' })
+
+    const req = await first.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cut-off job',
+      prompt: 'Fix tests',
+    })
+    expect(req.status).toBe('running')
+    expect(req.worktree).toBe(true)
+    expect(first.hasActiveWorkForMainSession(mainId)).toBe(true)
+    await first.dispose()
+
+    // Restart: the work session was interrupted, so startup auto-resumes it.
+    clock += 5_000
+    fake.workStates.set(req.sessionId!, {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+      interrupted: { at: clock - 1_000, reason: 'restart' },
+    })
+
+    const second = makeManager()
+    await second.load()
+    await vi.waitFor(() => {
+      expect(
+        logs.some((l) => l.message.includes(`Bot work ${req.id} was cut off and resumed`)),
+      ).toBe(true)
+    })
+
+    // Failure arrives while the work session still temporarily reports held (running).
+    fake.holdReasons.set(req.sessionId!, 'running')
+    fake.refreshReleases.length = 0
+    clock += 2_000
+    await second.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Agent exited unexpectedly',
+      lastTurnEndedAt: clock,
+      workPending: false,
+    })
+
+    expect(
+      logs.some((l) =>
+        l.message.includes(
+          `Skipped undelivered worktree cleanup for request ${req.id} (session=${req.sessionId}`,
+        ),
+      ),
+    ).toBe(true)
+    expect(fake.removedWorktrees).toHaveLength(0)
+
+    // Debounced failure report flushes and releases the main session's bot work hold.
+    await vi.waitFor(() => {
+      expect(second.hasActiveWorkForMainSession(mainId)).toBe(false)
+    })
+    expect(fake.refreshReleases).toContain(mainId)
+
+    // Once the work session clears its hold and settles idle, deferred undelivered cleanup succeeds.
+    fake.holdReasons.delete(req.sessionId!)
+    await second.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'closed',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: clock,
+    })
+    await vi.waitFor(() => {
+      expect(fake.removedWorktrees).toEqual([{ sessionId: req.sessionId!, why: 'merged' }])
+    })
+    expect(second.hasActiveWorkForMainSession(mainId)).toBe(false)
+  })
+
+  it('does not leak bot work hold or concurrency slots for superseded non-terminal attempts', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 },
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Retry flow' })
+
+    const firstAttempt = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Flaky task',
+      prompt: 'Attempt 1',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: firstAttempt.sessionId!,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      lastTurnEndedAt: null,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === firstAttempt.id)?.status).toBe(
+      'waiting_user',
+    )
+
+    // Supersede the waiting_user attempt via retry_of.
+    const secondAttempt = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Flaky task',
+      prompt: 'Attempt 2',
+      retryOf: firstAttempt.id,
+    })
+    // Wait: maxConcurrent is 1, so because firstAttempt is superseded it must not hold the slot.
+    expect(secondAttempt.status).toBe('running')
+    expect(manager.hasActiveRequestForWorkSession(firstAttempt.sessionId!)).toBe(false)
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(true)
+
+    // Complete the second attempt; superseded firstAttempt must NOT keep mainId held in bot work.
+    fake.refreshReleases.length = 0
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: secondAttempt.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      workPending: false,
+    })
+
+    await vi.waitFor(() => {
+      expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+    })
+    expect(fake.refreshReleases).toContain(mainId)
+    const view = await manager.get(bot.id)
+    expect(view.activeCount).toBe(0)
+    expect(view.status).toBe('idle')
+  })
+
+  it('self-heals orphaned running work on bots.show and releases bot work hold when session already finished', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Check self-heal' })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Missed update job',
+      prompt: 'Do silent work',
+    })
+    expect(req.status).toBe('running')
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(true)
+
+    // Simulate a missed session.summary event: underlying session already finished cleanly.
+    clock += 3_000
+    fake.workStates.set(req.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+
+    // Opening the Bot triggers on-view reconciliation, settles the ledger, and releases the hold.
+    fake.refreshReleases.length = 0
+    await manager.show(bot.id, 'port-1')
+
+    await vi.waitFor(() => {
+      expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+      expect(fake.refreshReleases).toContain(mainId)
+    })
+    const settled = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(settled.status).toBe('delivered')
+    expect((await manager.get(bot.id)).activeCount).toBe(0)
+  })
+
+  it('reconciles a local work session whose completion update was dropped while a stop guard was cancelled', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Stop race' })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Stop race job',
+      prompt: 'Run task',
+    })
+
+    // A stop guard suppresses an in-flight completion update, then stop_session fails and cancels.
+    const stopId = manager.beginSessionStop({
+      callerSessionId: mainId,
+      targetHostId: null,
+      sessionId: req.sessionId!,
+      cascade: false,
+    })
+    clock += 1_000
+    fake.workStates.set(req.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(true)
+
+    manager.cancelSessionStop(stopId)
+
+    await vi.waitFor(() => {
+      expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('delivered')
+  })
+
+  it('releases bot work hold immediately when work finishes while paused or when a work session is archived', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Paused finish' })
+
+    const pausedWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Job finishing while paused',
+      prompt: 'Finish after pause',
+    })
+    await manager.setPaused(bot.id, true)
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(true)
+
+    fake.refreshReleases.length = 0
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: pausedWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      workPending: false,
+    })
+
+    // scheduleMainReport returns false when paused, so finishRequest must release mainId directly.
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+    expect(fake.refreshReleases).toContain(mainId)
+
+    // Resume bot, dispatch another job, and archive its underlying work session mid-run.
+    await manager.setPaused(bot.id, false)
+    const archivedWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Archived mid-run job',
+      prompt: 'Archive me',
+    })
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(true)
+
+    fake.refreshReleases.length = 0
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: archivedWork.sessionId!,
+      status: 'closed',
+      permissionCount: 0,
+      archivedAt: clock,
+      workPending: false,
+    })
+
+    expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+    expect(fake.refreshReleases).toContain(mainId)
+    expect((await manager.get(bot.id)).activeCount).toBe(0)
+  })
+
+  it('does not let an archived child request block parent folder work from settling and releasing hold', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Folder work' })
+
+    const parent = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Parent folder job',
+      prompt: 'Coordinate project work',
+    })
+    const child = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      parentSessionId: parent.sessionId!,
+      title: 'Child project job',
+      prompt: 'Edit code',
+    })
+
+    // Parent turn finishes while child is still open -> stays running.
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      workPending: false,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('running')
+
+    // Child is archived without transitioning to terminal status -> parent must no longer be blocked.
+    clock += 1_000
+    await manager.archiveRequest(child.id)
+    fake.workStates.set(parent.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock - 1_000,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+
+    fake.refreshReleases.length = 0
+    await manager.show(bot.id, 'port-1')
+    await vi.waitFor(() => {
+      expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
+      expect(fake.refreshReleases).toContain(mainId)
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('delivered')
+  })
+})

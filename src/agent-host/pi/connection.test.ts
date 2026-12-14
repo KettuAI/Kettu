@@ -3901,3 +3901,125 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
     expect(pollutedOffline.effects.some((e) => e.kind === 'title')).toBe(false)
   })
 })
+
+describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
+  it('tags resume PiClosed exits with piResumeExited, clears stale file/pending cache, and surfaces fallback error context', async () => {
+    let resumeAttempt = 0
+    const { connection, cwd, agentDir } = await connect({
+      script: (pi) => {
+        const isResume =
+          pi.options.args.includes('--session') || pi.options.args.includes('--session-id')
+        if (!isResume) return
+        resumeAttempt++
+        pi.handlers.get_state = () => {
+          if (resumeAttempt === 1) {
+            // Simulate extension/session-restore exiting with empty stderr after emitting a notify error.
+            pi.send({
+              type: 'extension_ui_request',
+              id: 'n-err-1',
+              method: 'notify',
+              notifyType: 'error',
+              message: 'SSH remote unavailable during restore',
+            })
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          if (resumeAttempt === 2) {
+            pi.stderr.write(
+              "Warning: No project session found with id 'pi-session-1'; creating a new session with that id.\n",
+            )
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          // Third attempt: silent exit with no stderr/notify.
+          setImmediate(() => pi.exit(1))
+          throw new Error('never sent')
+        }
+        const rawSend = pi.send.bind(pi)
+        pi.send = (record) => {
+          if (
+            typeof record === 'object' &&
+            record !== null &&
+            'type' in record &&
+            record.type === 'extension_ui_request'
+          ) {
+            rawSend(record)
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+    const file = path.join(cwdDir, `2026-12-14T10-00-00-000Z_${opened.sessionId}.jsonl`)
+    await writeFile(
+      file,
+      `${JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd })}\n`,
+    )
+    await connection.closeSession(opened.sessionId)
+
+    // Attempt 1: exits after notify error -> surfaces notify error and tags piResumeExited.
+    const err1 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err1).toMatchObject({
+      kind: 'agent_error',
+      code: null,
+      data: { piResumeExited: true },
+    })
+    expect((err1 as Error).message).toContain('SSH remote unavailable during restore')
+
+    // Attempt 2: stderr with "No project session found" -> maps to RESOURCE_NOT_FOUND (-32002) too.
+    const err2 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err2).toMatchObject({
+      kind: 'agent_error',
+      code: -32002,
+      data: { piResumeExited: true },
+    })
+
+    // Attempt 3: silent exit with empty stderr -> still tagged piResumeExited, and fresh newSession succeeds.
+    const err3 = await connection
+      .resumeSession(opened.sessionId, cwd)
+      .catch((error: unknown) => error)
+    expect(err3).toMatchObject({
+      kind: 'agent_error',
+      code: null,
+      data: { piResumeExited: true },
+    })
+
+    const renewed = await connection.newSession(cwd)
+    expect(renewed.sessionId).not.toBe(opened.sessionId)
+    await connection.closeSession(renewed.sessionId)
+  })
+
+  it('tags PiClosed with piResumeExited when prompt() restarts a dead session process via ready()', async () => {
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          pi.handlers.get_state = () => {
+            setImmediate(() => pi.exit(1))
+            throw new Error('never sent')
+          }
+          pi.send = () => {}
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    // Kill the underlying child process while keeping the session registered on the connection.
+    spawned[0]!.exit(1)
+    await tick()
+
+    const err = await connection
+      .prompt(opened.sessionId, [{ type: 'text', text: 'Continue after idle' }])
+      .catch((error: unknown) => error)
+    expect(err).toMatchObject({
+      kind: 'agent_error',
+      data: { piResumeExited: true },
+    })
+  })
+})
