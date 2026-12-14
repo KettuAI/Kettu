@@ -33,7 +33,9 @@ import {
   type Environment,
   type FindOnPath,
   pathLookup,
+  readEnv,
   resolveShell,
+  type ResolveShellOptions,
   shellEnvironment,
   type ShellLog,
   type ShellSpec,
@@ -105,6 +107,7 @@ export interface TerminalManagerOptions {
   /** Loads node-pty on first use, so a native load failure disables terminals and nothing else. */
   loadPty: () => Promise<PtySpawn>
   findOnPath?: FindOnPath
+  resolveShellOptions?: ResolveShellOptions
   warn?: (message: string) => void
   log?: ShellLog
   /** Reads the Windows process table once per busy check, or null when it cannot be read. */
@@ -143,11 +146,17 @@ const BRACKETED_PASTE_END = '\x1b[201~'
 const CTRL_C = '\x03'
 // How long output must stop before the host asks whether the program waits for a password.
 const PASSWORD_CHECK_MS = 300
+// ConPTY repaints the full viewport (often with trailing blank lines) shortly after a resize;
+// keep an active password prompt intact while those redraw chunks settle.
+const WINDOWS_RESIZE_REDRAW_MS = 1000
 const WAIT_POLL_MS = 200
 // A wait that saw no command start in this long finds the terminal idle at its prompt.
 const IDLE_AFTER_MS = 1500
-// The output kept to read the line the cursor waits on.
-const TAIL_CHARS = 1024
+// The output kept to read the line the cursor waits on; large enough to survive ConPTY padding.
+const TAIL_CHARS = 8192
+// Keys that submit or abort a password prompt (Enter, Ctrl+C, Ctrl+D).
+// eslint-disable-next-line no-control-regex
+const PASSWORD_END_INPUT = /[\r\n\x03\x04]/
 // An agent's command and text are typed as they are; a control character could act as a key.
 // eslint-disable-next-line no-control-regex
 const AGENT_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
@@ -196,6 +205,7 @@ interface Terminal {
   /** 当前正在阻塞等待该终端的 terminal_wait 调用数，避免误回收等待中的终端。 */
   waiters: number
   lastFlushAt: number
+  lastResizeAt: number | null
   lastPasswordCheckKey: string | null
   quietTimer: NodeJS.Timeout | null
   quietSeq: number // bumped by each output, so a password check that output overtook is dropped
@@ -283,9 +293,19 @@ export class TerminalManager {
         this.shellPath,
         this.findOnPath,
         this.options.log,
+        this.options.resolveShellOptions,
       ).catch((error: unknown) => {
         if (this.resolvedShell === pending) this.resolvedShell = null
-        throw error
+        if (error instanceof TerminalError) throw error
+        const params = {
+          shell: this.shellPath ?? 'shell',
+          reason: (error as Error).message,
+        }
+        throw new TerminalError(
+          'internal',
+          t('terminal.startFailed', params),
+          tEnglish('terminal.startFailed', params),
+        )
       })
       this.resolvedShell = pending
     }
@@ -386,6 +406,7 @@ export class TerminalManager {
       commandCompleted: false,
       waiters: 0,
       lastFlushAt: 0,
+      lastResizeAt: null,
       lastPasswordCheckKey: null,
       quietTimer: null,
       quietSeq: 0,
@@ -456,6 +477,9 @@ export class TerminalManager {
     terminal.lastUsedAt = this.now()
     // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
     terminal.lastPasswordCheckKey = null
+    if (PASSWORD_END_INPUT.test(data)) {
+      this.clearPasswordWaiting(terminal, true)
+    }
     terminal.pty?.write(data)
   }
 
@@ -524,6 +548,9 @@ export class TerminalManager {
               terminal.commandTypedAt = this.now()
               terminal.commandCompleted = false
             }
+            if (call.enter || PASSWORD_END_INPUT.test(data)) {
+              this.clearPasswordWaiting(terminal, true)
+            }
             terminal.pty.write(data)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
@@ -535,6 +562,7 @@ export class TerminalManager {
               this.kill(terminal.info.id)
               return { kind: 'closed' }
             }
+            this.clearPasswordWaiting(terminal, true)
             terminal.pty?.write(CTRL_C)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
@@ -1167,8 +1195,12 @@ export class TerminalManager {
 
   resize(id: string, cols: number, rows: number): void {
     const terminal = this.get(id)
+    if (terminal.cols === cols && terminal.rows === rows) return
     terminal.cols = cols
     terminal.rows = rows
+    if (this.options.platform === 'win32') {
+      terminal.lastResizeAt = this.now()
+    }
     terminal.pty?.resize(cols, rows)
   }
 
@@ -1221,6 +1253,7 @@ export class TerminalManager {
     terminal.commandCompleted = false
     terminal.lastUsedAt = this.now()
     terminal.lastFlushAt = 0
+    terminal.lastResizeAt = null
     terminal.lastPasswordCheckKey = null
     terminal.scanner.reset()
     terminal.dsr.reset()
@@ -1319,6 +1352,13 @@ export class TerminalManager {
         this.options.platform,
         this.options.appVersion,
       )
+      if (terminal.shell.env) {
+        for (const [key, value] of Object.entries(terminal.shell.env)) {
+          if (readEnv(baseEnv, key, this.options.platform) === undefined) {
+            baseEnv[key] = value
+          }
+        }
+      }
       const env = terminal.authCommand
         ? applyTerminalProxy(baseEnv, this.proxy, this.options.platform)
         : baseEnv
@@ -1417,14 +1457,44 @@ export class TerminalManager {
     }
   }
 
+  private isInWindowsResizeWindow(terminal: Terminal): boolean {
+    return (
+      this.options.platform === 'win32' &&
+      terminal.lastResizeAt !== null &&
+      this.now() - terminal.lastResizeAt < WINDOWS_RESIZE_REDRAW_MS
+    )
+  }
+
+  private clearPasswordWaiting(terminal: Terminal, resetResizeGuard = false): void {
+    if (resetResizeGuard) terminal.lastResizeAt = null
+    if (terminal.info.waiting !== 'password') return
+    if (terminal.quietTimer) {
+      clearTimeout(terminal.quietTimer)
+      terminal.quietTimer = null
+    }
+    terminal.quietSeq++
+    terminal.info.waiting = null
+    this.options.sink.info(this.view(terminal))
+  }
+
   /** New output answers any password prompt; once it stops, asks whether another waits. */
   private outputArrived(terminal: Terminal, data: string): void {
-    terminal.tail = (terminal.tail + data).slice(-TAIL_CHARS)
+    const inResizeRedraw = this.isInWindowsResizeWindow(terminal)
+    // Pure-blank or escape-only ConPTY resize padding should not push the active prompt out of tail.
+    if (!inResizeRedraw || plainTail(data, 1) !== '') {
+      terminal.tail = (terminal.tail + data).slice(-TAIL_CHARS)
+    }
     terminal.lastOutputAt = this.now()
     terminal.quietSeq++
-    if (terminal.info.waiting !== null) {
-      terminal.info.waiting = null
-      this.options.sink.info(this.view(terminal))
+    if (terminal.scanner.alternateScreen) {
+      this.clearPasswordWaiting(terminal, true)
+    } else if (terminal.info.waiting !== null) {
+      // During a Windows ConPTY post-resize redraw burst, defer clearing until output settles and
+      // checkPassword can verify whether the screen still ends on a password prompt.
+      if (!(terminal.info.waiting === 'password' && inResizeRedraw)) {
+        terminal.info.waiting = null
+        this.options.sink.info(this.view(terminal))
+      }
     }
     if (terminal.quietTimer) clearTimeout(terminal.quietTimer)
     terminal.quietTimer = setTimeout(() => {
@@ -1436,12 +1506,27 @@ export class TerminalManager {
   private async checkPassword(terminal: Terminal): Promise<void> {
     const { pty } = terminal
     const seq = terminal.quietSeq
-    if (!pty || terminal.info.exitCode !== null || terminal.info.waiting === 'password') return
+    if (!pty || terminal.info.exitCode !== null) return
+    const rechecking = terminal.info.waiting === 'password'
+    if (rechecking && this.options.platform !== 'win32') return
     // Full-screen TUI apps (vim, htop, less, interactive CLIs) never read canonical passwords.
-    if (terminal.scanner.alternateScreen) return
+    if (terminal.scanner.alternateScreen) {
+      if (rechecking) this.clearPasswordWaiting(terminal, true)
+      return
+    }
     // A prompt leaves the cursor after its words; a program that printed whole lines asks nothing.
-    const line = plainTail(terminal.tail.slice(terminal.tail.lastIndexOf('\n') + 1), 1)
-    if (!line) return
+    // On Windows during/after a ConPTY resize repaint, trailing blank lines can follow the prompt,
+    // so inspect the last non-empty settled line instead.
+    const rawLine = plainTail(terminal.tail.slice(terminal.tail.lastIndexOf('\n') + 1), 1)
+    const line =
+      rawLine ||
+      (this.options.platform === 'win32' && (rechecking || this.isInWindowsResizeWindow(terminal))
+        ? plainTail(terminal.tail, 1)
+        : '')
+    if (!line) {
+      if (rechecking) this.clearPasswordWaiting(terminal, true)
+      return
+    }
     let waits: boolean
     if (this.options.platform === 'win32') {
       waits = looksLikePasswordPrompt(line)
@@ -1454,7 +1539,12 @@ export class TerminalManager {
       const modes = await this.options.ttyModes(pty)
       waits = modes !== null && readsPassword(modes)
     }
-    if (!waits || terminal.quietSeq !== seq || terminal.pty !== pty) return
+    if (terminal.quietSeq !== seq || terminal.pty !== pty) return
+    if (rechecking) {
+      if (!waits) this.clearPasswordWaiting(terminal, true)
+      return
+    }
+    if (!waits) return
     terminal.info.waiting = 'password'
     this.options.sink.info(this.view(terminal))
   }
@@ -1571,6 +1661,7 @@ export class TerminalManager {
     terminal.info.exitCode = signal ? 128 + signal : exitCode
     terminal.info.busy = false
     terminal.info.waiting = null
+    terminal.lastResizeAt = null
     terminal.info.title = terminal.shell.name
     terminal.commandCompleted = true
     if (this.controls.state(terminal.info.id).kind !== 'idle') {
@@ -1713,9 +1804,11 @@ export class TerminalManager {
 }
 
 function agentView(terminal: Terminal): AgentTerminal {
-  const { id, title, name, namedBy, busy, exitCode, waiting, owner, agentAllowed } = terminal.info
+  const { id, shell, title, name, namedBy, busy, exitCode, waiting, owner, agentAllowed } =
+    terminal.info
   return {
     id,
+    shell,
     title,
     name,
     namedBy,

@@ -11,6 +11,7 @@ class FakePty implements PtyProcess {
   process = 'zsh'
   readonly ptsName = '/dev/ttys042'
   readonly written: string[] = []
+  readonly resizes: Array<{ cols: number; rows: number }> = []
   pauseCalls = 0
   resumeCalls = 0
   killCalls = 0
@@ -36,7 +37,9 @@ class FakePty implements PtyProcess {
   emitExit(exitCode = 0, signal?: number): void {
     this.exit?.({ exitCode, ...(signal !== undefined ? { signal } : {}) })
   }
-  resize(): void {}
+  resize(cols: number, rows: number): void {
+    this.resizes.push({ cols, rows })
+  }
   kill(): void {
     this.killCalls += 1
   }
@@ -768,6 +771,184 @@ describe('a terminal waiting for a password', () => {
         output: '% [sudo] password for me:',
       },
     })
+  })
+
+  it('keeps Windows password waiting state intact across ConPTY resize redraw bursts and trailing blanks (#5786)', async () => {
+    const ptys: FakePty[] = []
+    const infos: TerminalInfo[] = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows' },
+      projects,
+      findOnPath: async (program) =>
+        program === 'pwsh.exe' ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : null,
+      loadPty: async () => () => {
+        const pty = new FakePty(5001)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: (info) => infos.push(info),
+        removed: () => undefined,
+      },
+    })
+
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      cols: 88,
+      rows: 31,
+    })
+    const pty = ptys[0]!
+    pty.emit("PS C:\\work\\app> ssh root@probe-host\r\nroot@probe-host's password: ")
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+
+    // Redundant resize with identical dimensions is a no-op.
+    manager.resize(created.id, 88, 31)
+    expect(pty.resizes).toEqual([])
+
+    // Simulate ConPTY resize repaint with full-screen redraw and >1 KiB of trailing blank lines.
+    infos.length = 0
+    manager.resize(created.id, 88, 30)
+    expect(pty.resizes).toEqual([{ cols: 88, rows: 30 }])
+    const blankLines = `${' '.repeat(88)}\r\n`.repeat(20)
+    pty.emit(
+      `\x1b[?25l\x1b[2J\x1b[HPS C:\\work\\app> ssh root@probe-host\r\nroot@probe-host's password: \r\n${blankLines}\x1b[2;29H\x1b[?25h`,
+    )
+    await vi.advanceTimersByTimeAsync(160)
+    // Must not flicker or clear waiting while ConPTY repaints.
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    expect(infos.some((info) => info.waiting === null)).toBe(false)
+
+    // Second burst with pure ANSI / blank padding still keeps waiting active once settled.
+    pty.emit(`\x1b[?25l${blankLines}\x1b[?25h`)
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    expect(infos.some((info) => info.waiting === null)).toBe(false)
+
+    // Typing secret password characters keeps the prompt strip visible; pressing Enter dismisses it at once.
+    manager.input(created.id, 's')
+    manager.input(created.id, 'ecret')
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    manager.input(created.id, '\r')
+    expect((await manager.list())[0]?.waiting).toBeNull()
+    expect(infos.at(-1)?.waiting).toBeNull()
+  })
+
+  it('clears Windows password waiting immediately on Ctrl+C, or after resize settles onto non-prompt output (#5786)', async () => {
+    const ptys: FakePty[] = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows' },
+      projects,
+      findOnPath: async () => 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+      loadPty: async () => () => {
+        const pty = new FakePty(5002)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      cols: 88,
+      rows: 31,
+    })
+    const pty = ptys[0]!
+
+    // Case 1: Resize immediately after prompt output (before PASSWORD_CHECK_MS) still detects password.
+    pty.emit("root@probe-host's password: ")
+    await vi.advanceTimersByTimeAsync(50)
+    manager.resize(created.id, 88, 30)
+    pty.emit('\r\n\r\n   \r\n')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+
+    // Case 2: Ctrl+C aborts and dismisses the password strip immediately even inside the resize window.
+    manager.input(created.id, '\x03')
+    expect((await manager.list())[0]?.waiting).toBeNull()
+
+    // Case 3: Genuine non-prompt output during a resize window clears waiting once output settles.
+    pty.emit('Enter passphrase for key: ')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    manager.resize(created.id, 88, 29)
+    pty.emit('\r\nConnection closed by remote host\r\nPS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(350)
+    expect((await manager.list())[0]?.waiting).toBeNull()
+  })
+
+  it('spawns Windows Git Bash via bin\\bash.exe with login args, cwd/PATH env, and exposes shell in agent list (#5867)', async () => {
+    const spawned: Array<{ file: string; args: string[]; env: Record<string, string> }> = []
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const existing = new Set(['c:\\program files\\git\\bin\\bash.exe'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.1.72',
+      env: { SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32' },
+      projects,
+      resolveShellOptions: {
+        isFile: async (filePath) => existing.has(filePath.toLowerCase()),
+      },
+      loadPty: async () => (file, args, options) => {
+        spawned.push({ file, args, env: options.env })
+        const pty = new FakePty(6001)
+        pty.process = 'bash.exe'
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    manager.setShellPath('C:\\Program Files\\Git\\git-bash.exe')
+    const created = await manager.create('win', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-win-gitbash',
+      cols: 100,
+      rows: 24,
+    })
+
+    expect(created.shell).toBe('bash')
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.file).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(spawned[0]!.args).toEqual(['--login', '-i'])
+    expect(spawned[0]!.env.CHERE_INVOKING).toBe('1')
+    expect(spawned[0]!.env.MSYS2_PATH_TYPE).toBe('inherit')
+
+    const listed = await manager.agentCall({ kind: 'list', sessionId: 's-win-gitbash' })
+    expect(listed).toMatchObject({
+      result: {
+        kind: 'list',
+        terminals: [{ id: created.id, shell: 'bash' }],
+      },
+    })
+
+    // Invalid configured Git Bash path reports a clear diagnostic error instead of silent fallback.
+    manager.setShellPath('D:\\Removed\\Git\\bin\\bash.exe')
+    await expect(
+      manager.create('win', { projectPath: 'C:\\work\\app', cols: 100, rows: 24 }),
+    ).rejects.toThrow(/D:\\Removed\\Git\\bin\\bash\.exe/)
   })
 })
 

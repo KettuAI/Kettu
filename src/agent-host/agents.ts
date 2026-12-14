@@ -371,7 +371,8 @@ import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
-import { formatCommand, formatCommandForShell, type CommandLine } from './quote'
+import { shellKindForPath } from '@shared/windows-shell'
+import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
   fetchRegistry,
   followsRegistry,
@@ -9869,6 +9870,7 @@ export class AgentManager {
             env: display.env,
           },
           this.deps.platform,
+          this.terminalShellKind(),
         ),
       }))
       slot.providersError = null
@@ -10970,6 +10972,15 @@ export class AgentManager {
   }
 
   /** What a terminal sign-in runs: the command the agent names, or its launch command. */
+  /** Shell syntax expected by the built-in terminal on this host (posix for Git Bash on Windows). */
+  private terminalShellKind(): ShellKind {
+    const { platform } = this.deps
+    const configured =
+      this.deps.settings().terminalShellPath ??
+      (platform === 'win32' ? this.deps.env.get('SHELL') : null)
+    return shellKindForPath(configured, platform)
+  }
+
   private signInCommand(
     slot: Slot,
     display: CommandWords,
@@ -10991,18 +11002,25 @@ export class AgentManager {
         this.deps.platform,
       )
     }
+    const terminalShell = this.terminalShellKind()
     if (slot.def.id === 'kimi' && method.id === 'login') {
       return formatCommand(
         { command: display.command, args: [display.args[0], '--login'], env },
         this.deps.platform,
+        terminalShell,
       )
     }
     if (method.command) {
-      return formatCommand({ command: method.command, args: method.args, env }, this.deps.platform)
+      return formatCommand(
+        { command: method.command, args: method.args, env },
+        this.deps.platform,
+        terminalShell,
+      )
     }
     return formatCommand(
       { command: display.command, args: [...display.args, ...method.args, ...folderArgs], env },
       this.deps.platform,
+      terminalShell,
     )
   }
 
@@ -11078,6 +11096,7 @@ export class AgentManager {
       const kept = authMethods.filter((item) => !replaced.includes(item) && item !== own)
       // The program's own sign-in takes no folder flag, so an agent with a folder of its own would
       // sign the default agent in; such an agent signs in only through the one its launch declares.
+      const terminalShell = this.terminalShellKind()
       const terminal: AgentAuthMethod | null =
         own ??
         (replaced.length > 0 && folderArgs.length === 0
@@ -11085,11 +11104,12 @@ export class AgentManager {
               id: `${slot.def.id}-terminal-login`,
               name: replaced.map((item) => item.name).join(' / '),
               type: 'terminal',
-              command: formatCommand({ ...display, args: [] }, platform),
+              command: formatCommand({ ...display, args: [] }, platform, terminalShell),
             }
           : null)
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
+    const terminalShell = this.terminalShellKind()
     if (slot.def.id === 'gemini' && this.has(agentId) && authMethods.length === 0) {
       const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
       authMethods.push(
@@ -11100,6 +11120,7 @@ export class AgentManager {
           command: formatCommand(
             { ...display, args: display.args.slice(0, display.args.length - launched.length) },
             platform,
+            terminalShell,
           ),
         },
         {
@@ -11126,6 +11147,7 @@ export class AgentManager {
         command: formatCommand(
           { ...display, args: display.args.slice(0, display.args.length - launched.length) },
           platform,
+          terminalShell,
         ),
       })
     }
@@ -11146,6 +11168,7 @@ export class AgentManager {
             ],
           },
           platform,
+          terminalShell,
         ),
       })
     }
@@ -11158,19 +11181,26 @@ export class AgentManager {
         command: formatCommand(
           { ...display, args: [...display.args.filter((arg) => arg !== 'acp'), 'login'] },
           platform,
+          terminalShell,
         ),
       })
     }
     if (slot.def.id === 'kilo') {
       const method = authMethods.find((item) => item.type === 'terminal')
-      if (method) method.command = formatCommand({ ...display, args: ['auth', 'login'] }, platform)
+      if (method) {
+        method.command = formatCommand(
+          { ...display, args: ['auth', 'login'] },
+          platform,
+          terminalShell,
+        )
+      }
     }
     if (slot.def.id === 'opencode' && this.has(agentId)) {
       authMethods.push({
         id: 'opencode-login',
         name: 'OpenCode login',
         type: 'terminal',
-        command: formatCommand({ ...display, args: ['auth', 'login'] }, platform),
+        command: formatCommand({ ...display, args: ['auth', 'login'] }, platform, terminalShell),
       })
     }
     if (slot.def.id === 'glm' && this.has(agentId)) {
@@ -11184,7 +11214,11 @@ export class AgentManager {
           name: t('glm.auth.setup'),
           description: t('glm.auth.setupDescription'),
           type: 'terminal',
-          command: formatCommand({ ...display, args: [...display.args, '--setup'] }, platform),
+          command: formatCommand(
+            { ...display, args: [...display.args, '--setup'] },
+            platform,
+            terminalShell,
+          ),
         })
       }
       authMethods.push({
@@ -11237,6 +11271,7 @@ export class AgentManager {
               env: { ...display.env, ...folderEnv },
             },
             platform,
+            terminalShell,
           ),
         })
       }
@@ -11313,6 +11348,7 @@ export class AgentManager {
                     },
                   },
                   platform,
+                  terminalShell,
                 )
               : null
             return {
