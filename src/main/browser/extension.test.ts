@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { lstat, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +13,7 @@ import {
   packNativeFrame,
 } from './extension-framing'
 import { ExternalBrowserManager } from './external'
-import type { ExtensionTabRecord } from './extension-server'
+import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
 import type { BrowserViews } from './views'
 
 vi.mock('electron', () => ({
@@ -1068,5 +1069,216 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     })
     await expect(external.openLink('bot-work-ro', 'https://example.com')).resolves.toBe(false)
     expect(external.sessionState('bot-work-ro').tabs).toEqual([])
+  })
+})
+
+describe('ExtensionServer multi-instance socket protection (#5593)', () => {
+  const cleanups: (() => Promise<void> | void)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not unlink or take over a live Unix socket and does not unlink it on close',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+
+      const first = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await first.start()
+      cleanups.push(() => first.close())
+
+      const firstIno = (await lstat(socketPath)).ino
+      const firstConnect = await readFile(connectFilePath, 'utf8')
+
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-primary', 'Primary')
+      await vi.waitFor(() => {
+        expect(first.listConnections()).toHaveLength(1)
+      })
+
+      // A second instance sharing the socket path must fail to take over without touching disk.
+      const second = new ExtensionServer({
+        appVersion: '1.0.0-dev',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await expect(second.start()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+      expect(second.isListening).toBe(false)
+      expect(second.ipcPath).toBeNull()
+
+      // Closing the second instance must not unlink the primary instance's socket or descriptor.
+      await second.close()
+      expect((await lstat(socketPath)).ino).toBe(firstIno)
+      expect(await readFile(connectFilePath, 'utf8')).toBe(firstConnect)
+
+      // Existing and new extension connections continue reaching the primary instance.
+      expect(await first.getConnection('prof-primary')!.ping()).toBeGreaterThanOrEqual(0)
+      const secondClient = new MockExtensionClient()
+      await secondClient.connectUnix(socketPath)
+      cleanups.push(() => secondClient.close())
+      secondClient.hello('prof-secondary', 'Secondary')
+      await vi.waitFor(() => {
+        expect(first.listConnections()).toHaveLength(2)
+      })
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'cleans up a stale Unix socket left by a crashed process and binds cleanly',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+
+      // Spawn a short-lived process that binds the socket and exits via SIGKILL to leave a real
+      // stale Unix domain socket file behind.
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '-e',
+            `require('node:net').createServer().listen(${JSON.stringify(socketPath)}, () => process.kill(process.pid, 'SIGKILL'))`,
+          ],
+          { stdio: 'ignore' },
+        )
+        child.once('error', reject)
+        child.once('exit', () => resolve())
+      })
+      expect((await lstat(socketPath)).isSocket()).toBe(true)
+
+      const server = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await server.start()
+      cleanups.push(() => server.close())
+
+      expect(server.isListening).toBe(true)
+      expect(server.ipcPath).toBe(socketPath)
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-recovered', 'Recovered')
+      await vi.waitFor(() => {
+        expect(server.listConnections()).toHaveLength(1)
+      })
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses to unlink a non-socket file and preserves a socket replaced by another instance on close',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+      // Regular file at socketPath must not be unlinked.
+      const regularPath = join(dir, 'not-a-socket')
+      await writeFile(regularPath, 'keep-me', 'utf8')
+      const blocked = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath: regularPath,
+        connectFilePath: join(dir, 'unused.txt'),
+      })
+      await expect(blocked.start()).rejects.toThrow(/not a socket/)
+      expect(await readFile(regularPath, 'utf8')).toBe('keep-me')
+
+      // If another process externally replaces the socket while `first` is running, `first.close()`
+      // must leave the replacement socket and connect file intact.
+      const socketPath = join(dir, 'browser.sock')
+      const connectFilePath = join(dir, 'browser-host.txt')
+      const first = new ExtensionServer({
+        appVersion: '1.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await first.start()
+      cleanups.push(() => first.close())
+
+      await unlink(socketPath)
+      const replacement = new ExtensionServer({
+        appVersion: '2.0.0',
+        transport: 'unix',
+        socketPath,
+        connectFilePath,
+      })
+      await replacement.start()
+      cleanups.push(() => replacement.close())
+      const replacementIno = (await lstat(socketPath)).ino
+
+      await first.close()
+      expect((await lstat(socketPath)).ino).toBe(replacementIno)
+      expect(await readFile(connectFilePath, 'utf8')).toContain(`socket=${socketPath}`)
+
+      const ext = new MockExtensionClient()
+      await ext.connectUnix(socketPath)
+      cleanups.push(() => ext.close())
+      ext.hello('prof-replacement', 'Replacement')
+      await vi.waitFor(() => {
+        expect(replacement.listConnections()).toHaveLength(1)
+      })
+    },
+  )
+
+  it('does not overwrite or unlink a live TCP connect descriptor, and recovers when stale', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const connectFilePath = join(dir, 'browser-host.txt')
+
+    const first = new ExtensionServer({
+      appVersion: '1.0.0',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await first.start()
+    cleanups.push(() => first.close())
+    const firstConnect = await readFile(connectFilePath, 'utf8')
+
+    const second = new ExtensionServer({
+      appVersion: '1.0.0-dev',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await expect(second.start()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+    expect(second.isListening).toBe(false)
+    await second.close()
+    expect(await readFile(connectFilePath, 'utf8')).toBe(firstConnect)
+
+    // Once the first server closes, a stale connect file pointing at the closed port does not block.
+    const deadPort = first.port!
+    await first.close()
+    await writeFile(
+      connectFilePath,
+      `kettu-browser-host 1\nport=${deadPort}\ntoken=stale\n`,
+      'utf8',
+    )
+
+    const third = new ExtensionServer({
+      appVersion: '1.0.1',
+      transport: 'tcp',
+      connectFilePath,
+    })
+    await third.start()
+    cleanups.push(() => third.close())
+    expect(third.isListening).toBe(true)
+    expect(await readFile(connectFilePath, 'utf8')).toContain(`port=${third.port}`)
   })
 })

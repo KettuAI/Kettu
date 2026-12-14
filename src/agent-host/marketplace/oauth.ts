@@ -710,6 +710,29 @@ const PASSING_ERRORS: ReadonlySet<string> = new Set([
   'too_many_requests',
 ])
 
+interface OAuthErrorPayload {
+  code: string
+  description?: string
+}
+
+async function readOAuthErrorPayload(response: Response): Promise<OAuthErrorPayload | null> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(await response.clone().text())
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed)) return null
+  const code = text(parsed.error)?.trim()
+  if (!code) return null
+  const description = text(parsed.error_description)?.trim()
+  return { code, ...(description ? { description } : {}) }
+}
+
+function formatOAuthError(code: string, description?: string): string {
+  return description ? `${code} (${description})` : code
+}
+
 /**
  * New tokens from the sign-in's refresh token. Throws `RenewalRefused` when there is none or the
  * service refuses it; any other failure, such as the service or its metadata not answering, is
@@ -723,6 +746,25 @@ export async function renew(sign: SignIn, fetcher: Fetch, now: () => number): Pr
   const metadata = await sdk.discoverAuthorizationServerMetadata(sign.issuer, { fetchFn: fetcher })
   // Without it the SDK would guess the token endpoint; every sign-in had metadata when it was made.
   if (!metadata) throw new LocalizedError({ key: 'marketConnect.noMetadata' })
+  const captured: { error: OAuthErrorPayload | null } = { error: null }
+  const tokenFetch: Fetch = (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
+    const response = await fetcher(input, init)
+    const oauthError = await readOAuthErrorPayload(response)
+    if (oauthError) {
+      captured.error = oauthError
+      // Some OAuth token endpoints (such as GitHub) return HTTP 200 with a JSON `{ error }` body.
+      // Reject before the SDK tries to parse it as a token payload and loses the OAuth error code.
+      if (response.ok) {
+        void response.body?.cancel()
+        const error = new Error(
+          formatOAuthError(oauthError.code, oauthError.description),
+        ) as Error & { errorCode: string }
+        error.errorCode = oauthError.code
+        throw error
+      }
+    }
+    return response
+  }) as Fetch
   let tokens: OAuthTokens
   try {
     tokens = await sdk.refreshAuthorization(sign.issuer, {
@@ -730,15 +772,25 @@ export async function renew(sign: SignIn, fetcher: Fetch, now: () => number): Pr
       clientInformation: sign.client,
       refreshToken: refresh,
       ...(sign.resource ? { resource: new URL(sign.resource) } : {}),
-      fetchFn: fetcher,
+      fetchFn: tokenFetch,
     })
   } catch (error) {
+    const tokenError = captured.error
     const { message, errorCode } = error as { message?: string; errorCode?: unknown }
-    if (typeof errorCode === 'string' && !PASSING_ERRORS.has(errorCode)) {
+    const code = tokenError?.code ?? (typeof errorCode === 'string' ? errorCode : undefined)
+    const description = tokenError ? tokenError.description : message?.trim() || undefined
+    if (code && !PASSING_ERRORS.has(code)) {
       throw new RenewalRefused({
         key: 'marketConnect.renewRefused',
-        params: { reason: `${errorCode}${message ? ` (${message})` : ''}` },
+        params: { reason: formatOAuthError(code, description) },
       })
+    }
+    if (tokenError) {
+      const transient = new Error(
+        formatOAuthError(tokenError.code, tokenError.description),
+      ) as Error & { errorCode: string }
+      transient.errorCode = tokenError.code
+      throw transient
     }
     throw error
   }

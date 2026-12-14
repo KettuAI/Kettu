@@ -86,4 +86,5 @@ export const ISOLATED_UNIT_TESTS = [
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/requests.test.ts',
   'src/shared/remote/noise.test.ts',
+  'src/shared/url-parse-polyfill.test.ts',
 ]
