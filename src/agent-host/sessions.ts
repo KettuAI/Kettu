@@ -13568,7 +13568,8 @@ export class SessionManager {
       const { value: titles } = await this.runLightTask({
         preferredAgentId: record.agentId,
         preferredModel: model,
-        run: async (runtime, target) => {
+        preferredProvider: record.provider ?? null,
+        run: async (runtime, target, providerLaunch) => {
           writer = target.agentId
           await mkdir(this.deps.reportsDir, { recursive: true })
           return writeTitles(runtime, {
@@ -13576,6 +13577,7 @@ export class SessionManager {
             model: target.model,
             messages: untitled,
             log: (message) => this.deps.diagnostics.log('warn', message),
+            ...(providerLaunch ? { providerLaunch } : {}),
           })
         },
       })
@@ -22189,6 +22191,13 @@ export class SessionManager {
     for (const id of attemptedOmitted) {
       if (!config.some((candidate) => candidate.id === id)) delete values[id]
     }
+    if (record.provider) {
+      // Custom provider launches own the session model on attach/resume; never let a stale saved
+      // model option revert a switched provider model.
+      for (const modelId of this.modelOptionIdsOf(record.agentId, [...config, ...own])) {
+        delete values[modelId]
+      }
+    }
     if (Object.keys(values).length > 0) {
       config = await this.applyStartOptions(live, connection, values, {
         restore: !takeover,
@@ -23247,35 +23256,44 @@ export class SessionManager {
         nextConfig = curConfig.filter((o) => o.category !== 'thought_level')
       }
     }
+    const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
+    if (modelChanged) {
+      live.contextRevision++
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+    }
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
       pendingProvider: null,
       ...(nextConfig ? { config: nextConfig } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
+      ...(modelChanged
+        ? { context: { key: '', breakdown: null, loading: false, error: null } }
+        : {}),
     })
     this.save(live)
     this.touch(live.id)
 
     if (prevPid === nextPid) {
       if (provider && live.connection && prev?.model !== provider.model) {
+        const sameWireProtocol =
+          !prev?.protocol || !provider.protocol || prev.protocol === provider.protocol
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
-        if (modelOpt && isValueOf(modelOpt, provider.model)) {
-          if (modelOpt.value === provider.model) {
-            appliedInPlace = true
-          } else {
-            appliedInPlace = await this.setConfigOptionInternal(
-              live.id,
-              modelOpt.id,
-              provider.model,
-              { remember: false, fromPendingSwitch: true },
-            ).then(
-              () => true,
-              () => false,
-            )
-          }
+        if (sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
+          appliedInPlace = await this.setConfigOptionInternal(
+            live.id,
+            modelOpt.id,
+            provider.model,
+            { remember: false, fromPendingSwitch: true },
+          ).then(
+            () => true,
+            () => false,
+          )
         }
-        // 自定义服务商模型不在底层初始选项列表中或原地切换失败时，断开当前进程让下一轮按新 providerLaunch 启动生效。
+        // When a custom provider model is absent from the live option list, switches wire
+        // protocol, or fails in-place switching, disconnect so the next turn relaunches with
+        // the updated providerLaunch config.
         if (!appliedInPlace && live.connection) {
           await this.letGo(live)
           if (live.thread.session.status !== 'closed') {
@@ -25410,9 +25428,14 @@ export class SessionManager {
   private runLightTask<T>(options: {
     preferredAgentId: AgentId | null
     preferredModel?: string | null
+    preferredProvider?: SessionProviderView | null
     ensureReady?: (agentId: AgentId) => Promise<HiddenRuntime>
     inspect?: (agentId: AgentId) => ReturnType<typeof inspectLightAgent>
-    run(runtime: HiddenRuntime, target: LightTarget): Promise<T>
+    run(
+      runtime: HiddenRuntime,
+      target: LightTarget,
+      providerLaunch?: SessionProviderLaunchSpec,
+    ): Promise<T>
   }): Promise<RunHiddenLightTaskResult<T>> {
     return runHiddenLightTask({
       setting: this.deps.settings().lightModel,
@@ -25423,7 +25446,24 @@ export class SessionManager {
       ensureReady: options.ensureReady ?? ((agentId) => this.deps.agents.ensureReady(agentId)),
       agentName: (agentId) => this.deps.agents.name(agentId),
       log: (line) => this.deps.diagnostics.log('warn', line),
-      run: options.run,
+      run: (runtime, target) => {
+        const agentProviders = this.deps.agentProviders
+        if (!agentProviders) return options.run(runtime, target, undefined)
+        const status = this.deps.agents.status?.(target.agentId)
+        const missingOfficialSignIn =
+          status?.signIn === 'required' || status?.account?.kind === 'none'
+        const preferredProvider =
+          target.agentId === options.preferredAgentId ? (options.preferredProvider ?? null) : null
+        return agentProviders.runLightTaskWithProvider(
+          {
+            agentId: target.agentId,
+            model: target.model,
+            preferredProvider,
+            missingOfficialSignIn,
+          },
+          (providerLaunch) => options.run(runtime, target, providerLaunch),
+        )
+      },
     })
   }
 
@@ -25447,6 +25487,7 @@ export class SessionManager {
       const { value: title } = await this.runLightTask({
         preferredAgentId: agentId,
         preferredModel: modelOf(live.thread.session.config),
+        preferredProvider: live.record.provider ?? null,
         inspect: (id) => {
           const info = inspectLightAgent(this.deps.agents, id)
           if (info !== null && id === agentId) {
@@ -25456,9 +25497,9 @@ export class SessionManager {
         },
         ensureReady: (id) =>
           id === agentId ? Promise.resolve(runtime) : this.deps.agents.ensureReady(id),
-        run: async (writer, chosen) => {
+        run: async (writer, chosen, providerLaunch) => {
           if (this.stopped) return null
-          return this.askTitle(writer, chosen.model, message, language)
+          return this.askTitle(writer, chosen.model, message, language, providerLaunch)
         },
       })
       if (this.stopped || title === null) return
@@ -25493,8 +25534,11 @@ export class SessionManager {
         const { value: title } = await this.runLightTask({
           preferredAgentId: source.agentId,
           preferredModel,
-          run: async (writer, chosen) =>
-            usableTitle(await this.askTitle(writer, chosen.model, message, language ?? null)),
+          preferredProvider: source.provider ?? null,
+          run: async (writer, chosen, providerLaunch) =>
+            usableTitle(
+              await this.askTitle(writer, chosen.model, message, language ?? null, providerLaunch),
+            ),
         })
         if (title) return title
       } catch (error) {
@@ -25518,6 +25562,7 @@ export class SessionManager {
     model: LightTarget['model'],
     message: UserContent[],
     language?: string | null,
+    providerLaunch?: SessionProviderLaunchSpec,
   ): Promise<string> {
     await mkdir(this.deps.reportsDir, { recursive: true })
     const constraints = this.sessionTitleConstraints()
@@ -25528,6 +25573,7 @@ export class SessionManager {
       language: language ?? this.hostTitleLanguage(),
       ...(constraints ? { constraints } : {}),
       log: (line) => this.deps.diagnostics.log('warn', line),
+      ...(providerLaunch ? { providerLaunch } : {}),
     })
   }
 
@@ -25583,7 +25629,8 @@ export class SessionManager {
       const { value: localized } = await this.runLightTask({
         preferredAgentId: agentId,
         preferredModel: modelOf(live.thread.session.config),
-        run: async (writer, chosen) => {
+        preferredProvider: live.record.provider ?? null,
+        run: async (writer, chosen, providerLaunch) => {
           if (this.stopped) return null
           await mkdir(this.deps.reportsDir, { recursive: true })
           const constraints = this.sessionTitleConstraints()
@@ -25594,6 +25641,7 @@ export class SessionManager {
             language,
             ...(constraints ? { constraints } : {}),
             log: (line) => this.deps.diagnostics.log('warn', line),
+            ...(providerLaunch ? { providerLaunch } : {}),
           })
         },
       })
@@ -25702,7 +25750,8 @@ export class SessionManager {
       const result = await this.runLightTask({
         preferredAgentId: record.agentId,
         preferredModel: sessionModel,
-        run: async (writer, chosen) => {
+        preferredProvider: record.provider ?? null,
+        run: async (writer, chosen, providerLaunch) => {
           if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
           await mkdir(this.deps.reportsDir, { recursive: true })
           const constraints = this.sessionTitleConstraints()
@@ -25713,6 +25762,7 @@ export class SessionManager {
             language: language ?? this.hostTitleLanguage(),
             ...(constraints ? { constraints } : {}),
             log: (line) => this.deps.diagnostics.log('warn', line),
+            ...(providerLaunch ? { providerLaunch } : {}),
           })
         },
       })
@@ -37812,7 +37862,11 @@ export class SessionManager {
   private async createWorktree(
     projectPath: string,
     request: Parameters<WorktreeManager['create']>[1],
-    first: { agentId: AgentId; options?: Record<string, string | boolean> },
+    first: {
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      provider?: SessionProviderView | null
+    },
     message: UserContent[] | null,
   ): Promise<WorktreeRecord> {
     const manager = this.deps.worktrees
@@ -37825,11 +37879,17 @@ export class SessionManager {
       manager.settings(projectPath).waitForSetup &&
       titleMessageText(message).trim() !== ''
     ) {
+      const resolvedProvider = this.resolveInitialProvider(
+        first.agentId,
+        first.provider,
+        first.options,
+      )
       const naming = new BranchNaming(
         this.writeBranchSlug(
           first.agentId,
           this.startModel(first.agentId, first.options ?? {}),
           message,
+          resolvedProvider.provider,
         ),
       )
       const { type, issue } = request
@@ -37849,18 +37909,21 @@ export class SessionManager {
     preferredAgentId: AgentId,
     preferredModel: string | null,
     message: UserContent[],
+    preferredProvider?: SessionProviderView | null,
   ): Promise<string | null> {
     try {
       const { value } = await this.runLightTask({
         preferredAgentId,
         preferredModel,
-        run: async (runtime, target) => {
+        preferredProvider: preferredProvider ?? null,
+        run: async (runtime, target, providerLaunch) => {
           await mkdir(this.deps.reportsDir, { recursive: true })
           return writeBranchSlug(runtime, {
             dir: this.deps.reportsDir,
             model: target.model,
             message,
             log: (line) => this.deps.diagnostics.log('warn', line),
+            ...(providerLaunch ? { providerLaunch } : {}),
           })
         },
       })

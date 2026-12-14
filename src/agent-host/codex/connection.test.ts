@@ -4897,6 +4897,109 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(nativeOpened.sessionId).not.toBe('')
   })
 
+  it('updates cached seen.settings.model on resumeSession when providerLaunch switches model (#5532)', async () => {
+    const { server, connection } = await connect()
+    const makeLaunch = (model: string) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model,
+        config: {
+          model_provider: 'kettu_custom',
+          model,
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    })
+
+    const opened = await connection.newSession('/project', {
+      providerLaunch: makeLaunch('gpt-6.2-sol'),
+    })
+    const firstTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      model: 'gpt-6.2-sol',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({ model: 'gpt-6.2-sol' }),
+      }),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await firstTurn
+
+    // Close and resume the same thread with a different model under the same custom provider.
+    await connection.closeSession(opened.sessionId)
+    const resumed = await connection.resumeSession(opened.sessionId, '/project', {
+      providerLaunch: makeLaunch('gpt-6.3-astra'),
+    })
+    expect(resumed.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.3-astra')
+
+    const secondTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      model: 'gpt-6.3-astra',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({ model: 'gpt-6.3-astra' }),
+      }),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await secondTurn
+  })
+
+  it('allows hidden title sessions with providerLaunch without requiring codex login (#5545)', async () => {
+    const { server, connection } = await connect()
+    server.on('account/read', () => ({ account: null, requiresOpenaiAuth: true }))
+
+    await expect(connection.newSession('/tmp/titles', { hidden: 'titles' })).rejects.toMatchObject({
+      kind: 'auth_required',
+    })
+
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model: 'custom-gpt-5-mini',
+        config: {
+          model_provider: 'kettu_custom',
+          model: 'custom-gpt-5-mini',
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    }
+
+    const opened = await connection.newSession('/tmp/titles', {
+      hidden: 'titles',
+      providerLaunch,
+    })
+    expect(opened.sessionId).not.toBe('')
+    expect(server.sent('thread/start').at(-1)).toMatchObject({
+      ephemeral: true,
+      modelProvider: 'kettu_custom',
+      model: 'custom-gpt-5-mini',
+    })
+  })
+
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
     const { server, connection } = await connect()
     const extra = ['/code/kettu-cloud', '/code/kettu-ios']
