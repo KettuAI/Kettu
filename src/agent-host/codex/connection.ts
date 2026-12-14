@@ -123,6 +123,7 @@ import { readCodexGeneratedImage } from './generated-image'
 import {
   childThreads,
   childTurnEffect,
+  isReservedCodexTitle,
   normalizeSubagentTitle,
   subagentPathTitle,
   ThreadMapper,
@@ -1496,7 +1497,7 @@ export class CodexConnection implements AgentConnection {
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     const parentId = subagentParentId(response.thread)
-    if (parentId) {
+    if (parentId && parentId !== response.thread.id) {
       this.learnChild(response.thread.id, parentId)
       const title = subagentTitle(response.thread)
       if (title) {
@@ -1658,13 +1659,13 @@ export class CodexConnection implements AgentConnection {
       if (firstUserText === null && item.type === 'userMessage') {
         firstUserText = firstUserItemText(item.content)
       }
-      for (const child of childThreads(item)) {
+      for (const child of childThreads(item, record.id)) {
         this.learnChild(child, record.id)
         if (!children.includes(child)) children.push(child)
       }
       const hydrated = await this.hydrateGeneratedImage(record.id, codexHome, item)
       const target = this.targets.get(record.id)
-      if (target) target.apply(record.mapper.replay(hydrated, target.context()))
+      if (target) target.apply(record.mapper.replay(hydrated, target.context(), record.id))
     }
     return { children, thread, firstUserText }
   }
@@ -2639,7 +2640,7 @@ export class CodexConnection implements AgentConnection {
       case 'item/started':
       case 'item/completed': {
         const item = p.item as ThreadItem
-        for (const child of childThreads(item)) {
+        for (const child of childThreads(item, threadId)) {
           this.learnChild(child, threadId)
         }
         if (method === 'item/completed' && item.type === 'plan')
@@ -2727,7 +2728,7 @@ export class CodexConnection implements AgentConnection {
 
   private threadStarted(thread: Thread | undefined): void {
     const parentId = thread ? subagentParentId(thread) : null
-    if (!thread || !parentId) return
+    if (!thread || !parentId || parentId === thread.id) return
     this.learnChild(thread.id, parentId)
     const title = subagentTitle(thread)
     if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
@@ -3908,7 +3909,7 @@ function listedTitle(thread: Thread): string | null {
     const collapsed = titleWithoutAhead(unwrapSubagentNotification(title))
       .replace(/\s+/g, ' ')
       .trim()
-    if (collapsed !== '') return collapsed
+    if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
   }
   return null
 }

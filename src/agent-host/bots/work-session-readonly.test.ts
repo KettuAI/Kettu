@@ -26,6 +26,7 @@ import {
   type BotRequest,
   type BotView,
   type BotWorkPermissionAnswer,
+  type BotWorkVisibility,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
@@ -228,7 +229,11 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function createSessionHarness() {
+  function createSessionHarness(options?: {
+    onSummary?: (summary: SessionSummary) => void
+    onBotWorkVisibilityChanged?: (sessionId: string, visibility: BotWorkVisibility) => void
+    cancelStopReason?: StopReason
+  }) {
     let acpSeq = 1
     const targets = new Map<string, SessionTarget>()
     const attentionEvents: Array<{ sessionId: string; kind: string }> = []
@@ -245,7 +250,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       answer: BotWorkPermissionAnswer
     }> = []
 
-    let releasePrompt: (() => void) | null = null
+    let releasePrompt: ((reason?: StopReason) => void) | null = null
     let rejectPrompt: ((error: Error) => void) | null = null
     let promptCalls = 0
     const configs = new Map<string, ConfigOption[]>()
@@ -299,10 +304,10 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         promptCalls++
         return new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
           (resolve, reject) => {
-            releasePrompt = () => {
+            releasePrompt = (reason: StopReason = 'end_turn') => {
               releasePrompt = null
               rejectPrompt = null
-              resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+              resolve({ stopReason: reason, tokens: null, models: [] })
             }
             rejectPrompt = (error: Error) => {
               releasePrompt = null
@@ -313,7 +318,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         )
       },
       cancel: async () => {
-        releasePrompt?.()
+        releasePrompt?.(options?.cancelStopReason ?? 'end_turn')
       },
       closeSession: async () => {},
     }
@@ -331,6 +336,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     }
     const events = new Proxy(
       {
+        summary: (summary: SessionSummary, portIds?: readonly string[]) => {
+          if (!portIds) options?.onSummary?.(summary)
+        },
         attention: (sessionId: string, kind: string) => {
           attentionEvents.push({ sessionId, kind })
         },
@@ -368,6 +376,10 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       } as unknown as AgentManager,
       projects: {
         list: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
+        find: (folder: string) =>
+          folder === projectDir
+            ? { path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }
+            : undefined,
         resolveDirectory: async (folder: string) => folder,
         add: async (folder: string) => {
           addedProjects.push(folder)
@@ -405,6 +417,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         answeredEscalated.push({ mainSessionId, requestId, answer })
         return { optionId: 'allow-once', kind: 'allow_once' }
       },
+      ...(options?.onBotWorkVisibilityChanged
+        ? { onBotWorkVisibilityChanged: options.onBotWorkVisibilityChanged }
+        : {}),
     })
     managers.push(sessions)
     return {
@@ -756,6 +771,189 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       await expect(h.sessions.assertUserRetryableBotWork(workId)).rejects.toMatchObject({
         code: 'restricted',
       })
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('keeps reworked and stop-resumed bot_work running across addPrompt and setBotWorkVisibility summaries (#5710, #5801)', async () => {
+    const botManagerRef: { current: BotManager | null } = { current: null }
+    const mainMessages: Array<{ sessionId: string; text: string; kettu?: boolean }> = []
+    let latestReply: string | null = 'Turn 1 reply'
+
+    const h = createSessionHarness({
+      cancelStopReason: 'cancelled',
+      onSummary: (summary) => {
+        void botManagerRef.current?.onLocalSessionUpdate({
+          sessionId: summary.id,
+          status: summary.status,
+          permissionCount: summary.permissionCount,
+          error: summary.lastTurn?.error ?? null,
+          branch: summary.branch,
+          archivedAt: summary.archivedAt,
+          origin: summary.origin,
+          workPending: summary.workPending === true,
+          lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+          lastTurnReason: summary.lastTurn?.reason ?? null,
+          interrupted: summary.interrupted ?? null,
+        })
+      },
+      onBotWorkVisibilityChanged: (workSessionId, visibility) => {
+        botManagerRef.current?.onWorkVisibilityChanged(workSessionId, visibility)
+      },
+    })
+    await h.sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      homeDir: tmpDir,
+      hostName: () => 'Test Mac',
+      settings: makeSettings,
+      projects: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        createMainSession: (params) => h.sessions.createBotMainSession(params),
+        createWorkSession: (params) => h.sessions.createBotWorkSession(params),
+        sendMessage: async (sid, content, opts) => {
+          const text = content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n')
+          mainMessages.push({ sessionId: sid, text, kettu: opts?.kettu })
+        },
+        readLatestReply: async () => latestReply,
+        archiveSession: async (sid) => {
+          await h.sessions.archive(sid, true)
+        },
+        deleteSession: async (sid) => {
+          await h.sessions.delete(sid)
+        },
+        botRefOf: (sid) => h.sessions.botRefOf(sid),
+        workState: (sid) => {
+          if (!h.sessions.has(sid)) return null
+          const summary = h.sessions.summary(sid)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: summary.lastTurn?.error ?? null,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
+            workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+          }
+        },
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => h.sessions.summary(sid).status === 'running',
+        refreshRelease: (sid) => h.sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    botManagerRef.current = botManager
+
+    try {
+      await botManager.load()
+      const bot = await botManager.create({
+        name: 'Dev',
+        handle: 'dev-rework',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'commands' }],
+      })
+      const { sessionId: mainId } = await botManager.sendMain({
+        botId: bot.id,
+        text: 'Kick off task',
+      })
+
+      const request = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        title: 'Build feature',
+        prompt: 'Turn 1',
+        source: { kind: 'main', sessionId: mainId, hostId: null },
+      })
+      const workId = request.sessionId!
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      // 1. Finish Turn 1 -> request transitions to delivered and sends 1 completion report.
+      h.finishPrompt()
+      await vi.waitFor(() =>
+        expect(
+          mainMessages.filter((m) => m.kettu && m.text.includes('[Bot work report')),
+        ).toHaveLength(1),
+      )
+      expect((await botManager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+        'delivered',
+      )
+
+      // 2. Follow-up rework: addPrompt fires a pre-openTurn ready summary synchronously before
+      // openTurn marks the session running, and setBotWorkVisibility toggles visibility mid-turn.
+      latestReply = null
+      const rearm1 = await botManager.rearmForRework(null, workId)
+      expect(rearm1).not.toBeNull()
+      await h.sessions.sendFromTool(workId, 'Turn 2 follow-up', undefined, false)
+      await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      h.sessions.setBotWorkVisibility(workId, 'project')
+      await new Promise((resolve) => setTimeout(resolve, 35))
+
+      const runningTurn2 = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(runningTurn2.status).toBe('running')
+      expect(runningTurn2.visibility).toBe('project')
+      expect(
+        mainMessages.filter((m) => m.kettu && m.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+
+      // 3. Stop Turn 2 -> request becomes cancelled; resuming via sendFromTool keeps it running
+      // and delivers the final report once Turn 3 completes.
+      const stopId = botManager.beginSessionStop({
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionId: workId,
+        cascade: true,
+      })
+      await h.sessions.stopFromTool(workId, true)
+      await botManager.finishSessionStop({
+        stopId,
+        callerSessionId: mainId,
+        targetHostId: null,
+        sessionIds: [workId],
+        cascade: true,
+      })
+      expect((await botManager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+        'cancelled',
+      )
+
+      const rearm2 = await botManager.rearmForRework(null, workId)
+      expect(rearm2).not.toBeNull()
+      await h.sessions.sendFromTool(workId, 'Turn 3 after stop', undefined, false)
+      await vi.waitFor(() => expect(h.promptCallCount()).toBe(3))
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      await new Promise((resolve) => setTimeout(resolve, 35))
+
+      const runningTurn3 = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(runningTurn3.status).toBe('running')
+      expect(
+        mainMessages.filter((m) => m.kettu && m.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+
+      latestReply = 'Turn 3 completed cleanly'
+      h.finishPrompt()
+      await vi.waitFor(() =>
+        expect(
+          mainMessages.filter((m) => m.kettu && m.text.includes('[Bot work report')),
+        ).toHaveLength(2),
+      )
+      const finished = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(finished.status).toBe('delivered')
+      expect(finished.summary).toBe('Turn 3 completed cleanly')
     } finally {
       await botManager.dispose()
     }

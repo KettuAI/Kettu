@@ -15289,6 +15289,7 @@ export class SessionManager {
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const keepTitle =
+      live.record.customTitle !== undefined ||
       live.record.titleSource === 'given' ||
       live.record.titleSource === 'written' ||
       (live.record.origin === 'bot_main' &&
@@ -15486,7 +15487,13 @@ export class SessionManager {
         this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
-        if (live.record.titleSource === 'given' || live.record.titleSource === 'written') break
+        if (
+          live.record.customTitle !== undefined ||
+          live.record.titleSource === 'given' ||
+          live.record.titleSource === 'written'
+        ) {
+          break
+        }
         if (
           live.record.origin === 'bot_main' &&
           !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' })
@@ -15730,8 +15737,10 @@ export class SessionManager {
 
   private applySubagent(parent: Live, effect: Extract<MapperEffect, { kind: 'subagent' }>): void {
     const { agentId } = parent.record
+    if (effect.sessionId === parent.record.acpSessionId) return
     const now = this.now()
     let record = this.findByAcp(agentId, effect.sessionId)
+    if (record && (record.id === parent.id || record.origin !== 'subagent')) return
     if (!record) {
       record = {
         id: randomUUID(),
@@ -15813,7 +15822,11 @@ export class SessionManager {
     }
     const changes: Partial<SessionView> = {}
     const nextInfo = { ...info }
-    if (effect.title !== undefined) changes.title = effect.title
+    const keepChildTitle =
+      child.record.customTitle !== undefined ||
+      child.record.titleSource === 'given' ||
+      child.record.titleSource === 'written'
+    if (effect.title !== undefined && !keepChildTitle) changes.title = effect.title
     if (effect.description !== undefined) {
       nextInfo.description = effect.description
       child.record.description = effect.description
