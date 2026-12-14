@@ -967,6 +967,11 @@ export interface IpcInvokeContract {
     args: [sessionId: string, engine: SessionBrowserEngine]
     result: ExternalBrowserSessionState
   }
+  /** Switches a session directly to a specific connected browser extension profile. */
+  'browser:set-session-extension-instance': {
+    args: [sessionId: string, instanceId: string]
+    result: ExternalBrowserSessionState
+  }
   /** Lists open Chrome tabs for the user's own share-tab picker UI (never exposed to agents). */
   'browser:external-chrome-tabs': {
     args: [sessionId: string]
@@ -1875,6 +1880,11 @@ export interface KettuApi {
     setSessionEngine(
       sessionId: string,
       engine: SessionBrowserEngine,
+    ): Promise<ExternalBrowserSessionState>
+    /** Switches a session directly to a specific connected browser extension profile. */
+    setSessionExtensionInstance(
+      sessionId: string,
+      instanceId: string,
     ): Promise<ExternalBrowserSessionState>
     /** Lists open user Chrome tabs strictly for the user's share-tab picker UI. */
     externalChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]>

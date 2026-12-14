@@ -692,6 +692,8 @@ const api: KettuApi = {
     externalDisconnect: () => invoke('browser:external-disconnect'),
     externalSessionState: (id) => invoke('browser:external-session-state', id),
     setSessionEngine: (id, engine) => invoke('browser:set-session-engine', id, engine),
+    setSessionExtensionInstance: (id, instanceId) =>
+      invoke('browser:set-session-extension-instance', id, instanceId),
     externalChromeTabs: (id) => invoke('browser:external-chrome-tabs', id),
     externalShareTab: (id, targetId) => invoke('browser:external-share-tab', id, targetId),
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),

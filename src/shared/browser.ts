@@ -996,7 +996,15 @@ export function idleDetachMs(mode: BrowserIdleDetachMode): number | null {
 }
 
 export type ExternalDesktopBrowserId =
-  'chrome' | 'chrome-beta' | 'chrome-canary' | 'edge' | 'brave' | 'arc' | 'vivaldi' | 'chromium'
+  | 'chrome'
+  | 'chrome-beta'
+  | 'chrome-canary'
+  | 'edge'
+  | 'brave'
+  | 'arc'
+  | 'dia'
+  | 'vivaldi'
+  | 'chromium'
 
 /** 宿主进程或浏览器扩展可上报的已知规范化外部浏览器标识集合。 */
 export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
@@ -1007,6 +1015,7 @@ export const KNOWN_EXTERNAL_EXTENSION_BROWSER_IDS = [
   'edge',
   'brave',
   'arc',
+  'dia',
   'vivaldi',
   'chromium',
   'opera',
@@ -1028,6 +1037,7 @@ export const EXTERNAL_EXTENSION_BROWSER_NAMES: Record<KnownExternalExtensionBrow
   edge: 'Microsoft Edge',
   brave: 'Brave',
   arc: 'Arc',
+  dia: 'Dia',
   vivaldi: 'Vivaldi',
   chromium: 'Chromium',
   opera: 'Opera',
@@ -1062,6 +1072,7 @@ export function inferExternalBrowserIdFromName(
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
   if (/\barc\b/.test(lower)) return 'arc'
+  if (/\bdia\b/.test(lower)) return 'dia'
   if (lower.includes('opera')) return 'opera'
   if (lower.includes('chromium')) return 'chromium'
   if (lower.includes('chrome')) {

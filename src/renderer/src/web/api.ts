@@ -1064,6 +1064,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         error: null,
       }),
       setSessionEngine: () => unsupported('switch the browser engine'),
+      setSessionExtensionInstance: () => unsupported('select a browser extension profile'),
       externalChromeTabs: async () => [],
       externalShareTab: () => unsupported('share a Chrome tab'),
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),

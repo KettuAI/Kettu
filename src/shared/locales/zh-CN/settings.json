@@ -1078,7 +1078,7 @@
       "portReady": "远程调试已开启",
       "installed": "已安装",
       "notInstalled": "未检测到",
-      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
+      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
     },
     "externalSafety": {
       "isolateTabs": {

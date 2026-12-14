@@ -85,6 +85,7 @@ export function nativeMessagingTargets(env: NativeHostEnv): BrowserManifestTarge
       ['edge', 'Microsoft Edge', join(appSupport, 'Microsoft Edge')],
       ['brave', 'Brave', join(appSupport, 'BraveSoftware', 'Brave-Browser')],
       ['arc', 'Arc', join(appSupport, 'Arc', 'User Data')],
+      ['dia', 'Dia', join(appSupport, 'Dia', 'User Data')],
       ['vivaldi', 'Vivaldi', join(appSupport, 'Vivaldi')],
       ['chromium', 'Chromium', join(appSupport, 'Chromium')],
     ]

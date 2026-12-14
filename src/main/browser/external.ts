@@ -830,6 +830,51 @@ export class ExternalBrowserManager {
     return state
   }
 
+  /** Switches a session directly to a specific connected browser extension profile (user-initiated). */
+  setSessionExtensionInstance(sessionId: string, instanceId: string): ExternalBrowserSessionState {
+    const conn = this.extensionServer.getConnection(instanceId)
+    if (!conn || !conn.alive || conn.instanceId !== instanceId) {
+      throw new Error('Selected browser extension profile is not connected')
+    }
+    const previousEngine = this.engineOf(sessionId)
+    const session = this.ensureSession(sessionId)
+    const previousInstanceId = previousEngine === 'extension' ? session.extensionInstanceId : null
+    if (
+      previousEngine !== 'extension' ||
+      (previousInstanceId !== null && previousInstanceId !== conn.instanceId)
+    ) {
+      this.releaseExternalOverlay(sessionId)
+    }
+    this.clearIdleTimer(sessionId)
+    this.sessionModes.set(sessionId, 'extension')
+    if (previousEngine !== 'extension') {
+      // Clear stale Chrome direct tab references when entering extension mode.
+      session.ownedTabs = session.ownedTabs.filter((id) => parseExtensionTabId(id) !== null)
+      session.sharedTabs = session.sharedTabs.filter((id) => parseExtensionTabId(id) !== null)
+    }
+    session.extensionInstanceId = conn.instanceId
+    // User explicitly picked this profile in the UI, so subsequent agent calls in this session
+    // do not prompt again for cross-profile access to this same target.
+    session.allowedTargets.add(conn.instanceId)
+    this.activeExtensionSessionId = sessionId
+
+    const currentBelongsToTarget =
+      session.agentTab !== null &&
+      parseExtensionTabId(session.agentTab)?.instanceId === conn.instanceId
+    if (!currentBelongsToTarget) {
+      const matchingTab =
+        session.ownedTabs.find((id) => parseExtensionTabId(id)?.instanceId === conn.instanceId) ??
+        session.sharedTabs.find((id) => parseExtensionTabId(id)?.instanceId === conn.instanceId) ??
+        null
+      this.setAgentTab(session, matchingTab)
+    }
+
+    const state = this.sessionState(sessionId)
+    this.deps.onSessionState(state)
+    this.syncExtensionStates()
+    return state
+  }
+
   /** Probes installed Chromium browsers, Chrome 144+ port readiness, and connected extensions. */
   async status(): Promise<ExternalBrowserStatus> {
     const [detectedBrowsers, discovered] = await Promise.all([

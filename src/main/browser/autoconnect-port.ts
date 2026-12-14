@@ -111,6 +111,13 @@ export function chromiumBrowserSpecs(env: AutoConnectEnv): ChromiumBrowserSpec[]
         supportsAutoConnect: false,
       },
       {
+        id: 'dia',
+        name: 'Dia',
+        userDataDirs: [join(support, 'Dia', 'User Data')],
+        apps: apps('Dia.app'),
+        supportsAutoConnect: false,
+      },
+      {
         id: 'vivaldi',
         name: 'Vivaldi',
         userDataDirs: [join(support, 'Vivaldi')],

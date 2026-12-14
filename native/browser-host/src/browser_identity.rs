@@ -15,6 +15,7 @@ pub enum BrowserId {
     Edge,
     Brave,
     Arc,
+    Dia,
     Vivaldi,
     Chromium,
     Opera,
@@ -31,6 +32,7 @@ impl BrowserId {
             BrowserId::Edge => "edge",
             BrowserId::Brave => "brave",
             BrowserId::Arc => "arc",
+            BrowserId::Dia => "dia",
             BrowserId::Vivaldi => "vivaldi",
             BrowserId::Chromium => "chromium",
             BrowserId::Opera => "opera",
@@ -132,9 +134,12 @@ pub fn classify_macos_bundle_id(bundle_id: &str) -> Option<BrowserId> {
     if lower == "com.brave.browser" || lower.starts_with("com.brave.browser.") {
         return Some(BrowserId::Brave);
     }
-    // 精确匹配 Arc，避免将 The Browser Company 的其它应用（如 Dia）误归为 Arc。
+    // 精确区分 The Browser Company 旗下的 Arc 与 Dia，避免相互误归或波及同前缀未知应用。
     if lower == "company.thebrowser.browser" || lower.starts_with("company.thebrowser.browser.") {
         return Some(BrowserId::Arc);
+    }
+    if lower == "company.thebrowser.dia" || lower.starts_with("company.thebrowser.dia.") {
+        return Some(BrowserId::Dia);
     }
     if lower == "org.chromium.chromium" || lower.starts_with("org.chromium.chromium.") {
         return Some(BrowserId::Chromium);
@@ -382,7 +387,17 @@ pub fn classify_executable_path(path_or_name: &str) -> Option<BrowserId> {
         return Some(BrowserId::Arc);
     }
 
-    // 5. Opera（含 Opera GX / Beta / Developer）
+    // 5. Dia（严格匹配，避免 `dia` 子串误伤 media / dialog / obsidian / nvidia 等应用或用户名）
+    if file_stem == "dia"
+        || file_stem.starts_with("dia helper")
+        || relevant.iter().any(|seg| {
+            seg == "dia.app" || seg == "dia helper.app" || seg.starts_with("thebrowsercompany.dia")
+        })
+    {
+        return Some(BrowserId::Dia);
+    }
+
+    // 6. Opera（含 Opera GX / Beta / Developer）
     if file_stem == "opera"
         || file_stem.starts_with("opera-")
         || file_stem.starts_with("opera ")
@@ -896,6 +911,16 @@ mod tests {
             Some(BrowserId::Arc)
         );
         assert_eq!(
+            classify_executable_path("/Applications/Dia.app/Contents/MacOS/Dia"),
+            Some(BrowserId::Dia)
+        );
+        assert_eq!(
+            classify_executable_path(
+                "/Applications/Dia.app/Contents/Frameworks/Dia Framework.framework/Versions/1.61/Helpers/Dia Helper.app/Contents/MacOS/Dia Helper"
+            ),
+            Some(BrowserId::Dia)
+        );
+        assert_eq!(
             classify_executable_path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
             Some(BrowserId::Chromium)
         );
@@ -1015,13 +1040,33 @@ mod tests {
             ),
             Some(BrowserId::Arc)
         );
+        assert_eq!(
+            classify_executable_path(
+                r"C:\Program Files\WindowsApps\TheBrowserCompany.Dia_1.61.0.0_x64__abc\Dia.exe"
+            ),
+            Some(BrowserId::Dia)
+        );
     }
 
     #[test]
     fn resists_username_and_unknown_browser_false_positives() {
-        // 用户名含 arc / google / vivaldi 不得误判未知浏览器。
+        // 用户名含 arc / dia / google / vivaldi 不得误判未知浏览器。
         assert_eq!(
-            classify_executable_path("/Users/marcus/Applications/Dia.app/Contents/MacOS/Dia"),
+            classify_executable_path("/Users/marcus/Applications/Zen.app/Contents/MacOS/Zen"),
+            None
+        );
+        assert_eq!(
+            classify_executable_path(
+                "/Users/diana/Applications/Wavebox.app/Contents/MacOS/Wavebox"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_executable_path("/Applications/Obsidian.app/Contents/MacOS/Obsidian"),
+            None
+        );
+        assert_eq!(
+            classify_executable_path("/Applications/MediaPlayer.app/Contents/MacOS/MediaPlayer"),
             None
         );
         assert_eq!(
@@ -1037,12 +1082,16 @@ mod tests {
         assert_eq!(classify_executable_path("chrome.exe"), None);
         assert_eq!(classify_executable_path("/usr/bin/wavebox"), None);
 
-        // 用户名含 arc 时仍正确识别真正的 Vivaldi。
+        // 用户名含 arc 时仍正确识别真正的 Vivaldi 与 Dia。
         assert_eq!(
             classify_executable_path(
                 "/Users/marcus/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"
             ),
             Some(BrowserId::Vivaldi)
+        );
+        assert_eq!(
+            classify_executable_path("/Users/marcus/Applications/Dia.app/Contents/MacOS/Dia"),
+            Some(BrowserId::Dia)
         );
     }
 
@@ -1089,8 +1138,16 @@ mod tests {
             classify_macos_bundle_id("company.thebrowser.Browser"),
             Some(BrowserId::Arc)
         );
-        // Dia 与 Arc 同属 company.thebrowser，不得误判为 Arc。
-        assert_eq!(classify_macos_bundle_id("company.thebrowser.dia"), None);
+        // Dia 与 Arc 同属 company.thebrowser，各归其类，不得互误或波及未知前缀。
+        assert_eq!(
+            classify_macos_bundle_id("company.thebrowser.dia"),
+            Some(BrowserId::Dia)
+        );
+        assert_eq!(
+            classify_macos_bundle_id("company.thebrowser.dia.helper"),
+            Some(BrowserId::Dia)
+        );
+        assert_eq!(classify_macos_bundle_id("company.thebrowser.other"), None);
         assert_eq!(
             classify_macos_bundle_id("org.chromium.Chromium"),
             Some(BrowserId::Chromium)
@@ -1152,15 +1209,31 @@ mod tests {
             HostBrowserDetection::Known(BrowserId::Vivaldi)
         );
 
+        // Dia 进程链准确识别为 Dia，不会误落入 Arc 或 Unknown。
+        let mut dia_chain: HashMap<u32, ProcessSnapshot> = HashMap::new();
+        dia_chain.insert(
+            350,
+            ProcessSnapshot {
+                parent_pid: Some(1),
+                exe_path: Some("/Applications/Dia.app/Contents/MacOS/Dia".to_string()),
+                fallback_name: Some("Dia".to_string()),
+                bundle_id: Some("company.thebrowser.dia".to_string()),
+            },
+        );
+        assert_eq!(
+            resolve_browser_from_chain(350, |pid| dia_chain.get(&pid).cloned()),
+            HostBrowserDetection::Known(BrowserId::Dia)
+        );
+
         // 未知浏览器不会越级穿透到上游进程，而是明确返回 Unknown。
         let mut unknown_chain: HashMap<u32, ProcessSnapshot> = HashMap::new();
         unknown_chain.insert(
             400,
             ProcessSnapshot {
                 parent_pid: Some(399),
-                exe_path: Some("/Applications/Dia.app/Contents/MacOS/Dia".to_string()),
-                fallback_name: Some("Dia".to_string()),
-                bundle_id: Some("company.thebrowser.dia".to_string()),
+                exe_path: Some("/Applications/Wavebox.app/Contents/MacOS/Wavebox".to_string()),
+                fallback_name: Some("Wavebox".to_string()),
+                bundle_id: Some("com.bookry.wavebox".to_string()),
             },
         );
         unknown_chain.insert(

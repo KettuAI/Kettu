@@ -1080,7 +1080,7 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chrome, Edge, Brave and Arc (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
+      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
     },
     "externalSafety": {
       "isolateTabs": {

@@ -248,6 +248,23 @@
   white-space: nowrap;
 }
 
+.k-ext-menu-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+
+.k-ext-menu-id {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+
 .k-ext-switcher__caret {
   flex: none;
   color: var(--text-tertiary);

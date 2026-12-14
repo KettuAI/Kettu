@@ -108,6 +108,32 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     expect(detected.find((entry) => entry.id === 'vivaldi')?.devToolsActivePortFound).toBe(true)
   })
 
+  it('detects Dia on macOS as an installed extension-only browser without enabling auto-connect', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-dia-'))
+    dirs.push(home)
+    const diaDir = join(home, 'Library', 'Application Support', 'Dia', 'User Data')
+    await mkdir(diaDir, { recursive: true })
+    await writeFile(join(diaDir, 'DevToolsActivePort'), '51299\n/devtools/browser/dia-1\n')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+    const detected = await detectDesktopBrowsers(env)
+    const dia = detected.find((entry) => entry.id === 'dia')
+    expect(dia).toMatchObject({
+      id: 'dia',
+      name: 'Dia',
+      installed: true,
+      userDataDir: diaDir,
+      supportsAutoConnect: false,
+    })
+    expect(await findActivePort(env, 'dia')).toBeNull()
+  })
+
   it('discovers Vivaldi DevToolsActivePort on Windows and Linux', async () => {
     const winHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-win-'))
     const linuxHome = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-linux-'))
