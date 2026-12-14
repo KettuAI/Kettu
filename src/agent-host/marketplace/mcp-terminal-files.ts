@@ -8,8 +8,14 @@ import { applyEdits, modify, parse as parseJsonc, type ParseError } from 'jsonc-
 import { parse as parseToml, patch as patchToml } from '@decimalturn/toml-patch'
 import type { HarnessId } from '@shared/agents'
 import { MCP_BRIDGE_NAME } from '@shared/mcp-bridge'
-import type { McpTerminalApp } from '@shared/mcp-terminal'
-import { McpConfigError, object, type ConfigLayout } from './mcp-config'
+import { redactMcpPreviewUrlsInText, type McpTerminalApp } from '@shared/mcp-terminal'
+import {
+  jsonLineColumn,
+  McpConfigError,
+  object,
+  tomlConfigError,
+  type ConfigLayout,
+} from './mcp-config'
 
 export type TerminalFormat = 'json' | 'toml'
 type Dictionary = Record<string, unknown>
@@ -39,17 +45,25 @@ export function parseTerminalText(text: string, format: TerminalFormat): Diction
     parsed = parseJsonc(text, errors, { allowTrailingComma: true })
     const error = errors[0]
     if (error) {
-      throw new McpConfigError('invalid-json', text.slice(0, error.offset).split('\n').length)
+      const { line, column } = jsonLineColumn(text, error.offset)
+      throw new McpConfigError('invalid-json', line, column)
     }
   } else {
     try {
       parsed = parseToml(text)
-    } catch {
-      throw new McpConfigError('invalid-toml')
+    } catch (error) {
+      throw tomlConfigError(error, 'parse')
     }
   }
   const config = object(parsed)
-  if (!config) throw new McpConfigError('invalid-server')
+  if (!config) {
+    throw new McpConfigError(
+      'invalid-server',
+      undefined,
+      undefined,
+      'MCP configuration root must be an object or table',
+    )
+  }
   return config
 }
 
@@ -92,7 +106,14 @@ export function serversAt(config: Dictionary, key: readonly string[]): Dictionar
   const value = valueAt(config, key)
   if (value === undefined) return {}
   const map = object(value)
-  if (!map) throw new McpConfigError('invalid-server')
+  if (!map) {
+    throw new McpConfigError(
+      'invalid-server',
+      undefined,
+      undefined,
+      `Expected "${key.join('.')}" to be an object or table`,
+    )
+  }
   return map
 }
 
@@ -258,7 +279,11 @@ function editToml(text: string, container: readonly string[], edits: readonly En
       if (value === undefined) delete servers[name]
       else servers[name] = value
     }
-    next = patchToml(next, updated)
+    try {
+      next = patchToml(next, updated)
+    } catch (error) {
+      throw tomlConfigError(error, 'patch')
+    }
   }
   for (const { name, value } of added) {
     const table = object(value)
@@ -348,7 +373,8 @@ export function maskedServers(
     .sort((a, b) => b.length - a.length)
   const mask = (value: unknown): unknown => {
     if (typeof value === 'string') {
-      return values.reduce((text, secret) => text.split(secret).join('••••'), value)
+      const redacted = redactMcpPreviewUrlsInText(value)
+      return values.reduce((text, secret) => text.split(secret).join('••••'), redacted)
     }
     if (Array.isArray(value)) return value.map(mask)
     const map = object(value)

@@ -512,6 +512,7 @@ import {
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
+  formatMcpTerminalError,
   isTerminalTarget,
   MCP_TERMINAL_APPS,
   terminalApp,
@@ -6089,8 +6090,10 @@ export class AgentHost {
       return await run()
     } catch (error) {
       if (error instanceof HostError) throw error
-      if (error instanceof McpTerminalStale) throw new HostError('conflict', error.message)
-      throw new HostError('unavailable', (error as Error).message)
+      if (error instanceof McpTerminalStale) {
+        throw new HostError('conflict', formatMcpTerminalError(error))
+      }
+      throw new HostError('unavailable', formatMcpTerminalError(error))
     }
   }
 
@@ -8991,7 +8994,8 @@ export class AgentHost {
         this.mcpTerminalCall(() => this.mcpTerminal.drifts(target)),
       'market.mcpTerminalResolve': ({ target, choices }) =>
         this.mcpTerminalCall(() => this.mcpTerminal.resolve(target, choices)),
-      'market.mcpTerminalBackups': ({ target }) => this.mcpTerminal.backups(target),
+      'market.mcpTerminalBackups': ({ target }) =>
+        this.mcpTerminalCall(() => this.mcpTerminal.backups(target)),
       'market.mcpTerminalRestore': ({ target, backupId }) =>
         this.mcpTerminalCall(() => this.mcpTerminal.restore(target, backupId)),
       'market.previewMcp': ({ text }, { portId }) => this.previewMcp(text, portId),

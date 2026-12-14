@@ -14,7 +14,10 @@ import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
 import type { McpConfigSource } from '@shared/mcp-discovery'
 import {
+  formatMcpTerminalError,
   MCP_TERMINAL_APPS,
+  redactMcpPreviewUrl,
+  redactMcpPreviewUrlsInText,
   terminalApp,
   type McpTerminalApp,
   type McpTerminalBackup,
@@ -195,17 +198,20 @@ export function terminalLedgerFile(dataPath: string, log: LogFn): JsonFile<Ledge
   })
 }
 
-/** What an entry runs or connects to, for the dialogs; values written in it masked. */
+/** What an entry runs or connects to, for the dialogs; values and URL secrets masked. */
 function describe(configured: ConfiguredMcp | null, raw: unknown): string {
   const spec = configured?.spec
   if (!spec) {
     const entry = object(raw)
-    return typeof entry?.url === 'string' ? entry.url : ''
+    const rawUrl = entry?.url ?? entry?.httpUrl ?? entry?.serverUrl
+    return typeof rawUrl === 'string' ? redactMcpPreviewUrl(rawUrl) : ''
   }
-  if (spec.type === 'http') return spec.url
   const secrets = Object.values(configured.secrets)
+  const maskLiterals = (text: string): string =>
+    secrets.reduce((out, secret) => (secret ? out.split(secret).join('••••') : out), text)
+  if (spec.type === 'http') return maskLiterals(redactMcpPreviewUrl(spec.url))
   const words = [spec.command, ...spec.args].map((word) =>
-    secrets.reduce((text, secret) => (secret ? text.split(secret).join('••••') : text), word),
+    maskLiterals(redactMcpPreviewUrlsInText(word)),
   )
   return words.join(' ')
 }
@@ -309,7 +315,10 @@ export class McpTerminal {
 
   private async load(): Promise<Ledger> {
     this.ledger ??= await this.deps.ledger.load().catch((error: unknown) => {
-      this.deps.log('warn', `Could not read the terminal MCP record: ${(error as Error).message}`)
+      this.deps.log(
+        'warn',
+        `Could not read the terminal MCP record: ${formatMcpTerminalError(error)}`,
+      )
       return { version: 1 as const, agents: {} }
     })
     return this.ledger
@@ -350,14 +359,46 @@ export class McpTerminal {
   private async read(id: McpTerminalTarget, target?: Target): Promise<Reading> {
     const owner = await this.owner(id)
     const file = await this.fileFor(id, target)
-    if (!file) throw new McpConfigError('unreadable')
+    if (!file) {
+      throw new McpConfigError(
+        'unreadable',
+        undefined,
+        undefined,
+        'No MCP configuration file was found for this target',
+      )
+    }
     const format = terminalFormat(file.layout)
-    if (!format) throw new McpConfigError('unreadable')
-    const read = await readTextIfExists(file.path)
+    if (!format) {
+      throw new McpConfigError(
+        'unreadable',
+        undefined,
+        undefined,
+        'This MCP configuration file format cannot be updated automatically',
+      )
+    }
+    let read: string | null
+    try {
+      read = await readTextIfExists(file.path)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new McpConfigError('permission')
+      }
+      if (code === 'EISDIR') {
+        throw new McpConfigError('not-file')
+      }
+      throw new McpConfigError('unreadable', undefined, undefined, formatMcpTerminalError(error))
+    }
     const text = read ?? ''
     const config = parseTerminalText(text, format)
     const container = serversKey(config, file.layout)
-    if (!container) throw new McpConfigError('invalid-server')
+    if (!container) {
+      const detail =
+        file.layout === 'codex'
+          ? 'Array-style [[mcp_servers]] entries in Codex config.toml cannot be updated automatically'
+          : 'Unsupported MCP server configuration layout'
+      throw new McpConfigError('invalid-server', undefined, undefined, detail)
+    }
     return {
       owner,
       file,
@@ -711,7 +752,7 @@ export class McpTerminal {
         } catch (error) {
           this.deps.log(
             'warn',
-            `Could not update ${targetId}'s MCP file: ${(error as Error).message}`,
+            `Could not update ${targetId}'s MCP file: ${formatMcpTerminalError(error)}`,
           )
         }
       }
