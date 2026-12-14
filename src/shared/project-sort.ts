@@ -1,4 +1,4 @@
-import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
+import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import { partitionProjectsByGroup, type ProjectGroup } from './project-groups'
 import type { TaskSummary } from './workflow'
 
@@ -125,8 +125,7 @@ export function summarizeProjectActivity(
             node.own.running ||
             isActivelyRunning(summary) ||
             summary.status === 'starting' ||
-            isWaitingBackground(summary) ||
-            Boolean(summary.stillRunning) ||
+            hasActiveBackgroundWork(summary) ||
             node.own.permissionCount > 0
           ) {
             running = true
@@ -146,8 +145,7 @@ export function summarizeProjectActivity(
             node.own.running ||
             isActivelyRunning(summary) ||
             summary.status === 'starting' ||
-            isWaitingBackground(summary) ||
-            Boolean(summary.stillRunning)
+            hasActiveBackgroundWork(summary)
           ) {
             running = true
           }
@@ -161,8 +159,7 @@ export function summarizeProjectActivity(
           !away &&
           (isActivelyRunning(agent) ||
             agent.status === 'starting' ||
-            isWaitingBackground(agent) ||
-            Boolean(agent.stillRunning))
+            hasActiveBackgroundWork(agent))
         ) {
           running = true
         }

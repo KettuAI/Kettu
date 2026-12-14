@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type NoProject,
   type PinnedSessionSortMode,
   type Project,
@@ -337,8 +337,7 @@ function isLiveActiveNode(summary: SessionSummary): boolean {
     summary.status === 'awaiting_permission' ||
     summary.interrupted != null ||
     isActivelyRunning(summary) ||
-    isWaitingBackground(summary) ||
-    Boolean(summary.stillRunning)
+    hasActiveBackgroundWork(summary)
   )
 }
 
@@ -383,8 +382,7 @@ function isRunningNowCandidate(summary: SessionSummary): boolean {
     summary.status === 'awaiting_permission' ||
     isActivelyRunning(summary) ||
     summary.status === 'starting' ||
-    isWaitingBackground(summary) ||
-    summary.stillRunning != null ||
+    hasActiveBackgroundWork(summary) ||
     Boolean(summary.interrupted)
   )
 }

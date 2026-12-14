@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next'
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type SessionSummary,
   type SessionUsageItem,
 } from '@shared/agent-host'
@@ -97,7 +97,7 @@ export function familyMemberStatus(
   if (summary.status === 'failed' || summary.attention === 'error') return 'error'
   if (summary.status === 'auth_required') return 'auth'
   if (isActivelyRunning(summary)) return 'running'
-  if (isWaitingBackground(summary) || Boolean(summary.stillRunning)) return 'background'
+  if (hasActiveBackgroundWork(summary)) return 'background'
   if (summary.status === 'starting') return 'starting'
   if (!isCurrent && summary.attention === 'unread' && summary.origin !== 'subagent') return 'unread'
   return 'idle'

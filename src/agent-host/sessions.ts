@@ -20939,23 +20939,42 @@ export class SessionManager {
     if (status !== 'ready' && status !== 'running' && status !== 'awaiting_permission') {
       return null
     }
+    const hasSwarm = Boolean(live.thread.session.swarm)
+    const subagents = this.workingSubagents(live).length
+    const workingSwarmMembers =
+      live.thread.session.swarm?.members.filter(
+        (member) => member.role !== 'coordinator' && member.state === 'working',
+      ).length ?? 0
+    const activeSubagents = Math.max(subagents, workingSwarmMembers)
+
     let commands = 0
     let monitors = 0
     let scheduled = 0
+    let passiveDaemons = 0
     for (const task of live.thread.session.background ?? []) {
       if (task.status !== 'running') continue
       if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++
       else if (task.kind === 'monitor') monitors++
-      else commands++
+      else if (
+        (task.daemon === true && !task.schedule) ||
+        (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
+      ) {
+        passiveDaemons++
+      } else {
+        commands++
+      }
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
-    const subagents = this.workingSubagents(live).length
-    if (commands + monitors + totalScheduled + subagents === 0) {
-      return idleWaiting ? { commands: 0, subagents: 0, reportsBack: true, unnamed: true } : null
+    if (commands + monitors + totalScheduled + activeSubagents === 0) {
+      if (!idleWaiting) return null
+      if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
+        return null
+      }
+      return { commands: 0, subagents: 0, reportsBack: true, unnamed: true }
     }
     return {
       commands,
-      subagents,
+      subagents: activeSubagents,
       ...(monitors > 0 ? { monitors } : {}),
       ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
       reportsBack: idleWaiting || live.connection?.reportsBack === true,
@@ -27507,8 +27526,8 @@ export class SessionManager {
     let listedDaemonScheduled = 0
     for (const task of live.thread.session.background ?? []) {
       if (task.status !== 'running') continue
-      if (task.schedule?.daemon === true) {
-        if (task.schedule.mode === 'timer' || task.schedule.mode === 'cron') {
+      if (task.daemon === true || task.schedule?.daemon === true) {
+        if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') {
           listedDaemonScheduled++
         }
         continue

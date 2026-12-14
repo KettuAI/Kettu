@@ -1,8 +1,8 @@
 // Pure sidebar collapsed-folder status aggregation and visible-order helpers.
 
 import {
+  hasActiveBackgroundWork,
   isActivelyRunning,
-  isWaitingBackground,
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
@@ -102,11 +102,7 @@ function isBackgroundRunningSummary(
   >,
 ): boolean {
   if (summary.archivedAt != null || isFailedSummary(summary)) return false
-  return (
-    isWaitingBackground(summary) ||
-    summary.workPending === true ||
-    hasActiveStillRunning(summary.stillRunning)
-  )
+  return summary.workPending === true || hasActiveBackgroundWork(summary)
 }
 
 function isRunningSubagentWithoutWait(
@@ -270,7 +266,7 @@ export function collectCollapsedFolderStatus(
       if (!isFailedSummary(summary)) {
         if (hasActiveStillRunning(summary.stillRunning)) {
           backgroundItems.push(summary.stillRunning)
-        } else if (isWaitingBackground(summary) || summary.workPending === true) {
+        } else if (hasActiveBackgroundWork(summary) || summary.workPending === true) {
           hasUnnamedBackground = true
         }
       }
@@ -278,7 +274,7 @@ export function collectCollapsedFolderStatus(
         if (agent.archivedAt != null || isFailedSummary(agent)) continue
         if (hasActiveStillRunning(agent.stillRunning)) {
           backgroundItems.push(agent.stillRunning)
-        } else if (isWaitingBackground(agent) || agent.workPending === true) {
+        } else if (hasActiveBackgroundWork(agent) || agent.workPending === true) {
           hasUnnamedBackground = true
         }
       }

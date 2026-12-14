@@ -2,7 +2,7 @@
 // multi-host `agentInbox` store reducer, blocking-only sidebar badge counter, open/done list
 // ordering and grouping, Running Now task projection, and keyboard shortcut resolution.
 
-import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
+import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import { agentInboxToneOf, type AgentInboxItem, type AgentInboxTone } from './agent-inbox'
 import {
   botChatOfSession,
@@ -460,8 +460,7 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       if (!isBotWorkProjectVisible(summary, bot)) continue
     }
     const running = isActivelyRunning(summary) || summary.status === 'starting'
-    const bg =
-      !running && !waiting && (isWaitingBackground(summary) || summary.stillRunning != null)
+    const bg = !running && !waiting && hasActiveBackgroundWork(summary)
     const paused = !waiting && !running && !bg && Boolean(summary.interrupted)
     if (!waiting && !running && !bg && !paused) continue
 
