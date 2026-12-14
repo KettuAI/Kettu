@@ -260,6 +260,196 @@ describe('Windows shell detection and App Execution Aliases', () => {
     expect(shell).toEqual({ file: 'C:\\Tools\\nu.exe', args: [], name: 'nu' })
     expect(findOnPath).not.toHaveBeenCalled()
   })
+
+  it('resolves git-bash.exe override to console bin\\bash.exe with login args and cwd/PATH env (#5867)', async () => {
+    const { entries, log } = createLog()
+    const findOnPath = vi.fn(async () => MSI_PWSH)
+    const existing = new Set(['c:\\program files\\git\\bin\\bash.exe'])
+    const shell = await resolveShell(
+      'win32',
+      { SystemRoot: 'C:\\Windows' },
+      'C:\\Program Files\\Git\\git-bash.exe',
+      findOnPath,
+      log,
+      { isFile: async (filePath) => existing.has(filePath.toLowerCase()) },
+    )
+
+    expect(shell).toEqual({
+      file: 'C:\\Program Files\\Git\\bin\\bash.exe',
+      args: ['--login', '-i'],
+      name: 'bash',
+      env: { CHERE_INVOKING: '1', MSYS2_PATH_TYPE: 'inherit' },
+    })
+    expect(findOnPath).not.toHaveBeenCalled()
+    expect(entries).toContainEqual({
+      level: 'info',
+      message: 'Resolved Windows git-bash.exe launcher to console bash.exe',
+      data: {
+        override: 'C:\\Program Files\\Git\\git-bash.exe',
+        file: 'C:\\Program Files\\Git\\bin\\bash.exe',
+      },
+    })
+  })
+
+  it('falls back to usr\\bin\\bash.exe when git-bash.exe lacks bin\\bash.exe, and normalizes quoted bash overrides', async () => {
+    const findOnPath = vi.fn(async () => MSI_PWSH)
+    const usrOnly = new Set(['d:\\tools\\git\\usr\\bin\\bash.exe'])
+    const fromGui = await resolveShell(
+      'win32',
+      { SystemRoot: 'C:\\Windows' },
+      '"D:/Tools/Git/git-bash.exe"',
+      findOnPath,
+      undefined,
+      { isFile: async (filePath) => usrOnly.has(filePath.toLowerCase()) },
+    )
+    expect(fromGui).toEqual({
+      file: 'D:\\Tools\\Git\\usr\\bin\\bash.exe',
+      args: ['--login', '-i'],
+      name: 'bash',
+      env: { CHERE_INVOKING: '1', MSYS2_PATH_TYPE: 'inherit' },
+    })
+
+    const quotedBash = await resolveShell(
+      'win32',
+      { SystemRoot: 'C:\\Windows' },
+      '"D:/Tools/Git/usr/bin/bash.exe"',
+      findOnPath,
+      undefined,
+      { isFile: async (filePath) => usrOnly.has(filePath.toLowerCase()) },
+    )
+    expect(quotedBash).toEqual({
+      file: 'D:\\Tools\\Git\\usr\\bin\\bash.exe',
+      args: ['--login', '-i'],
+      name: 'bash',
+      env: { CHERE_INVOKING: '1', MSYS2_PATH_TYPE: 'inherit' },
+    })
+  })
+
+  it('throws clear diagnostic errors when an explicit Windows Git Bash override is missing', async () => {
+    const findOnPath = vi.fn(async () => MSI_PWSH)
+    await expect(
+      resolveShell(
+        'win32',
+        { SystemRoot: 'C:\\Windows' },
+        'D:\\Missing\\Git\\git-bash.exe',
+        findOnPath,
+        undefined,
+        { isFile: async () => false },
+      ),
+    ).rejects.toThrow(/git-bash\.exe.*console bash\.exe/i)
+
+    await expect(
+      resolveShell(
+        'win32',
+        { SystemRoot: 'C:\\Windows' },
+        'D:\\Missing\\Git\\bin\\bash.exe',
+        findOnPath,
+        undefined,
+        { isFile: async () => false },
+      ),
+    ).rejects.toThrow(/not found.*D:\\Missing\\Git\\bin\\bash\.exe/i)
+  })
+
+  it('keeps legacy WSL System32\\bash.exe free of --login flags and MSYS2 env vars', async () => {
+    const findOnPath = vi.fn(async () => MSI_PWSH)
+    const shell = await resolveShell(
+      'win32',
+      { SystemRoot: 'C:\\Windows' },
+      'C:\\Windows\\System32\\bash.exe',
+      findOnPath,
+      undefined,
+      { isFile: async () => true },
+    )
+    expect(shell).toEqual({
+      file: 'C:\\Windows\\System32\\bash.exe',
+      args: [],
+      name: 'bash',
+    })
+  })
+
+  it('resolves Windows 11 Windows Terminal default Git Bash profile when no Kettu override is set (#5867)', async () => {
+    const { entries, log } = createLog()
+    const findOnPath = vi.fn(async () => MSI_PWSH)
+    const wtSettingsPath =
+      'C:\\Users\\alice\\AppData\\Local\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\\settings.json'
+    const wtJson = `{
+      // Default terminal set to Git Bash
+      "defaultProfile": "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}",
+      "profiles": {
+        "list": [
+          {
+            "guid": "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}",
+            "name": "Git Bash",
+            "commandline": "\\"%PROGRAMFILES%\\\\Git\\\\bin\\\\bash.exe\\" -i -l",
+          }
+        ]
+      }
+    }`
+    const existing = new Set(['c:\\program files\\git\\bin\\bash.exe'])
+    const shell = await resolveShell(
+      'win32',
+      {
+        SystemRoot: 'C:\\Windows',
+        ProgramFiles: 'C:\\Program Files',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+      },
+      null,
+      findOnPath,
+      log,
+      {
+        isFile: async (filePath) => existing.has(filePath.toLowerCase()),
+        readFile: async (filePath) =>
+          filePath.toLowerCase() === wtSettingsPath.toLowerCase() ? wtJson : null,
+      },
+    )
+
+    expect(shell).toEqual({
+      file: 'C:\\Program Files\\Git\\bin\\bash.exe',
+      args: ['--login', '-i'],
+      name: 'bash',
+      env: { CHERE_INVOKING: '1', MSYS2_PATH_TYPE: 'inherit' },
+    })
+    expect(findOnPath).not.toHaveBeenCalled()
+    expect(entries.some((entry) => entry.message.includes('Windows Terminal Git Bash'))).toBe(true)
+  })
+
+  it('warns and falls back to pwsh when Windows Terminal default Git Bash binary is missing', async () => {
+    const { entries, log } = createLog()
+    const findOnPath = vi.fn(async (program: string) => (program === 'pwsh.exe' ? MSI_PWSH : null))
+    const wtSettingsPath =
+      'C:\\Users\\alice\\AppData\\Local\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\\settings.json'
+    const shell = await resolveShell(
+      'win32',
+      {
+        SystemRoot: 'C:\\Windows',
+        LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+      },
+      null,
+      findOnPath,
+      log,
+      {
+        isFile: async () => false,
+        readFile: async (filePath) =>
+          filePath.toLowerCase() === wtSettingsPath.toLowerCase()
+            ? JSON.stringify({
+                defaultProfile: '{git}',
+                profiles: {
+                  list: [
+                    {
+                      guid: '{git}',
+                      name: 'Git Bash',
+                      commandline: 'D:\\Removed\\Git\\bin\\bash.exe',
+                    },
+                  ],
+                },
+              })
+            : null,
+      },
+    )
+
+    expect(shell).toEqual({ file: MSI_PWSH, args: [], name: 'pwsh' })
+    expect(entries.some((entry) => entry.level === 'warn')).toBe(true)
+  })
 })
 
 describe('probeWindowsAppExecutionAlias', () => {

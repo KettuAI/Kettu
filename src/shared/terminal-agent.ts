@@ -102,6 +102,8 @@ export type TerminalCall =
 /** A terminal as the agent sees it. */
 export interface AgentTerminal {
   id: string
+  /** The shell running in this terminal, such as "bash", "pwsh", "powershell", or "zsh". */
+  shell?: string
   /** What it runs or last ran, or the shell's name. */
   title: string
   /** The name its tab shows in place of the title, and who gave it; null for none. */

@@ -1244,6 +1244,8 @@ export interface HostSettings {
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
   scratchRoot?: string | null
+  /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
+  terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in

@@ -5192,4 +5192,18 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
     expect(enHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
     expect(zhHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
   })
+
+  it('forwards terminal.shellPath to hostSettings and notifies agent-host on terminal changes (#5867)', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').terminalShellPath).toBeNull()
+    expect(reachesHost(new Set(['terminal']))).toBe(true)
+
+    store.setShellPath('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(hostSettings(store.get(), 'en').terminalShellPath).toBe(
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+    )
+
+    store.update({ terminal: { shellPath: null } })
+    expect(hostSettings(store.get(), 'en').terminalShellPath).toBeNull()
+  })
 })

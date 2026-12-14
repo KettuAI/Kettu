@@ -215,6 +215,7 @@ import {
   restoreOrder,
   withAgyModes,
 } from './agy-access'
+import { readWindowsEnv, shellKindForPath } from '@shared/windows-shell'
 import {
   AgySessionGrants,
   AgyUserAskRules,
@@ -1108,6 +1109,13 @@ export class AcpConnection implements AgentConnection {
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
             : undefined
+          const evalPlatform = this.hooks.platform ?? (process.platform as Platform)
+          const evalShell: 'posix' | 'powershell' =
+            evalPlatform === 'win32'
+              ? shellKindForPath(readWindowsEnv(this.hooks.env ?? {}, 'SHELL'), 'win32') === 'posix'
+                ? 'posix'
+                : 'powershell'
+              : 'posix'
           agyDecision = fullAccess
             ? { action: 'allow', source: 'always' }
             : evaluateAgyPermission(asked, {
@@ -1116,6 +1124,8 @@ export class AcpConnection implements AgentConnection {
                 allowed: this.autoAllowed.get(ctx.params.sessionId),
                 sessionGrants: agyGrants,
                 userAskRules,
+                platform: evalPlatform,
+                shell: evalShell,
                 agentHome: this.hooks.home,
                 agyAppDataDir: this.agyAppDataDirs.get(rootId),
               })
@@ -1131,6 +1141,8 @@ export class AcpConnection implements AgentConnection {
               cwd,
               autoMode: false,
               allowed: this.autoAllowed.get(ctx.params.sessionId),
+              platform: evalPlatform,
+              shell: evalShell,
               agentHome: this.hooks.home,
               agyAppDataDir: this.agyAppDataDirs.get(rootId),
             })
