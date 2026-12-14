@@ -57,7 +57,6 @@ describe('Claude native side-chat boundary framing', () => {
       hooks: {
         traffic: () => {},
         account: () => {},
-        signInEnds: () => {},
         ignored: () => {},
         log: () => {},
       },

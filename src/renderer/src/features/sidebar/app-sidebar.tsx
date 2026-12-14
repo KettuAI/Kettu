@@ -176,7 +176,6 @@ import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInLabel, useNotices } from './notices'
-import { SignInEndCard } from './sign-in-end-card'
 import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
 import {
   NoProjectMenuItems,
@@ -2174,12 +2173,11 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
 }
 
 /**
- * The cards over the account row: the web client's insecure page, agents that need sign-in, a
- * sign-in that ends soon, the offer to turn remote access on and one update card for Kettu and the
- * harnesses, never stacked.
+ * The cards over the account row: the web client's insecure page, agents that need sign-in, the
+ * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
  */
 export function SidebarNotices() {
-  const { signIn, signInEnd } = useNotices()
+  const { signIn } = useNotices()
   const { card, items, batch } = useUpdates()
   const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
@@ -2190,7 +2188,6 @@ export function SidebarNotices() {
     <>
       {insecure && <InsecureCard />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
-      {signInEnd && <SignInEndCard card={signInEnd} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {fleet ? (
@@ -2199,14 +2196,7 @@ export function SidebarNotices() {
         card && <UpdateCardView card={card} items={items} batch={batch} />
       )}
       <StarCard
-        blocked={
-          insecure ||
-          signIn.length > 0 ||
-          !!signInEnd ||
-          !!offer ||
-          idleBots.length > 0 ||
-          hasUpdateCard
-        }
+        blocked={insecure || signIn.length > 0 || !!offer || idleBots.length > 0 || hasUpdateCard}
       />
     </>
   )

@@ -55,8 +55,3 @@ export function signInTerminal(status: AgentStatus, command: string): void {
     signInAgent: status.id,
   })
 }
-
-/** The command the agent signs in with in a terminal, when it has one. */
-export function terminalSignInCommand(status: AgentStatus): string | null {
-  return status.authMethods.find((m) => m.type === 'terminal' && m.command)?.command ?? null
-}

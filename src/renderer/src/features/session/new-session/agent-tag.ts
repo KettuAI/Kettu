@@ -6,7 +6,6 @@ import { holdingLimit } from '@shared/plan-limits'
 import type { ConfigOption } from '@shared/thread'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { agentSignInEnd, signInEndSentence } from '@renderer/features/agents/sign-in-end'
 import { limitPhrase, limitShort, limitShortScope, resetDay, resetTime } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
@@ -211,16 +210,8 @@ export function agentTag(
       t('session:newSession.picker.balanceUsedUp'),
     )
   }
-  const end = agentSignInEnd(status, now)
-  if (end?.phase === 'ended') {
-    return tag(t('session:newSession.picker.tag.signInEnded'), 'attention', signInEndSentence(end))
-  }
   const held = holdingLimit(limitsOf(status, options.limits, model), model, now)
-  if (!held) {
-    return end?.phase === 'soon'
-      ? tag(t('session:newSession.picker.tag.signInEnding'), 'attention', signInEndSentence(end))
-      : null
-  }
+  if (!held) return null
   const limit = plain(held.limit)
   const window = limitShort(limit)
   const scope = limitShortScope(limit)

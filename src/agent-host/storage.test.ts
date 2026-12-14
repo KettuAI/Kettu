@@ -2055,7 +2055,7 @@ describe('the host files', () => {
       version: 1,
       agents: { 'claude-code': { account: { ...account, tier: '5x' }, limits: [] } },
     })
-    // When a subscription sign-in ends is kept as a time, and dropped as anything else.
+    // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
       parseAgentsFile({
@@ -2067,7 +2067,7 @@ describe('the host files', () => {
     ).toEqual({
       version: 1,
       agents: {
-        'claude-code': { account: { ...account, signInEnds: ends }, limits: [] },
+        'claude-code': { account, limits: [] },
         codex: { account, limits: [] },
       },
     })
