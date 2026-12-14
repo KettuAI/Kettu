@@ -1070,7 +1070,14 @@
     "webhookDeleteButton": "Delete…",
     "webhookProjectOptional": "Project (optional)",
     "webhookProjectNewHint": "Without one, it works in {{name}}'s workspace.",
-    "webhookNewNote": "Calls reach {{home}} through Kettu's servers, so it must be signed in to a Kettu account."
+    "webhookNewNote": "Calls reach {{home}} through Kettu's servers, so it must be signed in to a Kettu account.",
+    "webhookRelayName": "Webhook ingress relay",
+    "webhookRelayHint": "Choose which self-hosted relay receives external webhook calls. Switching updates external webhook URLs.",
+    "webhookRelayAuto": "Auto (first supported self-hosted relay)",
+    "webhookRelayAutoHint": "Automatically uses the highest-priority enabled self-hosted relay that supports webhooks",
+    "webhookRelaySupported": "Supports webhooks",
+    "webhookRelayUnsupported": "Webhooks not advertised — upgrade kettu-relay",
+    "webhookRelayDisabled": "Disabled in Relay settings"
   },
   "picker": {
     "label": "Agent and model: {{agent}}, {{model}}",

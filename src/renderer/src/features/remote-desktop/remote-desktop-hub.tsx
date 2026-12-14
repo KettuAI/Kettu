@@ -17,9 +17,8 @@ import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import {
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   type RemoteDesktopHostStatus,
-  type RemoteDesktopRouteKind,
 } from '@shared/remote-desktop'
-import { isLocalHost } from '@shared/remote/address'
+import { isHostOnCommunityRelay } from '@shared/remote/relay-ui-model'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Switch } from '@renderer/components/ui/switch'
@@ -27,14 +26,19 @@ import { toast } from '@renderer/components/ui/toast'
 import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AddHostDialog } from '@renderer/features/settings/host-add'
-import { connectionText, platformName, routeName } from '@renderer/features/settings/host-text'
+import {
+  connectionText,
+  mainRelayOrigin,
+  platformName,
+  routeName,
+} from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { useCornered } from '@renderer/features/shell/corner'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import {
   disconnectRemoteDesktopSession,
   isRemoteDesktopSessionAlive,
@@ -70,18 +74,6 @@ function formatDuration(startedAt: number, endedAt: number | null, now: number):
   const min = Math.floor(sec / 60)
   const rem = sec % 60
   return rem > 0 ? `${min}m ${rem}s` : `${min}m`
-}
-
-function hostRouteKind(host: OtherHost): RemoteDesktopRouteKind {
-  if (host.ssh) return 'ssh'
-  if (host.connection.state === 'online') {
-    if ('peer' in host.connection) return 'p2p'
-    if ('address' in host.connection) {
-      return isLocalHost(host.connection.address.host) ? 'lan-direct' : 'direct'
-    }
-    return host.connection.own ? 'own-relay' : 'relay'
-  }
-  return 'relay'
 }
 
 export function RemoteDesktopHub() {
@@ -611,9 +603,10 @@ function DesktopHostRow({
   ts: ReturnType<typeof useTranslation<'settings'>>['t']
 }) {
   const { t } = useTranslation('remoteDesktop')
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const away = isAway(host.connection)
-  const route = hostRouteKind(host)
-  const officialRelayOnly = !away && route === 'relay'
+  const communityRelayOnly =
+    !away && isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
   const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
   const isPaused = session?.phase === 'paused'
 
@@ -629,7 +622,7 @@ function DesktopHostRow({
   else if (!status.permissionsReady) unavailableHint = t('entry.permissionLocalHint')
 
   const metaParts: string[] = [platformName(host.platform)]
-  if (!away) metaParts.push(routeName(ts, host))
+  if (!away) metaParts.push(routeName(ts, host, relayNodes))
   if (status && status.displays.length > 0) {
     metaParts.push(t('hub.hosts.displays', { count: status.displays.length }))
   }
@@ -637,7 +630,7 @@ function DesktopHostRow({
     ? away
       ? `${platformName(host.platform)} · ${unavailableHint}`
       : `${metaParts.join(' · ')} · ${unavailableHint}`
-    : officialRelayOnly
+    : communityRelayOnly
       ? `${metaParts.join(' · ')} · ${t('hub.hosts.p2pHint')}`
       : metaParts.join(' · ')
 
@@ -655,7 +648,7 @@ function DesktopHostRow({
               : t('hub.state.agentActive', { agent: status.agentOperator.agentName }),
             tone: 'attention' as const,
           }
-        : !away && ready && officialRelayOnly
+        : !away && ready && communityRelayOnly
           ? { label: t('hub.state.p2pNeeded'), tone: 'warning' as const }
           : !away && ready
             ? { label: t('hub.state.ready'), tone: 'neutral' as const }
@@ -665,7 +658,7 @@ function DesktopHostRow({
     ? t('hub.actions.resume')
     : sessionAlive
       ? t('hub.actions.return')
-      : officialRelayOnly
+      : communityRelayOnly
         ? t('hub.actions.connectP2p')
         : t('hub.actions.connect')
 

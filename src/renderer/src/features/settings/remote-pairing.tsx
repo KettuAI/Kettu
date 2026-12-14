@@ -270,6 +270,13 @@ export function CodeBody({
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
   const directWeb = useSettingsStore((s) => s.settings.remote.direct.web)
   const ownRelay = useRemoteStore((s) => s.status?.relay?.own ?? null)
+  const ownRelays = useRemoteStore((s) => s.status?.relay?.ownRelays ?? null)
+  const activeOwnRelays =
+    ownRelays && ownRelays.length > 0
+      ? ownRelays.filter((entry) => entry.enabled !== false)
+      : ownRelay
+        ? [ownRelay]
+        : []
   const cloudOff = useCloudOffHere()
   const waitingLink = target === 'app' && !cloudOff && waiting ? waiting.link : null
   const waitingExpires = waiting?.expiresAt ?? null
@@ -295,7 +302,7 @@ export function CodeBody({
 
   const shortCode =
     target === 'app' && !cloudOff && appLink && minted?.link === appLink ? minted.code : null
-  const browsers = browserLinks(appLink, own, !cloudOff, ownRelay, directWeb)
+  const browsers = browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
   const browser = browsers.find((b) => b.address === chosen) ?? browsers[0] ?? null
   const browserUnavailable = target === 'browser' && appLink !== null && browsers.length === 0
   const link = target === 'browser' ? (browser?.link ?? null) : appLink
@@ -371,7 +378,12 @@ export function CodeBody({
         ) : (
           <p>
             {t('remote.pair.scan')} {t('remote.pair.otherComputer')}
-            {ownRelay && <> {t('remote.pair.ownRelay', { host: relayHostName(ownRelay.url) })}</>}
+            {activeOwnRelays.length === 1 && (
+              <> {t('remote.pair.ownRelay', { host: relayHostName(activeOwnRelays[0]!.url) })}</>
+            )}
+            {activeOwnRelays.length > 1 && (
+              <> {t('remote.pair.ownRelaysMany', { count: activeOwnRelays.length })}</>
+            )}
           </p>
         )}
       </div>

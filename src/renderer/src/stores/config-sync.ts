@@ -14,11 +14,13 @@ import { formatStorageBytes } from './remote-data-services'
 
 export {
   buildSyncBackendOptions,
+  isOwnRelaySyncBackendId,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   listInstalledPluginBackends,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
+  parseOwnRelaySyncBackendId,
   resolveFreePluginBackendRowState,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,

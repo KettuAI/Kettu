@@ -23,6 +23,7 @@ export type HostFeature = keyof Pick<
   | 'ownRelay'
   | 'computerUse'
   | 'dualRelay'
+  | 'multiRelay'
   | 'relayMeasure'
   | 'diagnostics'
   | 'remoteDataControl'

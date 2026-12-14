@@ -1,5 +1,5 @@
-// The relay in Settings › Remote access: host-side automatic official regions status summary,
-// latency probing, and the direct connections' switch.
+// The relay in Settings › Remote access: host-side cloud region status drawers,
+// latency probing, and the direct connections' switches.
 
 import { useState } from 'react'
 import {
@@ -40,12 +40,13 @@ export function RetryRelay() {
     <>
       <ControlError error={error} />
       <SetButton
+        size="sm"
         disabled={busy}
         icon={
           busy ? (
             <TurnDots phase="working" className="size-3" />
           ) : (
-            <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />
+            <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
           )
         }
         onClick={() => {
@@ -61,8 +62,8 @@ export function RetryRelay() {
   )
 }
 
-/** Triggers a fresh latency probe across all official relay regions on the host. */
-export function MeasureRelays() {
+/** Triggers a fresh latency probe across all enabled relays on the host. */
+export function MeasureRelays({ label }: { label?: string }) {
   const { api } = useHostScope()
   const { t } = useTranslation('settings')
   const canMeasure = useHostHas('relayMeasure') !== false
@@ -90,7 +91,7 @@ export function MeasureRelays() {
             .catch((e: unknown) => setError(errorMessage(e)))
         }}
       >
-        {busy ? t('hosts.relayNodes.probing') : t('remote.relay.measure')}
+        {busy ? t('hosts.relayNodes.probing') : (label ?? t('remote.relay.measure'))}
       </SetButton>
     </>
   )
@@ -101,12 +102,34 @@ export function RelaySignIn() {
   const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
   if (isWeb || hostId !== null) return null
-  return <SetButton onClick={() => void signIn()}>{t('account.signIn')}</SetButton>
+  return (
+    <SetButton size="sm" onClick={() => void signIn()}>
+      {t('account.signIn')}
+    </SetButton>
+  )
+}
+
+function hasAnyEnabledOwnRelay(remote: {
+  ownRelayEnabled: boolean
+  ownRelays?: readonly { enabled: boolean }[]
+}): boolean {
+  if (remote.ownRelays && remote.ownRelays.length > 0) {
+    return remote.ownRelays.some((entry) => entry.enabled)
+  }
+  return remote.ownRelayEnabled
+}
+
+function hasAnyEnabledCloudRelay(remote: {
+  relay: boolean
+  officialRelay?: boolean
+  communityRelay?: boolean
+}): boolean {
+  return Boolean(remote.officialRelay || remote.communityRelay || remote.relay)
 }
 
 /**
- * 允许同账号设备或同一自建中继上的设备发现这台电脑并请求添加；
- * 只要官方 Kettu 中继（云服务开启时）或自建中继任一开启即可生效。
+ * Allows devices on the same account or self-hosted relay to discover this computer and request
+ * pairing; enabled whenever at least one cloud relay pool (when cloud is on) or own relay is on.
  */
 export function DiscoverableSwitch({ label }: { label: string }) {
   const { hostId, useSettingsStore } = useHostScope()
@@ -115,7 +138,9 @@ export function DiscoverableSwitch({ label }: { label: string }) {
   const cloudOff = useCloudOffHere()
   const checked = useSettingsStore((s) => s.settings.remote.discoverable)
   const hasRelay = useSettingsStore(
-    (s) => (!cloudOff && s.settings.remote.relay) || s.settings.remote.ownRelayEnabled,
+    (s) =>
+      (!cloudOff && hasAnyEnabledCloudRelay(s.settings.remote)) ||
+      hasAnyEnabledOwnRelay(s.settings.remote),
   )
   const [apply, error] = useApply()
   if (readOnly) return <RemoteBooleanPill value={hasRelay && checked} />
@@ -132,10 +157,47 @@ export function DiscoverableSwitch({ label }: { label: string }) {
   )
 }
 
+/** Expandable region node drawer rendered inside a cloud relay pool row (Official or Community). */
+export function RelayNodeDrawer({
+  regions,
+  showMeasure = true,
+}: {
+  regions: readonly RelayRegionStatus[]
+  showMeasure?: boolean
+}) {
+  const { t, i18n } = useTranslation('settings')
+  if (regions.length === 0) {
+    return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
+  }
+  const regionLabel = (entry: RelayRegionStatus): string =>
+    entry.id === 'main'
+      ? t('remote.relay.regionMain')
+      : (localizedRegionName(entry.name, entry.names, i18n.language) ??
+        t('remote.relay.region', { id: entry.id.toUpperCase() }))
+
+  return (
+    <div className="k-relay-drawer">
+      {showMeasure && (
+        <div className="k-relay-drawer__head">
+          <span className="k-relay-drawer__label">{t('remote.relay.drawerRegions')}</span>
+          <MeasureRelays />
+        </div>
+      )}
+      <ul className="k-inset k-list">
+        {regions.map((entry) => (
+          <li key={entry.url} className="k-list__row">
+            <span className="k-list__name">{regionLabel(entry)}</span>
+            <RegionPill relay={entry} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /**
- * Read-only automatic official relay region status summary with compact chips, Probe button, and
- * collapsible full status table. Host-side region selection is always automatic (zero checkboxes
- * or radios) and strictly displays localized region labels without exposing domains or IPs.
+ * Legacy read-only automatic official relay region status summary with compact chips, Probe button,
+ * and collapsible full status table (used for older remote hosts without `multiRelay`).
  */
 export function RelayRegions() {
   const { useRemoteStore } = useHostScope()
@@ -265,8 +327,8 @@ export function DirectSwitch({ label }: { label: string }) {
   const readOnly = isWeb || hostId !== null
   const enabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
   const cloudOff = useCloudOffHere()
-  const own = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
-  // Local mode keeps the owner's own relay, so only the Kettu relay is off there.
+  const own = useSettingsStore((s) => hasAnyEnabledOwnRelay(s.settings.remote))
+  // Local mode keeps the owner's own relay(s), so only cloud relays are off there.
   const free = useRemoteStore((s) => relayInUse(s.status)) && (!cloudOff || own)
   const [apply, error] = useApply()
   if (readOnly) return <RemoteBooleanPill value={!free || enabled} />
@@ -293,7 +355,7 @@ export function DirectWebSwitch({ label }: { label: string }) {
   const directEnabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
   const webEnabled = useSettingsStore((s) => s.settings.remote.direct.web)
   const cloudOff = useCloudOffHere()
-  const own = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
+  const own = useSettingsStore((s) => hasAnyEnabledOwnRelay(s.settings.remote))
   const free = useRemoteStore((s) => relayInUse(s.status)) && (!cloudOff || own)
   const directActive = !free || directEnabled
   const [apply, error] = useApply()

@@ -1788,8 +1788,10 @@ function useDesktopHostsSection(): SectionDef {
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
-  const ownRelayActive = useSettingsStore(
-    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+  const ownRelayActive = useSettingsStore((s) =>
+    s.settings.remote.ownRelays.length > 0
+      ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
+      : s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
   )
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
@@ -1845,7 +1847,7 @@ function useDesktopHostsSection(): SectionDef {
       setting: 'hosts.hosts',
       item: {
         name: hostDisplayName(host),
-        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
+        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes), status?.relayNodes),
       },
       group: list,
       layout: 'custom',
