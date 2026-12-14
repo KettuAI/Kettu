@@ -46,8 +46,8 @@ import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
+import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
-import { Fact } from './agent-parts'
 import {
   CONFIRM,
   ControlError,
@@ -73,7 +73,6 @@ import {
   hostHasDualRelay,
   hostOriginalNameText,
   hostVersionText,
-  isOlderHostVersion,
   mainRelayOrigin,
   platformName,
   renameRemoteHost,
@@ -154,8 +153,6 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
   const dualRelay = hostHasDualRelay(host, mainRelayUrl)
-  const remoteVersion = host.version.trim()
-  const pairedOlder = isOlderHostVersion(remoteVersion, version)
   const [browserOpen, setBrowserOpen] = useState(false)
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (
@@ -272,13 +269,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
-                {remoteVersion && (
-                  <Fact name={t('hosts.page.kettu.name')}>
-                    {pairedOlder
-                      ? t('hosts.page.kettu.older', { version: remoteVersion })
-                      : remoteVersion}
-                  </Fact>
-                )}
+                {!isWeb && <PairedHostKettuRow host={host} />}
               </>
             )}
           </RowGroup>

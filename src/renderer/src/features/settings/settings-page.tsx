@@ -34,6 +34,7 @@ import {
   type HostScope,
 } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   closeSettings,
   openSettings,
@@ -169,6 +170,9 @@ function SettingsLayout({
   // A phone shows one screen at a time: the list, the search over it with its results, or a page.
   const phoneView = searching ? 'results' : shown ? 'page' : 'list'
   const page = sections.find((s) => s.id === active) ?? sections[0]!
+  const hostPage = HOST_SECTIONS.has(page.id)
+  // Another host's values show once it sent them, never the defaults in their place.
+  const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
@@ -189,6 +193,7 @@ function SettingsLayout({
 
   const choose = (id: SettingsPart) => {
     setQuery('')
+    setJump(null)
     openSettings(id)
   }
 
@@ -229,16 +234,19 @@ function SettingsLayout({
         ? view.querySelector<HTMLElement>(`[data-item-row="${left}"]`)
         : null
     if (row) {
-      row.scrollIntoView({ block: 'center' })
+      row.scrollIntoView({
+        block: 'center',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
       setFlash(jump)
       setJump(null)
     } else if (found) {
       found.scrollIntoView({ block: 'center' })
       found.focus({ preventScroll: true })
-    } else if (moved) {
+    } else if (moved && !jump) {
       view.scrollTop = 0
     }
-  }, [active, item, searching, jump])
+  }, [active, item, searching, jump, scope.hostId, waiting, page])
 
   useEffect(() => {
     if (!flash) return
@@ -261,9 +269,6 @@ function SettingsLayout({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const hostPage = HOST_SECTIONS.has(page.id)
-  // Another host's values show once it sent them, never the defaults in their place.
-  const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
   return (
     <>
       <nav

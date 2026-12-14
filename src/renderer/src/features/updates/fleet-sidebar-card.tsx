@@ -1,10 +1,16 @@
 // Sidebar footer card and attached details popover for cross-computer updates.
-// Shares the summary title, sub line, and per-program details with Settings > Computers.
+// Renders pending attention tasks with in-place Retry/Skip controls, jumps to local Settings ›
+// Remote access focused on `fleet-update`, and unmounts ProtectedSurface once dismissed or clear.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  deriveFleetPopoverSections,
+  shouldMountFleetSidebarSurface,
+} from '@shared/fleet-harness-updates'
 import { BrandIcon } from '@renderer/components/brand'
+import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
 import {
   Popover,
@@ -15,33 +21,58 @@ import {
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import {
+  openFleetUpdatesSettings,
+  openHostSettingsItem,
+} from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
+  confirmPendingHostCommands,
   dismissFleetBanner,
+  dismissPendingConfirmHarnesses,
+  reconnectFleetNode,
   resetFleetCompleted,
+  restartFleetNodeNow,
   restartLocalToFinish,
+  retryFleetNode,
+  skipFleetNode,
   startFleetUpdateAllWithHarnesses,
+  syncRemoteHostUpdates,
+  useFleetUpdatesStore,
   type FleetSidebarState,
 } from '@renderer/stores/fleet-updates'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettings } from '@renderer/stores/view'
-import { deriveFleetViewModel, type FleetViewModel } from './fleet-view-model'
+import { deriveFleetViewModel, type FleetTaskItem, type FleetViewModel } from './fleet-view-model'
+import {
+  retryFleetHarnessUpdate,
+  skipFailedFleetHarness,
+  skipFleetHarnessUpdates,
+} from './harness-updates'
 import { CARD_BUTTON } from './update-actions'
 import { UpdateMark } from './update-parts'
 
 const BESIDE_SIDEBAR = 18
 const DONE_AUTO_HIDE_MS = 3500
 const MINUTE = 60_000
+const LOCAL_DISMISS_FALLBACK = '__dismissed__'
 
-/** Single sidebar card for cross-computer updates, opening a per-program details popover beside it. */
+const TASK_DOT_TONE: Record<FleetTaskItem['tone'], string> = {
+  bad: 'bg-danger',
+  warn: 'bg-warning',
+  new: 'bg-(--control-on)',
+}
+
+/** Single sidebar card for cross-computer updates, opening a details & tasks popover beside it. */
 export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const listAsked = useUpdatesStore((s) => s.listAsked)
   const asked = useRef(listAsked)
+  const hadTasksRef = useRef(false)
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
 
   useEffect(() => {
@@ -51,6 +82,22 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   }, [listAsked])
 
   const view = deriveFleetViewModel(fleet, { now, t })
+  const currentKey = fleet.combined.dismissKey ?? LOCAL_DISMISS_FALLBACK
+  const locallyDismissed = dismissedKey !== null && dismissedKey === currentKey
+
+  // Once all pending attention tasks clear out, close the popover and settle the batch so the
+  // ProtectedSurface wrapper unmounts cleanly instead of lingering with reserved footer height.
+  useEffect(() => {
+    if (view.tasks.length > 0) {
+      hadTasksRef.current = true
+      return
+    }
+    if (hadTasksRef.current && view.state === 'done') {
+      hadTasksRef.current = false
+      setOpen(false)
+      resetFleetCompleted()
+    }
+  }, [view.tasks.length, view.state])
 
   // Auto-settle the completion state after a short moment so it fades out cleanly.
   useEffect(() => {
@@ -58,6 +105,27 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
     const timer = setTimeout(resetFleetCompleted, DONE_AUTO_HIDE_MS)
     return () => clearTimeout(timer)
   }, [view.state, open])
+
+  const shouldMount = shouldMountFleetSidebarSurface({
+    shouldShowSidebar: fleet.combined.shouldShowSidebar,
+    viewState: view.state,
+    taskCount: view.tasks.length,
+    programCount: view.programs.length,
+    totalUpdated: fleet.combined.totalUpdated,
+    dismissed: locallyDismissed,
+  })
+
+  if (!shouldMount) return null
+
+  const dismissCard = (resetOnly = false): void => {
+    setOpen(false)
+    setDismissedKey(currentKey)
+    if (resetOnly) {
+      resetFleetCompleted()
+    } else {
+      dismissFleetBanner(fleet.combined.dismissKey, true)
+    }
+  }
 
   let icon: ReactNode
   let titleNode: ReactNode = view.title
@@ -93,7 +161,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           {t('fleet.updateAll')}
         </Button>
       )
-      onClose = () => dismissFleetBanner(fleet.combined.dismissKey, true)
+      onClose = () => dismissCard(false)
       break
     }
 
@@ -151,14 +219,15 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           variant="outline"
           onClick={(event) => {
             event.stopPropagation()
-            openSettings('hosts')
+            setOpen(false)
+            openFleetUpdatesSettings()
           }}
           className={CARD_BUTTON}
         >
           {t('fleet.openComputers')}
         </Button>
       )
-      onClose = () => dismissFleetBanner(fleet.combined.dismissKey, true)
+      onClose = () => dismissCard(false)
       break
 
     default:
@@ -167,7 +236,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           <Glyph icon={Tick02Icon} size={12} />
         </span>
       )
-      onClose = resetFleetCompleted
+      onClose = () => dismissCard(true)
       break
   }
 
@@ -256,8 +325,87 @@ function FleetReviewPopover({
 }) {
   const { t } = useTranslation('updates')
   const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
+  const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
+  const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
   const kettuProgram = view.programs.find((p) => p.id === 'kettu') ?? null
   const highestTargetVersion = kettuProgram?.version ?? fleet.summary.highestTargetVersion
+  const sections = deriveFleetPopoverSections({
+    viewState: view.state,
+    tasks: view.tasks,
+    programs: view.programs,
+    canUpdateAll: view.canUpdateAll,
+    onlyRestartSelf: view.onlyRestartSelf,
+  })
+
+  const openUpdatesSettings = (): void => {
+    onClose()
+    openFleetUpdatesSettings()
+  }
+
+  const runTask = (task: FleetTaskItem): void => {
+    const { action } = task
+    switch (action.kind) {
+      case 'retry-client':
+        void retryFleetNode(action.hostId)
+        return
+      case 'retry-harness':
+        retryFleetHarnessUpdate(action.hostId, action.agentId, action.route)
+        return
+      case 'confirm-commands':
+        onClose()
+        void confirmPendingHostCommands(action.items)
+        return
+      case 'restart-self':
+        onClose()
+        restartLocalToFinish()
+        return
+      case 'restart-remote':
+        void restartFleetNodeNow(action.hostId)
+        return
+      case 'check-host':
+        void syncRemoteHostUpdates(action.hostId)
+        return
+      case 'reconnect':
+        void reconnectFleetNode(action.hostId)
+        return
+      case 'download-self':
+        void window.kettu.updates.download()
+        return
+      case 'manual-command-dialog':
+        setExpandedCommands((prev) => ({ ...prev, [task.id]: !prev[task.id] }))
+        return
+      case 'confirm-dialog':
+      case 'link-only-dialog':
+        openUpdatesSettings()
+        return
+      case 'open-harness-settings':
+        onClose()
+        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        return
+    }
+  }
+
+  const skipTask = (task: FleetTaskItem): void => {
+    const { skipAction } = task
+    if (!skipAction) return
+    switch (skipAction.kind) {
+      case 'skip-client':
+        void skipFleetNode(skipAction.hostId)
+        return
+      case 'skip-failed-harness':
+        skipFailedFleetHarness(skipAction.hostId, skipAction.agentId)
+        return
+      case 'skip-harness':
+        skipFleetHarnessUpdates([{ hostId: skipAction.hostId, agentId: skipAction.agentId }])
+        return
+      case 'skip-confirm-commands':
+        dismissPendingConfirmHarnesses(skipAction.items)
+        skipFleetHarnessUpdates(
+          skipAction.items.map(({ hostId, agentId }) => ({ hostId, agentId })),
+        )
+        return
+    }
+  }
 
   return (
     <div className="flex flex-col">
@@ -288,10 +436,7 @@ function FleetReviewPopover({
           )}
           <button
             type="button"
-            onClick={() => {
-              onClose()
-              openSettings('hosts')
-            }}
+            onClick={openUpdatesSettings}
             className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
           >
             {t('fleet.openSettings')}
@@ -299,9 +444,80 @@ function FleetReviewPopover({
         </div>
       </div>
 
-      {view.programs.length > 0 && (
-        <ul className="max-h-80 divide-y divide-border-subtle overflow-y-auto">
-          {view.programs.map((program) => (
+      {sections.showTasks && (
+        <ul className="max-h-72 divide-y divide-border-subtle overflow-y-auto">
+          {sections.tasks.map((task) => {
+            const busy = Boolean(task.pendingKey && pendingActions[task.pendingKey])
+            const inlineCommand =
+              task.action.kind === 'manual-command-dialog'
+                ? (task.manualCommand ?? task.action.node.manualCommand ?? 'kettu update')
+                : null
+            const commandOpen = Boolean(inlineCommand && expandedCommands[task.id])
+            return (
+              <li key={task.id} className="flex flex-col gap-2 px-3 py-2.5 text-control">
+                <div className="flex items-start gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'mt-1.5 size-1.5 shrink-0 rounded-full',
+                      TASK_DOT_TONE[task.tone],
+                    )}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-control leading-4 font-medium text-primary">
+                      {task.title}
+                    </div>
+                    <div
+                      title={task.sub}
+                      className="mt-0.5 line-clamp-2 text-caption leading-4 text-tertiary"
+                    >
+                      {task.sub}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {task.skipAction && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => skipTask(task)}
+                        className={CARD_BUTTON}
+                      >
+                        {t('review.skip')}
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant={task.primary ? 'default' : 'secondary'}
+                      disabled={busy}
+                      aria-expanded={inlineCommand ? commandOpen : undefined}
+                      onClick={() => runTask(task)}
+                      className={CARD_BUTTON}
+                    >
+                      {inlineCommand && commandOpen ? t('fleet.hideCommand') : task.actionLabel}
+                    </Button>
+                  </div>
+                </div>
+                {commandOpen && inlineCommand && (
+                  <div className="pl-4">
+                    <CommandLine command={inlineCommand} wrap />
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {sections.showPrograms && (
+        <ul
+          className={cn(
+            'max-h-80 divide-y divide-border-subtle overflow-y-auto',
+            sections.showDividerBetween &&
+              'shadow-[inset_0_var(--hairline)_0_var(--border-subtle)]',
+          )}
+        >
+          {sections.programs.map((program) => (
             <li key={program.id} className="flex items-center gap-2.5 px-3 py-2.25 text-control">
               <UpdateMark agentId={program.agentId} size={18} />
               <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
@@ -322,41 +538,41 @@ function FleetReviewPopover({
 
       <div className="flex items-center justify-between gap-2 bg-subtle px-3 py-2.25 shadow-[inset_0_var(--hairline)_0_var(--border-subtle)]">
         <span className="truncate text-caption text-tertiary">{view.sub}</span>
-        {view.onlyRestartSelf ? (
-          <Button
-            size="xs"
-            onClick={() => {
-              onClose()
-              restartLocalToFinish()
-            }}
-            className={CARD_BUTTON}
-          >
-            {t('app.restart')}
-          </Button>
-        ) : view.state === 'available' ? (
-          <Button
-            size="xs"
-            onClick={() => {
-              onClose()
-              void startFleetUpdateAllWithHarnesses()
-            }}
-            className={CARD_BUTTON}
-          >
-            {t('fleet.updateAll')}
-          </Button>
-        ) : view.state === 'attention' ? (
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              onClose()
-              openSettings('hosts')
-            }}
-            className={CARD_BUTTON}
-          >
-            {t('fleet.openComputers')}
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {sections.showViewAll && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={openUpdatesSettings}
+              className={CARD_BUTTON}
+            >
+              {t('fleet.viewAll')}
+            </Button>
+          )}
+          {sections.showRestartSelf ? (
+            <Button
+              size="xs"
+              onClick={() => {
+                onClose()
+                restartLocalToFinish()
+              }}
+              className={CARD_BUTTON}
+            >
+              {t('app.restart')}
+            </Button>
+          ) : sections.showUpdateAll ? (
+            <Button
+              size="xs"
+              onClick={() => {
+                onClose()
+                void startFleetUpdateAllWithHarnesses()
+              }}
+              className={CARD_BUTTON}
+            >
+              {t('fleet.updateAll')}
+            </Button>
+          ) : null}
+        </div>
       </div>
     </div>
   )

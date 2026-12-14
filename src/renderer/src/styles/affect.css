@@ -9836,9 +9836,30 @@ li[data-row-exit='dust'] > * {
   font-size: calc(11.5px * var(--type-scale-caption));
 }
 
-/* Cross-computer updates card on Settings > Computers and summary line on Settings > About */
+/* Cross-computer updates card on Settings > Remote access and summary line on Settings > About */
 :is(.kettu-settings, .kettu-sd) .k-fleet-card {
+  position: relative;
   overflow: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus] {
+  animation: k-fleet-pulse-focus calc(1200ms * var(--motion-scale)) ease-out 1 both;
+}
+@keyframes k-fleet-pulse-focus {
+  0% {
+    box-shadow:
+      0 0 0 0 var(--control-on),
+      0 0 0 0 var(--accent-soft);
+  }
+  28% {
+    box-shadow:
+      0 0 0 1.5px var(--control-on),
+      0 0 0 5px var(--accent-soft);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-summary {
   position: relative;
@@ -9853,6 +9874,59 @@ li[data-row-exit='dust'] > * {
   flex: none;
   align-items: center;
   gap: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 36px;
+  padding: 6px 12px 6px 16px;
+  background: var(--bg-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px 10px 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 36px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-title > .k-dot {
+  align-self: center;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-inline-cmd {
+  padding-top: 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-done-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-caption);
+  color: var(--success);
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg {
   transition: transform calc(180ms * var(--motion-scale)) ease;
@@ -9889,7 +9963,7 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: 10px;
   min-height: 48px;
-  padding: 6px 16px;
+  padding: 8px 12px 8px 16px;
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-item-main {
   display: flex;
@@ -9956,8 +10030,12 @@ li[data-row-exit='dust'] > * {
   }
   .kettu-settings .kettu-settings__body,
   .kettu-settings .kettu-settings__group .ui-as-side__count,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
   :is(.kettu-settings, .kettu-sd) :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
     animation: none;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus] {
+    box-shadow: 0 0 0 1.5px var(--control-on);
   }
 }
 :root[data-reduce-motion='always'] .kettu-settings-scrim,
@@ -9988,6 +10066,7 @@ li[data-row-exit='dust'] > * {
 }
 :root[data-reduce-motion='always'] .kettu-settings .kettu-settings__body,
 :root[data-reduce-motion='always'] .kettu-settings .kettu-settings__group .ui-as-side__count,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
 :root[data-reduce-motion='always']
   :is(.kettu-settings, .kettu-sd)
   :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm),
@@ -9995,6 +10074,9 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
   animation: none !important;
+}
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus] {
+  box-shadow: 0 0 0 1.5px var(--control-on);
 }
 
 /* composer: affectUI's Chat Composer as the session's and New session's composer, the Model

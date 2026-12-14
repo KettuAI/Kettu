@@ -5,7 +5,7 @@ import type { AgentStatus, AgentTask } from './agent-host'
 import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import type { Platform } from './platform'
 import { harnessOf, type AgentId, type HarnessId } from './thread'
-import type { FleetOverallPhase, FleetSummary } from './fleet-updates'
+import type { FleetNodeSnapshot, FleetOverallPhase, FleetSummary } from './fleet-updates'
 
 export const FLEET_HARNESS_SELF_KEY = '__self__'
 
@@ -158,6 +158,157 @@ export interface FleetCombinedView {
   totalWaiting: number
   totalUpdated: number
   totalScope: number
+}
+
+export type FleetCardPhase = 'available' | 'updating' | 'attention' | 'done'
+
+export interface FleetCardGroups {
+  /** Kettu client nodes to list in the Kettu group (actionable, active, manual-trailing, or unchecked). */
+  kettuNodes: FleetNodeSnapshot[]
+  /** Triggerable Kettu client nodes eligible for group-level "Update all Kettu". */
+  kettuTriggerableNodes: FleetNodeSnapshot[]
+  /** Non-skipped harness items across this computer and online remote hosts. */
+  harnessItems: FleetHarnessItem[]
+  /** Triggerable harness items eligible for group-level "Update all Harnesses". */
+  harnessTriggerableItems: FleetHarnessItem[]
+  /** Whether the card header should show the top "Update all" button. */
+  showTopUpdateAll: boolean
+  /** Whether the card header should show the "Check for updates" button (always visible). */
+  showCheckUpdates: boolean
+}
+
+export interface FleetSidebarSurfaceInput {
+  shouldShowSidebar: boolean
+  viewState: FleetCardPhase
+  taskCount: number
+  programCount: number
+  totalUpdated: number
+  dismissed: boolean
+}
+
+export const FLEET_UPDATE_ROW = 'fleet-update'
+
+/** Settings navigation target that resets to local scope and focuses the fleet updates card. */
+export const FLEET_UPDATE_SETTINGS_TARGET = {
+  hostId: null as string | null,
+  section: 'remote' as const,
+  item: null as string | null,
+  row: FLEET_UPDATE_ROW,
+} as const
+
+export interface FleetUpdatesNavigationTarget {
+  hostId: null
+  section: 'remote'
+  item: null
+  row: typeof FLEET_UPDATE_ROW
+  /** True when navigation switches Settings back from a paired remote host scope to local. */
+  resetHostScope: boolean
+}
+
+/**
+ * Resolves the Settings navigation target when jumping from the sidebar update card or popover.
+ * Always resets the host scope to local (`null`) regardless of the previously selected remote host
+ * and focuses the `fleet-update` anchor in Settings › Remote access.
+ */
+export function resolveFleetUpdatesNavigation(
+  currentHostId: string | null = null,
+): FleetUpdatesNavigationTarget {
+  return {
+    hostId: null,
+    section: 'remote',
+    item: null,
+    row: FLEET_UPDATE_ROW,
+    resetHostScope: currentHostId !== null,
+  }
+}
+
+export interface FleetPopoverSections<TTask = unknown, TProgram = unknown> {
+  showTasks: boolean
+  tasks: readonly TTask[]
+  showPrograms: boolean
+  programs: readonly TProgram[]
+  showDividerBetween: boolean
+  hasContent: boolean
+  showViewAll: boolean
+  showUpdateAll: boolean
+  showRestartSelf: boolean
+}
+
+/**
+ * Derives what sections and footer actions `FleetReviewPopover` renders so pending attention tasks
+ * are always displayed (even when `programs` is empty) and top-level batch actions stay accessible.
+ */
+export function deriveFleetPopoverSections<TTask, TProgram>(input: {
+  viewState: FleetCardPhase
+  tasks: readonly TTask[]
+  programs: readonly TProgram[]
+  canUpdateAll: boolean
+  onlyRestartSelf: boolean
+}): FleetPopoverSections<TTask, TProgram> {
+  const showTasks = input.tasks.length > 0
+  const showPrograms = input.programs.length > 0
+  return {
+    showTasks,
+    tasks: input.tasks,
+    showPrograms,
+    programs: input.programs,
+    showDividerBetween: showTasks && showPrograms,
+    hasContent: showTasks || showPrograms,
+    showViewAll: input.viewState === 'attention' && !input.onlyRestartSelf,
+    showUpdateAll: !input.onlyRestartSelf && input.canUpdateAll && input.viewState !== 'updating',
+    showRestartSelf: input.onlyRestartSelf,
+  }
+}
+
+/**
+ * Splits fleet updates into distinct Kettu client and Agent Harness groups for Settings cards,
+ * keeping per-computer updates, group-level batch triggers, permanent Check for updates, and
+ * non-suppressed top "Update all" visibility whenever automatic updates remain eligible.
+ */
+export function deriveFleetCardGroups(
+  clients: FleetSummary,
+  harnesses: FleetHarnessSummary,
+  options: { cardState: FleetCardPhase; canUpdateAll: boolean },
+): FleetCardGroups {
+  const kettuNodes = clients.nodes.filter((node) => {
+    if (node.inPrimaryList) return true
+    if (node.phase === 'unknown') return true
+    if (
+      (node.skipReason === 'old_daemon' ||
+        node.skipReason === 'link_only' ||
+        node.skipReason === 'development' ||
+        node.skipReason === 'package_manager') &&
+      Boolean(node.targetVersion)
+    ) {
+      return true
+    }
+    return false
+  })
+  const kettuTriggerableNodes = kettuNodes.filter((node) => node.canTrigger)
+  const harnessItems = harnesses.items.filter((item) => !item.skipped)
+  const harnessTriggerableItems = harnesses.triggerableItems
+
+  return {
+    kettuNodes,
+    kettuTriggerableNodes,
+    harnessItems,
+    harnessTriggerableItems,
+    showTopUpdateAll: options.canUpdateAll && options.cardState !== 'updating',
+    showCheckUpdates: true,
+  }
+}
+
+/**
+ * Whether FleetSidebarCard should mount its ProtectedSurface wrapper in the sidebar footer.
+ * Returns false once dismissed or once all pending tasks clear out with no completed batch to
+ * announce, so ProtectedSurface unmounts completely and releases its reserved footer height.
+ */
+export function shouldMountFleetSidebarSurface(input: FleetSidebarSurfaceInput): boolean {
+  if (input.dismissed || !input.shouldShowSidebar) return false
+  if (input.viewState === 'attention') return input.taskCount > 0
+  if (input.viewState === 'done') return input.totalUpdated > 0
+  if (input.viewState === 'available') return input.programCount > 0
+  return true
 }
 
 /** Stable string key for a host (null maps to `__self__`). */
@@ -612,7 +763,14 @@ export function deriveFleetCombinedView(
     pendingConfirmKeys?: readonly string[]
   },
 ): FleetCombinedView {
-  const hasRemoteClients = clients.primaryNodes.some((node) => !node.isSelf)
+  const manualRemoteClients = clients.skippedNodes.filter(
+    (node) =>
+      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      Boolean(node.targetVersion),
+  )
+  const hasRemoteClients =
+    clients.primaryNodes.some((node) => !node.isSelf) ||
+    manualRemoteClients.some((node) => !node.isSelf)
   const hasRemoteParticipation =
     hasRemoteClients || options.batchActive || harnesses.hasRemoteActionable
 
@@ -676,7 +834,11 @@ export function deriveFleetCombinedView(
     totalUpdated > 0
   ) {
     overallPhase = 'done'
-  } else if (totalTriggerable > 0 || harnesses.counts.manual > 0) {
+  } else if (
+    totalTriggerable > 0 ||
+    harnesses.counts.manual > 0 ||
+    manualRemoteClients.length > 0
+  ) {
     overallPhase = 'available'
   }
 

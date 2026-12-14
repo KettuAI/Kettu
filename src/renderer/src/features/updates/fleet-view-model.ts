@@ -44,6 +44,12 @@ export type FleetTaskAction =
   | { kind: 'link-only-dialog'; node: FleetNodeSnapshot }
   | { kind: 'open-harness-settings'; hostId: string | null; agentId: AgentId }
 
+export type FleetTaskSkipAction =
+  | { kind: 'skip-client'; hostId: string | null }
+  | { kind: 'skip-failed-harness'; hostId: string | null; agentId: AgentId }
+  | { kind: 'skip-harness'; hostId: string | null; agentId: AgentId }
+  | { kind: 'skip-confirm-commands'; items: FleetHarnessItem[] }
+
 export interface FleetTaskItem {
   id: string
   tone: 'bad' | 'warn' | 'new'
@@ -52,7 +58,9 @@ export interface FleetTaskItem {
   actionLabel: string
   primary?: boolean
   pendingKey?: string
+  manualCommand?: string | null
   action: FleetTaskAction
+  skipAction?: FleetTaskSkipAction
 }
 
 export interface FleetViewModel {
@@ -216,9 +224,11 @@ function buildTasks(
       sub: formatFailedSub(cause, node.currentVersion, t),
       actionLabel: isForeground ? t('fleet.viewCommand') : t('harness.retry'),
       pendingKey: hostKeyOf(node.id),
+      manualCommand: isForeground ? (node.manualCommand ?? 'kettu update') : null,
       action: isForeground
         ? { kind: 'manual-command-dialog', node, variant: 'foreground' }
         : { kind: 'retry-client', hostId: node.id },
+      skipAction: { kind: 'skip-client', hostId: node.id },
     })
   }
 
@@ -238,6 +248,7 @@ function buildTasks(
         agentId: item.agentId,
         route: item.failure.retry,
       },
+      skipAction: { kind: 'skip-failed-harness', hostId: item.hostId, agentId: item.agentId },
     })
   }
 
@@ -265,6 +276,7 @@ function buildTasks(
       sub: t('fleet.taskCommandsSub', { names }),
       actionLabel: bucket.items.length === 1 ? t('fleet.viewCommand') : t('fleet.viewCommands'),
       action: { kind: 'confirm-commands', items: bucket.items },
+      skipAction: { kind: 'skip-confirm-commands', items: bucket.items },
     })
   }
 
@@ -317,6 +329,7 @@ function buildTasks(
           actionLabel: t('fleet.resolve'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
+          skipAction: { kind: 'skip-client', hostId: node.id },
         })
       } else if (node.backgroundTerminals > 0) {
         warnTasks.push({
@@ -329,6 +342,7 @@ function buildTasks(
           actionLabel: t('fleet.viewProcesses'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
+          skipAction: { kind: 'skip-client', hostId: node.id },
         })
       } else {
         const hasTerminals = node.busyTerminals > 0 || node.terminalDetails.length > 0
@@ -340,6 +354,7 @@ function buildTasks(
           actionLabel: t('fleet.chooseTiming'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
+          skipAction: { kind: 'skip-client', hostId: node.id },
         })
       }
       continue
@@ -383,6 +398,7 @@ function buildTasks(
         actionLabel: t('app.restart'),
         pendingKey: node.id,
         action: { kind: 'restart-remote', hostId: node.id },
+        skipAction: { kind: 'skip-client', hostId: node.id },
       })
     }
   }
@@ -408,50 +424,49 @@ function buildTasks(
   }
 
   // 7. Manual-only updates (old daemon, link-only build, self-managed harness without update command)
-  // Surface these when nothing automatic remains to run or when the card is already in attention state.
-  const hasImmediateAttention = badTasks.length > 0 || warnTasks.length > 0 || newTasks.length > 0
-  const showManualTasks =
-    hasImmediateAttention || (remainingAutoTriggerable === 0 && !hasActiveWork)
-
-  if (showManualTasks) {
-    for (const node of summary.skippedNodes) {
-      if (node.skipReason === 'old_daemon' && node.targetVersion) {
-        const host = hostLabelOf(node.isSelf, node.name, t)
-        warnTasks.push({
-          id: `old-daemon:${hostKeyOf(node.id)}`,
-          tone: 'warn',
-          title: t('fleet.taskOldDaemonTitle', { host }),
-          sub: t('fleet.taskOldDaemonSub'),
-          actionLabel: t('fleet.viewCommand'),
-          action: { kind: 'manual-command-dialog', node, variant: 'old_daemon' },
-        })
-      } else if (node.skipReason === 'link_only' && node.targetVersion) {
-        const host = hostLabelOf(node.isSelf, node.name, t)
-        warnTasks.push({
-          id: `link-only:${hostKeyOf(node.id)}`,
-          tone: 'warn',
-          title: node.isSelf
-            ? t('fleet.taskLinkOnlySelfTitle', { version: node.targetVersion })
-            : t('fleet.taskLinkOnlyTitle', { host, version: node.targetVersion }),
-          sub: node.isSelf ? t('fleet.taskLinkOnlySelfSub') : t('fleet.taskLinkOnlySub'),
-          actionLabel: node.isSelf ? t('app.download') : t('fleet.viewSteps'),
-          action: node.isSelf ? { kind: 'download-self' } : { kind: 'link-only-dialog', node },
-        })
-      }
-    }
-
-    for (const item of harnesses.items) {
-      if (item.phase !== 'manual') continue
-      const host = hostLabelOf(item.isSelf, item.hostName, t)
+  // Always surface manual updates so they are never hidden behind automatic updates; top "Update all"
+  // remains visible whenever `canUpdateAll` is true.
+  for (const node of summary.skippedNodes) {
+    if (node.skipReason === 'old_daemon' && node.targetVersion) {
+      const host = hostLabelOf(node.isSelf, node.name, t)
       warnTasks.push({
-        id: `manual-harness:${item.key}`,
+        id: `old-daemon:${hostKeyOf(node.id)}`,
         tone: 'warn',
-        title: t('fleet.taskManualHarnessTitle', { name: item.name, host }),
-        sub: t('fleet.taskManualHarnessSub'),
-        actionLabel: t('fleet.openSettings'),
-        action: { kind: 'open-harness-settings', hostId: item.hostId, agentId: item.agentId },
+        title: t('fleet.taskOldDaemonTitle', { host }),
+        sub: t('fleet.taskOldDaemonSub'),
+        actionLabel: t('fleet.viewCommand'),
+        manualCommand: node.manualCommand ?? 'kettu update',
+        action: { kind: 'manual-command-dialog', node, variant: 'old_daemon' },
+        skipAction: { kind: 'skip-client', hostId: node.id },
+      })
+    } else if (node.skipReason === 'link_only' && node.targetVersion) {
+      const host = hostLabelOf(node.isSelf, node.name, t)
+      warnTasks.push({
+        id: `link-only:${hostKeyOf(node.id)}`,
+        tone: 'warn',
+        title: node.isSelf
+          ? t('fleet.taskLinkOnlySelfTitle', { version: node.targetVersion })
+          : t('fleet.taskLinkOnlyTitle', { host, version: node.targetVersion }),
+        sub: node.isSelf ? t('fleet.taskLinkOnlySelfSub') : t('fleet.taskLinkOnlySub'),
+        actionLabel: node.isSelf ? t('app.download') : t('fleet.viewSteps'),
+        action: node.isSelf ? { kind: 'download-self' } : { kind: 'link-only-dialog', node },
+        skipAction: { kind: 'skip-client', hostId: node.id },
       })
     }
+  }
+
+  for (const item of harnesses.items) {
+    if (item.phase !== 'manual') continue
+    const host = hostLabelOf(item.isSelf, item.hostName, t)
+    warnTasks.push({
+      id: `manual-harness:${item.key}`,
+      tone: 'warn',
+      title: t('fleet.taskManualHarnessTitle', { name: item.name, host }),
+      sub: t('fleet.taskManualHarnessSub'),
+      actionLabel: t('fleet.openSettings'),
+      action: { kind: 'open-harness-settings', hostId: item.hostId, agentId: item.agentId },
+      skipAction: { kind: 'skip-harness', hostId: item.hostId, agentId: item.agentId },
+    })
   }
 
   return {
@@ -488,7 +503,11 @@ export function deriveFleetViewModel(
       state: 'attention',
       checking,
       title: t('fleet.titleAttention', { count: tasks.length }),
-      sub: hasActiveWork ? t('fleet.subAttentionRunning') : t('fleet.subAttentionDone'),
+      sub: hasActiveWork
+        ? t('fleet.subAttentionRunning')
+        : canUpdateAll
+          ? t('fleet.subAttentionAvailable')
+          : t('fleet.subAttentionDone'),
       progressPercent: combined.progressPercent,
       programs,
       tasks,
