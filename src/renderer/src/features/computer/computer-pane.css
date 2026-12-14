@@ -105,6 +105,56 @@
     var(--elevation-page-drop);
   background: transparent;
 }
+.kp-cwin--interactive {
+  cursor: default;
+}
+.kp-cwin-ime {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.kp-cwin-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+}
+.kp-cdisplays {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+.kp-cdisplay-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.kp-cdisplay-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+.kp-cdisplay-btn[data-active='true'] {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
 /* The pill at the stage's bottom. */
 .kp-cpill {
   z-index: 6;

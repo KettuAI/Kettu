@@ -418,6 +418,7 @@ export class ComputerOverlay {
       agentId: hold.agentId,
       agentName: hold.agentName,
       sourceHostName: hold.sourceHostName ?? null,
+      targetHostName: hold.targetHostName ?? null,
       app: hold.app,
       appIcon: hold.appPath ? (this.icons.get(hold.appPath) ?? null) : null,
       control: hold.control,

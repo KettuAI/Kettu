@@ -2,7 +2,23 @@
 // transport (RPC + raw binary Data Lane) for Kettu Remote Desktop (`sh.kettu.remote-desktop`).
 
 import { randomUUID } from 'node:crypto'
-import type { ComputerHold } from '@shared/computer-use'
+import {
+  ComputerScreenCallError,
+  parseComputerScreenCall,
+  type ComputerScreenCall,
+} from '@shared/computer-screen'
+import type {
+  ComputerAct,
+  ComputerHold,
+  ComputerScreenToolName,
+  ComputerToolErrorCode,
+  ComputerUseSettings,
+  RemoteComputerCallResult,
+  RemoteComputerCaller,
+  RemoteComputerControlAction,
+  RemoteComputerHoldSnapshot,
+} from '@shared/computer-use'
+import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -56,14 +72,22 @@ import {
 } from './plugin-bridge'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 
-/** Identity attached to every incoming local or remote Remote Desktop port / lane stream. */
+/** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
 export interface RemoteDesktopCaller {
-  kind: 'local' | 'remote'
+  kind: 'local' | 'remote' | 'agent'
   deviceId: string
   deviceName: string
   via: 'direct' | 'p2p' | 'relay' | 'local'
   /** Caller authorization role; isolated external Bot sessions are always rejected. */
   role?: 'owner' | 'bot'
+  /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
+  agent?: {
+    agentId: string
+    agentName: string
+    sourceHostName: string
+    sourceSessionId: string
+    sessionTitle?: string
+  }
 }
 
 export interface RemoteDesktopHostServiceDeps {
@@ -72,6 +96,10 @@ export interface RemoteDesktopHostServiceDeps {
   platform?: NodeJS.Platform
   /** Reads the live `settings.remoteDesktop` slice. */
   getSettings(): RemoteDesktopSettings
+  /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
+  getAllowRemoteAgentAutomation?: () => boolean
+  /** Display name of this host for clear cross-host setup/error guidance. */
+  getHostName?: () => string
   /** Resets `settings.remoteDesktop.enabled = false` when the plugin is uninstalled. */
   disableRemoteDesktopSetting?(): void
   /** Returns whether `sh.kettu.remote-desktop` is installed and its managed binary path. */
@@ -91,6 +119,10 @@ export interface RemoteDesktopHostServiceDeps {
   lockScreen?: ScreenLocker
   /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
   bridge?: RemoteDesktopPluginBridge
+  /** Optional override for `caller.kind = 'agent'` on-demand frame capture timeout (tests). */
+  agentFrameTimeoutMs?: number
+  /** Optional override for `caller.kind = 'agent'` idle auto-release timeout (tests). */
+  agentIdleReleaseMs?: number
   socketDir?: string
   log?: NativePluginLogger
 }
@@ -161,6 +193,57 @@ interface VideoAckMetrics {
   decodeMs?: number
 }
 
+interface AgentFrameWaiter {
+  resolve(packet: RemoteDesktopVideoPacket): void
+  reject(error: Error): void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface AgentVisionSession {
+  readonly key: string
+  readonly deviceId: string
+  readonly sourceSessionId: string
+  readonly viewerId: string
+  readonly agentId: string
+  readonly agentName: string
+  readonly sourceHostName: string
+  readonly sessionTitle: string
+  lastAction: 'read' | 'act' | null
+  lastAct: ComputerAct | null
+  actSeq: number
+  idleTimer: ReturnType<typeof setTimeout> | null
+  readonly frameWaiters: Set<AgentFrameWaiter>
+}
+
+const DEFAULT_AGENT_FRAME_TIMEOUT_MS = 8_000
+const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
+const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
+
+function agentSessionKey(deviceId: string, sourceSessionId: string): string {
+  return `${deviceId}:${sourceSessionId}`
+}
+
+function agentFailure(
+  code: ComputerToolErrorCode,
+  message: string,
+  hold: RemoteComputerHoldSnapshot | null = null,
+): RemoteComputerCallResult {
+  return {
+    content: [{ type: 'text', text: message }],
+    structuredContent: { code, message },
+    isError: true,
+    hold,
+  }
+}
+
+function agentStoppedFailure(): RemoteComputerCallResult {
+  return agentFailure(
+    'stopped',
+    'The user stopped computer use for this turn. Wait for their next message before using the ' +
+      'computer again.',
+  )
+}
+
 const EMPTY_U8 = new Uint8Array(0)
 
 const SILENT_LOG: NativePluginLogger = {
@@ -217,6 +300,10 @@ export class RemoteDesktopHostService {
 
   private readonly ports = new Set<ClientPortEntry>()
   private readonly viewers = new Map<string, ViewerRecord>()
+  private readonly agentSessions = new Map<string, AgentVisionSession>()
+  private readonly agentByViewerId = new Map<string, AgentVisionSession>()
+  private readonly stoppedAgentKeys = new Set<string>()
+  private readonly agentControls: SurfaceControls
   private readonly runStateListeners = new Set<(state: NativePluginRunState) => void>()
 
   private activeControllerId: string | null = null
@@ -233,6 +320,12 @@ export class RemoteDesktopHostService {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
+    this.agentControls = new SurfaceControls({
+      changed: () => {
+        this.syncIndicator()
+        this.broadcastStatus()
+      },
+    })
 
     if (deps.bridge) {
       this.bridge = deps.bridge
@@ -359,6 +452,8 @@ export class RemoteDesktopHostService {
         deviceId: controller.deviceId,
         deviceName: controller.deviceName,
         viewerCount: this.viewers.size,
+        ...(controller.agentName ? { agentName: controller.agentName } : {}),
+        ...(controller.sourceHostName ? { sourceHostName: controller.sourceHostName } : {}),
       }
     }
     const first = this.viewers.values().next().value
@@ -368,6 +463,10 @@ export class RemoteDesktopHostService {
       deviceId: first.caller.deviceId,
       deviceName: first.caller.deviceName,
       viewerCount: this.viewers.size,
+      ...(first.caller.agent?.agentName ? { agentName: first.caller.agent.agentName } : {}),
+      ...(first.caller.agent?.sourceHostName
+        ? { sourceHostName: first.caller.agent.sourceHostName }
+        : {}),
     }
   }
 
@@ -398,6 +497,420 @@ export class RemoteDesktopHostService {
   /** Notified by main when Computer Use hold changes. */
   onComputerHoldChanged(): void {
     this.broadcastStatus()
+  }
+
+  /**
+   * Notified by main when `settings.computerUse` changes: turning `allowRemoteAgentAutomation` off
+   * immediately terminates every active cross-host `caller.kind = 'agent'` vision session.
+   */
+  onComputerUseSettingsChanged(next: ComputerUseSettings): void {
+    if (next.allowRemoteAgentAutomation) return
+    for (const session of [...this.agentSessions.values()]) {
+      if (session.deviceId === 'local') continue
+      this.stoppedAgentKeys.add(session.key)
+      this.agentControls.turnEnded(session.key)
+      const viewer = this.viewers.get(session.viewerId)
+      if (viewer) {
+        void this.closeViewer(viewer, 'disabled', false)
+      } else {
+        this.cleanupAgentSession(session, 'Remote Agent automation was turned off.')
+      }
+    }
+  }
+
+  /**
+   * Executes a `computer_screen_snapshot` or `computer_screen_act` call from a local or paired
+   * computer's Agent using `caller.kind = 'agent'`, sharing the single-controller mutex with human
+   * Remote Desktop viewers and enforcing the local-only automation toggle + shortcut policy.
+   */
+  async handleAgentCall(
+    deviceId: string,
+    caller: RemoteComputerCaller,
+    tool: ComputerScreenToolName,
+    input: Record<string, unknown>,
+    role: 'owner' | 'bot' = 'owner',
+  ): Promise<RemoteComputerCallResult> {
+    if (this.disposed) {
+      return agentFailure('unavailable', 'Remote Desktop service is shutting down.')
+    }
+    if (role === 'bot') {
+      return agentFailure('unavailable', 'External bot sessions may not access Remote Desktop.')
+    }
+    const hostLabel = this.deps.getHostName?.().trim() || 'this computer'
+    const isCrossHost = deviceId !== 'local'
+    const key = agentSessionKey(deviceId, caller.sourceSessionId)
+
+    if (this.stoppedAgentKeys.has(key)) {
+      return agentStoppedFailure()
+    }
+    if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
+      return agentFailure(
+        'unavailable',
+        `Remote Agent automation is turned off on “${hostLabel}”. Turn on “Allow paired computers’ Agents to automate this computer” locally on “${hostLabel}” in Settings › Permissions › Computer use or Remote Desktop.`,
+      )
+    }
+
+    let plugin: ReturnType<RemoteDesktopHostServiceDeps['getInstalledBinary']>
+    try {
+      plugin = this.assertHostReadyForStreaming()
+    } catch (error) {
+      return agentFailure(
+        'unavailable',
+        error instanceof Error ? error.message : 'Remote Desktop is not ready on this computer.',
+      )
+    }
+
+    let parsed: ComputerScreenCall
+    try {
+      parsed = parseComputerScreenCall(
+        tool,
+        input,
+        this.platform === 'darwin' || this.platform === 'win32' || this.platform === 'linux'
+          ? this.platform
+          : 'linux',
+      )
+    } catch (error) {
+      if (error instanceof ComputerScreenCallError) {
+        return agentFailure(error.code, error.message)
+      }
+      return agentFailure('invalid', error instanceof Error ? error.message : String(error))
+    }
+
+    let pluginState: RemoteDesktopPluginState
+    try {
+      pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
+      this.pluginState = pluginState
+    } catch (error) {
+      return agentFailure(
+        'failed',
+        `Could not start Remote Desktop plugin on “${hostLabel}”: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+
+    const perms = this.effectivePermissions()
+    if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
+      const missing: string[] = []
+      if (!perms.screenRecording) missing.push('Screen Recording')
+      if (!perms.accessibility) missing.push('Accessibility')
+      return agentFailure(
+        'unavailable',
+        `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+      )
+    }
+
+    let session = this.agentSessions.get(key)
+    let viewer = session ? this.viewers.get(session.viewerId) : undefined
+
+    if (!session || !viewer || viewer.closing) {
+      // Shared single-controller mutex: never steal control from an active human viewer or another Agent.
+      if (this.activeControllerId !== null) {
+        const active = this.viewers.get(this.activeControllerId)
+        if (active && active.viewerId !== session?.viewerId) {
+          const holder =
+            active.caller.kind === 'agent'
+              ? `${active.caller.agent?.agentName ?? 'Another agent'} from ${
+                  active.caller.agent?.sourceHostName ?? active.caller.deviceName
+                }`
+              : active.caller.deviceName
+          return agentFailure(
+            'busy',
+            `${holder} is currently controlling “${hostLabel}” via Remote Desktop.`,
+          )
+        }
+      }
+      // Also honor an active window-level Computer Use hold belonging to another session.
+      const cuHold = this.deps.getComputerHold?.() ?? null
+      if (
+        cuHold &&
+        !cuHold.targetHostName &&
+        cuHold.sourceSessionId !== caller.sourceSessionId &&
+        cuHold.sessionId !== caller.sourceSessionId
+      ) {
+        const holder = cuHold.sourceHostName
+          ? `${cuHold.agentName} from ${cuHold.sourceHostName}`
+          : cuHold.agentName
+        return agentFailure('busy', `${holder} is currently using “${hostLabel}”.`)
+      }
+
+      const opened = await this.openAgentVisionSession(
+        key,
+        deviceId,
+        caller,
+        parsed.displayIndex ?? 0,
+      )
+      session = opened.session
+      viewer = opened.viewer
+    }
+
+    this.touchAgentIdleTimer(session)
+
+    if (parsed.displayIndex !== undefined && parsed.displayIndex !== viewer.displayIndex) {
+      await this.handleSelectDisplay(viewer, parsed.displayIndex).catch(() => {})
+    }
+
+    if (parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user') {
+      session.lastAction = 'act'
+      // Release active controller mutex so the user can interact with the remote screen immediately.
+      await this.demoteAgentViewerToView(viewer)
+      try {
+        const outcome = await this.agentControls.ask(
+          key,
+          {
+            step: parsed.step,
+            target: parsed.target ?? this.displayLabel(viewer.displayIndex),
+            reason: parsed.reason,
+          },
+          { deadline: Date.now() + CONTROL_WAIT_MS },
+        )
+        if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
+        if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
+          return agentFailure(
+            'unavailable',
+            `Remote Agent automation was turned off on “${hostLabel}”.`,
+          )
+        }
+        await this.reacquireAgentControlIfFree(viewer)
+        return {
+          content: [
+            {
+              type: 'text',
+              text:
+                outcome === 'done'
+                  ? 'The user finished the step. Call computer_screen_snapshot to inspect the updated screen.'
+                  : 'The user skipped that step.',
+            },
+          ],
+          structuredContent: { ok: true, outcome },
+          hold: this.agentHoldSnapshot(session),
+        }
+      } catch (error) {
+        if (error instanceof ControlWait) {
+          if (error.reason === 'asking') {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: 'The user is still doing that step. Call computer_screen_act with action="ask_user" again to keep waiting.',
+                },
+              ],
+              structuredContent: { waiting: true },
+              hold: this.agentHoldSnapshot(session),
+            }
+          }
+          return agentStoppedFailure()
+        }
+        return agentFailure('failed', error instanceof Error ? error.message : String(error))
+      }
+    }
+
+    // Wait cleanly if the user clicked Take over (or a human viewer took control).
+    let endControl: () => void
+    try {
+      endControl = await this.agentControls.begin(key, {
+        deadline: Date.now() + CONTROL_WAIT_MS,
+      })
+    } catch (error) {
+      if (error instanceof ControlWait) {
+        if (error.reason === 'held') {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `The user is still holding “${hostLabel}”. Wait until they hand it back, or call again to keep waiting.`,
+              },
+            ],
+            structuredContent: { waiting: true },
+            hold: this.agentHoldSnapshot(session),
+          }
+        }
+        return agentStoppedFailure()
+      }
+      return agentFailure('failed', error instanceof Error ? error.message : String(error))
+    }
+
+    try {
+      if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
+      if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
+        return agentFailure(
+          'unavailable',
+          `Remote Agent automation was turned off on “${hostLabel}”.`,
+        )
+      }
+      if (!this.deps.getSettings().enabled) {
+        return agentFailure('unavailable', `Remote Desktop was turned off on “${hostLabel}”.`)
+      }
+      if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
+        return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
+      }
+
+      if (parsed.tool === 'computer_screen_snapshot') {
+        session.lastAction = 'read'
+        const frame = await this.captureAgentJpegFrame(session, viewer)
+        const displays = this.pluginState.displays.map((d) => ({
+          index: d.index,
+          name: d.name,
+          width: d.width,
+          height: d.height,
+          primary: d.primary,
+        }))
+        const base64 = Buffer.from(frame.payload).toString('base64')
+        const summary =
+          `Captured display ${frame.displayIndex} (${frame.width}×${frame.height}) on “${hostLabel}”. ` +
+          `Use normalized coordinates in [0, 1] with computer_screen_act.`
+        return {
+          content: [
+            { type: 'text', text: summary },
+            { type: 'image', data: base64, mimeType: 'image/jpeg' },
+          ],
+          structuredContent: {
+            display_index: frame.displayIndex,
+            width: frame.width,
+            height: frame.height,
+            coord_space: 'normalized_0_to_1',
+            displays,
+          },
+          hold: this.agentHoldSnapshot(session),
+        }
+      }
+
+      // Action requires active single-controller ownership.
+      await this.reacquireAgentControlIfFree(viewer)
+      if (viewer.mode !== 'control') {
+        const active = this.activeControllerInfo()
+        return agentFailure(
+          'busy',
+          `${active?.deviceName ?? 'A human viewer'} currently holds control of “${hostLabel}”.`,
+          this.agentHoldSnapshot(session),
+        )
+      }
+
+      session.lastAction = 'act'
+      session.lastAct = {
+        seq: ++session.actSeq,
+        kind: parsed.actKind,
+        x: parsed.actPoint?.x ?? null,
+        y: parsed.actPoint?.y ?? null,
+      }
+      for (const event of parsed.events) {
+        await viewer.pluginStreams.sendControl({ type: 'input', event })
+      }
+
+      const content: RemoteComputerCallResult['content'] = [
+        {
+          type: 'text',
+          text: `Executed ${parsed.action} on display ${viewer.displayIndex} of “${hostLabel}”.`,
+        },
+      ]
+      const structured: Record<string, unknown> = {
+        ok: true,
+        action: parsed.action,
+        display_index: viewer.displayIndex,
+      }
+      if (parsed.includeScreenshot) {
+        const frame = await this.captureAgentJpegFrame(session, viewer)
+        content.push({
+          type: 'image',
+          data: Buffer.from(frame.payload).toString('base64'),
+          mimeType: 'image/jpeg',
+        })
+        structured.width = frame.width
+        structured.height = frame.height
+      }
+      return {
+        content,
+        structuredContent: structured,
+        hold: this.agentHoldSnapshot(session),
+      }
+    } catch (error) {
+      return agentFailure(
+        'failed',
+        `Remote Desktop screen action failed on “${hostLabel}”: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        this.agentHoldSnapshot(session),
+      )
+    } finally {
+      endControl()
+      this.touchAgentIdleTimer(session)
+    }
+  }
+
+  /**
+   * Handles Take over / Hand back (or Done) / Stop / Release for a `caller.kind = 'agent'` vision
+   * session, called either from the local host or over HostBridge from the calling computer.
+   */
+  handleAgentControl(
+    deviceId: string,
+    sourceSessionId: string,
+    action: RemoteComputerControlAction,
+  ): RemoteComputerHoldSnapshot | null {
+    const key = agentSessionKey(deviceId, sourceSessionId)
+    const session = this.agentSessions.get(key)
+    const viewer = session ? this.viewers.get(session.viewerId) : undefined
+
+    if (action === 'release') {
+      this.stoppedAgentKeys.delete(key)
+      this.agentControls.forget(key)
+      if (viewer) {
+        void this.closeViewer(viewer, 'host_disconnected', false)
+      } else if (session) {
+        this.cleanupAgentSession(session, 'Agent session released.')
+      }
+      return null
+    }
+
+    if (action === 'stop') {
+      this.stoppedAgentKeys.add(key)
+      this.agentControls.turnEnded(key)
+      if (viewer) {
+        void this.closeViewer(viewer, 'kicked_by_owner', false)
+      } else if (session) {
+        this.cleanupAgentSession(session, 'Stopped by user.')
+      }
+      return null
+    }
+
+    if (!session || !viewer || viewer.closing) return null
+
+    if (action === 'take-over') {
+      this.agentControls.takeOver(key)
+      void this.demoteAgentViewerToView(viewer)
+      return this.agentHoldSnapshot(session)
+    }
+
+    // 'hand-back' also settles an active 'asks' step as 'done'.
+    const currentState = this.agentControls.state(key)
+    if (currentState.kind === 'asks') {
+      this.agentControls.answer(key, 'done')
+    } else {
+      this.agentControls.handBack(key)
+    }
+    // If the same calling device currently holds human control while handing back, demote it cleanly.
+    if (this.activeControllerId && this.activeControllerId !== viewer.viewerId) {
+      const currentHuman = this.viewers.get(this.activeControllerId)
+      if (
+        currentHuman &&
+        currentHuman.caller.kind !== 'agent' &&
+        (deviceId === 'local' || currentHuman.caller.deviceId === deviceId)
+      ) {
+        void this.handleSetMode(currentHuman, 'view').then(() =>
+          this.reacquireAgentControlIfFree(viewer),
+        )
+      }
+    } else {
+      void this.reacquireAgentControlIfFree(viewer)
+    }
+    return this.agentHoldSnapshot(session)
+  }
+
+  /** Releases any active `caller.kind = 'agent'` vision sessions belonging to a disconnected peer. */
+  releaseAgentDevice(deviceId: string): void {
+    for (const session of [...this.agentSessions.values()]) {
+      if (session.deviceId !== deviceId) continue
+      this.handleAgentControl(session.deviceId, session.sourceSessionId, 'release')
+    }
   }
 
   /** Connects a local desktop renderer window port (raw `Uint8Array` frames, full local access). */
@@ -541,6 +1054,10 @@ export class RemoteDesktopHostService {
     this.activeControllerId = null
     if (controller) {
       controller.mode = 'view'
+      const agentSession = this.agentByViewerId.get(controller.viewerId)
+      if (agentSession) {
+        this.agentControls.takeOver(agentSession.key)
+      }
       await controller.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -558,9 +1075,19 @@ export class RemoteDesktopHostService {
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
   async disconnectAll(reason: RemoteDesktopCloseReason = 'host_disconnected'): Promise<void> {
     const active = [...this.viewers.values()]
-    const hadRemoteController = active.some((v) => v.mode === 'control' && v.caller.via !== 'local')
+    const hadRemoteController = active.some(
+      (v) => v.mode === 'control' && v.caller.via !== 'local' && v.caller.kind !== 'agent',
+    )
     this.activeControllerId = null
     this.viewers.clear()
+
+    for (const session of [...this.agentSessions.values()]) {
+      if (reason === 'kicked_by_owner' || reason === 'host_disconnected' || reason === 'disabled') {
+        this.stoppedAgentKeys.add(session.key)
+      }
+      this.agentControls.turnEnded(session.key)
+      this.cleanupAgentSession(session, `Remote Desktop closed: ${reason}`)
+    }
 
     for (const viewer of active) {
       viewer.closing = true
@@ -613,7 +1140,7 @@ export class RemoteDesktopHostService {
   ): Promise<unknown> {
     this.assertAuthorizedCaller(caller)
 
-    if (caller.kind === 'remote' && isRemoteDesktopLocalMethod(method)) {
+    if (caller.kind !== 'local' && isRemoteDesktopLocalMethod(method)) {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Method "${method}" is only allowed locally on the host computer`,
@@ -1327,6 +1854,10 @@ export class RemoteDesktopHostService {
 
     if (demotedPrevious) {
       demotedPrevious.mode = 'view'
+      const demotedAgent = this.agentByViewerId.get(demotedPrevious.viewerId)
+      if (demotedAgent) {
+        this.agentControls.takeOver(demotedAgent.key)
+      }
       await demotedPrevious.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -1392,6 +1923,10 @@ export class RemoteDesktopHostService {
       const nextController = this.activeControllerInfo()!
       if (previous) {
         previous.mode = 'view'
+        const previousAgent = this.agentByViewerId.get(previous.viewerId)
+        if (previousAgent) {
+          this.agentControls.takeOver(previousAgent.key)
+        }
         await previous.pluginStreams
           .sendControl({ type: 'session.setMode', mode: 'view' })
           .catch(() => {})
@@ -1612,6 +2147,11 @@ export class RemoteDesktopHostService {
         return
       }
       for (const packet of decoded.packets) {
+        const agentSession = this.agentByViewerId.get(viewer.viewerId)
+        if (agentSession) {
+          this.deliverAgentVideoPacket(agentSession, viewer, packet)
+          continue
+        }
         this.enqueueRpcVideoPacket(viewer, packet)
       }
     })
@@ -1829,9 +2369,15 @@ export class RemoteDesktopHostService {
     viewer.closing = true
 
     const wasRemoteController =
-      this.activeControllerId === viewer.viewerId && viewer.caller.via !== 'local'
+      this.activeControllerId === viewer.viewerId &&
+      viewer.caller.via !== 'local' &&
+      viewer.caller.kind !== 'agent'
 
     this.viewers.delete(viewer.viewerId)
+    const agentSession = this.agentByViewerId.get(viewer.viewerId)
+    if (agentSession) {
+      this.cleanupAgentSession(agentSession, `Remote Desktop viewer closed: ${reason}`)
+    }
     viewer.portEntry?.viewerIds.delete(viewer.viewerId)
     if (this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = null
@@ -1993,12 +2539,261 @@ export class RemoteDesktopHostService {
       deviceId: viewer.caller.deviceId,
       deviceName: viewer.caller.deviceName,
       via: viewer.caller.via,
+      ...(viewer.caller.kind === 'agent'
+        ? {
+            callerKind: 'agent' as const,
+            ...(viewer.caller.agent?.agentName ? { agentName: viewer.caller.agent.agentName } : {}),
+            ...(viewer.caller.agent?.sourceHostName
+              ? { sourceHostName: viewer.caller.agent.sourceHostName }
+              : {}),
+          }
+        : {}),
+    }
+  }
+
+  private async openAgentVisionSession(
+    key: string,
+    deviceId: string,
+    caller: RemoteComputerCaller,
+    requestedDisplay: number,
+  ): Promise<{ session: AgentVisionSession; viewer: ViewerRecord }> {
+    const displays = this.pluginState.displays
+    const activeDisplay = displays.find((d) => d.index === requestedDisplay) ??
+      displays.find((d) => d.primary) ??
+      displays[0] ?? {
+        id: 0,
+        index: 0,
+        name: 'Primary Display',
+        width: 1920,
+        height: 1080,
+        scaleFactor: 1,
+        primary: true,
+      }
+
+    const viewerId = `rd_agent_${randomUUID().replaceAll('-', '').slice(0, 14)}`
+    const fullCaller: RemoteDesktopCaller = {
+      kind: 'agent',
+      deviceId,
+      deviceName: caller.sourceHostName || 'Paired computer',
+      via: deviceId === 'local' ? 'local' : 'direct',
+      role: 'owner',
+      agent: {
+        agentId: caller.agentId,
+        agentName: caller.agentName || 'Agent',
+        sourceHostName: caller.sourceHostName || 'Paired computer',
+        sourceSessionId: caller.sourceSessionId,
+        sessionTitle: caller.sessionTitle,
+      },
+    }
+    const pluginStreams = await this.bridge.openViewerStreams({
+      viewerId,
+      peerDeviceId: fullCaller.deviceId,
+      peerDeviceName: fullCaller.deviceName,
+      via: fullCaller.via === 'p2p' ? 'direct' : fullCaller.via,
+    })
+
+    const viewer: ViewerRecord = {
+      viewerId,
+      caller: fullCaller,
+      portEntry: null,
+      pluginStreams,
+      videoDecoder: new RemoteDesktopVideoStreamDecoder(),
+      mode: 'control',
+      quality: 'crisp',
+      codec: 'jpeg',
+      displayIndex: activeDisplay.index,
+      mapPrimaryModifier: false,
+      paused: true,
+      width: activeDisplay.width,
+      height: activeDisplay.height,
+      hardwareEncoder: this.pluginState.hardwareEncoder,
+      dataLaneVideo: null,
+      dataLaneControl: null,
+      inFlightSeqs: [],
+      waitingForKeyframe: false,
+      dataLanePacketRemaining: 0,
+      dataLaneSkippingPacket: false,
+      dataLaneHeaderPending: EMPTY_U8,
+      dataLaneWaitingForKeyframe: false,
+      lastConfigPacket: null,
+      needsConfigReplay: false,
+      lastDeliveredWasConfig: false,
+      pendingStart: null,
+      closing: false,
+    }
+
+    const session: AgentVisionSession = {
+      key,
+      deviceId,
+      sourceSessionId: caller.sourceSessionId,
+      viewerId,
+      agentId: caller.agentId,
+      agentName: caller.agentName || 'Agent',
+      sourceHostName: caller.sourceHostName || 'Paired computer',
+      sessionTitle: caller.sessionTitle || 'Untitled',
+      lastAction: null,
+      lastAct: null,
+      actSeq: 0,
+      idleTimer: null,
+      frameWaiters: new Set(),
+    }
+
+    this.viewers.set(viewerId, viewer)
+    this.activeControllerId = viewerId
+    this.agentSessions.set(key, session)
+    this.agentByViewerId.set(viewerId, session)
+    this.wirePluginStreams(viewer)
+
+    await viewer.pluginStreams.sendControl({
+      type: 'session.start',
+      viewerId,
+      mode: 'control',
+      quality: 'crisp',
+      codec: 'jpeg',
+      displayIndex: activeDisplay.index,
+      mapPrimaryModifier: false,
+      localCursor: false,
+      transportHint: 'direct',
+    })
+    // Stay paused between on-demand snapshots so capture consumes zero idle CPU/bandwidth.
+    await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: true }).catch(() => {})
+
+    this.syncIndicator()
+    this.broadcastStatus()
+    return { session, viewer }
+  }
+
+  private deliverAgentVideoPacket(
+    session: AgentVisionSession,
+    viewer: ViewerRecord,
+    packet: RemoteDesktopVideoPacket,
+  ): void {
+    if (packet.kind !== 'jpeg') return
+    this.handleAck(viewer, packet.seq, { bytes: packet.payload.byteLength })
+    if (session.frameWaiters.size === 0) return
+    const waiters = [...session.frameWaiters]
+    session.frameWaiters.clear()
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(packet)
+    }
+  }
+
+  private async captureAgentJpegFrame(
+    session: AgentVisionSession,
+    viewer: ViewerRecord,
+  ): Promise<RemoteDesktopVideoPacket> {
+    const timeoutMs = this.deps.agentFrameTimeoutMs ?? DEFAULT_AGENT_FRAME_TIMEOUT_MS
+    const framePromise = new Promise<RemoteDesktopVideoPacket>((resolve, reject) => {
+      const waiter: AgentFrameWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          session.frameWaiters.delete(waiter)
+          reject(new Error('Timed out waiting for a Remote Desktop frame'))
+        }, timeoutMs),
+      }
+      session.frameWaiters.add(waiter)
+    })
+
+    viewer.paused = false
+    try {
+      await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: false })
+      await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' })
+      const packet = await framePromise
+      if (packet.payload.byteLength > MAX_AGENT_SNAPSHOT_BYTES) {
+        throw new Error('Captured screenshot exceeded the 3 MiB limit')
+      }
+      viewer.width = packet.width
+      viewer.height = packet.height
+      viewer.displayIndex = packet.displayIndex
+      return packet
+    } finally {
+      viewer.paused = true
+      if (!viewer.closing) {
+        await viewer.pluginStreams
+          .sendControl({ type: 'video.pause', paused: true })
+          .catch(() => {})
+      }
+    }
+  }
+
+  private async demoteAgentViewerToView(viewer: ViewerRecord): Promise<void> {
+    if (this.activeControllerId === viewer.viewerId) {
+      this.activeControllerId = null
+    }
+    if (viewer.mode !== 'view') {
+      viewer.mode = 'view'
+      await viewer.pluginStreams
+        .sendControl({ type: 'session.setMode', mode: 'view' })
+        .catch(() => {})
+    }
+    this.syncIndicator()
+    this.broadcastStatus()
+  }
+
+  private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
+    if (viewer.closing) return
+    if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
+      this.activeControllerId = viewer.viewerId
+      if (viewer.mode !== 'control') {
+        viewer.mode = 'control'
+        await viewer.pluginStreams
+          .sendControl({ type: 'session.setMode', mode: 'control' })
+          .catch(() => {})
+      }
+      this.syncIndicator()
+      this.broadcastStatus()
+    }
+  }
+
+  private touchAgentIdleTimer(session: AgentVisionSession): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer)
+    const idleMs = this.deps.agentIdleReleaseMs ?? DEFAULT_AGENT_IDLE_RELEASE_MS
+    session.idleTimer = setTimeout(() => {
+      session.idleTimer = null
+      this.handleAgentControl(session.deviceId, session.sourceSessionId, 'release')
+    }, idleMs)
+  }
+
+  private cleanupAgentSession(session: AgentVisionSession, reason: string): void {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer)
+      session.idleTimer = null
+    }
+    for (const waiter of [...session.frameWaiters]) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(reason))
+    }
+    session.frameWaiters.clear()
+    this.agentSessions.delete(session.key)
+    this.agentByViewerId.delete(session.viewerId)
+  }
+
+  private displayLabel(displayIndex: number): string {
+    const found = this.pluginState.displays.find((d) => d.index === displayIndex)
+    return found?.name || `Display ${displayIndex + 1}`
+  }
+
+  private agentHoldSnapshot(session: AgentVisionSession): RemoteComputerHoldSnapshot | null {
+    const viewer = this.viewers.get(session.viewerId)
+    if (!viewer || viewer.closing) return null
+    const state = this.agentControls.state(session.key)
+    return {
+      app: this.displayLabel(viewer.displayIndex),
+      appPath: null,
+      action: session.lastAction,
+      control: state.kind === 'you' ? 'you' : 'agent',
+      ask: state.kind === 'asks' ? state.ask : null,
+      surface: 'screen',
+      window: null,
+      act: session.lastAct,
     }
   }
 
   private async pauseAgentComputerUseIfNeeded(): Promise<void> {
     const hold = this.deps.getComputerHold?.() ?? null
-    if (!hold || hold.control !== 'agent') return
+    if (!hold || hold.targetHostName || hold.control !== 'agent') return
     try {
       await this.deps.pauseComputerUse?.(hold.sessionId)
     } catch (error) {
@@ -2012,13 +2807,31 @@ export class RemoteDesktopHostService {
 
   private currentAgentOperator(): RemoteDesktopAgentOperator | null {
     const hold = this.deps.getComputerHold?.() ?? null
-    if (hold?.control !== 'agent') return null
-    return {
-      sessionId: hold.sessionId,
-      agentName: hold.agentName || 'Agent',
-      ...(hold.sourceHostName ? { sourceHostName: hold.sourceHostName } : {}),
-      ...(hold.sourceSessionId ? { sourceSessionId: hold.sourceSessionId } : {}),
+    if (hold && !hold.targetHostName && hold.control === 'agent') {
+      return {
+        sessionId: hold.sessionId,
+        agentName: hold.agentName || 'Agent',
+        ...(hold.sourceHostName ? { sourceHostName: hold.sourceHostName } : {}),
+        ...(hold.sourceSessionId ? { sourceSessionId: hold.sourceSessionId } : {}),
+      }
     }
+    for (const session of this.agentSessions.values()) {
+      const viewer = this.viewers.get(session.viewerId)
+      if (!viewer || viewer.closing) continue
+      const state = this.agentControls.state(session.key)
+      if (state.kind === 'you') continue
+      return {
+        sessionId: session.key,
+        agentName: session.agentName,
+        ...(session.deviceId !== 'local'
+          ? {
+              sourceHostName: session.sourceHostName,
+              sourceSessionId: session.sourceSessionId,
+            }
+          : {}),
+      }
+    }
+    return null
   }
 
   private sendDataLaneControl(

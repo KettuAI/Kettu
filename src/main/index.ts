@@ -1185,6 +1185,8 @@ async function start(): Promise<void> {
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settings.get().remoteDesktop,
+    getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
+    getHostName: () => settings.get().remote.name?.trim() || hostname(),
     disableRemoteDesktopSetting: () => {
       if (settings.get().remoteDesktop.enabled) {
         settings.update({ remoteDesktop: { enabled: false } })
@@ -1926,6 +1928,20 @@ async function start(): Promise<void> {
       hosts: remoteHost.hosts ?? [],
       openHostIds: new Set(hostSessions.openHosts()),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      remoteDesktopAgentCall: (agentCall) =>
+        remoteDesktop.handleAgentCall(
+          agentCall.deviceId,
+          agentCall.caller,
+          agentCall.tool,
+          agentCall.input,
+        ),
+      remoteDesktopAgentControl: (agentControl) => ({
+        hold: remoteDesktop.handleAgentControl(
+          agentControl.deviceId,
+          agentControl.sourceSessionId,
+          agentControl.action,
+        ),
+      }),
     })
   }
   const remoteArtifactsDir = join(userDataPath, 'artifacts', 'remote')
@@ -2907,6 +2923,9 @@ async function start(): Promise<void> {
     }
     if (changed.has('remoteDesktop')) {
       remoteDesktop.onSettingsChanged(next.remoteDesktop)
+    }
+    if (changed.has('computerUse')) {
+      remoteDesktop.onComputerUseSettingsChanged(next.computerUse)
     }
     if (changed.has('appearance') || changed.has('general') || changed.has('computerUse')) {
       computerOverlay.settingsChanged()

@@ -119,7 +119,13 @@ import type {
   ThemeCallResult,
 } from '@shared/host-control'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
-import type { ComputerFrame } from '@shared/computer-use'
+import {
+  isComputerScreenToolName,
+  type ComputerFrame,
+  type ComputerHold,
+  type RemoteComputerCallResult,
+  type RemoteComputerHoldSnapshot,
+} from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import { isNonLimitTurnError, limitsForModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
@@ -842,6 +848,8 @@ export class AgentHost {
   private readonly computer: ComputerUse | null
   /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
   private readonly computerRouter: ComputerToolsRouter
+  private localComputerHold: ComputerHold | null = null
+  private remoteComputerHold: ComputerHold | null = null
   /** What the user allowed the artifacts' pages, and the questions asking for it. */
   private readonly consents: ArtifactConsents
   /** The page runtime's requests in flight, from main and from devices' remote hosts. */
@@ -2200,7 +2208,13 @@ export class AgentHost {
             id: this.sessions.sessionAgent(sessionId) ?? '',
             name: this.sessions.agentName(sessionId),
           }),
-          held: (hold) => options.send({ type: 'host:computer-hold', hold }),
+          held: (hold) => {
+            this.localComputerHold = hold
+            options.send({
+              type: 'host:computer-hold',
+              hold: this.localComputerHold ?? this.remoteComputerHold,
+            })
+          },
           hostName: () => this.localHostName(),
           strictPermissions: () => this.settings.strictPermissions === true,
           log,
@@ -2332,6 +2346,13 @@ export class AgentHost {
       }),
       using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
       stopped: (sessionId) => this.sessions.computerStopped(sessionId),
+      held: (hold) => {
+        this.remoteComputerHold = hold
+        options.send({
+          type: 'host:computer-hold',
+          hold: this.localComputerHold ?? this.remoteComputerHold,
+        })
+      },
       log,
     })
     this.artifactService = new ArtifactService({
@@ -8489,7 +8510,7 @@ export class AgentHost {
     const timeoutMs =
       call.kind === 'list_targets'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'computer_call'
+        : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
           ? 95_000
           : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
@@ -10844,6 +10865,27 @@ export class AgentHost {
             'computer.remoteCall is only available to paired computers.',
           )
         }
+        if (isComputerScreenToolName(tool)) {
+          const answer = await this.hostBridgeCall({
+            kind: 'remote_desktop_agent_call',
+            deviceId: device.id,
+            caller,
+            tool,
+            input,
+          })
+          if (!answer.ok) {
+            return {
+              content: [{ type: 'text' as const, text: answer.message }],
+              structuredContent: {
+                code: answer.code === 'conflict' ? 'busy' : 'unavailable',
+                message: answer.message,
+              },
+              isError: true,
+              hold: null,
+            }
+          }
+          return answer.data as RemoteComputerCallResult
+        }
         if (!this.computer) {
           const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the Kettu desktop app.`
           return {
@@ -10855,15 +10897,25 @@ export class AgentHost {
         }
         return this.computer.callRemote(device.id, caller, tool, input)
       },
-      'computer.remoteControl': ({ sourceSessionId, action }, { device }) => {
+      'computer.remoteControl': async ({ sourceSessionId, action }, { device }) => {
         if (!device) {
           throw new HostError(
             'forbidden',
             'computer.remoteControl is only available to paired computers.',
           )
         }
-        const hold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
-        return { hold }
+        const windowHold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
+        const screenAnswer = await this.hostBridgeCall({
+          kind: 'remote_desktop_agent_control',
+          deviceId: device.id,
+          sourceSessionId,
+          action,
+        }).catch(() => null)
+        const screenHold =
+          screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
+            ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
+            : null
+        return { hold: windowHold ?? screenHold }
       },
       'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))

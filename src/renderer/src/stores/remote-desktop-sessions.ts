@@ -648,7 +648,11 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   }
 }
 
-function startConnection(entry: ManagedSession, options?: { bypassP2pBackoff?: boolean }): void {
+function startConnection(
+  entry: ManagedSession,
+  options?: { bypassP2pBackoff?: boolean; initialMode?: RemoteDesktopMode },
+): void {
+  const requestedMode: RemoteDesktopMode = options?.initialMode ?? 'control'
   teardownTransport(entry, true)
   const epoch = ++entry.connectEpoch
   entry.activityId = null
@@ -663,6 +667,7 @@ function startConnection(entry: ManagedSession, options?: { bypassP2pBackoff?: b
     entry,
     {
       phase: 'connecting',
+      mode: requestedMode,
       viewerId: null,
       codec: requestedCodec,
       hasFirstFrame: false,
@@ -773,7 +778,7 @@ function startConnection(entry: ManagedSession, options?: { bypassP2pBackoff?: b
 
     void transport
       .request(entry.hostId, 'remoteDesktop.open', {
-        mode: 'control',
+        mode: requestedMode,
         quality: entry.snapshot.quality,
         codec: requestedCodec,
         localCursor: true,
@@ -915,7 +920,7 @@ function startConnection(entry: ManagedSession, options?: { bypassP2pBackoff?: b
   }
 
   const binary = transport.openBinaryViewer(entry.hostId, {
-    mode: 'control',
+    mode: requestedMode,
     quality: entry.snapshot.quality,
     codec: requestedCodec,
     localCursor: true,
@@ -1105,6 +1110,7 @@ export function attachRemoteDesktopViewer(
   hostId: string | null,
   hostName: string,
   sink: RemoteDesktopCanvasSink,
+  options?: { initialMode?: RemoteDesktopMode },
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
   entry.sink = sink
@@ -1145,20 +1151,23 @@ export function attachRemoteDesktopViewer(
   }
 
   commitSnapshot(entry, { attached: true }, { setLastActive: true })
-  startConnection(entry)
+  startConnection(entry, { initialMode: options?.initialMode })
 }
 
 /**
  * Detaches a `RemoteDesktopViewer` on unmount.
  * Live sessions transition into zero-bandwidth background keep-alive (`video.pause: true`) with an
  * automatic idle disconnect timeout; half-open connects are cleanly cancelled.
+ * When `expectedSink` is supplied, detaching an older replaced view is a safe no-op.
  */
 export function detachRemoteDesktopViewer(
   hostId: string | null,
   thumbnailDataUrl?: string | null,
+  expectedSink?: RemoteDesktopCanvasSink,
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (expectedSink && entry.sink !== expectedSink) return
   entry.sink = null
   const phase = entry.snapshot.phase
 
@@ -1222,10 +1231,52 @@ export function disconnectRemoteDesktopSession(
 }
 
 /** Forces a fresh reconnect for `hostId`, bypassing P2P failure backoff. */
-export function reconnectRemoteDesktopSession(hostId: string | null, hostName?: string): void {
+export function reconnectRemoteDesktopSession(
+  hostId: string | null,
+  hostName?: string,
+  options?: { initialMode?: RemoteDesktopMode },
+): void {
   const entry = getOrCreateEntry(hostId, hostName ?? '')
   entry.p2pRetryCount = 0
-  startConnection(entry, { bypassP2pBackoff: true })
+  startConnection(entry, { bypassP2pBackoff: true, initialMode: options?.initialMode })
+}
+
+/** Explicitly switches an active viewer between read-only watch (`view`) and interactive (`control`). */
+export async function setRemoteDesktopMode(
+  hostId: string | null,
+  targetMode: RemoteDesktopMode,
+): Promise<void> {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (!entry || entry.snapshot.phase !== 'live') return
+  const { mode, activeController, viewerId } = entry.snapshot
+  if (mode === targetMode) return
+  if (entry.binary) {
+    if (targetMode === 'view') {
+      entry.binary.send({ type: 'session.setMode', mode: 'view' })
+    } else if (activeController && activeController.viewerId !== viewerId) {
+      entry.binary.send({ type: 'session.takeOver' })
+    } else {
+      entry.binary.send({ type: 'session.setMode', mode: 'control' })
+    }
+    return
+  }
+  if (!viewerId) return
+  if (targetMode === 'view') {
+    const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
+      viewerId,
+      mode: 'view',
+    })
+    commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
+  } else if (activeController && activeController.viewerId !== viewerId) {
+    const res = await transport.request(entry.hostId, 'remoteDesktop.takeOver', { viewerId })
+    commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
+  } else {
+    const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
+      viewerId,
+      mode: 'control',
+    })
+    commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
+  }
 }
 
 /** Pauses or resumes video delivery when the browser tab or Electron window hides/shows. */

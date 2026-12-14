@@ -317,13 +317,63 @@ export async function handleHostBridgeCall(params: {
   hosts: readonly HostStatus[]
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  /** Optional desktop-only hook routing `computer_screen_*` to local `RemoteDesktopHostService`. */
+  remoteDesktopAgentCall?: (
+    call: Extract<HostBridgeCall, { kind: 'remote_desktop_agent_call' }>,
+  ) => Promise<unknown>
+  /** Optional desktop-only hook routing screen-vision control to local `RemoteDesktopHostService`. */
+  remoteDesktopAgentControl?: (
+    call: Extract<HostBridgeCall, { kind: 'remote_desktop_agent_control' }>,
+  ) => Promise<unknown> | unknown
   /** Optional per-host discovery timeout override (ms) forwarded to `listBridgeTargets`. */
   perHostTimeoutMs?: number
 }): Promise<HostBridgeAnswer> {
-  const { call, hosts, openHostIds, callHost, perHostTimeoutMs } = params
+  const {
+    call,
+    hosts,
+    openHostIds,
+    callHost,
+    remoteDesktopAgentCall,
+    remoteDesktopAgentControl,
+    perHostTimeoutMs,
+  } = params
   if (call.kind === 'list_targets') {
     const targets = await listBridgeTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
     return { ok: true, data: targets }
+  }
+  if (call.kind === 'remote_desktop_agent_call') {
+    if (!remoteDesktopAgentCall) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: 'Remote Desktop screen automation is only available in the Kettu desktop app.',
+      }
+    }
+    try {
+      const data = await remoteDesktopAgentCall(call)
+      return { ok: true, data }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+  if (call.kind === 'remote_desktop_agent_control') {
+    if (!remoteDesktopAgentControl) {
+      return { ok: true, data: { hold: null } }
+    }
+    try {
+      const data = await remoteDesktopAgentControl(call)
+      return { ok: true, data }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)

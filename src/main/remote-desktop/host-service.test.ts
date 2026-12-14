@@ -2024,3 +2024,361 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
     await service.dispose()
   })
 })
+
+describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #5904)', () => {
+  const AGENT_CALLER = {
+    sourceHostName: 'Office Mac',
+    sourceSessionId: 'sess-agent-1',
+    agentId: 'claude-code',
+    agentName: 'Claude Code',
+    sessionTitle: 'Fix Xcode',
+  }
+
+  function createAgentHarness(opts?: {
+    enabled?: boolean
+    allowRemote?: boolean
+    autoLockOnDisconnect?: boolean
+    permissions?: { screenRecording: boolean; accessibility: boolean }
+    idleMs?: number
+    computerHold?: ComputerHold | null
+  }) {
+    const bridge = new MockPluginBridge()
+    if (opts?.permissions) {
+      bridge.state.permissions = { ...opts.permissions }
+    }
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: opts?.enabled ?? true,
+      autoLockOnDisconnect: opts?.autoLockOnDisconnect ?? true,
+    }
+    let allowRemote = opts?.allowRemote ?? true
+    let computerHold: ComputerHold | null = opts?.computerHold ?? null
+    const indicators: (RemoteDesktopIndicatorState | null)[] = []
+    const lockScreen = vi.fn()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getAllowRemoteAgentAutomation: () => allowRemote,
+      getHostName: () => 'Studio Mac',
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      getComputerHold: () => computerHold,
+      bridge,
+      onIndicatorChange: (state) => indicators.push(state),
+      lockScreen,
+      agentFrameTimeoutMs: 2_000,
+      agentIdleReleaseMs: opts?.idleMs ?? 60_000,
+    })
+
+    const emitJpegOnKeyframe = (handle: MockViewerHandle, seq = 1) => {
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        await origSend(msg)
+        if (msg.type === 'video.requestKeyframe') {
+          const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+          const packet = encodeRemoteDesktopVideoFrame({
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: true,
+            hardwareEncoded: false,
+            seq,
+            timestampUs: seq * 16_000,
+            width: 1280,
+            height: 800,
+            payload: jpeg,
+          })
+          queueMicrotask(() => handle.emitVideo(packet))
+        }
+      }
+    }
+
+    return {
+      bridge,
+      service,
+      settings,
+      indicators,
+      lockScreen,
+      setAllowRemote: (v: boolean) => {
+        allowRemote = v
+      },
+      setComputerHold: (h: ComputerHold | null) => {
+        computerHold = h
+      },
+      emitJpegOnKeyframe,
+    }
+  }
+
+  it('enforces local-only allowRemoteAgentAutomation switch, Bot refusal, permissions, and Remote Desktop enabled gate', async () => {
+    const offSwitch = createAgentHarness({ allowRemote: false })
+    const resOff = await offSwitch.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resOff.isError).toBe(true)
+    expect(resOff.structuredContent?.code).toBe('unavailable')
+    expect(String(resOff.structuredContent?.message ?? '')).toMatch(/Remote Agent automation/i)
+
+    const botRes = await createAgentHarness({ allowRemote: true }).service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+      'bot',
+    )
+    expect(botRes.isError).toBe(true)
+    expect(botRes.structuredContent?.code).toBe('unavailable')
+
+    const disabledRd = createAgentHarness({ enabled: false, allowRemote: true })
+    const resDisabled = await disabledRd.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resDisabled.isError).toBe(true)
+    expect(resDisabled.structuredContent?.code).toBe('unavailable')
+
+    const noPerm = createAgentHarness({
+      allowRemote: true,
+      permissions: { screenRecording: false, accessibility: true },
+    })
+    const resPerm = await noPerm.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resPerm.isError).toBe(true)
+    expect(String(resPerm.structuredContent?.message ?? '')).toMatch(/Screen Recording/i)
+
+    await offSwitch.service.dispose()
+    await disabledRd.service.dispose()
+    await noPerm.service.dispose()
+  })
+
+  it('captures on-demand JPEG snapshots with immediate pause, injects actions, blocks dangerous shortcuts, and exposes indicator metadata', async () => {
+    const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 7)
+      return handle
+    }
+
+    const snap = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snap.isError).toBeUndefined()
+    expect(snap.content).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'image', mimeType: 'image/jpeg' })]),
+    )
+    expect(snap.structuredContent).toMatchObject({
+      display_index: 0,
+      width: 1280,
+      height: 800,
+      coord_space: 'normalized_0_to_1',
+    })
+    expect(snap.hold).toMatchObject({
+      surface: 'screen',
+      control: 'agent',
+      action: 'read',
+    })
+
+    // On-demand capture unpauses -> requests keyframe -> acks -> immediately pauses to 0% idle capture.
+    const viewerHandle = [...h.bridge.viewerHandles.values()][0]!
+    expect(viewerHandle.sentControls.map((c) => c.type)).toContain('video.requestKeyframe')
+    expect(viewerHandle.sentControls.map((c) => c.type)).toContain('video.ack')
+    const pauseEvents = viewerHandle.sentControls.filter(
+      (c): c is Extract<RemoteDesktopHostToPluginControl, { type: 'video.pause' }> =>
+        c.type === 'video.pause',
+    )
+    expect(pauseEvents.at(-1)?.paused).toBe(true)
+
+    // Top indicator & status name both Agent and source host.
+    expect(h.service.getIndicatorState()).toMatchObject({
+      mode: 'control',
+      agentName: 'Claude Code',
+      sourceHostName: 'Office Mac',
+    })
+    expect(h.service.getStatus().agentOperator).toMatchObject({
+      agentName: 'Claude Code',
+      sourceHostName: 'Office Mac',
+    })
+
+    // Outgoing targetHostName hold on getComputerHold does NOT count as a local target-host operator.
+    h.setComputerHold({
+      sessionId: 'outgoing-1',
+      agentId: 'codex',
+      agentName: 'Codex',
+      app: 'Studio Display',
+      appPath: null,
+      control: 'agent',
+      act: null,
+      window: null,
+      targetHostName: 'Another Mac',
+    })
+    expect(h.service.getStatus().agentOperator?.agentName).toBe('Claude Code')
+
+    // Click action injects normalized mouseButton event and updates hold.act.
+    const act = await h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_act', {
+      action: 'click',
+      x: 0.4,
+      y: 0.6,
+    })
+    expect(act.isError).toBeUndefined()
+    expect(act.hold?.act).toMatchObject({ kind: 'click', x: 0.4, y: 0.6 })
+    expect(viewerHandle.sentControls).toContainEqual({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'click', x: 0.4, y: 0.6 },
+    })
+
+    // Dangerous shortcut is blocked cleanly before reaching plugin input.
+    const refused = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'key', key: 'q', modifiers: ['cmd'] },
+    )
+    expect(refused.isError).toBe(true)
+    expect(refused.structuredContent?.code).toBe('blocked')
+
+    // Live switch revocation closes cross-host Agent viewer immediately and NEVER locks the screen.
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      allowRemoteAgentAutomation: false,
+    })
+    await Promise.resolve()
+    expect(h.service.getIndicatorState()).toBeNull()
+    expect(h.lockScreen).not.toHaveBeenCalled()
+
+    await h.service.dispose()
+  })
+
+  it('shares the single-controller mutex with human Remote Desktop viewers and supports ask_user + hand-back (#5904)', async () => {
+    const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+
+    // 1. Human controller opens first -> Agent call is blocked with busy.
+    const humanPort = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-human', deviceName: 'iPad Pro', via: 'direct', role: 'owner' },
+      humanPort.host,
+    )
+    const humanOpen = (await humanPort.rpc('remoteDesktop.open', {
+      mode: 'control',
+      codec: 'jpeg',
+      quality: 'auto',
+    })) as { viewerId: string; mode: string }
+    expect(humanOpen.mode).toBe('control')
+
+    const blockedByHuman = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(blockedByHuman.isError).toBe(true)
+    expect(blockedByHuman.structuredContent?.code).toBe('busy')
+    expect(String(blockedByHuman.structuredContent?.message ?? '')).toContain('iPad Pro')
+
+    // Human drops to read-only view -> Agent can now acquire control.
+    await humanPort.rpc('remoteDesktop.setMode', { viewerId: humanOpen.viewerId, mode: 'view' })
+    const snapOk = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapOk.isError).toBeUndefined()
+
+    // 2. Human clicks Take over -> atomically demotes Agent to paused (`you`), holding next Agent call until hand-back.
+    const taken = (await humanPort.rpc('remoteDesktop.takeOver', {
+      viewerId: humanOpen.viewerId,
+    })) as { mode: string }
+    expect(taken.mode).toBe('control')
+
+    let actResolved = false
+    const pendingAct = h.service
+      .handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_act', {
+        action: 'move',
+        x: 0.5,
+        y: 0.5,
+      })
+      .then((res) => {
+        actResolved = true
+        return res
+      })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(actResolved).toBe(false)
+
+    // Human drops back to view & hands back -> pending Agent action resumes and succeeds.
+    await humanPort.rpc('remoteDesktop.setMode', { viewerId: humanOpen.viewerId, mode: 'view' })
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'hand-back')
+    const resumedAct = await pendingAct
+    expect(resumedAct.isError).toBeUndefined()
+
+    // 3. Agent calls action='ask_user' -> releases mutex so human can control, then resolves on hand-back ('done').
+    const askPromise = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'ask_user',
+        step: 'sign_in',
+        reason: 'Please enter your macOS password.',
+        target: 'System Settings',
+      },
+    )
+    await vi.waitFor(() => expect(h.service.getStatus().activeController).toBeNull())
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'hand-back')
+    const askRes = await askPromise
+    expect(askRes.isError).toBeUndefined()
+    expect(askRes.structuredContent).toMatchObject({ ok: true, outcome: 'done' })
+
+    // Releasing Agent never triggers autoLockOnDisconnect.
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+    await humanPort.rpc('remoteDesktop.close', { viewerId: humanOpen.viewerId })
+    await h.service.dispose()
+  })
+
+  it('auto-releases idle Agent vision sessions without locking the screen (#5904)', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createAgentHarness({ allowRemote: true, autoLockOnDisconnect: true, idleMs: 5_000 })
+      const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+      h.bridge.openViewerStreams = async (params) => {
+        const handle = (await origOpen(params)) as MockViewerHandle
+        h.emitJpegOnKeyframe(handle, 1)
+        return handle
+      }
+
+      const snap = await h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(snap.isError).toBeUndefined()
+      expect(h.service.getIndicatorState()).not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(h.service.getIndicatorState()).toBeNull()
+      expect(h.lockScreen).not.toHaveBeenCalled()
+      await h.service.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -1,10 +1,22 @@
 // Computer use: agents reading and driving the desktop apps of the computer the desktop app runs
 // on, through the `computer_*` tools of the `kettu` MCP server.
 
-import type { ActiveControl, SurfaceControl } from './control'
+import type { ActiveControl, ControlAsk, SurfaceControl } from './control'
 import type { FileAccessStatus } from './file-access'
 
-/** The tools the `kettu` MCP server offers, which the agent host runs through Cua Driver. */
+/** Full-screen vision fallback tools backed by the Remote Desktop engine (`caller.kind = 'agent'`). */
+export const COMPUTER_SCREEN_TOOL_NAMES = [
+  'computer_screen_snapshot',
+  'computer_screen_act',
+] as const
+
+export type ComputerScreenToolName = (typeof COMPUTER_SCREEN_TOOL_NAMES)[number]
+
+export function isComputerScreenToolName(name: string): name is ComputerScreenToolName {
+  return (COMPUTER_SCREEN_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+/** The tools the `kettu` MCP server offers for desktop automation (window AX tree + full-screen vision). */
 export const COMPUTER_TOOL_NAMES = [
   'computer_list_apps',
   'computer_list_windows',
@@ -16,6 +28,7 @@ export const COMPUTER_TOOL_NAMES = [
   'computer_scroll',
   'computer_drag',
   'computer_invoke_menu',
+  ...COMPUTER_SCREEN_TOOL_NAMES,
 ] as const
 
 export type ComputerToolName = (typeof COMPUTER_TOOL_NAMES)[number]
@@ -164,8 +177,12 @@ export function stopShortcutText(shortcut: string, platform: string): string {
  */
 export type ComputerControl = Extract<SurfaceControl['kind'], 'agent' | 'you'>
 
-/** Who has the app as the shared control state the label and the pill draw. */
-export function computerControl(control: ComputerControl | undefined): ActiveControl {
+/** Who has the app or screen as the shared control state the label and the pill draw. */
+export function computerControl(
+  control: ComputerControl | undefined,
+  ask?: ControlAsk | null,
+): ActiveControl {
+  if (ask) return { kind: 'asks', ask }
   return control === 'you' ? { kind: 'you', since: 0 } : { kind: 'agent', acting: false }
 }
 
@@ -200,6 +217,8 @@ export interface ComputerHold {
   sourceHostName?: string
   /** When held by an Agent from another paired computer, its origin session id. */
   sourceSessionId?: string
+  /** When a local Agent on this computer holds a paired remote computer, that target's display name. */
+  targetHostName?: string
   /** The app it last read or drove, and where the app lies, for its icon. */
   app: string | null
   appPath: string | null
@@ -226,6 +245,10 @@ export interface RemoteComputerHoldSnapshot {
   appPath: string | null
   action: 'read' | 'act' | null
   control: ComputerControl
+  /** Set when the Agent asked the user to perform a human-only step (sign-in, 2FA, approval). */
+  ask?: ControlAsk | null
+  /** Which automation track holds the target: window-level AX tree or full-screen Remote Desktop vision. */
+  surface?: 'window' | 'screen'
   window: { id: number; title: string | null } | null
   act: ComputerAct | null
 }
@@ -300,6 +323,7 @@ export function isComputerHold(value: unknown): value is ComputerHold {
     isText(o.agentName) &&
     (o.sourceHostName === undefined || isText(o.sourceHostName, 256)) &&
     (o.sourceSessionId === undefined || isText(o.sourceSessionId, 256)) &&
+    (o.targetHostName === undefined || isText(o.targetHostName, 256)) &&
     (o.app === null || isText(o.app)) &&
     (o.appPath === null || isText(o.appPath, 4_096)) &&
     (window === null ||

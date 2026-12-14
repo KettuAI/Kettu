@@ -156,6 +156,12 @@ export interface RemoteDesktopControllerInfo {
   deviceId: string
   deviceName: string
   via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Distinguishes human viewers from automated `caller.kind = 'agent'` vision sessions. */
+  callerKind?: 'local' | 'remote' | 'agent'
+  /** Present when `callerKind === 'agent'`. */
+  agentName?: string
+  /** Display name of the paired computer driving an automated session, when cross-host. */
+  sourceHostName?: string
 }
 
 export interface RemoteDesktopAgentOperator {
@@ -173,6 +179,10 @@ export interface RemoteDesktopIndicatorState {
   deviceId?: string
   deviceName: string
   viewerCount: number
+  /** Present when the active controller is an Agent using Remote Desktop full-screen vision. */
+  agentName?: string
+  /** Present when a paired computer's Agent holds control via Remote Desktop vision. */
+  sourceHostName?: string
 }
 
 export interface RemoteDesktopHostStatus {

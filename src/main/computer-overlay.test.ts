@@ -424,4 +424,53 @@ describe('ComputerOverlay', () => {
     overlay.setHold(null)
     expect(labelWin.isDestroyed()).toBe(true)
   })
+
+  it('registers global emergency stop shortcut and forwards targetHostName & Remote Desktop agent metadata (#5904)', () => {
+    mocks.focused = false
+    const control = vi.fn()
+    const { overlay } = createOverlay({ control })
+
+    // Calling-host outgoing hold (targetHostName) registers stop shortcut and forwards targetHostName.
+    overlay.setHold({
+      ...makeHold(),
+      targetHostName: 'Studio Mac',
+    })
+    expect(mocks.shortcuts.size).toBeGreaterThanOrEqual(1)
+    const labelWin = mocks.createdWindows[0]!
+    labelWin.webContents.emit('did-finish-load')
+    const stateCall = labelWin.webContents.send.mock.calls.find(
+      (call) => call[0] === CHANNELS.state,
+    )
+    expect(stateCall?.[1]).toMatchObject({ targetHostName: 'Studio Mac' })
+
+    // Triggering global stop shortcut stops the outgoing session.
+    const stopShortcut = [...mocks.shortcuts.values()][0]!
+    stopShortcut()
+    expect(control).toHaveBeenCalledWith('sess-1', 'stop')
+
+    overlay.setHold(null)
+    expect(mocks.shortcuts.size).toBe(0)
+
+    // Target-host Remote Desktop indicator forwards agentName & sourceHostName when caller.kind = 'agent'.
+    overlay.setRemoteDesktop({
+      mode: 'control',
+      deviceId: 'dev-office',
+      deviceName: 'Office Mac',
+      viewerCount: 1,
+      agentName: 'Claude Code',
+      sourceHostName: 'Office Mac',
+    })
+    const rdWin = mocks.createdWindows[1]!
+    rdWin.webContents.emit('did-finish-load')
+    const rdStateCall = rdWin.webContents.send.mock.calls.find((call) => call[0] === CHANNELS.state)
+    expect(rdStateCall?.[1]).toMatchObject({
+      remoteDesktop: {
+        mode: 'control',
+        agentName: 'Claude Code',
+        sourceHostName: 'Office Mac',
+      },
+    })
+
+    overlay.setRemoteDesktop(null)
+  })
 })

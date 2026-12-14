@@ -50,10 +50,13 @@ import {
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  addSideTab,
   focusPane,
   isBotBoardPanel,
   openRemoteDesktop,
+  shownPanel,
   toggleBoard,
+  toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
@@ -213,6 +216,7 @@ interface DockHandlers {
   onComputerTakeOver: () => void
   onComputerHandBack: () => void
   onComputerStop: () => void
+  onOpenRemoteScreen: (remoteHost: { hostId: string; hostName: string }) => void
   onBrowserTakeOver: () => void
   onBrowserHandBack: () => void
   onBrowserDone: () => void
@@ -489,6 +493,43 @@ function DockEntryRow({
       )
       break
 
+    case 'computer-asks': {
+      const target = entry.ask.target ?? entry.app ?? tControl('target.computer')
+      const remoteHost = entry.remoteHost
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = (
+        <AskText
+          ask={entry.ask}
+          agentName={agentName}
+          fallback={remoteHost ? `${remoteHost.hostName} · ${target}` : target}
+        />
+      )
+      actions = (
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--asks"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            {tControl('actions.done')}
+          </button>
+        </>
+      )
+      break
+    }
+
     case 'computer-stopping':
       mark = <Spinner className="size-3.5" />
       title = tSession('computerBar.stopping')
@@ -538,7 +579,7 @@ function DockEntryRow({
               type="button"
               className="ks-tray-btn ks-tray-btn--on-fox"
               aria-describedby={textId}
-              onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
             >
               {tSession('computerBar.viewRemoteScreen')}
             </button>
@@ -599,7 +640,7 @@ function DockEntryRow({
               type="button"
               className="ks-tray-btn ks-tray-btn--quiet"
               aria-describedby={textId}
-              onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
             >
               {tSession('computerBar.viewRemoteScreen')}
             </button>
@@ -1011,6 +1052,23 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [onError, sessionId],
   )
 
+  const onOpenRemoteScreen = useCallback(
+    (remoteHost: { hostId: string; hostName: string }) => {
+      close()
+      const state = useViewStore.getState()
+      const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+      const computerPaneOpen =
+        shownPanel(state) === sessionId && state.sidePane[sessionId] === 'computer'
+      if (!isWeb && sidePanelAvailable && hostId === null && !isBotMain && !computerPaneOpen) {
+        addSideTab(sessionId, 'computer')
+        toggleSidePane(sessionId, 'computer', true)
+        return
+      }
+      openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)
+    },
+    [close, hostId, sessionId, sidePanelAvailable],
+  )
+
   const handlers: DockHandlers = useMemo(
     () => ({
       agent,
@@ -1020,6 +1078,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerTakeOver: () => onComputerControl('computer.takeOver'),
       onComputerHandBack: () => onComputerControl('computer.handBack'),
       onComputerStop: () => void onComputerStop(),
+      onOpenRemoteScreen,
       onBrowserTakeOver: () => {
         onError(null)
         if (!isWeb && !sidePanelAvailable) openBotBrowser(sessionId)
@@ -1060,6 +1119,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerControl,
       onComputerStop,
       onError,
+      onOpenRemoteScreen,
       openBoard,
       scheduleHint,
       sessionId,

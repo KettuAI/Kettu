@@ -476,6 +476,10 @@ When computer use is off, or the system has not given it a permission it needs, 
 
 Every \`computer_*\` tool accepts an optional \`host\` parameter (computer id or display name from \`list_targets\`). Omit \`host\` to operate this computer, or pass a paired desktop computer to operate its apps directly over Kettu's encrypted host bridge once the user has enabled "Allow paired computers' Agents to automate this computer" locally on that computer.
 
+## Full-screen vision fallback
+
+When an app lacks an accessibility tree, or you need to interact with the menu bar, system tray, or multi-display desktop UI on a host with the Remote Desktop plugin enabled, use \`computer_screen_snapshot\` (captures an on-demand JPEG of the display) and \`computer_screen_act\` (sends normalized \`[0, 1]\` coordinates for \`move\`/\`click\`/\`double_click\`/\`drag\`/\`scroll\`, \`key\`, Unicode \`type\`, or \`action: "ask_user"\` to pause and ask the user to complete a sign-in, 2FA code, or approval step). Prefer the window-level tools above first whenever normal windows are available.
+
 Shortcuts and menu items that quit, log out, lock or shut down are refused.
 
 ## Who is operating

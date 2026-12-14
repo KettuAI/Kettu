@@ -16,6 +16,7 @@ import {
   getReenterableRemoteDesktopSession,
   remoteDesktopSessionKey,
   resetRemoteDesktopSessionsForTest,
+  setRemoteDesktopMode,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -963,6 +964,90 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
     disconnectAllRemoteDesktopSessions()
     expect(handles[1]!.isClosed()).toBe(true)
+  })
+
+  it('supports initialMode=view, setRemoteDesktopMode switching, and seamless sink handoff via expectedSink (#5904)', async () => {
+    const fake = createFakeBinaryHandle()
+    const openParams: unknown[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: (_hostId, params) => {
+        openParams.push(params)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    const sidePaneSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+    const fullViewerSink: RemoteDesktopCanvasSink = { drawFrame: vi.fn(), resizeCanvas: vi.fn() }
+
+    // 1. Embedded side pane attaches in read-only 'view' mode so it never blocks an active Agent.
+    attachRemoteDesktopViewer('host-agent', 'Studio Mac', sidePaneSink, { initialMode: 'view' })
+    expect(openParams[0]).toMatchObject({ mode: 'view' })
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v-side',
+        mode: 'view',
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+        displays: [],
+        activeDisplayIndex: 0,
+        activeController: {
+          viewerId: 'v-agent',
+          deviceId: 'local',
+          deviceName: 'Office Mac',
+          via: 'local',
+          callerKind: 'agent',
+          agentName: 'Claude Code',
+        },
+      },
+    })
+
+    // 2. Taking over sends session.takeOver because another controller (Agent) holds the mutex.
+    await setRemoteDesktopMode('host-agent', 'control')
+    expect(fake.sent).toContainEqual({ type: 'session.takeOver' })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'mode.changed',
+        viewerId: 'v-side',
+        mode: 'control',
+        activeController: {
+          viewerId: 'v-side',
+          deviceId: 'local',
+          deviceName: 'This computer',
+          via: 'local',
+        },
+      },
+    })
+
+    // 3. Handing back drops cleanly to 'view'.
+    await setRemoteDesktopMode('host-agent', 'view')
+    expect(fake.sent).toContainEqual({ type: 'session.setMode', mode: 'view' })
+
+    // 4. Expanding to full viewer replaces sink; unmounting old side pane with expectedSink must NOT pause!
+    const sentBeforeHandoff = fake.sent.length
+    attachRemoteDesktopViewer('host-agent', 'Studio Mac', fullViewerSink)
+    detachRemoteDesktopViewer('host-agent', null, sidePaneSink)
+    const afterHandoff = useRemoteDesktopSessionsStore.getState().byKey['host-agent']
+    expect(afterHandoff?.phase).toBe('live')
+    expect(afterHandoff?.attached).toBe(true)
+    expect(
+      fake.sent.slice(sentBeforeHandoff).some((m) => m.type === 'video.pause' && m.paused === true),
+    ).toBe(false)
+
+    // Detaching the active full viewer sink pauses normally.
+    detachRemoteDesktopViewer('host-agent', null, fullViewerSink)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
   })
 })
 
