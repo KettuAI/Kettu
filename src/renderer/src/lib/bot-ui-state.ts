@@ -11,7 +11,7 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { defaultUses, type ModelRead } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
-import { botHost, errorMessage, learnBotHost } from '@renderer/lib/host'
+import { botHost, errorMessage, hasBotOnHost, learnBotHost } from '@renderer/lib/host'
 import {
   agentKey,
   optionsLoaded,
@@ -221,8 +221,8 @@ export async function ensurePickerHostOptions(
  * settings page remained open.
  */
 export function ensureBotHostRoute(botId: string): string | null {
-  const home = useBotsStore.getState().homes[botId] ?? null
-  if (home !== null && botHost(botId) !== home) {
+  const home = useBotsStore.getState().homes[botId] ?? botHost(botId)
+  if (home !== null && !hasBotOnHost(botId, home)) {
     learnBotHost(botId, home)
   }
   return home

@@ -20,7 +20,9 @@ import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import {
   botHost,
   errorMessage,
+  followRemoteHosts,
   forgetSessionHost,
+  fromLocalHostEvent,
   host,
   hostAt,
   learnSessionHosts,
@@ -230,6 +232,7 @@ export function refreshHostPlugins(
 
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
+  if (hostId === null) fromLocalHostEvent(event)
   // Another host's requests of devices of the account, which this computer may answer too.
   if (hostId !== null && hostRequestEvent(hostId, event)) return
   switch (event.type) {
@@ -894,7 +897,10 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
-    followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
+    const knowsRemoteHost = (id: string) =>
+      otherHosts(useHostsStore.getState()).some((h) => h.id === id)
+    followRemoteHosts(knowsRemoteHost)
+    followBotHosts(knowsRemoteHost)
     initFleetUpdates()
     void loadHosts()
     initHostSessions({

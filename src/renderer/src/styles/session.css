@@ -557,11 +557,11 @@
 /* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
 .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(ul, ol):last-child
   > li:last-child::after {
   content: '';
@@ -582,11 +582,11 @@
 @media (prefers-reduced-motion: reduce) {
   .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
   .ks-answer
     .ui-ansc[data-phase='writing']
-    .markdown-chunk:last-child
+    .markdown-chunk[data-chunk-last]
     > :is(ul, ol):last-child
     > li:last-child::after {
     animation: none;
@@ -595,12 +595,12 @@
 :root[data-reduce-motion='always']
   .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 :root[data-reduce-motion='always']
   .ks-answer
   .ui-ansc[data-phase='writing']
-  .markdown-chunk:last-child
+  .markdown-chunk[data-chunk-last]
   > :is(ul, ol):last-child
   > li:last-child::after {
   animation: none;
@@ -1859,10 +1859,10 @@
     animation: none;
   }
 }
-::highlight(find-match) {
+:root::highlight(find-match) {
   background-color: var(--mark);
 }
-::highlight(find-current) {
+:root::highlight(find-current) {
   background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
 }
 @keyframes ks-step-draw {

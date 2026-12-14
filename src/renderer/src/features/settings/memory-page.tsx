@@ -37,6 +37,7 @@ import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { botKey } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
@@ -156,7 +157,7 @@ function LayerTag({ scope }: { scope: MemoryScope }) {
   const { hostId } = useHostScope()
   const projectName = useProjectName(hostId, scope.layer === 'project' ? scope.project : null)
   const botName = useBotsStore((s) =>
-    scope.layer === 'bot' && hostId === null ? (s.byId[scope.botId]?.name ?? null) : null,
+    scope.layer === 'bot' ? (s.byId[botKey(hostId, scope.botId)]?.name ?? null) : null,
   )
   const icon =
     scope.layer === 'global' ? UserIcon : scope.layer === 'bot' ? RoboticIcon : Folder01Icon

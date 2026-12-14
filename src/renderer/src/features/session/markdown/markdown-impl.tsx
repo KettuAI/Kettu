@@ -30,6 +30,7 @@ import {
 } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
+import { syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
@@ -533,20 +534,12 @@ function MarkdownImpl({
   const rootRef = useRef<HTMLDivElement>(null)
   const containCutoff =
     chunks.length >= MIN_CONTAINED_CHUNKS ? chunks.length - UNCONTAINED_TAIL_CHUNKS : 0
-  // Toggle containment on the DOM directly so settled chunks do not re-render as the tail grows.
+  // Toggle containment and last-chunk markers on the DOM directly so settled chunks do not
+  // re-render as the tail grows.
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
-    const children = root.children
-    for (let i = 0; i < children.length; i++) {
-      const el = children[i] as HTMLElement
-      const shouldContain = i < containCutoff && !el.hasAttribute('data-has-display-math')
-      if (shouldContain) {
-        if (!el.hasAttribute('data-chunk-contain')) el.setAttribute('data-chunk-contain', '')
-      } else if (el.hasAttribute('data-chunk-contain')) {
-        el.removeAttribute('data-chunk-contain')
-      }
-    }
+    syncMarkdownChunkAttributes(root.children, containCutoff)
   }, [containCutoff, chunks.length])
   return (
     <div ref={rootRef} className={cn('markdown', className)}>
@@ -640,7 +633,7 @@ const Chunk = memo(function Chunk({
   }
   return (
     <LiveContext value={live}>
-      {/* The last-block rules in globals.css name the chunks by this class. */}
+      {/* The last-block rules in globals.css name the chunks by this class and data-chunk-last. */}
       <MountedTextContext value={mountedWith !== null && markdown === mountedWith}>
         <Streamdown
           className="markdown-chunk"
