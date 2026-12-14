@@ -11,13 +11,19 @@ import type {
   AgentProvidersConfig,
   DiscoveredConfigProvider,
 } from '@shared/agent-providers'
-import { resolveProviderRoute, supportsModelProviders } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  resolveProviderRoute,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
+import { AgentRequestError } from '../connection'
 import { getEnv, type Env } from '../find-command'
+import type { ModelPick } from '../outline-titles'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -841,6 +847,159 @@ export class AgentProviderManager {
       protocol: route.upstreamProtocol,
       model: resolvedModel,
       converted: true,
+    }
+  }
+
+  /**
+   * Resolves a per-session provider launch spec for a hidden lightweight task (auto-titles,
+   * outline summaries, branch names, report/commit/PR drafts, thought translations) when the
+   * chosen agent runs through a Kettu-managed model provider.
+   *
+   * Returns `undefined` when the task should use the agent's native/official account.
+   */
+  async prepareLightTaskLaunch(params: {
+    agentId: AgentId
+    model: ModelPick
+    preferredProvider?: { providerId: string; model?: string | null } | null
+    /** True when the agent is known to lack native/official sign-in (e.g. account.kind === 'none'). */
+    missingOfficialSignIn?: boolean
+  }): Promise<SessionProviderLaunchSpec | undefined> {
+    const harnessId = this.deps.agents.harnessOf(params.agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return undefined
+    const cfg = this.getConfig(params.agentId)
+    const findBinding = (providerId: string): AgentProviderBinding | undefined =>
+      cfg.bindings.find((b) => b.providerId === providerId)
+    const launchFor = async (
+      providerId: string,
+      model: string,
+    ): Promise<SessionProviderLaunchSpec | undefined> => {
+      const provider = await this.port.getProvider(providerId).catch(() => null)
+      if (!provider) return undefined
+      const prepared = await this.prepareSessionLaunch({
+        agentId: params.agentId,
+        providerId,
+        model,
+      })
+      return prepared.launch
+    }
+
+    if (params.model.pinned) {
+      const raw = params.model.model?.trim() ?? ''
+      const decoded = decodeProviderModelChoice(raw)
+      if (decoded) {
+        return launchFor(decoded.providerId, decoded.modelId)
+      }
+      if (raw === '') return undefined
+      if (cfg.defaultSelection?.kind === 'provider') {
+        const provider = await this.port
+          .getProvider(cfg.defaultSelection.providerId)
+          .catch(() => null)
+        if (
+          provider &&
+          (params.missingOfficialSignIn || provider.models.some((m) => m.id === raw))
+        ) {
+          return launchFor(provider.id, raw)
+        }
+      }
+      if (params.missingOfficialSignIn && cfg.defaultSelection?.kind !== 'official') {
+        for (const binding of cfg.bindings) {
+          const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+          if (provider?.models.some((m) => m.id === raw)) {
+            return launchFor(provider.id, raw)
+          }
+        }
+        for (const binding of cfg.bindings) {
+          try {
+            const launch = await launchFor(binding.providerId, raw)
+            if (launch) return launch
+          } catch {
+            // Skip broken bindings when falling back without an explicit default provider.
+          }
+        }
+      }
+      return undefined
+    }
+
+    if (params.preferredProvider) {
+      const binding = findBinding(params.preferredProvider.providerId)
+      const model =
+        (params.model.small ? binding?.fastModel?.trim() : '') ||
+        params.preferredProvider.model?.trim() ||
+        params.model.model?.trim() ||
+        binding?.mainModel?.trim() ||
+        ''
+      const launch = await launchFor(params.preferredProvider.providerId, model)
+      if (launch) return launch
+    }
+
+    if (cfg.defaultSelection?.kind === 'provider') {
+      const binding = findBinding(cfg.defaultSelection.providerId)
+      const model =
+        (params.model.small ? binding?.fastModel?.trim() : '') ||
+        cfg.defaultSelection.model?.trim() ||
+        binding?.mainModel?.trim() ||
+        ''
+      return launchFor(cfg.defaultSelection.providerId, model)
+    }
+
+    if (
+      params.missingOfficialSignIn &&
+      cfg.defaultSelection?.kind !== 'official' &&
+      cfg.bindings.length > 0
+    ) {
+      for (const binding of cfg.bindings) {
+        const model =
+          (params.model.small ? binding.fastModel?.trim() : '') || binding.mainModel?.trim() || ''
+        try {
+          const launch = await launchFor(binding.providerId, model)
+          if (launch) return launch
+        } catch {
+          // Skip unconfigured or broken bindings when probing fallback providers.
+        }
+      }
+    }
+
+    return undefined
+  }
+
+  /**
+   * Runs `execute` for a hidden lightweight task with the agent's bound provider launch spec.
+   * Always releases any acquired protocol-bridge lease, and if the agent initially ran without a
+   * provider because its sign-in state was still unknown on cold start and then failed with
+   * `auth_required`, retries once using a configured provider binding.
+   */
+  async runLightTaskWithProvider<T>(
+    params: {
+      agentId: AgentId
+      model: ModelPick
+      preferredProvider?: { providerId: string; model?: string | null } | null
+      missingOfficialSignIn?: boolean
+    },
+    execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
+  ): Promise<T> {
+    const firstLaunch = await this.prepareLightTaskLaunch(params)
+    try {
+      return await execute(firstLaunch)
+    } catch (error) {
+      if (
+        firstLaunch !== undefined ||
+        params.missingOfficialSignIn ||
+        !(error instanceof AgentRequestError && error.kind === 'auth_required')
+      ) {
+        throw error
+      }
+      const fallbackLaunch = await this.prepareLightTaskLaunch({
+        ...params,
+        missingOfficialSignIn: true,
+      })
+      if (!fallbackLaunch) throw error
+      try {
+        return await execute(fallbackLaunch)
+      } finally {
+        fallbackLaunch.bridgeLease?.release()
+      }
+    } finally {
+      firstLaunch?.bridgeLease?.release()
     }
   }
 

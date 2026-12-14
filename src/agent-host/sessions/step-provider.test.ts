@@ -14,7 +14,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
-import type { AgentConnection, SessionOptions } from '../connection'
+import { AgentRequestError, type AgentConnection, type SessionOptions } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
@@ -89,6 +89,9 @@ async function createTestHarness(params: {
   agentProvidersConfig: Partial<Record<AgentId, AgentProvidersConfig>>
   providers?: ModelProvider[]
   rememberedModel?: string
+  requireProviderForHidden?: boolean
+  signIn?: 'unknown' | 'signed-in' | 'required'
+  sessionTitles?: boolean
 }) {
   const { agentId } = params
   const dir = await makeTempDir('kettu-step-provider-')
@@ -168,7 +171,15 @@ async function createTestHarness(params: {
 
   const fakeConnection: Partial<AgentConnection> = {
     isClosed: false,
+    hiddenSessions: true,
     newSession: async (_cwd, opts) => {
+      if (
+        params.requireProviderForHidden &&
+        opts?.hidden === 'titles' &&
+        !opts.providerLaunch?.codexThreadConfig
+      ) {
+        throw new AgentRequestError('auth_required', 'Please run codex login')
+      }
       launches.push(opts ?? {})
       return { sessionId: `acp-${launches.length}`, config: configState.map((o) => ({ ...o })) }
     },
@@ -176,6 +187,8 @@ async function createTestHarness(params: {
       setConfigCalls.push({ optionId, value })
       return configState.map((o) => (o.id === optionId ? { ...o, value: String(value) } : { ...o }))
     },
+    collect: async () => ['{"0":"Provider session title"}'],
+    removeHidden: async () => {},
     prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
     cancel: async () => {},
     register: () => {},
@@ -217,8 +230,8 @@ async function createTestHarness(params: {
       status: () => ({
         capabilities: fakeRuntime.init.capabilities,
         limits: [],
-        signIn: 'signed-in',
-        account: null,
+        signIn: params.signIn ?? 'signed-in',
+        account: params.signIn === 'required' ? { kind: 'none', label: '', email: null } : null,
       }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => fakeRuntime,
@@ -244,7 +257,12 @@ async function createTestHarness(params: {
     diagnostics: new Diagnostics(),
     git: () => null,
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
-    settings: () => ({ startModes: {} }) as never,
+    settings: () =>
+      ({
+        startModes: {},
+        sessionTitles: params.sessionTitles ?? false,
+        lightModel: { mode: 'small' },
+      }) as never,
   })
   managers.push(sessions)
   return { sessions, store, dir, repoDir, launches, setConfigCalls }
@@ -482,5 +500,45 @@ describe('Internal session creation resolves agent defaultSelection provider', (
     })
     expect(launches[2].providerLaunch?.codexThreadConfig?.model).toBe('custom-gpt-5')
     expect(setConfigCalls.some((c) => c.optionId === 'model' && c.value === 'gpt-5.4')).toBe(false)
+  })
+
+  it('threads bound Codex providerLaunch into hidden title tasks without requiring codex login (#5545)', async () => {
+    const { sessions, repoDir, launches } = await createTestHarness({
+      agentId: 'codex',
+      requireProviderForHidden: true,
+      signIn: 'required',
+      sessionTitles: true,
+      agentProvidersConfig: {
+        codex: {
+          bindings: [
+            {
+              providerId: 'custom-codex',
+              mainModel: 'custom-gpt-5',
+              fastModel: 'custom-gpt-5-mini',
+            },
+          ],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'custom-codex',
+            model: 'custom-gpt-5',
+          },
+        },
+      },
+    })
+
+    const created = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+      },
+      'win-1',
+    )
+    const titled = await sessions.titleTask(created.id, 'Investigate custom provider auto title')
+    expect(titled).toBe('Provider session title')
+    const hiddenLaunch = launches.find((opts) => opts.hidden === 'titles')
+    expect(hiddenLaunch?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5-mini',
+    })
   })
 })

@@ -1407,10 +1407,13 @@ export class CodexConnection implements AgentConnection {
       ephemeral: hidden,
       experimentalRawEvents: false,
     })
+    const effectiveResponse = codexProvider?.model
+      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      : response
     const record = await this.record(
       response.thread.id,
       cwd,
-      response,
+      effectiveResponse,
       hidden,
       undefined,
       options.additionalDirectories ?? [],
@@ -1463,12 +1466,25 @@ export class CodexConnection implements AgentConnection {
       ...developerInstructions(options),
       excludeTurns: true,
     })
+    const baseSettings: Settings | undefined =
+      known && codexProvider
+        ? {
+            ...known,
+            model: codexProvider.model || response.model,
+            serviceTier: null,
+          }
+        : known && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
+          ? { ...known, model: response.model }
+          : known
+    const effectiveResponse = codexProvider?.model
+      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      : response
     const record = await this.record(
       threadId,
       cwd,
-      response,
+      effectiveResponse,
       hidden,
-      known,
+      baseSettings,
       options.additionalDirectories ?? [],
       Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
       options.providerLaunch?.effortLevels,

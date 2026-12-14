@@ -10,6 +10,7 @@ import {
 } from '@shared/thread'
 import { targetLanguageLabel } from './language-label'
 import { writeTitles, type ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 import { isPreambleSummaryTitle, repeatsFirstMessage, titleWithoutAhead } from './session-updates'
 
@@ -87,6 +88,7 @@ export interface SessionTitleRequest {
   constraints?: string
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 export interface LocalizeSessionTitleRequest {
@@ -101,6 +103,7 @@ export interface LocalizeSessionTitleRequest {
   constraints?: string
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 export interface RegenerateSessionTitleRequest {
@@ -115,6 +118,7 @@ export interface RegenerateSessionTitleRequest {
   constraints?: string
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 export type BranchSlugRequest = Omit<SessionTitleRequest, 'language' | 'constraints'>
@@ -453,7 +457,7 @@ export function writeBranchSlug(
 
 async function writeOneText(
   runtime: HiddenRuntime,
-  request: Pick<SessionTitleRequest, 'dir' | 'model' | 'log' | 'timeoutMs'>,
+  request: Pick<SessionTitleRequest, 'dir' | 'model' | 'log' | 'timeoutMs' | 'providerLaunch'>,
   text: string,
   {
     name,
@@ -471,6 +475,7 @@ async function writeOneText(
     ...(instruction === undefined ? {} : { instruction }),
     log: request.log,
     ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   const title = titles.find((entry) => entry.pos === 0)?.title
   if (!title) throw new Error(`its reply held no ${what}`)

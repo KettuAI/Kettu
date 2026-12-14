@@ -3,10 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentProvidersConfig } from '@shared/agent-providers'
+import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import { AgentRequestError } from '../connection'
 import { AgentProviderManager } from './manager'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
 
@@ -681,5 +682,149 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: { name: 'gemini-4-hydrogen' },
       advanced: { ignoreLocalEnv: true },
     })
+  })
+
+  it('resolves providerLaunch for lightweight tasks across defaultSelection, preferredProvider, fastModel, and auth_required fallback (#5545)', async () => {
+    const root = await makeTempDir()
+    const codexProvider = makeProvider({
+      id: 'custom-codex',
+      name: 'Custom Codex',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://gateway.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.2-sol',
+          name: 'GPT-6.2 Sol',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gpt-6.2-mini',
+          name: 'GPT-6.2 Mini',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [
+          {
+            providerId: 'custom-codex',
+            mainModel: 'gpt-6.2-sol',
+            fastModel: 'gpt-6.2-mini',
+          },
+        ],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'custom-codex',
+          model: 'gpt-6.2-sol',
+        },
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [codexProvider],
+        getProvider: async (id) => (id === 'custom-codex' ? codexProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-codex-secret',
+        importProvider: async () => codexProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Small mode uses binding.fastModel when configured on defaultSelection provider.
+    const smallLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+    })
+    expect(smallLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'gpt-6.2-mini',
+    })
+
+    // Session mode follows preferredProvider.model rather than fastModel.
+    const sessionLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: false, model: 'gpt-6.2-sol' },
+      preferredProvider: { providerId: 'custom-codex', model: 'gpt-6.2-sol' },
+    })
+    expect(sessionLaunch?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    // Encoded pinned provider model choice launches directly against that provider/model.
+    const pinnedEncoded = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: {
+        small: false,
+        model: encodeProviderModelChoice('custom-codex', 'gpt-6.2-sol'),
+        pinned: true,
+      },
+    })
+    expect(pinnedEncoded?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    // Without defaultSelection: signed-in official stays undefined, while unsigned-in or cold-start
+    // auth_required falls back to the bound provider.
+    persisted.codex = {
+      bindings: [{ providerId: 'custom-codex', mainModel: 'gpt-6.2-sol' }],
+    }
+    expect(
+      await manager.prepareLightTaskLaunch({
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      }),
+    ).toBeUndefined()
+
+    const unsignedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+      missingOfficialSignIn: true,
+    })
+    expect(unsignedLaunch?.codexThreadConfig?.model).toBe('gpt-6.2-sol')
+
+    const seenModels: (string | undefined)[] = []
+    const recovered = await manager.runLightTaskWithProvider(
+      {
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      },
+      async (launch) => {
+        seenModels.push(launch?.codexThreadConfig?.model)
+        if (!launch) {
+          throw new AgentRequestError('auth_required', 'codex login required')
+        }
+        return 'ok'
+      },
+    )
+    expect(recovered).toBe('ok')
+    expect(seenModels).toEqual([undefined, 'gpt-6.2-sol'])
   })
 })

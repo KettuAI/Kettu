@@ -20,6 +20,7 @@ import {
 } from './light-model'
 import { LocalizedError } from './localized-error'
 import { askSmallModelWithModel, type ModelPick } from './outline-titles'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { REPORT_TIMEOUT_MS, type HiddenRuntime } from './reports'
 
 /** Maximum characters kept from a translation reply. */
@@ -196,6 +197,7 @@ export interface ThoughtTranslationRequest {
   model: ModelPick
   log(message: string): void
   timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 export interface ThoughtTranslationResult {
@@ -220,6 +222,7 @@ export async function translateThoughtSummary(
     name: 'the thinking summary translation',
     log: request.log,
     timeoutMs: request.timeoutMs ?? REPORT_TIMEOUT_MS,
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   const joined = reply.join('\n')
   const answer = OPEN_TAG.test(joined)
@@ -236,6 +239,10 @@ export interface ThoughtTranslationRunInput extends ThoughtTranslationTargetInpu
   language: string
   timeoutMs?: number
   ensureReady(agentId: AgentId): Promise<HiddenRuntime>
+  runWithProvider?<T>(
+    target: LightTarget,
+    execute: (providerLaunch: SessionProviderLaunchSpec | undefined) => Promise<T>,
+  ): Promise<T>
   agentName(agentId: AgentId): string
   log(message: string): void
 }
@@ -317,15 +324,26 @@ export async function runThoughtTranslationWithFallback(
             `${input.agentName(override.agentId)}: thinking translation model cannot remove hidden sessions without a trace at runtime; falling back to the lightweight task model`,
           )
         } else {
-          try {
-            const result = await translateThoughtSummary(runtime, {
+          const overrideTarget: LightTarget = {
+            agentId: override.agentId,
+            model: { small: false, model: override.model, pinned: true },
+          }
+          const runOverride = (
+            providerLaunch: SessionProviderLaunchSpec | undefined,
+          ): Promise<ThoughtTranslationResult> =>
+            translateThoughtSummary(runtime!, {
               dir: input.dir,
               text: input.text,
               language: input.language,
-              model: { small: false, model: override.model, pinned: true },
+              model: overrideTarget.model,
               log: input.log,
               ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+              ...(providerLaunch ? { providerLaunch } : {}),
             })
+          try {
+            const result = input.runWithProvider
+              ? await input.runWithProvider(overrideTarget, runOverride)
+              : await runOverride(undefined)
             return {
               ...result,
               agentId: override.agentId,
@@ -388,15 +406,23 @@ export async function runThoughtTranslationWithFallback(
       ensureReady: input.ensureReady,
       agentName: input.agentName,
       log: input.log,
-      run: (runtime, target) =>
-        translateThoughtSummary(runtime, {
-          dir: input.dir,
-          text: input.text,
-          language: input.language,
-          model: target.model,
-          log: input.log,
-          ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-        }),
+      run: (runtime, target) => {
+        const runTarget = (
+          providerLaunch: SessionProviderLaunchSpec | undefined,
+        ): Promise<ThoughtTranslationResult> =>
+          translateThoughtSummary(runtime, {
+            dir: input.dir,
+            text: input.text,
+            language: input.language,
+            model: target.model,
+            log: input.log,
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+            ...(providerLaunch ? { providerLaunch } : {}),
+          })
+        return input.runWithProvider
+          ? input.runWithProvider(target, runTarget)
+          : runTarget(undefined)
+      },
     })
   } catch (error) {
     if (
