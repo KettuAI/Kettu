@@ -14730,9 +14730,13 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   color: var(--text-placeholder);
 }
 .k-ar-pop__list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   max-height: 280px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .k-ar-pop__div {
