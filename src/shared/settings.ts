@@ -292,7 +292,6 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
-    effortTriggerBars: boolean // stepped micro bars next to effort on the trigger button
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
@@ -968,7 +967,6 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
-    effortTriggerBars: true,
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',

@@ -557,11 +557,6 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
-    "effortTriggerBars": {
-      "name": "触发按钮阶梯柱",
-      "description": "在输入框模型按钮的思考强度旁显示对应档数的微缩阶梯竖条。",
-      "keywords": "阶梯柱 微柱 竖条 触发按钮 模型按钮 思考强度 bars"
-    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",

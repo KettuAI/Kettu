@@ -16632,31 +16632,6 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   }
 }
 
-/* Trigger stepped micro depth bars */
-.k-ef-trig-detail {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.k-ef-trig-bars {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 1.5px;
-  height: 10px;
-}
-.k-ef-trig-bars > i {
-  display: block;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--ui-mdpc-bar-off);
-  transition:
-    background-color 180ms ease,
-    height 200ms var(--ui-mdpc-ease);
-}
-.k-ef-trig-bars > i[data-on] {
-  background: var(--effort-accent);
-}
-
 /* Shared wrapper, disabled state & unavailable row */
 .k-ef-wrap {
   position: relative;

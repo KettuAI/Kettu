@@ -700,7 +700,6 @@ const SECTION_FIELDS = {
     trayIconColor: isTrayIconColorChoice,
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
-    effortTriggerBars: isBoolean,
     textSize: oneOf('small', 'default', 'large'),
     codeSize: oneOf(...CODE_SIZES),
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
