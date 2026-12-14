@@ -1208,55 +1208,55 @@
       "version": "0.2.1"
     },
     "claude-code": {
-      "version": "0.3.314"
+      "version": "0.3.346"
     },
     "deepseek": {
-      "version": "0.2.2-rc.2"
+      "version": "0.3.0-rc.2"
     },
     "minion": {
       "version": "0.1.45"
     },
     "muse": {
-      "version": "1.4.14-R7309.1",
+      "version": "1.4.28-R10562.1",
       "archives": {
         "darwin-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-aarch64-macos",
-          "sha256": "1c96114408acbeade9a8fb79e3b4425e5b64d50425938568aef01bdc04ce2e03",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-macos",
+          "sha256": "b1d3a4032de4adceb19e247e1a423d1c4b0edaf425b1627333413382411a956e",
           "cmd": "muse",
           "args": ["acp"],
           "bare": true
         },
         "darwin-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-x86-macos",
-          "sha256": "6da5a12d3298afba45afec929fc385b516084ed28e9504ae29354dbcdfc4089d",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-macos",
+          "sha256": "1325a2dc30e34766dd0306e3fa90a4b3155af677861cbaa59e021289c4ad4497",
           "cmd": "muse",
           "args": ["acp"],
           "bare": true
         },
         "linux-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-aarch64-linux",
-          "sha256": "3dc39b8fa26f9963cc2038f2966c0932ed5a39f0f9efb39cc0266a261cbbcf76",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-linux",
+          "sha256": "393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246",
           "cmd": "muse",
           "args": ["acp"],
           "bare": true
         },
         "linux-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-x86-linux",
-          "sha256": "0809aac7cb58d18f5022b6d05e02aa1974683c0ec430e5f04d25b60ed17de2da",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-linux",
+          "sha256": "987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202",
           "cmd": "muse",
           "args": ["acp"],
           "bare": true
         },
         "windows-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-aarch64-windows.exe",
-          "sha256": "64cef76cb210de993d31478ee582ef4639bbb212df8912b74f45d40431e66e82",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-windows.exe",
+          "sha256": "ef2fce93ab754ef2b041cefbc12aeb1c167cefccc52876e61c8b3ae2a6aacc0e",
           "cmd": "muse.exe",
           "args": ["acp"],
           "bare": true
         },
         "windows-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=muse-x86-windows.exe",
-          "sha256": "20d18c426cc26e9e4b3cc07008ec07ec97e12e466a2be8cd2797b2e0e2018382",
+          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-windows.exe",
+          "sha256": "9f136c24a4613b672e414282f0414cdd9ac373f13fb4cf66f020370fb3611330",
           "cmd": "muse.exe",
           "args": ["acp"],
           "bare": true
@@ -1264,7 +1264,7 @@
       }
     },
     "qoder-cn": {
-      "version": "1.1.90"
+      "version": "1.1.112"
     }
   }
 }

@@ -1,4 +1,4 @@
-// What the DeepSeek Harness mapper makes of its session events, as dsh 0.2.2-rc.2 sent them.
+// What the DeepSeek Harness mapper makes of its session events, as dsh 0.3.0-rc.2 sends them.
 
 import { describe, expect, it } from 'vitest'
 import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
@@ -198,6 +198,78 @@ describe('dsh mapper', () => {
       }),
     ])
     expect(entries[0]).toMatchObject({ status: 'completed', content: [] })
+  })
+
+  it('maps apply_patch calls and resolves diffs from dsh 0.3.0 result meta', () => {
+    const patch = [
+      '*** Begin Patch',
+      '*** Update File: notes.txt',
+      '@@',
+      ' one',
+      '-two',
+      '+three',
+      '*** End Patch',
+    ].join('\n')
+    const { entries } = run([
+      call('toolu_ap1', 'apply_patch', { input: patch }),
+      result('toolu_ap1', 'Success. Updated the following files:\nM notes.txt', {
+        meta: {
+          diffs: [{ path: 'notes.txt', oldText: 'one\ntwo', newText: 'one\nthree' }],
+          stopped: false,
+        },
+      }),
+    ])
+    expect(entries[0]).toMatchObject({
+      toolKind: 'edit',
+      title: "Edit file 'notes.txt'",
+      locations: [{ path: `${CWD}/notes.txt` }],
+      status: 'completed',
+      content: [
+        { type: 'diff', path: `${CWD}/notes.txt`, oldText: 'one\ntwo', newText: 'one\nthree' },
+      ],
+    })
+  })
+
+  it('keeps creation diffs for apply_patch when dsh omits creation hunks, and appends stopped output', () => {
+    const addPatch = ['*** Begin Patch', '*** Add File: made.txt', '+hello', '*** End Patch'].join(
+      '\n',
+    )
+    const { entries } = run([
+      call('toolu_ap2', 'apply_patch', { input: addPatch }),
+      result('toolu_ap2', 'Success. Updated the following files:\nA made.txt', {
+        meta: { diffs: [], stopped: false },
+      }),
+      call('toolu_ap3', 'apply_patch', {
+        input: [
+          '*** Begin Patch',
+          '*** Update File: a.txt',
+          '@@',
+          '-old',
+          '+new',
+          '*** Delete File: gone.txt',
+          '*** End Patch',
+        ].join('\n'),
+      }),
+      result('toolu_ap3', 'Patch stopped after 1 of 2 operations.', {
+        meta: {
+          diffs: [{ path: 'a.txt', oldText: 'old', newText: 'new' }],
+          stopped: true,
+        },
+      }),
+    ])
+    expect(entries[0]).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: `${CWD}/made.txt` }],
+      content: [{ type: 'diff', path: `${CWD}/made.txt`, oldText: null, newText: 'hello' }],
+    })
+    expect(entries[1]).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: `${CWD}/a.txt` }, { path: `${CWD}/gone.txt` }],
+      content: [
+        { type: 'diff', path: `${CWD}/a.txt`, oldText: 'old', newText: 'new' },
+        { type: 'markdown', markdown: 'Patch stopped after 1 of 2 operations.' },
+      ],
+    })
   })
 
   it('shows a failed call with its reason', () => {

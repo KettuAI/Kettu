@@ -124,6 +124,7 @@ const AUTH_CODES = new Set([
   'AUTH',
   'UNAUTHORIZED',
   'ACCOUNT_SIGN_IN_REQUIRED',
+  'INVALID_CREDENTIAL',
   'MISSING_CREDENTIAL',
 ])
 const OPTION = { allow: 'allow-once', reject: 'reject', approve: 'approve', keep: 'keep' }
