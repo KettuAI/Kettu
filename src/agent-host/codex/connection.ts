@@ -3218,6 +3218,16 @@ export class CodexConnection implements AgentConnection {
     let answer: PermissionAnswer
     try {
       answer = await target.requestPermission(approval.request, signal)
+    } catch (error) {
+      if (approval.settled) {
+        const out: MapperOutput = { patches: [], effects: [] }
+        const ctx = target.context()
+        record.mapper.tool(ctx, out, approval.request.toolCallId, {
+          status: approval.settled('cancelled'),
+        })
+        target.apply(out)
+      }
+      throw error
     } finally {
       const left = (this.openApprovals.get(threadId) ?? 1) - 1
       if (left > 0) this.openApprovals.set(threadId, left)

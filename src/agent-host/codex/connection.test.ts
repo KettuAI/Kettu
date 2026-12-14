@@ -1815,8 +1815,37 @@ describe('approvals', () => {
         ],
       })
     expect(await ask('ask-1').answer).toEqual({ answers: {} })
+    expect(t.entry('t:ask-1')).toMatchObject({ status: 'completed' })
     reply = 'cancelled'
     expect(await ask('ask-2').answer).toEqual({ answers: {} })
+    expect(t.entry('t:ask-2')).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('settles requestUserInput tool status to cancelled when withdrawn by serverRequest/resolved', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(
+      (request) =>
+        new Promise<PermissionAnswer>((_, reject) => {
+          const { signal } = t.requests.find((r) => r.request === request)!
+          signal.addEventListener('abort', () => reject(signal.reason as Error))
+        }),
+    )
+    connection.register('thread-1', t.target)
+    const { id } = server.request('item/tool/requestUserInput', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'ask-withdrawn',
+      questions: [{ ...question, options: [choice('A'), choice('B')] }],
+    })
+    await until(() => t.requests.length === 1)
+    expect(t.entry('t:ask-withdrawn')).toMatchObject({ status: 'pending' })
+    server.notify('serverRequest/resolved', { threadId: 'thread-1', requestId: id })
+    await until(() => {
+      const entry = t.entry('t:ask-withdrawn')
+      return entry?.kind === 'tool' && entry.status === 'cancelled'
+    })
+    expect(t.entry('t:ask-withdrawn')).toMatchObject({ status: 'cancelled' })
   })
 
   it('answers the first question alone to a client that sends an option id', async () => {

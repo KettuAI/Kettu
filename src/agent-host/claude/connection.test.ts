@@ -4086,6 +4086,142 @@ describe('sessions', () => {
     ).rejects.toBeInstanceOf(AgentRequestError)
   })
 
+  it('locates pre-compaction assistant messages from the on-disk transcript after multiple auto-compactions', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-fork-compact-'))
+    dirs.push(config)
+    const s = await setup({ CLAUDE_CONFIG_DIR: config })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const lines = (records: unknown[]) => records.map((r) => JSON.stringify(r)).join('\n')
+
+    await writeFile(
+      path.join(folder, 'compacted.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          message: { role: 'user', content: [{ type: 'text', text: 'Turn 1' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1-think',
+          parentUuid: 'u1',
+          message: { id: 'msg_pre_1', content: [{ type: 'thinking', thinking: 'step' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1-text',
+          parentUuid: 'a1-think',
+          message: { id: 'msg_pre_1', content: [{ type: 'text', text: 'Done.' }] },
+        },
+        {
+          type: 'system',
+          subtype: 'compact_boundary',
+          uuid: 'cb1',
+          parentUuid: null,
+          logicalParentUuid: 'a1-text',
+        },
+        {
+          type: 'user',
+          uuid: 'cs1',
+          parentUuid: 'cb1',
+          isCompactSummary: true,
+          message: {
+            role: 'user',
+            content: 'This session is being continued from a previous conversation.',
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'u2',
+          parentUuid: 'cs1',
+          message: { role: 'user', content: [{ type: 'text', text: 'Turn 2' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a2',
+          parentUuid: 'u2',
+          message: { id: 'msg_pre_2', content: [{ type: 'text', text: 'Middle' }] },
+        },
+        // Second auto-compaction without logicalParentUuid breaks the immediate parent chain.
+        {
+          type: 'system',
+          subtype: 'compact_boundary',
+          uuid: 'cb2',
+          parentUuid: null,
+        },
+        {
+          type: 'user',
+          uuid: 'cs2',
+          parentUuid: 'cb2',
+          isCompactSummary: true,
+          message: {
+            role: 'user',
+            content: 'This session is being continued from a previous conversation.',
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'u3',
+          parentUuid: 'cs2',
+          message: { role: 'user', content: [{ type: 'text', text: 'Turn 3' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a3',
+          parentUuid: 'u3',
+          message: { id: 'msg_post_3', content: [{ type: 'text', text: 'Done.' }] },
+        },
+      ]),
+    )
+
+    // SDK getSessionMessages only returns post-compaction messages after the latest boundary.
+    s.sdk.history.set('compacted', [
+      {
+        type: 'assistant',
+        uuid: 'a3',
+        session_id: 'compacted',
+        parent_tool_use_id: null,
+        message: { id: 'msg_post_3', content: [{ type: 'text', text: 'Done.' }] },
+      },
+    ])
+
+    await s.connection.forkSession(
+      'compacted',
+      '/repo',
+      {},
+      { messageId: 'msg_pre_1', text: 'Done.', occurrence: 1 },
+    )
+    expect(s.sdk.calls.filter((call) => call.method === 'forkSession').at(-1)?.args).toEqual([
+      'compacted',
+      { dir: '/repo', upToMessageId: 'a1-text' },
+    ])
+
+    await s.connection.forkSession(
+      'compacted',
+      '/repo',
+      {},
+      { messageId: 'msg_pre_2', text: 'Middle', occurrence: 1 },
+    )
+    expect(s.sdk.calls.filter((call) => call.method === 'forkSession').at(-1)?.args).toEqual([
+      'compacted',
+      { dir: '/repo', upToMessageId: 'a2' },
+    ])
+
+    // Text + occurrence fallback resolves the pre-compaction first occurrence rather than a3.
+    await s.connection.forkSession(
+      'compacted',
+      '/repo',
+      {},
+      { messageId: 'acp-legacy', text: 'Done.', occurrence: 1 },
+    )
+    expect(s.sdk.calls.filter((call) => call.method === 'forkSession').at(-1)?.args).toEqual([
+      'compacted',
+      { dir: '/repo', upToMessageId: 'a1-text' },
+    ])
+  })
+
   it('opens a hidden titles session in bare mode without tools, MCP, plugins, or hooks, and removes it', async () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo', {

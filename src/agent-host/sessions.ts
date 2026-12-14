@@ -650,6 +650,7 @@ import {
 } from './started-mode'
 import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
 import type {
+  PendingSessionRequest,
   StepLimit,
   StepSendDelivery,
   StepSendOptions,
@@ -674,6 +675,7 @@ import { BranchNaming } from './worktrees/naming'
 import {
   carriedContext,
   compactedTurns,
+  hasSettledAnswersPayload,
   historyPage,
   latestTurnReply,
   sideContext,
@@ -15576,6 +15578,16 @@ export class SessionManager {
     if (patches.length > 0) {
       const emitTouched = this.emit(live, patches, { deferTouch: true })
       if (emitTouched) summaryRelevant = true
+      if (live.permissions.size > 0) {
+        const touched = new Set<string>()
+        for (const patch of patches) {
+          if (patch.op === 'entry.update') touched.add(patch.id)
+          else if (patch.op === 'entry.add') touched.add(patch.entry.id)
+        }
+        if (touched.size > 0 && this.reconcileSettledPermissions(live, touched)) {
+          summaryRelevant = true
+        }
+      }
     }
     if (
       !live.replaying &&
@@ -34688,10 +34700,96 @@ export class SessionManager {
     this.touch(live.id)
   }
 
+  /**
+   * Reconciles stale entries in `live.permissions` whose underlying tool entry has already settled
+   * (for example, a completed `request_user_input` returning `{ answers: {} }` or an answered
+   * async question) so `awaiting_permission` and workflow `asking` cannot remain stuck.
+   */
+  private reconcileSettledPermissions(live: Live, onlyToolEntryIds?: ReadonlySet<string>): boolean {
+    let changed = false
+    for (const [requestId, pending] of [...live.permissions]) {
+      if (onlyToolEntryIds && !onlyToolEntryIds.has(pending.toolEntryId)) continue
+      const entry = live.thread.byId[pending.toolEntryId]
+      if (!entry || entry.kind !== 'tool') continue
+      const terminalStatus =
+        entry.status === 'completed' || entry.status === 'failed' || entry.status === 'cancelled'
+      const isQuestionEntry =
+        pending.questions !== undefined ||
+        entry.question !== undefined ||
+        /\brequest_user_input(?:_async)?\b/i.test(entry.title)
+      const resultText = entry.content
+        .map((item) => (item.type === 'markdown' ? item.markdown : ''))
+        .filter((text) => text.trim() !== '')
+        .join('\n')
+      const settledAnswers =
+        !pending.nonBlocking && isQuestionEntry && hasSettledAnswersPayload(resultText)
+      const alreadySettled =
+        entry.permissionResult !== null ||
+        (!pending.nonBlocking && (terminalStatus || settledAnswers))
+      if (!alreadySettled) continue
+      const emptyQuestionSettlement =
+        pending.questions !== undefined && (entry.status === 'completed' || settledAnswers)
+      const result: NonNullable<ToolEntry['permissionResult']> =
+        entry.permissionResult ??
+        (emptyQuestionSettlement ? questionsResult(pending.questions!, []) : 'withdrawn')
+      const statusUpdate =
+        entry.status === 'pending' && settledAnswers ? { status: 'completed' as const } : {}
+      live.permissions.delete(requestId)
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: pending.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: result,
+            ...statusUpdate,
+          },
+        },
+      ])
+      this.stopWaiting(live)
+      if (live.permissions.size === 0 && live.record.origin === 'routine') {
+        this.deps.routine?.current?.waiting(live.id, false)
+      }
+      if (live.permissions.size === 0 && live.record.origin === 'task') {
+        this.deps.task?.current?.waiting(live.id, false)
+      }
+      if (live.record.origin === 'bot_work') {
+        this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
+      }
+      this.updateBadge()
+      pending.answer(emptyQuestionSettlement ? { answers: [] } : 'cancelled')
+      changed = true
+    }
+    return changed
+  }
+
+  /** Lists live pending permission/question requests for asking reconciliation and diagnostics. */
+  pendingRequests(sessionId: string): PendingSessionRequest[] {
+    const live = this.live.get(sessionId)
+    if (!live) return []
+    this.reconcileSettledPermissions(live)
+    const out: PendingSessionRequest[] = []
+    for (const [requestId, pending] of live.permissions) {
+      const entry = live.thread.byId[pending.toolEntryId]
+      const tool = entry?.kind === 'tool' ? entry : undefined
+      const summary =
+        pending.questions?.[0]?.question?.trim() ||
+        tool?.question?.trim() ||
+        tool?.title?.trim() ||
+        undefined
+      out.push({
+        id: requestId,
+        entryId: pending.toolEntryId,
+        ...(summary ? { summary } : {}),
+        ...(pending.nonBlocking ? { nonBlocking: true } : {}),
+      })
+    }
+    return out
+  }
+
   /** 判断会话内存中是否仍有挂起的待答权限/提问卡片（供工作流引擎强对账 round.asking）。 */
   hasPending(sessionId: string): boolean {
-    const live = this.live.get(sessionId)
-    return live !== undefined && live.permissions.size > 0
+    return this.pendingRequests(sessionId).length > 0
   }
 
   /**
@@ -41680,9 +41778,12 @@ export function forkSlice(
   fromIndex = 0,
 ): { entries: ThreadEntry[]; point: ForkPoint | null } | null {
   const entry = thread.byId[entryId]
-  if (entry?.kind !== 'agent') throw new HostError('invalid_params', t('session.noForkPoint'))
   const at = thread.order.indexOf(entryId)
+  if (entry?.kind !== 'agent' || at < 0) {
+    throw new HostError('invalid_params', t('session.noForkPoint'))
+  }
   let end = at + 1
+  let sawTurnEnd = false
   while (end < thread.order.length) {
     const next = thread.byId[thread.order[end]!]
     if (
@@ -41692,6 +41793,18 @@ export function forkSlice(
     ) {
       break
     }
+    // An autonomous or post-compaction turn starting after `turn_end` begins a separate reply,
+    // matching `turnsOf` in thread-items so earlier turns remain forkable without a user prompt.
+    if (
+      sawTurnEnd &&
+      (next?.kind === 'agent' ||
+        next?.kind === 'thought' ||
+        next?.kind === 'tool' ||
+        next?.kind === 'compaction')
+    ) {
+      break
+    }
+    if (next?.kind === 'turn_end') sawTurnEnd = true
     end++
   }
   // Only the message that ends its reply, since Claude Code's adapter forks at the message itself.
