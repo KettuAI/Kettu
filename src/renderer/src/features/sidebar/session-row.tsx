@@ -569,19 +569,7 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && (
-          <SessionIndicator
-            status={status}
-            expiring={expiring}
-            collapseEmpty={
-              hasDraft ||
-              Boolean(botBadgeLabel) ||
-              Boolean(remoteHostPill) ||
-              Boolean(dirTag) ||
-              showProjectPinMark
-            }
-          />
-        )}
+        {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
       </RowEnd>
     </RowBody>
   )

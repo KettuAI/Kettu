@@ -106,6 +106,27 @@ export function ThreadWidthGrips({ gutter }: { gutter: number }) {
   )
 }
 
+const GRIP_HALF_HEIGHT = 20
+const GRIP_EDGE_INSET = 16
+
+/**
+ * Clamps a pointer's vertical offset relative to the grip track center so the 40 px grip pill
+ * tracks the cursor without clipping past the visible column top or bottom edges.
+ */
+function clampGripOffset(clientY: number, top: number, height: number): number {
+  if (
+    !Number.isFinite(clientY) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return 0
+  }
+  const halfTrack = Math.max(0, height / 2 - GRIP_HALF_HEIGHT - GRIP_EDGE_INSET)
+  const raw = clientY - (top + height / 2)
+  return Math.round(Math.min(halfTrack, Math.max(-halfTrack, raw)))
+}
+
 export function WidthGrip({
   side,
   size,
@@ -119,6 +140,9 @@ export function WidthGrip({
   const preset = useSettingsStore((s) => s.settings.appearance.conversationWidth)
   // Where a drag started: the pointer's x and the width then, with the room measured then.
   const drag = useRef<{ x: number; from: Size } | null>(null)
+  // Cached vertical track geometry measured on pointer enter/down so pointermove never forces reflow.
+  const boundsRef = useRef<{ top: number; height: number } | null>(null)
+  const lastOffsetRef = useRef<number | null>(null)
   const [dragging, setDragging] = useState(false)
   const keyboardFocused = useRef(false)
 
@@ -128,14 +152,33 @@ export function WidthGrip({
     onActiveChange?.(nextDragging || nextKeyboardFocused)
   }
 
+  const syncGripY = (el: HTMLDivElement, clientY: number, measureFresh: boolean): void => {
+    if (measureFresh || !boundsRef.current) {
+      const rect = el.getBoundingClientRect()
+      boundsRef.current = { top: rect.top, height: rect.height }
+    }
+    const offset = clampGripOffset(clientY, boundsRef.current.top, boundsRef.current.height)
+    if (offset === lastOffsetRef.current) return
+    lastOffsetRef.current = offset
+    el.style.setProperty('--ks-grip-offset', `${offset}px`)
+  }
+
+  const enter = (event: PointerEvent<HTMLDivElement>) => {
+    syncGripY(event.currentTarget, event.clientY, true)
+  }
+  const leave = () => {
+    if (!drag.current) boundsRef.current = null
+  }
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
+    syncGripY(event.currentTarget, event.clientY, true)
     event.currentTarget.setPointerCapture(event.pointerId)
     drag.current = { x: event.clientX, from: size }
     setDragging(true)
     syncActive(true, keyboardFocused.current)
   }
   const move = (event: PointerEvent<HTMLDivElement>) => {
+    syncGripY(event.currentTarget, event.clientY, false)
     const current = drag.current
     if (current) {
       setThreadWidth(
@@ -145,12 +188,17 @@ export function WidthGrip({
   }
   const up = () => {
     drag.current = null
+    boundsRef.current = null
     setDragging(false)
     syncActive(false, keyboardFocused.current)
   }
   const focus = (event: FocusEvent<HTMLDivElement>) => {
     keyboardFocused.current = event.currentTarget.matches(':focus-visible')
-    if (keyboardFocused.current) syncActive(drag.current !== null, true)
+    if (keyboardFocused.current) {
+      lastOffsetRef.current = null
+      event.currentTarget.style.removeProperty('--ks-grip-offset')
+      syncActive(drag.current !== null, true)
+    }
   }
   const blur = () => {
     keyboardFocused.current = false
@@ -182,6 +230,8 @@ export function WidthGrip({
       className="ks-width-grip"
       data-side={side}
       data-dragging={dragging || undefined}
+      onPointerEnter={enter}
+      onPointerLeave={leave}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
