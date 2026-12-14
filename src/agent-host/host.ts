@@ -2873,6 +2873,8 @@ export class AgentHost {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
       },
       onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
+      onTerminalConfigChanged: (agentId, cleared) =>
+        this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
     this.sessions = new SessionManager({
       platform,
@@ -4461,6 +4463,13 @@ export class AgentHost {
         `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
       )
     })
+    await host.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'providers',
+        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
+      )
+    })
     host.routines.start()
     void host.marketSkills.sync()
     host.plugins.start()
@@ -5134,6 +5143,9 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    if (addedChanged || foldersChanged) {
+      void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
+    }
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     const gone = [...removed, ...turnedOff]
     if (gone.length > 0) await this.sessions.agentsRemoved(gone)
@@ -6543,6 +6555,7 @@ export class AgentHost {
       this.providerLibrary.setSecretKeys({}, false)
     }
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
+    void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
     this.botWebhookSecrets =
       typeof webhookSecrets === 'object' &&

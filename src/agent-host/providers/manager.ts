@@ -27,6 +27,8 @@ import type { ModelPick } from '../outline-titles'
 import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
+  canAutoInjectAddedCodexConfig,
+  clearManagedCodexProviderConfig,
   clearTerminalProviderConfig,
   discoverConfigProviders,
   inspectClaudeNativeEndpoint,
@@ -71,6 +73,8 @@ export interface AgentProviderManagerDeps {
   onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
   /** 当 OpenCode 智能体所需的 `OPENCODE_CONFIG_CONTENT` 镜像发生变化时通知宿主刷新进程环境。 */
   onOpenCodeEnvChanged?: (agentId: AgentId) => void | Promise<void>
+  /** Notifies the host when a managed terminal config file (e.g. Codex config.toml) is written or cleared. */
+  onTerminalConfigChanged?: (agentId: AgentId, cleared: boolean) => void | Promise<void>
 }
 
 /** Resolved session launch parameters (direct upstream or via a per-process protocol bridge lease). */
@@ -97,6 +101,8 @@ export class AgentProviderManager {
   private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
   /** 记录每个 OpenCode AgentId 上一次缓存的序列化摘要，用于检测真实变化。 */
   private readonly openCodeDigest = new Map<AgentId, string>()
+  /** Serializes managed config.toml syncs per added Codex instance. */
+  private readonly codexConfigSync = new Map<AgentId, Promise<void>>()
 
   constructor(private readonly deps: AgentProviderManagerDeps) {
     this.port = deps.port
@@ -129,6 +135,12 @@ export class AgentProviderManager {
       this.port.onProvidersChanged?.(() => {
         void this.refreshOpenCodeCache(true).catch((error: unknown) => {
           this.deps.log?.('warn', `刷新 OpenCode 服务商注入配置失败: ${(error as Error).message}`)
+        })
+        void this.refreshAddedCodexConfigs().catch((error: unknown) => {
+          this.deps.log?.(
+            'warn',
+            `Could not refresh added Codex provider configs: ${(error as Error).message}`,
+          )
         })
       }) ?? null
   }
@@ -164,14 +176,166 @@ export class AgentProviderManager {
     return this.port.getProvider(providerId).catch(() => null)
   }
 
+  private isAddedCodexAgent(agentId: AgentId): boolean {
+    return (
+      agentId !== 'codex' &&
+      this.deps.agents.harnessOf(agentId) === 'codex' &&
+      Boolean(this.deps.agents.configDirOf(agentId)?.trim())
+    )
+  }
+
   private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
+    } else if (this.isAddedCodexAgent(agentId)) {
+      await this.syncAddedCodexConfigForAgent(agentId)
     }
     this.deps.onChange?.(agentId, next)
     for (const listener of this.changeListeners) {
       listener(agentId, next)
+    }
+  }
+
+  /** Ensures every added Codex instance with bound providers has its isolated config.toml synced. */
+  async refreshAddedCodexConfigs(): Promise<void> {
+    for (const agentId of this.deps.agents.listAgentIds()) {
+      if (!this.isAddedCodexAgent(agentId)) continue
+      await this.syncAddedCodexConfigForAgent(agentId)
+    }
+  }
+
+  /** Ensures an added agent's isolated config folder reflects its bound provider before launch. */
+  async ensureAddedAgentConfig(agentId: AgentId): Promise<void> {
+    if (!this.isAddedCodexAgent(agentId)) return
+    await this.syncAddedCodexConfigForAgent(agentId)
+  }
+
+  private syncAddedCodexConfigForAgent(agentId: AgentId): Promise<void> {
+    const previous = this.codexConfigSync.get(agentId) ?? Promise.resolve()
+    const run = previous
+      .catch(() => {})
+      .then(() => this.runSyncAddedCodexConfig(agentId))
+      .finally(() => {
+        if (this.codexConfigSync.get(agentId) === run) {
+          this.codexConfigSync.delete(agentId)
+        }
+      })
+    this.codexConfigSync.set(agentId, run)
+    return run
+  }
+
+  private async runSyncAddedCodexConfig(agentId: AgentId): Promise<void> {
+    if (!this.isAddedCodexAgent(agentId)) return
+    try {
+      const ctx = this.terminalContext(agentId)
+      const config = this.getConfig(agentId)
+      const explicitTerminal = config.bindings.find((b) => b.terminal?.enabled === true) ?? null
+      if (!explicitTerminal) {
+        if (!(await canAutoInjectAddedCodexConfig(ctx))) return
+        if (config.defaultSelection?.kind === 'official' || config.bindings.length === 0) {
+          const cleared = await clearManagedCodexProviderConfig({
+            ...ctx,
+            backups: this.deps.backups,
+          })
+          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+          return
+        }
+      }
+
+      const candidates: AgentProviderBinding[] = []
+      const pushUnique = (binding: AgentProviderBinding | undefined): void => {
+        if (!binding) return
+        if (candidates.some((item) => item.providerId === binding.providerId)) return
+        candidates.push(binding)
+      }
+      if (explicitTerminal) {
+        pushUnique(explicitTerminal)
+      } else {
+        const defaultProviderId =
+          config.defaultSelection?.kind === 'provider' ? config.defaultSelection.providerId : null
+        if (defaultProviderId) {
+          const preferred = config.bindings.find((b) => b.providerId === defaultProviderId)
+          if (preferred && preferred.terminal?.enabled !== false) pushUnique(preferred)
+        }
+        for (const binding of config.bindings) {
+          if (binding.terminal?.enabled !== false) pushUnique(binding)
+        }
+      }
+
+      let chosen: {
+        provider: ModelProvider
+        binding: AgentProviderBinding
+        protocol: ReturnType<typeof requireCompatibleProtocol>
+        endpoint: string
+        apiKey: string | null
+      } | null = null
+
+      for (const candidate of candidates) {
+        const provider = await this.port.getProvider(candidate.providerId).catch(() => null)
+        if (!provider) continue
+        const defaultModel =
+          config.defaultSelection?.kind === 'provider' &&
+          config.defaultSelection.providerId === candidate.providerId
+            ? config.defaultSelection.model?.trim() || ''
+            : ''
+        const resolvedModel =
+          defaultModel ||
+          candidate.mainModel?.trim() ||
+          provider.models.find((m) => m.enabled)?.id ||
+          provider.models[0]?.id ||
+          ''
+        if (!resolvedModel) continue
+        const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
+        const route = resolveProviderRoute('codex', provider, candidate, modelMeta)
+        if (route.kind !== 'direct') continue
+        const endpoint = provider.endpoints[route.protocol]
+        if (!endpoint) continue
+        const apiKey = await this.port.readProviderKey(provider.id).catch(() => null)
+        if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) continue
+        chosen = {
+          provider,
+          binding: { ...candidate, mainModel: resolvedModel },
+          protocol: route.protocol,
+          endpoint,
+          apiKey,
+        }
+        break
+      }
+
+      if (!chosen) {
+        if (!explicitTerminal) {
+          const cleared = await clearManagedCodexProviderConfig({
+            ...ctx,
+            backups: this.deps.backups,
+          })
+          if (cleared) await this.deps.onTerminalConfigChanged?.(agentId, true)
+        }
+        return
+      }
+
+      const { written } = await writeTerminalProviderConfig({
+        ...ctx,
+        provider: chosen.provider,
+        binding: chosen.binding,
+        protocol: chosen.protocol,
+        baseUrl: chosen.endpoint,
+        token: chosen.apiKey,
+        backups: this.deps.backups,
+      })
+      const pruned = await clearManagedCodexProviderConfig({
+        ...ctx,
+        backups: this.deps.backups,
+        keepProviderIds: [chosen.binding.providerId],
+      })
+      if (written || pruned) {
+        await this.deps.onTerminalConfigChanged?.(agentId, false)
+      }
+    } catch (error) {
+      this.deps.log?.(
+        'warn',
+        `Could not sync Codex config.toml for ${agentId}: ${(error as Error).message}`,
+      )
     }
   }
 
@@ -493,6 +657,14 @@ export class AgentProviderManager {
         enabled: false,
         backedUp: existing.terminal.backedUp,
       }
+    } else if (effectiveRoute.kind === 'direct' && existing?.terminal?.enabled) {
+      nextTerminal = await this.enableTerminalForBinding(
+        ctx,
+        provider,
+        updatedBase,
+        effectiveRoute.protocol,
+        existing.terminal,
+      )
     }
 
     const nextBinding: AgentProviderBinding = {
@@ -1072,7 +1244,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
-    const { backupId } = await writeTerminalProviderConfig({
+    const { backupId, written } = await writeTerminalProviderConfig({
       ...ctx,
       provider,
       binding,
@@ -1081,6 +1253,9 @@ export class AgentProviderManager {
       token: directKey,
       backups: this.deps.backups,
     })
+    if (written) {
+      await this.deps.onTerminalConfigChanged?.(ctx.agentId, false)
+    }
     return {
       enabled: true,
       backedUp: Boolean(previous?.backedUp || backupId !== null),
@@ -1092,11 +1267,14 @@ export class AgentProviderManager {
     binding: AgentProviderBinding,
   ): Promise<void> {
     if (binding.terminal?.enabled) {
-      await clearTerminalProviderConfig({
+      const cleared = await clearTerminalProviderConfig({
         ...ctx,
         providerId: binding.providerId,
         backups: this.deps.backups,
-      }).catch(() => {})
+      }).catch(() => false)
+      if (cleared) {
+        await this.deps.onTerminalConfigChanged?.(ctx.agentId, true)
+      }
     }
   }
 }

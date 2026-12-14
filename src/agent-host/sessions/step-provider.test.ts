@@ -3,7 +3,7 @@
 // 并尊重显式覆盖。
 
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -85,15 +85,18 @@ function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
 }
 
 async function createTestHarness(params: {
-  agentId: 'codex' | 'claude-code'
+  agentId: AgentId
   agentProvidersConfig: Partial<Record<AgentId, AgentProvidersConfig>>
   providers?: ModelProvider[]
   rememberedModel?: string
   requireProviderForHidden?: boolean
   signIn?: 'unknown' | 'signed-in' | 'required'
   sessionTitles?: boolean
+  isDefault?: boolean
+  configDir?: string | null
 }) {
   const { agentId } = params
+  const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
   const dir = await makeTempDir('kettu-step-provider-')
   const repoDir = path.join(dir, 'repo')
   await writeFile(path.join(dir, 'dummy'), '')
@@ -104,10 +107,10 @@ async function createTestHarness(params: {
   const key = randomBytes(32)
   const agentProviders = new AgentProviderManager({
     agents: {
-      harnessOf: (id) => (id === agentId ? agentId : null),
-      nameOf: () => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+      harnessOf: (id) => (id === agentId ? harnessId : null),
+      nameOf: () => (harnessId === 'codex' ? 'Codex' : 'Claude Code'),
       envOf: () => ({}),
-      configDirOf: () => null,
+      configDirOf: (id) => (id === agentId ? (params.configDir ?? null) : null),
       listAgentIds: () => [agentId],
     },
     persistence: {
@@ -221,13 +224,14 @@ async function createTestHarness(params: {
     platform: 'darwin',
     agents: {
       has: () => true,
-      name: () => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+      name: () => (harnessId === 'codex' ? 'Codex' : 'Claude Code'),
       isDisabled: () => false,
       assertEnabled: () => {},
       runningConfig: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
       status: () => ({
+        isDefault: params.isDefault ?? !agentId.includes('~'),
         capabilities: fakeRuntime.init.capabilities,
         limits: [],
         signIn: params.signIn ?? 'signed-in',
@@ -540,5 +544,42 @@ describe('Internal session creation resolves agent defaultSelection provider', (
       modelProvider: 'kettu_custom-codex',
       model: 'custom-gpt-5-mini',
     })
+  })
+
+  it('resolves bound provider and injects config.toml for an added Codex agent without defaultSelection (#5779)', async () => {
+    const addedRoot = await makeTempDir('kettu-added-codex-session-')
+    const configDir = path.join(addedRoot, 'codex~work')
+    await mkdir(configDir, { recursive: true })
+    const { sessions, repoDir, launches } = await createTestHarness({
+      agentId: 'codex~work',
+      isDefault: false,
+      signIn: 'unknown',
+      configDir,
+      agentProvidersConfig: {
+        'codex~work': {
+          bindings: [{ providerId: 'custom-codex', mainModel: 'custom-gpt-5' }],
+        },
+      },
+    })
+
+    const created = await sessions.create(
+      {
+        agentId: 'codex~work',
+        projectPath: repoDir,
+      },
+      'win-1',
+    )
+    expect(created.provider).toMatchObject({
+      providerId: 'custom-codex',
+      model: 'custom-gpt-5',
+      protocol: 'responses',
+    })
+    expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_custom-codex',
+      model: 'custom-gpt-5',
+    })
+    const injectedToml = await readFile(path.join(configDir, 'config.toml'), 'utf8')
+    expect(injectedToml).toContain('model_provider = "kettu_custom-codex"')
+    expect(injectedToml).toContain('requires_openai_auth = false')
   })
 })

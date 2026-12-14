@@ -70,6 +70,7 @@ import {
 } from './vendor-usage/codex'
 import {
   chatGptPlanLabel,
+  configuredCodexAccount,
   mergeCodexWhamSupplement,
   planName,
   pruneStaleCodexSpendLimits,
@@ -240,6 +241,8 @@ import {
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
 import {
   fingerprintCodexCatalog,
+  readCodexConfig,
+  resolveCodexHome,
   withCodexOriginator,
   type CodexCatalogSnapshot,
 } from './codex/originator'
@@ -446,6 +449,10 @@ export interface AgentTimings {
   signInEndMs: number
   /** How long the hidden `session/new` that reads an agent's options may take. */
   optionsMs: number
+  /** How old a non-running agent's cached options may be before refreshing on demand. */
+  optionsStaleMs: number
+  /** Cooldown before retrying a failed or empty stale-options refresh for the same binary. */
+  optionsStaleRetryMs: number
   /** How long a read of a per-session agent's own waits for its sessions that are opening. */
   openingWaitMs: number
   /** How long one `npm view` of the update check may take. */
@@ -475,6 +482,8 @@ export const AGENT_TIMINGS: AgentTimings = {
   limitsReadMs: 90_000,
   signInEndMs: 24 * 60 * 60_000,
   optionsMs: 30_000,
+  optionsStaleMs: 6 * 60 * 60_000,
+  optionsStaleRetryMs: 5 * 60_000,
   openingWaitMs: 30_000,
   updateViewMs: 20_000,
   updateDelayMs: 60_000,
@@ -701,6 +710,12 @@ class Harness {
 }
 
 const OPENCODE_WATCH_DEBOUNCE_MS = 400
+const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
+
+interface GenericOptionsCheck {
+  fingerprint: string | null
+  stale: boolean
+}
 
 interface OpenCodeConfigCheck {
   user: OpenCodeConfigSnapshot
@@ -879,6 +894,14 @@ class Slot {
   claudeIdleFlush: Promise<void> | null = null
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
+  /** Last observed binary/version fingerprint reflected in cached options for generic agents. */
+  genericOptionsFingerprint: string | null = null
+  /** Timestamp of the last failed or empty stale-options probe for this generic agent. */
+  genericOptionsProbedAt = 0
+  /** Binary/version fingerprint active at `genericOptionsProbedAt`. */
+  genericOptionsProbedFingerprint: string | null = null
+  /** Binary/version fingerprint whose runtime reported `unpromptedSessions === false`. */
+  genericOptionsUnsupportedFingerprint: string | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
@@ -1700,6 +1723,11 @@ export class AgentManager {
         if (this.has(slot.id)) await this.syncClaudeConfiguredAccount(slot)
       }
     }
+    if (!uninstalled && h.def.id === 'codex' && effective.state === 'available') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.syncCodexConfiguredAccount(slot)
+      }
+    }
     this.emit(this.home(h))
     if (program && !alreadyProbedVersion) {
       h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
@@ -1792,29 +1820,49 @@ export class AgentManager {
         )
       }
     } else {
+      const prevVersion = h.binaryVersion
       h.binaryVersion = answer.version
       h.binaryVersionFailure = null
+      if (prevVersion !== answer.version) {
+        const hasCached = this.agentsOf(h).some(
+          (slot) => this.has(slot.id) && this.hooks.optionsKnown(slot.id),
+        )
+        if (hasCached) void this.refreshStaleConfigOptions()
+      }
     }
     this.emit(this.home(h))
   }
 
   async list(): Promise<AgentStatus[]> {
     await this.detectAll()
-    // 外部工具（如 Magpie 或手动修改 settings.json/settings.local.json）写入第三方 API 后，
-    // 列表刷新时同步检测，确保无需重启即可清除误报的「需要登录」状态。
-    const claudeChecks: Promise<unknown>[] = []
+    // Re-evaluate configured third-party gateway accounts from local config files so edits to
+    // Claude settings.json or Codex config.toml clear stale sign-in state on reconnect or list.
+    const configuredChecks: Promise<unknown>[] = []
     for (const slot of this.slots.values()) {
       if (
+        !this.has(slot.id) ||
+        this.isDisabled(slot.id) ||
+        slot.h.detection?.state !== 'available'
+      ) {
+        continue
+      }
+      if (
         slot.def.id === 'claude-code' &&
-        this.has(slot.id) &&
-        !this.isDisabled(slot.id) &&
-        slot.h.detection?.state === 'available' &&
         (slot.signIn === 'required' || slot.account === null || slot.account.kind === 'none')
       ) {
-        claudeChecks.push(this.syncClaudeConfiguredAccount(slot))
+        configuredChecks.push(this.syncClaudeConfiguredAccount(slot))
+      } else if (
+        slot.def.id === 'codex' &&
+        (!slot.runtime ||
+          slot.signIn === 'required' ||
+          slot.signIn === 'unknown' ||
+          slot.account === null ||
+          slot.account.kind === 'none')
+      ) {
+        configuredChecks.push(this.syncCodexConfiguredAccount(slot))
       }
     }
-    if (claudeChecks.length > 0) await Promise.all(claudeChecks)
+    if (configuredChecks.length > 0) await Promise.all(configuredChecks)
     void this.refreshStaleConfigOptions()
     return this.statuses()
   }
@@ -1887,6 +1935,7 @@ export class AgentManager {
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
+        if (h.def.id === 'codex') await this.syncCodexConfiguredAccount(home)
         this.emit(home)
       }
     }
@@ -1911,6 +1960,8 @@ export class AgentManager {
         this.emit(slot)
       } else if (slot.def.id === 'claude-code' && (!prev || prev.configDir !== added.configDir)) {
         await this.syncClaudeConfiguredAccount(slot)
+      } else if (slot.def.id === 'codex' && (!prev || prev.configDir !== added.configDir)) {
+        await this.syncCodexConfiguredAccount(slot)
       } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
         await this.readZCodeSignIn(slot)
       }
@@ -5581,6 +5632,72 @@ export class AgentManager {
   }
 
   /**
+   * Re-evaluates a Codex slot's account from its effective `config.toml` (e.g. a custom provider
+   * section with `requires_openai_auth = false`) without spawning `codex app-server`.
+   */
+  private async syncCodexConfiguredAccount(
+    slot: Slot,
+    options?: { clearWhenRemoved?: boolean },
+  ): Promise<AgentAccount | null> {
+    if (slot.def.id !== 'codex') return null
+    if (slot.h.detection !== null && slot.h.detection.state !== 'available') return null
+    if (this.deps.settings().agents.codex?.uninstalled === true) return null
+    const env = this.startEnv(slot)
+    const home = this.openCodeHome(env)
+    const chosen = this.chosenFolder(slot)
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const codexHome = chosen
+      ? p.resolve(home, chosen)
+      : resolveCodexHome(env, this.deps.platform, home)
+    const config = await readCodexConfig(p.join(codexHome, 'config.toml'))
+    const configured = configuredCodexAccount(config)
+    if (!configured) {
+      if (options?.clearWhenRemoved && slot.account?.kind === 'gateway') {
+        slot.account = null
+        slot.signIn = 'unknown'
+        this.emit(slot)
+      }
+      return null
+    }
+    const current = slot.account
+    const unchanged =
+      current?.kind === configured.kind &&
+      current.label === configured.label &&
+      current.email === configured.email &&
+      slot.signIn === 'signed-in' &&
+      slot.limits.size === 0 &&
+      slot.limitsError === null
+    if (!unchanged) {
+      slot.credentialExpired = false
+      this.setAccount(slot, configured)
+    }
+    return configured
+  }
+
+  /**
+   * Re-evaluates sign-in state and runtime freshness after Kettu writes or clears an agent's
+   * managed terminal configuration file (`config.toml` or `settings.json`).
+   */
+  async terminalConfigChanged(agentId: AgentId, cleared = false): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot || !this.has(agentId)) return
+    if (slot.def.id === 'claude-code') {
+      await this.syncClaudeConfiguredAccount(slot)
+      return
+    }
+    if (slot.def.id !== 'codex') return
+    const configured = await this.syncCodexConfiguredAccount(slot, {
+      clearWhenRemoved: cleared,
+    })
+    if (slot.runtime) {
+      const check = await this.inspectCodexConfig(slot)
+      if (check.runtimeStale || (cleared && configured === null)) {
+        await this.reconcileCodexRuntime(slot, { ...check, runtimeStale: true, stale: true })
+      }
+    }
+  }
+
+  /**
    * Asks Claude Code's own `auth status` for its account and when a stored sign-in ends, at most
    * once a minute unless forced. Non-subscription sign-ins (gateway, API key, external provider)
    * update the slot whenever they differ; signed-out (`none`) is only applied when
@@ -5800,6 +5917,9 @@ export class AgentManager {
     if (slot.def.id === 'claude-code' && slot.signIn === 'required') {
       // 外部重新启用第三方 API（如 Magpie 或编辑 settings.json/settings.local.json）后，先轻量同步配置以自愈。
       await this.syncClaudeConfiguredAccount(slot)
+    }
+    if (slot.def.id === 'codex' && slot.signIn === 'required') {
+      await this.syncCodexConfiguredAccount(slot)
     }
     if (!force && slot.signIn === 'required') {
       slot.limitsDeferred = false
@@ -6052,6 +6172,25 @@ export class AgentManager {
           slot.limitsReadAt = Date.now()
           return
         }
+      }
+    }
+    if (
+      slot.def.id === 'codex' &&
+      (!slot.runtime ||
+        slot.signIn === 'required' ||
+        slot.account === null ||
+        slot.account.kind === 'none' ||
+        slot.account.kind === 'gateway')
+    ) {
+      const configured = await this.syncCodexConfiguredAccount(slot)
+      if (configured) {
+        slot.limitsReadAt = Date.now()
+        this.clearLimitsError(slot)
+        slot.limits.clear()
+        slot.resets = null
+        slot.resetsError = null
+        this.emit(slot)
+        return
       }
     }
     const runtime = await this.ensureReady(slot.id)
@@ -7735,9 +7874,11 @@ export class AgentManager {
     const prevState = slot.state
     const prevDetail = slot.detail
     const prevFailures = [...slot.failures]
+    const wasRunning = Boolean(slot.runtime)
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
+    let genericCheck: GenericOptionsCheck | null = null
     let shouldStart = start
     let autoStartedForConfig = false
     try {
@@ -7775,6 +7916,12 @@ export class AgentManager {
             autoStartedForConfig = !start
           }
         }
+      } else if (this.usesGenericOptionsFreshness(slot)) {
+        genericCheck = await this.inspectGenericOptions(slot)
+        if (genericCheck.stale && !slot.runtime && (await this.canStartOpenCodeForRefresh(slot))) {
+          shouldStart = true
+          autoStartedForConfig = !start
+        }
       }
       if (slot.def.id === 'cursor') {
         if (this.hooks.optionsKnown(agentId)) return null
@@ -7794,7 +7941,12 @@ export class AgentManager {
         return await this.readHermesConfigModels(slot, log)
       }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
-      if (!runtime?.connection.unpromptedSessions) return null
+      if (!runtime?.connection.unpromptedSessions) {
+        if (runtime && genericCheck) {
+          slot.genericOptionsUnsupportedFingerprint = genericCheck.fingerprint
+        }
+        return null
+      }
       const config = await this.readInHiddenSession(slot, runtime, log, folder)
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
@@ -7802,12 +7954,23 @@ export class AgentManager {
         this.recordCodexOptionsObserved(slot, codexCheck)
       } else if (slot.def.id === 'claude-code' && config && config.length > 0) {
         this.recordClaudeOptionsObserved(slot, folder, claudeCheck)
+      } else if (this.usesGenericOptionsFreshness(slot)) {
+        if (config && config.length > 0) {
+          await this.recordGenericOptionsObserved(slot, genericCheck)
+        } else if (genericCheck?.stale) {
+          slot.genericOptionsProbedAt = Date.now()
+          slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        }
       }
       return config
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.authRequired(agentId)
         return null
+      }
+      if (genericCheck?.stale) {
+        slot.genericOptionsProbedAt = Date.now()
+        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
       }
       // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
       // in `failed` and block subsequent refreshes once the user saves valid config.
@@ -7824,6 +7987,15 @@ export class AgentManager {
       }
       log(`could not read its options: ${agentError(error).message}`)
       return null
+    } finally {
+      if (
+        autoStartedForConfig &&
+        !wasRunning &&
+        slot.runtime &&
+        this.hooks.liveSessions(agentId) === 0
+      ) {
+        this.sessionsChanged(agentId)
+      }
     }
   }
 
@@ -7878,6 +8050,7 @@ export class AgentManager {
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
+    let genericCheck: GenericOptionsCheck | null = null
     if (slot.def.id === 'opencode') {
       openCodeCheck = await this.inspectOpenCodeConfig(slot, undefined)
       if (openCodeCheck.stale) {
@@ -7893,6 +8066,8 @@ export class AgentManager {
       if (claudeCheck.stale) {
         await this.reconcileClaudeRuntime(slot, claudeCheck)
       }
+    } else if (this.usesGenericOptionsFreshness(slot)) {
+      genericCheck = await this.inspectGenericOptions(slot)
     }
     const runtime = await this.ensureReady(agentId)
     await this.afterOpenings(slot)
@@ -7903,11 +8078,16 @@ export class AgentManager {
       this.hooks.optionsKnown(agentId) &&
       !openCodeCheck?.stale &&
       !codexCheck?.stale &&
-      !claudeCheck?.stale
+      !claudeCheck?.stale &&
+      !genericCheck?.stale
     ) {
       return
     }
-    if (slot.signIn === 'required' || !runtime.connection.unpromptedSessions) return
+    if (slot.signIn === 'required') return
+    if (!runtime.connection.unpromptedSessions) {
+      if (genericCheck) slot.genericOptionsUnsupportedFingerprint = genericCheck.fingerprint
+      return
+    }
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     let read: ConfigOption[] | null
@@ -7918,9 +8098,17 @@ export class AgentManager {
         this.authRequired(agentId)
         return
       }
+      if (genericCheck?.stale) {
+        slot.genericOptionsProbedAt = Date.now()
+        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+      }
       throw agentError(error)
     }
     if (!read) {
+      if (genericCheck?.stale) {
+        slot.genericOptionsProbedAt = Date.now()
+        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+      }
       throw new HostError(
         'agent_unavailable',
         t('agent.noOptions', {
@@ -7935,6 +8123,8 @@ export class AgentManager {
       this.recordCodexOptionsObserved(slot, codexCheck)
     } else if (slot.def.id === 'claude-code' && read.length > 0) {
       this.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
+    } else if (this.usesGenericOptionsFreshness(slot) && read.length > 0) {
+      await this.recordGenericOptionsObserved(slot, genericCheck)
     }
   }
 
@@ -7991,21 +8181,160 @@ export class AgentManager {
     return setup.config
   }
 
+  private usesGenericOptionsFreshness(slot: Slot): boolean {
+    return (
+      slot.def.id !== 'opencode' &&
+      slot.def.id !== 'codex' &&
+      slot.def.id !== 'claude-code' &&
+      slot.def.id !== 'hermes' &&
+      slot.def.id !== 'cursor'
+    )
+  }
+
   /**
-   * 判断 `agentId`（OpenCode、Codex 或 Claude Code 及其附加账号）的外部配置文件是否发生变更，
-   * 导致已缓存的模型选项或运行中实例失效。其他 harness 直接返回 false。
+   * Computes a lightweight runtime/binary fingerprint for a generic agent and checks whether its
+   * persisted options cache is stale due to a CLI/adapter update or age past `optionsStaleMs`.
+   */
+  private async inspectGenericOptions(slot: Slot): Promise<GenericOptionsCheck> {
+    if (!this.usesGenericOptionsFreshness(slot)) {
+      return { fingerprint: null, stale: false }
+    }
+    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
+    if (!meta || !this.hooks.optionsKnown(slot.id)) {
+      return { fingerprint: null, stale: false }
+    }
+    if (slot.h.detection === null) await this.detectAll()
+    const detection = slot.h.detection
+    if (detection?.state !== 'available' || !detection.spec) {
+      return { fingerprint: null, stale: false }
+    }
+    const program = slot.def.launch.kind === 'binary' ? binaryProgramOf(slot.def, detection) : null
+    const adapter = detection.adapter
+    const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
+    const storedHasVersion =
+      meta.configFingerprint !== null && /^runtime:[^|]+\|/.test(meta.configFingerprint)
+    if (
+      slot.h.binaryVersion === null &&
+      !detection.cli?.version &&
+      storedHasVersion &&
+      slot.h.binaryVersionAsked
+    ) {
+      await slot.h.binaryVersionAsked
+    }
+    const version =
+      slot.h.binaryVersion ??
+      detection.cli?.version ??
+      slot.h.installedCli ??
+      adapterVersion ??
+      slot.init?.version ??
+      null
+
+    let binaryPart = ''
+    let binaryMtimeMs = 0
+    if (program) {
+      const resolved = await realpath(program).catch(() => program)
+      const info = await stat(resolved, { bigint: true }).catch(() => null)
+      if (info) {
+        binaryMtimeMs =
+          Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000
+        binaryPart = `bin:${pathKey(resolved, this.deps.platform)}:${info.ino}:${info.size}:${info.mtimeNs}`
+      } else {
+        binaryPart = `cmd:${pathKey(program, this.deps.platform)}`
+      }
+    } else if (adapterVersion) {
+      binaryPart = `adapter:${adapterVersion}`
+    }
+    const fingerprint = version || binaryPart ? `runtime:${version ?? ''}|${binaryPart}` : null
+
+    const now = Date.now()
+    const versionChanged =
+      fingerprint !== null &&
+      (slot.genericOptionsFingerprint !== null
+        ? fingerprint !== slot.genericOptionsFingerprint
+        : meta.configFingerprint !== null
+          ? fingerprint !== meta.configFingerprint
+          : binaryMtimeMs > 0 && meta.observedAt > 0 && binaryMtimeMs > meta.observedAt)
+    const ageStale = meta.observedAt > 0 && now - meta.observedAt >= this.timings.optionsStaleMs
+    if (!versionChanged && !ageStale) {
+      if (
+        fingerprint !== null &&
+        slot.genericOptionsFingerprint === null &&
+        meta.configFingerprint === null &&
+        meta.observedAt > 0
+      ) {
+        slot.genericOptionsFingerprint = fingerprint
+        this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+      }
+      return { fingerprint, stale: false }
+    }
+    if (
+      slot.genericOptionsUnsupportedFingerprint !== null &&
+      slot.genericOptionsUnsupportedFingerprint === fingerprint
+    ) {
+      return { fingerprint, stale: false }
+    }
+    if (
+      slot.genericOptionsProbedAt > 0 &&
+      now - slot.genericOptionsProbedAt < this.timings.optionsStaleRetryMs &&
+      slot.genericOptionsProbedFingerprint === fingerprint
+    ) {
+      return { fingerprint, stale: false }
+    }
+    return { fingerprint, stale: true }
+  }
+
+  private async recordGenericOptionsObserved(
+    slot: Slot,
+    check: GenericOptionsCheck | null,
+  ): Promise<void> {
+    if (!this.usesGenericOptionsFreshness(slot)) return
+    let fingerprint = check?.fingerprint ?? null
+    if (fingerprint === null || /^runtime:\|/.test(fingerprint)) {
+      if (slot.h.binaryVersion === null && slot.h.binaryVersionAsked) {
+        await slot.h.binaryVersionAsked
+      }
+      const detection = slot.h.detection
+      const program =
+        slot.def.launch.kind === 'binary' && detection?.state === 'available'
+          ? binaryProgramOf(slot.def, detection)
+          : null
+      const adapter = detection?.state === 'available' ? detection.adapter : null
+      const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
+      const version =
+        slot.h.binaryVersion ??
+        detection?.cli?.version ??
+        slot.h.installedCli ??
+        adapterVersion ??
+        slot.init?.version ??
+        null
+      let binaryPart = ''
+      if (program) {
+        const resolved = await realpath(program).catch(() => program)
+        const info = await stat(resolved, { bigint: true }).catch(() => null)
+        binaryPart = info
+          ? `bin:${pathKey(resolved, this.deps.platform)}:${info.ino}:${info.size}:${info.mtimeNs}`
+          : `cmd:${pathKey(program, this.deps.platform)}`
+      } else if (adapterVersion) {
+        binaryPart = `adapter:${adapterVersion}`
+      }
+      fingerprint = version || binaryPart ? `runtime:${version ?? ''}|${binaryPart}` : fingerprint
+    }
+    if (fingerprint !== null) {
+      slot.genericOptionsFingerprint = fingerprint
+      this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+    }
+    slot.genericOptionsProbedAt = 0
+    slot.genericOptionsProbedFingerprint = null
+    slot.genericOptionsUnsupportedFingerprint = null
+  }
+
+  /**
+   * Returns true when `agentId`'s cached model options are stale because an external config file
+   * changed (OpenCode/Codex/Claude/Hermes) or a non-config-watched agent's binary/cache aged out.
    */
   async hasStaleConfigOptions(agentId: AgentId, folder?: string): Promise<boolean> {
     const slot = this.slots.get(agentId)
-    if (
-      !slot ||
-      (slot.def.id !== 'opencode' &&
-        slot.def.id !== 'codex' &&
-        slot.def.id !== 'claude-code' &&
-        slot.def.id !== 'hermes')
-    ) {
-      return false
-    }
+    if (!slot || slot.def.id === 'cursor') return false
     if (
       !this.has(agentId) ||
       this.stopped ||
@@ -8017,6 +8346,10 @@ export class AgentManager {
     if (slot.state === 'failed') return false
     if (slot.def.id === 'hermes') {
       return await this.hasStaleHermesConfig(slot)
+    }
+    if (this.usesGenericOptionsFreshness(slot)) {
+      const check = await this.inspectGenericOptions(slot)
+      return check.stale
     }
     if (slot.def.id === 'claude-code') {
       if (!slot.runtime) {
@@ -8070,23 +8403,41 @@ export class AgentManager {
   }
 
   /**
-   * 对外部配置文件已变更的 OpenCode、Codex 与 Claude Code（含附加账号）槽位触发非阻塞选项刷新。
-   * 供 `agents.list` 与 `agents.options` 安全调用。
+   * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
+   * model lists (bounded concurrency for generic non-running agents).
    */
   async refreshStaleConfigOptions(): Promise<void> {
     if (this.stopped) return
+    let runningGeneric = 0
     for (const slot of this.slots.values()) {
       if (
-        slot.def.id !== 'opencode' &&
-        slot.def.id !== 'codex' &&
-        slot.def.id !== 'claude-code' &&
-        slot.def.id !== 'hermes'
+        this.usesGenericOptionsFreshness(slot) &&
+        (slot.optionsRun !== null || slot.firstOptionsRun !== null)
       ) {
-        continue
+        runningGeneric++
       }
+    }
+    let hasDeferredGeneric = false
+    for (const slot of this.slots.values()) {
+      if (slot.def.id === 'cursor') continue
       if (!this.has(slot.id)) continue
       if (slot.optionsRun || slot.firstOptionsRun) continue
-      if (await this.hasStaleConfigOptions(slot.id)) {
+      const isGeneric = this.usesGenericOptionsFreshness(slot)
+      if (isGeneric) {
+        const busyCount = (this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id)
+        if (busyCount > 0) continue
+      }
+      if (!(await this.hasStaleConfigOptions(slot.id))) continue
+      if (isGeneric) {
+        if (runningGeneric >= MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH) {
+          hasDeferredGeneric = true
+          continue
+        }
+        runningGeneric++
+        void this.readOptions(slot.id).finally(() => {
+          if (hasDeferredGeneric && !this.stopped) void this.refreshStaleConfigOptions()
+        })
+      } else {
         void this.readOptions(slot.id)
       }
     }
@@ -8133,13 +8484,9 @@ export class AgentManager {
   /** 在观测到最新会话选项后记录当前外部配置指纹，并持久化到 agent-options.json。 */
   async noteOptionsObserved(agentId: AgentId, folder?: string): Promise<void> {
     const slot = this.slots.get(agentId)
-    if (
-      !slot ||
-      (slot.def.id !== 'opencode' &&
-        slot.def.id !== 'codex' &&
-        slot.def.id !== 'claude-code' &&
-        slot.def.id !== 'hermes')
-    ) {
+    if (!slot || slot.def.id === 'cursor') return
+    if (this.usesGenericOptionsFreshness(slot)) {
+      await this.recordGenericOptionsObserved(slot, null)
       return
     }
     if (slot.def.id === 'hermes') {
@@ -9073,9 +9420,33 @@ export class AgentManager {
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
+      if (
+        this.usesGenericOptionsFreshness(slot) &&
+        slot.signIn !== 'required' &&
+        (await this.hasStaleConfigOptions(agentId))
+      ) {
+        void this.readOptions(agentId)
+      }
       return
     }
     await this.detectAll()
+    if (
+      slot.def.id === 'codex' &&
+      (!authStatusRead ||
+        slot.signIn === 'required' ||
+        slot.account === null ||
+        slot.account.kind === 'none')
+    ) {
+      const configured = await this.syncCodexConfiguredAccount(slot)
+      if (configured) {
+        if (slot.runtime) {
+          const check = await this.inspectCodexConfig(slot)
+          if (check.runtimeStale) await this.reconcileCodexRuntime(slot, check)
+        }
+        this.limitsReadEnded(slot, null)
+        return
+      }
+    }
     if (slot.def.id === 'claude-code') {
       const configured = await this.syncClaudeConfiguredAccount(slot)
       if (configured) {
@@ -9570,6 +9941,9 @@ export class AgentManager {
     if (slot.def.id === 'claude-code' && slot.account === null) {
       void this.syncClaudeConfiguredAccount(slot)
     }
+    if (slot.def.id === 'codex' && slot.account === null) {
+      void this.syncCodexConfiguredAccount(slot)
+    }
   }
 
   /**
@@ -10058,6 +10432,7 @@ export class AgentManager {
     }
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
+    if (slot.def.id === 'codex') await this.syncCodexConfiguredAccount(slot)
   }
 
   private glmCredentialsPath(slot: Slot): string {
@@ -11118,7 +11493,7 @@ export class AgentManager {
     const locations = configLocations(
       slot.def.id,
       (name) => getEnv(env, name, platform),
-      os.homedir(),
+      this.deps.homeDir ?? os.homedir(),
       platform,
       this.chosenFolder(slot),
     )

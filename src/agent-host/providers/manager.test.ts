@@ -827,4 +827,145 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(recovered).toBe('ok')
     expect(seenModels).toEqual([undefined, 'gpt-6.2-sol'])
   })
+
+  it('auto-injects and maintains config.toml for added Codex agents while keeping default Codex untouched (#5779)', async () => {
+    const root = await makeTempDir()
+    const addedDir = path.join(root, 'agents', 'codex~acct1')
+    const loggedInDir = path.join(root, 'agents', 'codex~authed')
+    const customDir = path.join(root, 'agents', 'codex~manual')
+    await mkdir(addedDir, { recursive: true })
+    await mkdir(loggedInDir, { recursive: true })
+    await mkdir(customDir, { recursive: true })
+    await writeFile(path.join(loggedInDir, 'auth.json'), '{"tokens":{}}\n', 'utf8')
+    await writeFile(
+      path.join(customDir, 'config.toml'),
+      'model_provider = "corp_proxy"\n[model_providers.corp_proxy]\nbase_url = "https://corp.example/v1"\nrequires_openai_auth = false\n',
+      'utf8',
+    )
+
+    let keyA = 'sk-acct-a-1'
+    const providerA = makeProvider({
+      id: 'acct-a',
+      name: 'Account A',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5.4',
+          name: 'GPT-5.4',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'acct-b',
+      name: 'Account B',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const listeners = new Set<() => void>()
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const terminalEvents: { agentId: AgentId; cleared: boolean }[] = []
+    const key = randomBytes(32)
+    const dirByAgent: Partial<Record<AgentId, string>> = {
+      'codex~acct1': addedDir,
+      'codex~authed': loggedInDir,
+      'codex~manual': customDir,
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' || id.startsWith('codex~') ? 'codex' : null),
+        nameOf: (id) => id,
+        envOf: () => ({}),
+        configDirOf: (id) => dirByAgent[id] ?? null,
+        listAgentIds: () => ['codex', 'codex~acct1', 'codex~authed', 'codex~manual'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [providerA, providerB],
+        getProvider: async (id) =>
+          id === providerA.id ? providerA : id === providerB.id ? providerB : null,
+        listPresets: async () => [],
+        readProviderKey: async (id) => (id === providerA.id ? keyA : 'sk-acct-b-1'),
+        importProvider: async () => providerA,
+        onProvidersChanged: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onTerminalConfigChanged: (agentId, cleared) => {
+        terminalEvents.push({ agentId, cleared })
+      },
+    })
+
+    // 1. Binding a provider to an added Codex agent injects config.toml into its configDir.
+    await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-a' }])
+    const tomlA = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlA).toContain('model_provider = "kettu_acct-a"')
+    expect(tomlA).toContain('requires_openai_auth = false')
+    expect(tomlA).toContain('experimental_bearer_token = "sk-acct-a-1"')
+    expect(terminalEvents).toEqual([{ agentId: 'codex~acct1', cleared: false }])
+
+    // 2. Updating the provider key refreshes the added agent's config.toml automatically.
+    keyA = 'sk-acct-a-2'
+    for (const listener of listeners) listener()
+    await vi.waitFor(async () => {
+      const updated = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+      expect(updated).toContain('experimental_bearer_token = "sk-acct-a-2"')
+    })
+
+    // 3. Replacing the provider switches active model_provider and prunes the old kettu_* entry.
+    await manager.setSelectedProviders('codex~acct1', [{ providerId: 'acct-b' }])
+    const tomlB = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlB).toContain('model_provider = "kettu_acct-b"')
+    expect(tomlB).toContain('model = "gpt-6.3-astra"')
+    expect(tomlB).not.toContain('kettu_acct-a')
+
+    // 4. Disconnecting the last provider clears Kettu-managed entries and signals cleared=true.
+    await manager.disconnectProvider('codex~acct1', 'acct-b')
+    const tomlCleared = await readFile(path.join(addedDir, 'config.toml'), 'utf8')
+    expect(tomlCleared).not.toContain('kettu_acct-b')
+    expect(terminalEvents.at(-1)).toEqual({ agentId: 'codex~acct1', cleared: true })
+
+    // 5. Default codex, an added agent with auth.json, and one with manual config.toml are untouched.
+    await manager.setSelectedProviders('codex', [{ providerId: 'acct-a' }])
+    await expect(readFile(path.join(root, '.codex', 'config.toml'), 'utf8')).rejects.toThrow()
+
+    await manager.setSelectedProviders('codex~authed', [{ providerId: 'acct-a' }])
+    await expect(readFile(path.join(loggedInDir, 'config.toml'), 'utf8')).rejects.toThrow()
+
+    await manager.setSelectedProviders('codex~manual', [{ providerId: 'acct-a' }])
+    const manualToml = await readFile(path.join(customDir, 'config.toml'), 'utf8')
+    expect(manualToml).toContain('model_provider = "corp_proxy"')
+    expect(manualToml).not.toContain('kettu_acct-a')
+  })
 })
