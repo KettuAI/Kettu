@@ -1,13 +1,19 @@
 // @ts-check
-// Generates uniform 284x84 dual-theme EN/ZH SVG sponsor cards for README.md and README.zh-CN.md.
-// Every sponsor shares the exact same card geometry (3 cards per row on GitHub's 896px README column,
-// designed to scale cleanly from 2 sponsors up to a 3x3 9-slot grid without shrinking existing cards).
+// Generates uniform dual-theme EN/ZH SVG sponsor cards for README.md and README.zh-CN.md.
+// Each drawn card is 260x84 inside a 270x94 canvas (5px transparent outer margin on all sides)
+// so adjacent cards always keep clean horizontal and vertical breathing room and 3 cards fit
+// cleanly per row inside GitHub's ~830px README column (3x3 9-slot max without shrinking cards).
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const OUT_DIR = join(ROOT, 'assets', 'sponsors')
+const CARD_W = 260
+const CARD_H = 84
+const PAD = 5
+const OUTER_W = CARD_W + PAD * 2
+const OUTER_H = CARD_H + PAD * 2
 
 /**
  * @typedef {'light' | 'dark'} Theme
@@ -119,19 +125,27 @@ function renderCardSvg(sponsor, locale, theme) {
   const line1 = sponsor.line1[locale]
   const line2 = sponsor.line2[locale]
   const pillW = estimatePillWidth(tag)
-  const pillX = 272 - pillW
+  const pillX = CARD_W - 12 - pillW
   const pillCenterX = pillX + pillW / 2
+  const arrowX = CARD_W - 20
+  const iconMarkup = sponsor
+    .icon(`${locale}_${theme}`)
+    .split('\n')
+    .map((line) => `  ${line}`)
+    .join('\n')
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="284" height="84" viewBox="0 0 284 84" role="img" aria-label="${escapeXml(`${name} — ${line1}`)}">`,
-    `  <rect x="0.5" y="0.5" width="283" height="83" rx="10" fill="${bg}" stroke="${border}"/>`,
-    sponsor.icon(`${locale}_${theme}`),
-    `  <text x="43" y="24.5" fill="${ink}" font-family="${font}" font-size="13" font-weight="700" dominant-baseline="central">${escapeXml(name)}</text>`,
-    `  <rect x="${pillX}" y="14" width="${pillW}" height="20" rx="5" fill="${pillBg}"/>`,
-    `  <text x="${pillCenterX}" y="24.5" text-anchor="middle" fill="${pillInk}" font-family="${font}" font-size="10.2" font-weight="600" dominant-baseline="central">${escapeXml(tag)}</text>`,
-    `  <text x="12" y="51" fill="${body}" font-family="${font}" font-size="11.3" font-weight="500" dominant-baseline="central">${escapeXml(line1)}</text>`,
-    `  <text x="12" y="68" fill="${muted}" font-family="${font}" font-size="10.6" font-weight="400" dominant-baseline="central">${escapeXml(line2)}</text>`,
-    `  <path d="M264 64 L268 68 L264 72" fill="none" stroke="${arrowInk}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${OUTER_W}" height="${OUTER_H}" viewBox="0 0 ${OUTER_W} ${OUTER_H}" role="img" aria-label="${escapeXml(`${name} — ${line1}`)}">`,
+    `  <g transform="translate(${PAD} ${PAD})">`,
+    `    <rect x="0.5" y="0.5" width="${CARD_W - 1}" height="${CARD_H - 1}" rx="10" fill="${bg}" stroke="${border}"/>`,
+    iconMarkup,
+    `    <text x="43" y="24.5" fill="${ink}" font-family="${font}" font-size="13" font-weight="700" dominant-baseline="central">${escapeXml(name)}</text>`,
+    `    <rect x="${pillX}" y="14" width="${pillW}" height="20" rx="5" fill="${pillBg}"/>`,
+    `    <text x="${pillCenterX}" y="24.5" text-anchor="middle" fill="${pillInk}" font-family="${font}" font-size="10.2" font-weight="600" dominant-baseline="central">${escapeXml(tag)}</text>`,
+    `    <text x="12" y="51" fill="${body}" font-family="${font}" font-size="10.9" font-weight="500" dominant-baseline="central">${escapeXml(line1)}</text>`,
+    `    <text x="12" y="68" fill="${muted}" font-family="${font}" font-size="10.3" font-weight="400" dominant-baseline="central">${escapeXml(line2)}</text>`,
+    `    <path d="M${arrowX} 64 L${arrowX + 4} 68 L${arrowX} 72" fill="none" stroke="${arrowInk}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    '  </g>',
     '</svg>',
     '',
   ].join('\n')
