@@ -48,6 +48,9 @@ import {
   type PermissionAnswer,
   type PromptBlock,
   type PromptResult,
+  RewindPointMissingError,
+  type RewindPoint,
+  type RewoundSession,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -82,6 +85,7 @@ import {
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
+  isAgyForkInvalidPointError,
   isAgyForkUnsupportedError,
 } from '../agy-fork'
 import { addModels } from '../agy-steering'
@@ -393,9 +397,17 @@ export class AcpV2Connection implements AgentConnection {
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
   private version: string | null = null
+  private canCloseSession = false
   private fullAccess = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
+  /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
+  readonly rewindSession?: (
+    sessionId: string,
+    cwd: string,
+    point: RewindPoint,
+    title: string | null,
+  ) => Promise<RewoundSession>
   private removal: Removal | null = null
   private signIn: SignInClient | null = null
   private readonly signInRequests = new Map<string, SignInClient>()
@@ -416,6 +428,7 @@ export class AcpV2Connection implements AgentConnection {
   ) {
     if (this.agy) {
       this.offersFullAccess = () => this.fullAccess
+      this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
       const platform = hooks.platform ?? (process.platform as Platform)
       const directCli = agyDirectCli(hooks.spec)
       this.agyCleaner =
@@ -1098,6 +1111,10 @@ export class AcpV2Connection implements AgentConnection {
       http: session?.mcp?.http != null,
     }
 
+    const canForkAtMessage =
+      session?.fork != null &&
+      (forksAtMessage(init.info) ||
+        acpDeclaresForkAtMessage(session.fork, (caps as { _meta?: unknown })._meta ?? init._meta))
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.info.title ?? init.info.name ?? null,
@@ -1112,13 +1129,8 @@ export class AcpV2Connection implements AgentConnection {
         closeSession: hasSession,
         deleteSession: session?.delete != null,
         forkSession: session?.fork != null,
-        forkAtMessage:
-          session?.fork != null &&
-          (forksAtMessage(init.info) ||
-            acpDeclaresForkAtMessage(
-              session.fork,
-              (caps as { _meta?: unknown })._meta ?? init._meta,
-            )),
+        forkAtMessage: canForkAtMessage,
+        ...(this.agy && canForkAtMessage ? { rewind: true } : {}),
         ownTitles: ownTitles(init.info),
         logout: this.hasAuthMethods,
         authStatus: caps.auth?.status != null,
@@ -1139,6 +1151,7 @@ export class AcpV2Connection implements AgentConnection {
       raw: init.capabilities ?? null,
     }
     this.version = result.version
+    this.canCloseSession = result.capabilities.closeSession
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
     this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
@@ -1506,6 +1519,9 @@ export class AcpV2Connection implements AgentConnection {
       if (this.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
       }
+      if (this.agy && point && isAgyForkInvalidPointError(error)) {
+        throw error
+      }
       if (!full) throw error
       // 带完全访问参数分叉失败时降级为普通 `session/fork`，由后续配置恢复流程兜底。
       this.hooks.log('warn', `agy did not fork with full access: ${(error as Error).message}`)
@@ -1554,6 +1570,39 @@ export class AcpV2Connection implements AgentConnection {
       sessionId: response.sessionId,
       config,
     }
+  }
+
+  /**
+   * Rewinds an Antigravity session before `point` by resetting to an empty session on the first
+   * prompt or calling native turn-level `session/fork` anchored at the previous assistant reply.
+   */
+  private async rewindAgySession(
+    sessionId: string,
+    cwd: string,
+    point: RewindPoint,
+  ): Promise<RewoundSession> {
+    if (point.isFirst) return { sessionId: '' }
+    const target = point.previousForkPoint
+    if (!target) throw new RewindPointMissingError(t('rewind.noPoint'))
+    let forked: OpenedSession
+    try {
+      forked = await this.forkSession(sessionId, cwd, {}, target)
+    } catch (error) {
+      if (isAgyForkInvalidPointError(error)) {
+        throw new RewindPointMissingError(t('rewind.noPoint'))
+      }
+      throw error
+    }
+    const forkedAppDataDir = this.agyAppDataDirs.get(forked.sessionId)
+    if (this.canCloseSession) {
+      await this.closeSession(forked.sessionId, { waitExit: true }).catch(() => {})
+    } else {
+      this.forgetSession(forked.sessionId)
+    }
+    if (forkedAppDataDir !== undefined) {
+      this.agyListedAppDataDirs.set(forked.sessionId, forkedAppDataDir)
+    }
+    return { sessionId: forked.sessionId }
   }
 
   async closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void> {

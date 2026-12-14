@@ -3,15 +3,67 @@
 // aborts through to in-flight requests, including differential blockmap range downloads.
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import type { EventEmitter } from 'node:events'
+import { mkdir, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import type { RequestOptions } from 'node:http'
+import path from 'node:path'
 import type { AppUpdater, CancellationToken } from 'electron-updater'
 import type { Logger } from './log'
+import {
+  buildRangeHeaders,
+  DEFAULT_PART_TTL_MS,
+  evaluateRangeResponse,
+  extractVersionHint,
+  hashFile,
+  moveFile,
+  prepareResumePart,
+  readPartMeta,
+  removePartEntry,
+  writePartMeta,
+  type HashAlgorithm,
+  type HashEncoding,
+  type PartResumeMeta,
+} from './update-range-resume'
 import { errorMessage } from './update-state'
+
+const DEFAULT_DESKTOP_MAX_BYTES = 2 * 1024 * 1024 * 1024
+const DEFAULT_MAX_REDIRECTS = 10
 
 export interface UpdaterResponse extends EventEmitter {
   statusCode?: number
+  statusMessage?: string
+  headers?: Record<string, string | string[] | undefined>
+  pause?(): void
+  resume?(): void
   destroy?(error?: Error): void
+}
+
+export interface UpdaterDownloadProgress {
+  total: number
+  delta: number
+  transferred: number
+  percent: number
+  bytesPerSecond: number
+}
+
+export interface UpdaterDownloadOptions {
+  headers?: Record<string, string | number | string[] | undefined>
+  cancellationToken: CancellationToken
+  sha2?: string | null
+  sha512?: string | null
+  onProgress?: (progress: UpdaterDownloadProgress) => void
+}
+
+export interface UpdaterHttpGuardOptions {
+  /** Directory storing resumable `.part` files and sidecar metadata (outside `pending/`). */
+  resumeDir?: string
+  /** Retention period for incomplete `.part` files in milliseconds (defaults to 7 days). */
+  partTtlMs?: number
+  /** Hard package size ceiling in bytes (defaults to 2 GiB). */
+  maxBytes?: number
+  /** Clock function for deterministic tests. */
+  now?: () => number
 }
 
 export interface UpdaterRequest extends EventEmitter {
@@ -28,6 +80,7 @@ export interface UpdaterDownloadCallOptions {
 }
 
 export interface UpdaterHttpExecutor {
+  maxRedirects?: number
   createRequest(
     options: RequestOptions,
     callback: (response: UpdaterResponse) => void,
@@ -44,6 +97,7 @@ export interface UpdaterHttpExecutor {
     redirectCount: number,
     handler: (options: RequestOptions) => void,
   ): void
+  download?(url: URL, destination: string, options: UpdaterDownloadOptions): Promise<string>
   doDownload?(
     requestOptions: RequestOptions,
     options: UpdaterDownloadCallOptions,
@@ -109,15 +163,630 @@ function safeDestroy(response: UpdaterResponse, log: Logger): void {
   }
 }
 
+/** Intentionally discards a response without triggering guardUpdaterHttpExecutor's aborted fallback. */
+function discardResponse(response: UpdaterResponse, log: Logger): void {
+  response.on('aborted', () => {})
+  response.on('error', () => {})
+  safeDestroy(response, log)
+}
+
+class CorruptDesktopPartError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message)
+    this.name = 'CorruptDesktopPartError'
+  }
+}
+
+interface ExpectedHashSpec {
+  expectedHash: string
+  algorithm: HashAlgorithm
+  encoding: HashEncoding
+}
+
+function resolveExpectedHash(options: UpdaterDownloadOptions): ExpectedHashSpec | null {
+  if (typeof options.sha512 === 'string' && options.sha512.length > 0) {
+    const isHex =
+      options.sha512.length === 128 &&
+      !options.sha512.includes('+') &&
+      !options.sha512.includes('=') &&
+      /^[0-9a-f]{128}$/i.test(options.sha512)
+    return {
+      expectedHash: isHex ? options.sha512.toLowerCase() : options.sha512,
+      algorithm: 'sha512',
+      encoding: isHex ? 'hex' : 'base64',
+    }
+  }
+  if (typeof options.sha2 === 'string' && options.sha2.length > 0) {
+    return {
+      expectedHash: options.sha2.toLowerCase(),
+      algorithm: 'sha256',
+      encoding: 'hex',
+    }
+  }
+  return null
+}
+
+function normalizeArtifactName(destination: string, url: URL): string {
+  const fromDest = path
+    .basename(destination)
+    .replace(/^(?:\d+-)?temp-/, '')
+    .replace(/\.part$/, '')
+  if (fromDest) return fromDest
+  return path.basename(decodeURIComponent(url.pathname)) || 'update.bin'
+}
+
+function responseHeader(response: UpdaterResponse, key: string): string | null {
+  const headers = response.headers
+  if (!headers) return null
+  const direct = headers[key] ?? headers[key.toLowerCase()]
+  if (direct !== undefined) {
+    if (Array.isArray(direct)) return direct.length > 0 ? (direct[direct.length - 1] ?? null) : null
+    return direct
+  }
+  const lower = key.toLowerCase()
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== lower || value === undefined) continue
+    if (Array.isArray(value)) return value.length > 0 ? (value[value.length - 1] ?? null) : null
+    return value
+  }
+  return null
+}
+
+function stripHeaderInsensitive(headers: Record<string, string>, target: string): void {
+  const lower = target.toLowerCase()
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key]
+  }
+}
+
+function cloneRequestHeaders(input: UpdaterDownloadOptions['headers']): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (input) {
+    for (const [key, value] of Object.entries(input)) {
+      if (value === undefined) continue
+      out[key] = Array.isArray(value) ? value.join(', ') : String(value)
+    }
+  }
+  stripHeaderInsensitive(out, 'range')
+  stripHeaderInsensitive(out, 'if-range')
+  if (!Object.keys(out).some((k) => k.toLowerCase() === 'user-agent')) {
+    out['User-Agent'] = 'electron-builder'
+  }
+  if (!Object.keys(out).some((k) => k.toLowerCase() === 'cache-control')) {
+    out['Cache-Control'] = 'no-cache'
+  }
+  return out
+}
+
+function requestOptionsForUrl(url: URL, headers: Record<string, string>): RequestOptions {
+  const options: RequestOptions = {
+    method: 'GET',
+    protocol: url.protocol,
+    hostname: url.hostname,
+    path: `${url.pathname}${url.search}`,
+    headers: { ...headers },
+  }
+  if (url.port) options.port = url.port
+  return options
+}
+
+async function readCurrentDesktopResume(
+  partPath: string,
+  metaPath: string,
+  spec: { version: string; fileName: string; expectedHash: string; maxBytes: number },
+): Promise<{ offset: number; meta: PartResumeMeta | null }> {
+  const meta = await readPartMeta(metaPath)
+  const st = await stat(partPath).catch(() => null)
+  if (
+    !meta ||
+    !st ||
+    !st.isFile() ||
+    st.size <= 0 ||
+    st.size > spec.maxBytes ||
+    meta.version !== spec.version ||
+    meta.fileName !== spec.fileName ||
+    meta.expectedHash !== spec.expectedHash ||
+    (meta.totalLength !== null && st.size >= meta.totalLength)
+  ) {
+    return { offset: 0, meta: null }
+  }
+  return { offset: st.size, meta }
+}
+
+type DesktopPassOutcome = { kind: 'done' } | { kind: 'retry_from_zero'; reason: string }
+
+async function resumableExecutorDownload(params: {
+  executor: UpdaterHttpExecutor
+  url: URL
+  destination: string
+  options: UpdaterDownloadOptions
+  hashSpec: ExpectedHashSpec
+  resumeDir: string
+  partTtlMs: number
+  maxBytes: number
+  now: () => number
+  log: Logger
+}): Promise<string> {
+  const {
+    executor,
+    url,
+    destination,
+    options,
+    hashSpec,
+    resumeDir,
+    partTtlMs,
+    maxBytes,
+    now,
+    log,
+  } = params
+  const token = options.cancellationToken
+  if (token.cancelled) throw new Error('Download cancelled')
+
+  const fileName = normalizeArtifactName(destination, url)
+  const version = extractVersionHint(fileName, url.href)
+
+  const prepared = await prepareResumePart(resumeDir, {
+    version,
+    fileName,
+    expectedHash: hashSpec.expectedHash,
+    hashAlgorithm: hashSpec.algorithm,
+    hashEncoding: hashSpec.encoding,
+    maxBytes,
+    now: now(),
+    ttlMs: partTtlMs,
+  })
+
+  if (prepared.alreadyVerified) {
+    await mkdir(path.dirname(destination), { recursive: true })
+    await moveFile(prepared.partPath, destination)
+    await rm(prepared.metaPath, { force: true }).catch(() => undefined)
+    options.onProgress?.({
+      total: prepared.offset,
+      delta: prepared.offset,
+      transferred: prepared.offset,
+      percent: 100,
+      bytesPerSecond: 0,
+    })
+    return destination
+  }
+
+  const maxRedirects = executor.maxRedirects ?? DEFAULT_MAX_REDIRECTS
+  let forceFullRestart = false
+
+  for (let pass = 0; pass < 2; pass++) {
+    if (token.cancelled) throw new Error('Download cancelled')
+
+    const existing = forceFullRestart
+      ? { offset: 0, meta: null }
+      : await readCurrentDesktopResume(prepared.partPath, prepared.metaPath, {
+          version,
+          fileName,
+          expectedHash: hashSpec.expectedHash,
+          maxBytes,
+        })
+    const sentRange = existing.offset > 0
+    const baseHeaders = {
+      ...cloneRequestHeaders(options.headers),
+      ...buildRangeHeaders({ offset: existing.offset, meta: existing.meta, url: url.href }),
+    }
+
+    const outcome = await activeCancellation.run(token, () =>
+      runDesktopRangePass({
+        executor,
+        url,
+        baseHeaders,
+        existing,
+        sentRange,
+        version,
+        fileName,
+        partPath: prepared.partPath,
+        metaPath: prepared.metaPath,
+        destination,
+        hashSpec,
+        token,
+        onProgress: options.onProgress,
+        maxRedirects,
+        maxBytes,
+        forceFullRestart,
+        now,
+        log,
+      }),
+    )
+
+    if (outcome.kind === 'done') {
+      return destination
+    }
+    if (!forceFullRestart) {
+      log.warn(`Desktop updater Range resume reset (${outcome.reason}); restarting from byte 0`)
+      forceFullRestart = true
+      continue
+    }
+    throw new Error(`Cannot download "${url.href}": range resume failed (${outcome.reason})`)
+  }
+
+  throw new Error(`Cannot download "${url.href}"`)
+}
+
+function runDesktopRangePass(params: {
+  executor: UpdaterHttpExecutor
+  url: URL
+  baseHeaders: Record<string, string>
+  existing: { offset: number; meta: PartResumeMeta | null }
+  sentRange: boolean
+  version: string
+  fileName: string
+  partPath: string
+  metaPath: string
+  destination: string
+  hashSpec: ExpectedHashSpec
+  token: CancellationToken
+  onProgress?: UpdaterDownloadOptions['onProgress']
+  maxRedirects: number
+  maxBytes: number
+  forceFullRestart: boolean
+  now: () => number
+  log: Logger
+}): Promise<DesktopPassOutcome> {
+  const {
+    executor,
+    url,
+    baseHeaders,
+    existing,
+    sentRange,
+    version,
+    fileName,
+    partPath,
+    metaPath,
+    destination,
+    hashSpec,
+    token,
+    onProgress,
+    maxRedirects,
+    maxBytes,
+    forceFullRestart,
+    now,
+    log,
+  } = params
+
+  return new Promise<DesktopPassOutcome>((resolve, reject) => {
+    let settled = false
+    let handle: FileHandle | null = null
+    let writeChain: Promise<void> = Promise.resolve()
+    let activeMeta: PartResumeMeta | null = existing.meta
+    let wroteBytes = existing.offset
+    let activeResponse: UpdaterResponse | null = null
+
+    const closeHandle = async (): Promise<void> => {
+      const current = handle
+      handle = null
+      if (current) {
+        await current.close().catch(() => undefined)
+      }
+    }
+
+    const settleResolve = (outcome: DesktopPassOutcome): void => {
+      if (settled) return
+      settled = true
+      resolve(outcome)
+    }
+
+    const settleReject = (rawError: unknown): void => {
+      if (settled) return
+      settled = true
+      const error = toError(rawError)
+      if (activeResponse) safeDestroy(activeResponse, log)
+      void writeChain
+        .catch(() => undefined)
+        .then(() => closeHandle())
+        .then(async () => {
+          if (error instanceof CorruptDesktopPartError) {
+            await removePartEntry(partPath, metaPath)
+          } else if (wroteBytes > 0 && activeMeta) {
+            await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(
+              () => undefined,
+            )
+          } else if (wroteBytes === 0) {
+            await removePartEntry(partPath, metaPath)
+          }
+        })
+        .finally(() => {
+          reject(error)
+        })
+    }
+
+    const issue = (reqOptions: RequestOptions, currentUrl: URL, redirectCount: number): void => {
+      if (settled) return
+      if (token.cancelled) {
+        settleReject(new Error('Download cancelled'))
+        return
+      }
+
+      const request = executor.createRequest(reqOptions, (response) => {
+        if (settled) {
+          safeDestroy(response, log)
+          return
+        }
+        const status = response.statusCode ?? 0
+        const location = responseHeader(response, 'location')
+        if (status >= 300 && status < 400 && location) {
+          discardResponse(response, log)
+          if (redirectCount >= maxRedirects) {
+            settleReject(new Error(`Too many redirects (> ${maxRedirects})`))
+            return
+          }
+          const nextUrl = new URL(location, currentUrl)
+          const nextHeaders = cloneRequestHeaders(
+            reqOptions.headers as UpdaterDownloadOptions['headers'],
+          )
+          if (sentRange) {
+            nextHeaders.Range = `bytes=${existing.offset}-`
+            if (
+              existing.meta?.etag &&
+              existing.meta.sourceUrl === url.href &&
+              nextUrl.origin === currentUrl.origin
+            ) {
+              nextHeaders['If-Range'] = existing.meta.etag
+            }
+          }
+          issue(requestOptionsForUrl(nextUrl, nextHeaders), nextUrl, redirectCount + 1)
+          return
+        }
+
+        const decision = evaluateRangeResponse({
+          status,
+          sentRange,
+          expectedOffset: existing.offset,
+          expectedTotal: existing.meta?.totalLength ?? null,
+          contentRange: responseHeader(response, 'content-range'),
+          contentLength: responseHeader(response, 'content-length'),
+          etag: responseHeader(response, 'etag'),
+          maxBytes,
+        })
+
+        if (decision.kind === 'retry_from_zero') {
+          discardResponse(response, log)
+          void removePartEntry(partPath, metaPath).finally(() =>
+            settleResolve({ kind: 'retry_from_zero', reason: decision.reason }),
+          )
+          return
+        }
+
+        if (decision.kind === 'exceeds_limit') {
+          discardResponse(response, log)
+          settleReject(
+            new CorruptDesktopPartError(
+              `Cannot download "${url.href}": package size ${decision.total} exceeds limit ${maxBytes}`,
+            ),
+          )
+          return
+        }
+
+        if (decision.kind === 'http_error') {
+          discardResponse(response, log)
+          settleReject(
+            new Error(
+              `Cannot download "${url.href}", status ${decision.status}: ${response.statusMessage ?? ''}`,
+            ),
+          )
+          return
+        }
+
+        activeResponse = response
+        response.pause?.()
+
+        const isAppend = decision.kind === 'append'
+        const resumedFrom = isAppend ? existing.offset : 0
+        const total = decision.total
+        let bytes = resumedFrom
+        wroteBytes = resumedFrom
+        const incrementalHash = resumedFrom === 0 ? createHash(hashSpec.algorithm) : null
+        const startedAt = now()
+        let sessionBytes = 0
+
+        if (sentRange && !isAppend) {
+          log.info(
+            `Updater source returned 200 OK for Range request on ${fileName}; restarting from byte 0`,
+          )
+        }
+
+        void (async () => {
+          try {
+            if (isAppend) {
+              handle = await open(partPath, 'r+', 0o600)
+              await handle.truncate(resumedFrom)
+            } else {
+              handle = await open(partPath, 'w', 0o600)
+            }
+            activeMeta = {
+              version,
+              fileName,
+              expectedHash: hashSpec.expectedHash,
+              hashAlgorithm: hashSpec.algorithm,
+              hashEncoding: hashSpec.encoding,
+              totalLength: total,
+              etag:
+                decision.etag ??
+                (isAppend && existing.meta?.sourceUrl === url.href ? existing.meta.etag : null),
+              sourceUrl: url.href,
+              updatedAt: now(),
+            }
+            await writePartMeta(metaPath, activeMeta)
+          } catch (error) {
+            settleReject(error)
+            return
+          }
+
+          if (settled) {
+            await closeHandle()
+            return
+          }
+
+          if (onProgress && total !== null && total > 0 && resumedFrom > 0) {
+            onProgress({
+              total,
+              delta: 0,
+              transferred: resumedFrom,
+              percent: Math.min(99, (resumedFrom / total) * 100),
+              bytesPerSecond: 0,
+            })
+          }
+
+          response.on('error', (error: unknown) => {
+            settleReject(error)
+          })
+
+          response.on('aborted', () => {
+            settleReject(new Error('Response aborted'))
+          })
+
+          response.on('data', (rawChunk: Buffer | Uint8Array | string) => {
+            if (settled) return
+            const chunk = typeof rawChunk === 'string' ? Buffer.from(rawChunk) : rawChunk
+            if (chunk.byteLength === 0) return
+            response.pause?.()
+            writeChain = writeChain
+              .then(async () => {
+                if (settled || !handle) return
+                if (bytes + chunk.byteLength > maxBytes) {
+                  throw new CorruptDesktopPartError(
+                    `Cannot download "${url.href}": package exceeded limit of ${maxBytes} bytes`,
+                  )
+                }
+                await handle.write(chunk, 0, chunk.byteLength, bytes)
+                bytes += chunk.byteLength
+                wroteBytes = bytes
+                sessionBytes += chunk.byteLength
+                incrementalHash?.update(chunk)
+                if (onProgress && total !== null && total > 0) {
+                  const elapsedSec = Math.max(0.001, (now() - startedAt) / 1000)
+                  onProgress({
+                    total,
+                    delta: chunk.byteLength,
+                    transferred: bytes,
+                    percent: Math.min(100, (bytes / total) * 100),
+                    bytesPerSecond: Math.round(sessionBytes / elapsedSec),
+                  })
+                }
+                if (!settled) response.resume?.()
+              })
+              .catch((error: unknown) => {
+                settleReject(error)
+              })
+          })
+
+          response.once('end', () => {
+            if (settled) return
+            void writeChain
+              .then(async () => {
+                if (settled) return
+                await closeHandle()
+                if (bytes === 0) {
+                  throw new CorruptDesktopPartError(
+                    `Cannot download "${url.href}": empty update package`,
+                  )
+                }
+                if (total !== null && bytes > total) {
+                  throw new CorruptDesktopPartError(
+                    `Cannot download "${url.href}": received ${bytes} bytes exceeding declared ${total}`,
+                  )
+                }
+                if (total !== null && bytes < total) {
+                  if (activeMeta) {
+                    await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(
+                      () => undefined,
+                    )
+                  }
+                  throw new Error(
+                    `Incomplete download from "${url.href}": received ${bytes} of ${total} bytes`,
+                  )
+                }
+                const actualHash = incrementalHash
+                  ? incrementalHash.digest(hashSpec.encoding)
+                  : await hashFile(partPath, hashSpec.algorithm, hashSpec.encoding)
+                if (actualHash !== hashSpec.expectedHash) {
+                  await removePartEntry(partPath, metaPath)
+                  if (resumedFrom > 0 && !forceFullRestart) {
+                    settleResolve({ kind: 'retry_from_zero', reason: 'checksum_mismatch' })
+                    return
+                  }
+                  const mismatch = new CorruptDesktopPartError(
+                    `${hashSpec.algorithm} checksum mismatch, expected ${hashSpec.expectedHash}, got ${actualHash}`,
+                    'ERR_CHECKSUM_MISMATCH',
+                  )
+                  throw mismatch
+                }
+                await mkdir(path.dirname(destination), { recursive: true })
+                await moveFile(partPath, destination)
+                await rm(metaPath, { force: true }).catch(() => undefined)
+                if (onProgress && (total === null || bytes !== total)) {
+                  onProgress({
+                    total: total ?? bytes,
+                    delta: 0,
+                    transferred: bytes,
+                    percent: 100,
+                    bytesPerSecond: 0,
+                  })
+                }
+                settleResolve({ kind: 'done' })
+              })
+              .catch((error: unknown) => {
+                settleReject(error)
+              })
+          })
+
+          response.resume?.()
+        })()
+      })
+
+      executor.addErrorAndTimeoutHandlers(request, settleReject, reqOptions.timeout)
+      executor.addRedirectHandlers?.(
+        request,
+        reqOptions,
+        settleReject,
+        redirectCount,
+        (nextOpts) => {
+          const nextProtocol = nextOpts.protocol ?? currentUrl.protocol
+          const nextHost = nextOpts.hostname ?? currentUrl.hostname
+          const nextPort = nextOpts.port ? `:${nextOpts.port}` : ''
+          const nextPath = nextOpts.path ?? '/'
+          const nextUrl = new URL(`${nextProtocol}//${nextHost}${nextPort}${nextPath}`)
+          const nextHeaders = cloneRequestHeaders(
+            nextOpts.headers as UpdaterDownloadOptions['headers'],
+          )
+          if (sentRange) {
+            nextHeaders.Range = `bytes=${existing.offset}-`
+            if (
+              existing.meta?.etag &&
+              existing.meta.sourceUrl === url.href &&
+              nextUrl.origin === currentUrl.origin
+            ) {
+              nextHeaders['If-Range'] = existing.meta.etag
+            }
+          }
+          issue(requestOptionsForUrl(nextUrl, nextHeaders), nextUrl, redirectCount + 1)
+        },
+      )
+      request.end()
+    }
+
+    issue(requestOptionsForUrl(url, baseHeaders), url, 0)
+  })
+}
+
 /**
  * Wraps an AppUpdater's httpExecutor and downloadUpdate so every Electron net.request
  * (ClientRequest) and its IncomingMessage always carry an 'error' listener, late errors after
- * redirects or cancellations are absorbed, and active CancellationTokens abort in-flight requests
- * (including differential blockmap downloads).
+ * redirects or cancellations are absorbed, active CancellationTokens abort in-flight requests
+ * (including differential blockmap downloads), and full package downloads support HTTP Range
+ * resume when `options.resumeDir` is configured.
  */
 export function guardUpdaterHttpExecutor(
   updater: AppUpdater | GuardableUpdater,
   log: Logger,
+  guardOptions?: UpdaterHttpGuardOptions,
 ): void {
   const target = updater as GuardableUpdater
   const executor = target.httpExecutor
@@ -367,6 +1036,32 @@ export function guardUpdaterHttpExecutor(
       return activeCancellation.run(cancellationToken, () =>
         origDoApiRequest.call(this, options, cancellationToken, requestProcessor, redirectCount),
       )
+    }
+  }
+
+  const origDownload = executor.download
+  if (typeof origDownload === 'function' && guardOptions?.resumeDir) {
+    const resumeDir = guardOptions.resumeDir
+    const partTtlMs = guardOptions.partTtlMs ?? DEFAULT_PART_TTL_MS
+    const maxBytes = guardOptions.maxBytes ?? DEFAULT_DESKTOP_MAX_BYTES
+    const now = guardOptions.now ?? (() => Date.now())
+    executor.download = async function (url, destination, options) {
+      const hashSpec = resolveExpectedHash(options)
+      if (!hashSpec || !destination) {
+        return origDownload.call(this, url, destination, options)
+      }
+      return resumableExecutorDownload({
+        executor: this,
+        url,
+        destination,
+        options,
+        hashSpec,
+        resumeDir,
+        partTtlMs,
+        maxBytes,
+        now,
+        log,
+      })
     }
   }
 

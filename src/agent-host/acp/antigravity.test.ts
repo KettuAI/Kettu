@@ -26,6 +26,7 @@ import {
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
@@ -6683,6 +6684,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     const legacyInit = await legacyConn.initialize('1.0.0')
     expect(legacyInit.capabilities.forkSession).toBe(false)
     expect(legacyInit.capabilities.forkAtMessage).toBe(false)
+    expect(legacyInit.capabilities.rewind).toBeUndefined()
     legacyConn.close()
 
     // 2. agy 1.5.26 声明标准 fork: {} 时开启 forkSession 但保持 forkAtMessage=false；
@@ -6711,6 +6713,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     const standardInit = await standardConn.initialize('1.0.0')
     expect(standardInit.capabilities.forkSession).toBe(true)
     expect(standardInit.capabilities.forkAtMessage).toBe(false)
+    expect(standardInit.capabilities.rewind).toBeUndefined()
     await expect(standardConn.forkSession('s-1', '/repo')).rejects.toThrow(/1\.5\.23/)
     standardConn.close()
 
@@ -6735,6 +6738,7 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     const v28Init = await v28Conn.initialize('1.0.0')
     expect(v28Init.capabilities.forkSession).toBe(true)
     expect(v28Init.capabilities.forkAtMessage).toBe(true)
+    expect(v28Init.capabilities.rewind).toBe(true)
     v28Conn.close()
 
     // 3b. agy 1.5.27+ advertises promptCapabilities.audio + embeddedContext: keep audio/text
@@ -6869,7 +6873,142 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     const futureInit = await futureConn.initialize('1.0.0')
     expect(futureInit.capabilities.forkSession).toBe(true)
     expect(futureInit.capabilities.forkAtMessage).toBe(true)
+    expect(futureInit.capabilities.rewind).toBe(true)
     futureConn.close()
+  })
+
+  it('rewinds agy 1.5.28+ via native session/fork, resets on first prompt, and maps missing/-32602 anchors to RewindPointMissingError (#5714)', async () => {
+    const forkCalls: Array<{ sessionId: string; cwd: string; _meta?: unknown }> = []
+    const closed: Array<{ sessionId: string; _meta?: unknown }> = []
+    let rejectInvalidPoint = false
+
+    const app = agent({ name: 'agy-rewind' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.fork, (ctx) => {
+        const params = ctx.params as { sessionId: string; cwd: string; _meta?: unknown }
+        forkCalls.push(params)
+        if (rejectInvalidPoint) {
+          throw new RequestError(-32602, 'Unknown fork point messageId')
+        }
+        return { sessionId: 'agy-rewound-1', configOptions: [] }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        const params = ctx.params as { sessionId: string; _meta?: unknown }
+        closed.push(params)
+        return {}
+      })
+
+    const conn = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyAppDataDir: async () => 'antigravity-cli',
+    })
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.rewind).toBe(true)
+    expect(conn.rewindSession).toBeTypeOf('function')
+
+    // Scenario A: first user prompt resets to empty session without calling session/fork.
+    const firstCut = await conn.rewindSession!(
+      'agy-orig',
+      '/repo',
+      { ref: null, text: 'hello', occurrence: 1, isFirst: true, previousForkPoint: null },
+      null,
+    )
+    expect(firstCut).toEqual({ sessionId: '' })
+    expect(forkCalls).toHaveLength(0)
+
+    // Scenario B: turn N >= 2 forks via forkPointMeta and closes the temporary fork session.
+    const midCut = await conn.rewindSession!(
+      'agy-orig',
+      '/repo',
+      {
+        ref: null,
+        text: 'second',
+        occurrence: 1,
+        isFirst: false,
+        previousForkPoint: { messageId: 'step-42', text: 'first reply', occurrence: 1 },
+      },
+      null,
+    )
+    expect(midCut).toEqual({ sessionId: 'agy-rewound-1' })
+    expect(forkCalls).toHaveLength(1)
+    expect(forkCalls[0]!.sessionId).toBe('agy-orig')
+    expect(forkCalls[0]!._meta).toMatchObject({
+      jetbrains: {
+        air: {
+          fork: {
+            version: 1,
+            messageId: 'step-42',
+            messageOccurrence: 1,
+          },
+        },
+      },
+    })
+    expect(closed).toEqual([{ sessionId: 'agy-rewound-1', _meta: { 'sh.kettu/wait-exit': true } }])
+
+    // Scenario C1: missing fork anchor on turn N >= 2 surfaces RewindPointMissingError.
+    await expect(
+      conn.rewindSession!(
+        'agy-orig',
+        '/repo',
+        { ref: null, text: 'second', occurrence: 1, isFirst: false, previousForkPoint: null },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+
+    // Scenario C2: upstream -32602 maps to RewindPointMissingError.
+    rejectInvalidPoint = true
+    await expect(
+      conn.rewindSession!(
+        'agy-orig',
+        '/repo',
+        {
+          ref: null,
+          text: 'second',
+          occurrence: 1,
+          isFirst: false,
+          previousForkPoint: { messageId: 'stale-step', text: 'first reply', occurrence: 1 },
+        },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+    conn.close()
+
+    // Non-agy ACP agents never expose rewindSession or capabilities.rewind.
+    const genericApp = agent({ name: 'fake-agent' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
+      agentInfo: { name: 'fake-agent', version: '1.0.0' },
+      authMethods: [],
+    }))
+    const genericConn = AcpConnection.connect(inProcessTransport(genericApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'fake-agent',
+      name: 'Fake Agent',
+    })
+    const genericInit = await genericConn.initialize('1.0.0')
+    expect(genericInit.capabilities.forkAtMessage).toBe(true)
+    expect(genericInit.capabilities.rewind).toBeUndefined()
+    expect(genericConn.rewindSession).toBeUndefined()
+    genericConn.close()
   })
 })
 

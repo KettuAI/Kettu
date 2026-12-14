@@ -97,13 +97,10 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: SUGGEST_WORKFLOW_TOOL,
     title: 'Suggest a workflow',
     description:
-      'Suggests running the requirement as a task through a workflow: one list_workflows gave, ' +
-      "from the user's library or the Kettu Marketplace, or one you wrote for it with " +
-      'create_workflow. Kettu shows the user a card with its flowchart; Start adds the workflow ' +
-      'and the tools it names and starts the task, and nothing starts before it. Issuing a new ' +
-      'suggestion automatically invalidates any previous unstarted suggestion cards in this ' +
-      'session so stale cards cannot be started by mistake. Suggest only for work that is large ' +
-      'enough to need its steps, and do not do the work yourself while the card waits.',
+      'Suggests running a requirement via a workflow (from list_workflows or create_workflow). ' +
+      'Shows an approval card with its flowchart; nothing runs until the user clicks Start. A ' +
+      'new suggestion invalidates prior unstarted cards in this session. Use only for multi-step ' +
+      'work, and do not execute the work while the card waits.',
     inputSchema: {
       type: 'object',
       properties: {

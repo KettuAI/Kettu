@@ -9753,6 +9753,11 @@ export class AgentHost {
         sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
       },
+      'sessions.archiveCompletedSubsessions': ({ sessionId, includeFailed, excludeIds }) =>
+        sessions.archiveCompletedSubsessions(sessionId, {
+          ...(includeFailed === undefined ? {} : { includeFailed }),
+          ...(excludeIds === undefined ? {} : { excludeIds }),
+        }),
       'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)

@@ -20,7 +20,12 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { describe, expect, it, vi } from 'vitest'
-import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../../connection'
+import {
+  RewindPointMissingError,
+  type PermissionAnswer,
+  type PermissionRequest,
+  type SessionTarget,
+} from '../../connection'
 import { SUGGEST_QUESTION } from '../../next-message'
 import { forkPrompt } from '../../side-chat'
 import {
@@ -717,6 +722,7 @@ describe('ACP v2 connection end-to-end', () => {
     const init = await conn.initialize('1.0.0')
     expect(init.capabilities.forkSession).toBe(true)
     expect(init.capabilities.forkAtMessage).toBe(false)
+    expect(init.capabilities.rewind).toBeUndefined()
     expect(conn.offersFullAccess?.()).toBe(true)
 
     const main = await conn.newSession('/repo')
@@ -782,6 +788,7 @@ describe('ACP v2 connection end-to-end', () => {
     const init = await conn.initialize('1.0.0')
     expect(init.capabilities.forkSession).toBe(true)
     expect(init.capabilities.forkAtMessage).toBe(true)
+    expect(init.capabilities.rewind).toBe(true)
 
     await conn.forkSession(
       's1',
@@ -792,6 +799,43 @@ describe('ACP v2 connection end-to-end', () => {
     expect(seenMeta).toMatchObject({
       jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
     })
+
+    // ACP v2 rewindSession resets first prompt, forks middle turns via forkPointMeta, and maps
+    // missing anchors to RewindPointMissingError.
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'first', occurrence: 1, isFirst: true, previousForkPoint: null },
+        null,
+      ),
+    ).toEqual({ sessionId: '' })
+    seenMeta = null
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        {
+          ref: null,
+          text: 'second',
+          occurrence: 1,
+          isFirst: false,
+          previousForkPoint: { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+        },
+        null,
+      ),
+    ).toEqual({ sessionId: 's2' })
+    expect(seenMeta).toMatchObject({
+      jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
+    })
+    await expect(
+      conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'second', occurrence: 1, isFirst: false, previousForkPoint: null },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
     conn.close()
   })
 

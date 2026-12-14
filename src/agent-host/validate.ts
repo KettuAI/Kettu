@@ -4595,6 +4595,27 @@ export function createValidators(platform: Platform): Validators {
       const subSessions = optionalFlag(o, 'subSessions')
       return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
     },
+    'sessions.archiveCompletedSubsessions': (params) => {
+      const o = fields(params)
+      const includeFailed = optionalFlag(o, 'includeFailed')
+      let excludeIds: string[] | undefined
+      if (o.excludeIds !== undefined) {
+        if (!Array.isArray(o.excludeIds) || o.excludeIds.length > 50) {
+          throw invalidParams('excludeIds must be an array of at most 50 session ids')
+        }
+        excludeIds = o.excludeIds.map((item) => {
+          if (typeof item !== 'string' || item.trim() === '' || item.length > 200) {
+            throw invalidParams('excludeIds entries must be non-empty session ids')
+          }
+          return item.trim()
+        })
+      }
+      return {
+        sessionId: sessionId(o),
+        ...(includeFailed === undefined ? {} : { includeFailed }),
+        ...(excludeIds === undefined ? {} : { excludeIds }),
+      }
+    },
     'sessions.unarchive': session,
     'sessions.markUnread': (params) => {
       const o = fields(params)

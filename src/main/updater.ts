@@ -51,9 +51,10 @@ import {
 } from './release-notes-cache'
 import type { SettingsSection } from './settings-schema'
 import { readBody } from './read-body'
-import { cleanupStaleUpdateCache } from './update-cache'
+import { cleanupStaleUpdateCache, updaterCacheDir } from './update-cache'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'
+import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
 import {
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
@@ -2027,7 +2028,9 @@ export class Updater {
         this.Token = CancellationToken
         const settings = this.deps.settings()
         const current = app.getVersion()
-        guardUpdaterHttpExecutor(autoUpdater, log)
+        guardUpdaterHttpExecutor(autoUpdater, log, {
+          resumeDir: join(updaterCacheDir(process.platform), DESKTOP_RESUME_DIR_NAME),
+        })
         autoUpdater.logger = {
           info: (message?: unknown) => log.info(String(message)),
           warn: (message?: unknown) => log.warn(String(message)),

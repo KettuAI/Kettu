@@ -11311,6 +11311,13 @@ export class AgentManager {
         : slot.def.id === 'antigravity' && agyVersionSupportsForkAtMessage(resolvedVersion)
     // Keep fallback enabled on Antigravity so cached pre-1.5.28 replies without messageId still fork.
     const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession
+    const rewind =
+      init?.capabilities !== undefined
+        ? init.capabilities.rewind === true
+        : (capabilities?.rewind ?? false) ||
+          (slot.def.id === 'antigravity' &&
+            forkAtMessage &&
+            agyVersionSupportsForkAtMessage(resolvedVersion))
     return {
       id: slot.id,
       name: slot.name,
@@ -11475,7 +11482,7 @@ export class AgentManager {
         forkAtMessage,
         ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
-        ...(capabilities?.rewind ? { rewind: true } : {}),
+        ...(rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),
         ...(capabilities?.branches || slot.def.protocol === 'pi-rpc' ? { branches: true } : {}),
         ...(capabilities?.additionalDirectories !== undefined

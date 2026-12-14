@@ -5,6 +5,11 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { Logger } from './log'
+import {
+  cleanupStaleParts,
+  DEFAULT_PART_TTL_MS,
+  DESKTOP_RESUME_DIR_NAME,
+} from './update-range-resume'
 import { compareVersions } from './update-state'
 
 const UPDATER_CACHE_DIR_NAME = 'kettu-updater'
@@ -92,4 +97,11 @@ export async function cleanupStaleUpdateCache(options: {
       }
     }
   }
+
+  // 4. Clean expired or already-installed resumable `.part` files in `kettu-updater/resume`.
+  await cleanupStaleParts(join(cacheDir, DESKTOP_RESUME_DIR_NAME), {
+    now: Date.now(),
+    ttlMs: DEFAULT_PART_TTL_MS,
+    maxVersion: options.currentVersion,
+  }).catch(() => undefined)
 }
