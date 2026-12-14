@@ -837,6 +837,11 @@
       "name": "Errors",
       "description": "A session failed or an agent stopped."
     },
+    "botWork": {
+      "name": "Bot work sessions",
+      "description": "A Bot’s background work session finished a turn or failed. Off by default; Bot chats still notify as usual.",
+      "keywords": "bot work background session silent mute subtask"
+    },
     "updates": {
       "name": "Kettu updates",
       "description": "A new version downloaded, or one waiting for a step of yours. Once per version.",

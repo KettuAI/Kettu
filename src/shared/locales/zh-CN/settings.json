@@ -836,6 +836,11 @@
       "name": "错误",
       "description": "会话出错或智能体停止。"
     },
+    "botWork": {
+      "name": "Bot 工作会话",
+      "description": "Bot 后台工作会话结束一轮或出错时提醒。默认关闭，不影响 Bot 主对话与普通会话通知。",
+      "keywords": "bot 工作会话 后台 静默 静音 子会话 bot_work"
+    },
     "updates": {
       "name": "Kettu 更新",
       "description": "新版本下载好了，或者要你动手更新。每个版本只提醒一次。",

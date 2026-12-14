@@ -835,6 +835,12 @@ export function useNotificationsSection(): SectionDef {
       group: when,
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
     },
+    {
+      id: 'bot-work',
+      setting: 'notifications.bot-work',
+      group: when,
+      render: () => <NotificationSwitch field="botWork" label={t('notifications.botWork.name')} />,
+    },
     // Kettu's own update and the agents' plan limits are the desktop app's to say.
     ...(isWeb
       ? []

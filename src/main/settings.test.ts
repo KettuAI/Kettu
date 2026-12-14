@@ -5236,3 +5236,72 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
     expect(hostSettings(store.get(), 'en').terminalShellPath).toBeNull()
   })
 })
+
+describe('notifications.botWork setting (#5503)', () => {
+  it('defaults to false, validates booleans, persists across reloads, and falls back for legacy files', async () => {
+    expect(DEFAULT_SETTINGS.notifications.botWork).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.botWork).toBe(false)
+    expect(hostSettings(store.get(), 'en').botWorkNotifications).toBe(false)
+
+    expect(validateSettingsPatch({ notifications: { botWork: true } })).toEqual({
+      notifications: { botWork: true },
+    })
+    expect(() => validateSettingsPatch({ notifications: { botWork: 'yes' } })).toThrow()
+    expect(() => validateSettingsPatch({ notifications: { botWork: 1 } })).toThrow()
+
+    store.update({ notifications: { botWork: true } })
+    await store.flush()
+    expect(store.get().notifications.botWork).toBe(true)
+    expect((await SettingsStore.load(dir)).get().notifications.botWork).toBe(true)
+
+    // Older settings files without notifications.botWork load safely as false.
+    const parsed = parseSettingsFile({ version: 1, notifications: { turnEnded: true } })
+    expect(parsed.problems).toEqual([])
+    expect(parsed.settings.notifications.botWork).toBe(false)
+  })
+
+  it('syncs to AgentHost, splits cleanly between host and client, includes cloud sync, and registers catalog/locales', () => {
+    const enabled = mergeSettings(DEFAULT_SETTINGS, { notifications: { botWork: true } })
+
+    expect(reachesHost(new Set(['notifications']))).toBe(true)
+    expect(hostSettings(enabled, 'en').botWorkNotifications).toBe(true)
+
+    expect(splitSettingsPatch({ notifications: { botWork: true, turnEnded: false } })).toEqual({
+      host: { notifications: { botWork: true } },
+      client: { notifications: { turnEnded: false } },
+    })
+
+    const part = hostSettingsPart(enabled)
+    expect(part.notifications).toEqual({ botWork: true })
+    expect(withHostSettings(DEFAULT_SETTINGS, part).notifications.botWork).toBe(true)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).notifications.turnEnded).toBe(true)
+
+    // Older hosts omitting part.notifications fall back to false while preserving local notification keys.
+    const olderPart = hostSettingsPart(enabled)
+    delete olderPart.notifications
+    const localCustom = mergeSettings(DEFAULT_SETTINGS, {
+      notifications: { botWork: true, turnEnded: false, error: false },
+    })
+    const mergedOlder = withHostSettings(localCustom, olderPart)
+    expect(mergedOlder.notifications.botWork).toBe(false)
+    expect(mergedOlder.notifications.turnEnded).toBe(false)
+    expect(mergedOlder.notifications.error).toBe(false)
+
+    expect(extractPortableSettings(enabled)['notifications.botWork']).toBe(true)
+
+    const entry = CATALOG['notifications.bot-work']
+    expect(entry.part).toBe('host')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
+    expect(entry.get?.(enabled, null)).toBe(true)
+    expect(entry.patch?.(true, DEFAULT_SETTINGS, null)).toEqual({
+      notifications: { botWork: true },
+    })
+
+    expect(enSettingsLocale.notifications.botWork.name.length).toBeGreaterThan(0)
+    expect(zhSettingsLocale.notifications.botWork.name.length).toBeGreaterThan(0)
+    expect(enSettingsLocale.notifications.botWork.description.length).toBeGreaterThan(0)
+    expect(zhSettingsLocale.notifications.botWork.description.length).toBeGreaterThan(0)
+  })
+})
