@@ -168,10 +168,10 @@
     },
     "openAtLogin": {
       "name": "Open at login",
-      "description": "Routines run only while Kettu is open.",
+      "description": "Start Kettu automatically when you log in, so routines and background services stay ready.",
       "approval": "Allow Kettu in System Settings › General › Login Items.",
       "unavailable": "Available in the installed app.",
-      "keywords": "login startup launch start routine"
+      "keywords": "login startup launch start autostart auto-start auto boot routine"
     },
     "trayIcon": {
       "nameMac": "Show menu bar icon",
