@@ -6,6 +6,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import {
+  decodeProviderModelChoice,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+} from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { isWorktreeUnreadable } from '@shared/git'
 import { selectLimitBackupAccount } from '@shared/limit-account-fallback'
 import {
@@ -18,6 +25,7 @@ import {
   retryableTurn,
   type AgentId,
   type ConfigOption,
+  type SessionProviderView,
 } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
@@ -32,6 +40,7 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import {
   agentsOn,
@@ -99,6 +108,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     }),
   )
   const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const hasRetryableTurn = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
     if (!replica?.state) return false
@@ -135,23 +145,31 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       sourceConfig: session.config,
       summaryModel: summary.model,
       now,
-      candidates: agentStatuses.map((status) => ({
-        id: status.id,
-        name: status.name,
-        state: status.state,
-        registered: status.registered,
-        disabled: status.disabled,
-        hidden: status.hidden,
-        uninstalled: status.uninstalled,
-        signIn: status.signIn,
-        credentialExpired: status.credentialExpired,
-        startable: canStart(status),
-        config: hostOptions[status.id]?.config,
-        levels: hostOptions[status.id]?.levels,
-        limits: newestLimits(readings, status),
-      })),
+      candidates: agentStatuses
+        .filter(
+          (status) =>
+            !(
+              supportsModelProviders(status.harnessId) &&
+              hostProviderConfigs[status.id]?.officialDisabled === true
+            ),
+        )
+        .map((status) => ({
+          id: status.id,
+          name: status.name,
+          state: status.state,
+          registered: status.registered,
+          disabled: status.disabled,
+          hidden: status.hidden,
+          uninstalled: status.uninstalled,
+          signIn: status.signIn,
+          credentialExpired: status.credentialExpired,
+          startable: canStart(status),
+          config: hostOptions[status.id]?.config,
+          levels: hostOptions[status.id]?.levels,
+          limits: newestLimits(readings, status),
+        })),
     })
-  }, [agentId, session, summary, now, agentStatuses, hostOptions, readings])
+  }, [agentId, session, summary, now, agentStatuses, hostOptions, readings, hostProviderConfigs])
 
   if (!summary || !session || !agentId) return null
 
@@ -228,6 +246,39 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
 
   const handleChooseAgent = (chosenAgentId: AgentId, modelValue: string | null) => {
     setDraftDelegateTarget(sessionId, null)
+    const decoded = modelValue ? decodeProviderModelChoice(modelValue) : null
+    if (decoded) {
+      const provider = hostProviders.find((p) => p.id === decoded.providerId)
+      const binding = hostProviderConfigs[chosenAgentId]?.bindings.find(
+        (b) => b.providerId === decoded.providerId,
+      )
+      const protocol = provider
+        ? routeUpstreamProtocol(resolveProviderRoute(harnessOf(chosenAgentId), provider, binding))
+        : null
+      const nextProvider: SessionProviderView = {
+        providerId: decoded.providerId,
+        model: decoded.modelId,
+        ...(protocol ? { protocol } : {}),
+      }
+      if (chosenAgentId === session.agentId) {
+        setPendingSwitch(sessionId, null)
+        void host('sessions.setProvider', {
+          sessionId,
+          provider: nextProvider,
+          sameProtocol: true,
+        }).catch((e: unknown) => toast(errorMessage(e)))
+        emitAppEvent({ kind: 'focus-composer', sessionId })
+        return
+      }
+      setPendingSwitch(sessionId, {
+        agentId: chosenAgentId,
+        values: {},
+        provider: nextProvider,
+        summarize: false,
+      })
+      emitAppEvent({ kind: 'focus-composer', sessionId })
+      return
+    }
     if (chosenAgentId === session.agentId) {
       setPendingSwitch(sessionId, null)
       const own = session.config.find((o) => o.category === 'model')
@@ -238,10 +289,10 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       return
     }
     const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[chosenAgentId]
-    const modelId = entry?.config.find((o) => o.category === 'model')?.id
+    const modelId = entry?.config.find((o) => o.category === 'model')?.id ?? 'model'
     setPendingSwitch(sessionId, {
       agentId: chosenAgentId,
-      values: modelId && modelValue !== null ? { [modelId]: modelValue } : {},
+      values: modelValue !== null ? { [modelId]: modelValue } : {},
       summarize: false,
     })
     emitAppEvent({ kind: 'focus-composer', sessionId })

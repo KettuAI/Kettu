@@ -2051,7 +2051,10 @@ export class CodexConnection implements AgentConnection {
     events: SideAnswerEvents,
     signal: AbortSignal,
   ): Promise<SideAnswer> {
-    await this.requireSignIn()
+    const options = ask.options ?? {}
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     const parent = this.threads.get(sessionId)
     if (!parent?.cwd) {
       throw new AgentRequestError('agent_error', t('agentRun.notOpen', { id: sessionId }))
@@ -2064,9 +2067,14 @@ export class CodexConnection implements AgentConnection {
       typeof ask.effort === 'string' && ask.effort.trim() !== '' ? ask.effort : null
     const hasOverrides =
       wantedModel !== null || wantedEffort !== null || typeof ask.fast === 'boolean'
-    const models = ask.lightweight || hasOverrides ? await this.listModels() : null
+    const models =
+      ask.lightweight || hasOverrides
+        ? codexProvider
+          ? await this.listModels().catch(() => null)
+          : await this.listModels()
+        : null
     signal.throwIfAborted()
-    const forkModel = wantedModel ?? source?.model
+    const forkModel = wantedModel ?? codexProvider?.model ?? source?.model
     const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
     let forkServiceTier: string | undefined
     if (ask.lightweight) {
@@ -2081,7 +2089,6 @@ export class CodexConnection implements AgentConnection {
           ? STANDARD_SERVICE_TIER
           : undefined)
     }
-    const options = ask.options ?? {}
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
       server.type === 'stdio' ? server : { ...server, autoAllow: [] },
@@ -2095,6 +2102,11 @@ export class CodexConnection implements AgentConnection {
       cwd,
       approvalPolicy: 'never',
       sandbox: 'read-only',
+      ...(codexProvider
+        ? { modelProvider: codexProvider.modelProvider }
+        : explicitProvider
+          ? { modelProvider: explicitProvider }
+          : {}),
       ...(forkModel ? { model: forkModel } : {}),
       ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
       config: builtConfig.config,
@@ -2102,16 +2114,33 @@ export class CodexConnection implements AgentConnection {
       ephemeral: true,
       excludeTurns: true,
     })
-    const record = await this.record(response.thread.id, cwd, response, true, source)
+    const record = await this.record(
+      response.thread.id,
+      cwd,
+      response,
+      true,
+      source,
+      [],
+      Boolean(codexProvider) ||
+        isCustomModelProvider(response.modelProvider) ||
+        isCustomModelProvider(explicitProvider),
+    )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
-      record.settings = suggestionSettings(record.settings, models ?? (await this.listModels()))
+      record.settings = suggestionSettings(
+        record.settings,
+        models ?? (await this.listModels().catch(() => [])),
+      )
     } else if (hasOverrides) {
-      record.settings = sideQuestionSettings(record.settings, models ?? (await this.listModels()), {
-        model: wantedModel,
-        effort: wantedEffort,
-        fast: ask.fast ?? null,
-      })
+      record.settings = sideQuestionSettings(
+        record.settings,
+        models ?? (await this.listModels().catch(() => [])),
+        {
+          model: wantedModel,
+          effort: wantedEffort,
+          fast: ask.fast ?? null,
+        },
+      )
     }
     record.prompted = true
     const threadId = record.id

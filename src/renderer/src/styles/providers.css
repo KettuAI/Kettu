@@ -169,6 +169,21 @@
 .kmp-arow__main:hover {
   background: var(--bg-hover);
 }
+.kmp-arow__main--compact {
+  padding: 0 12px;
+  cursor: default;
+}
+.kmp-arow__main--compact:hover {
+  background: none;
+}
+.kmp-add-sources-empty {
+  margin: 0 !important;
+  padding: 10px 12px;
+  border-top: 0.5px solid var(--shell-line-soft);
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--shell-muted);
+}
 .kmp-arow[data-open] .kmp-arow__main {
   background: none;
 }

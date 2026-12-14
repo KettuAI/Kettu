@@ -10,6 +10,7 @@ import {
   CheckmarkCircle02Icon,
   ComputerTerminal01Icon,
   Edit02Icon,
+  Exchange01Icon,
   FolderOpenIcon,
   Link01Icon,
   RefreshIcon,
@@ -19,7 +20,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
-import { supportsModelProviders } from '@shared/agent-providers'
+import {
+  formatProviderBalance,
+  resolveProviderRoute,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
@@ -48,6 +53,7 @@ import {
 import { redactProxyCredentials } from '@shared/settings-catalog'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { joinPlanTier } from '@renderer/features/account/model'
@@ -97,8 +103,15 @@ import {
   useSignInPage,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
-import { usableBoundProvidersFor, useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import {
+  setAgentOfficialDisabled,
+  setAgentProviderConfig,
+  usableBoundProvidersFor,
+  useAgentProviderConfig,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openAgentSettings, openHarnessSettings, openMarketplace } from '@renderer/stores/view'
 import {
@@ -112,7 +125,8 @@ import {
 } from './agent-parts'
 import { AgentProviders, ModelProviders, ProviderBalances } from './agent-providers'
 import { AgentModelProvidersSection } from './agent-model-providers'
-import { formatNameList } from './providers/helpers'
+import { enabledModelsCount, formatNameList } from './providers/helpers'
+import { ProviderStatusDot } from './providers/providers-rows'
 import {
   currentLimits,
   FOLLOW_AGENT,
@@ -429,9 +443,12 @@ function AddAgentDialog({
   const [proxyTouched, setProxyTouched] = useState(false)
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
+  const [officialEnabled, setOfficialEnabled] = useState(true)
+  const [selectedProviderIds, setSelectedProviderIds] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const folderProbeSeq = useRef(0)
+  const { providers: hostProviders } = useHostModelProviders(hostId)
   const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
   const chosen = harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]
   const canUseDefault = chosen?.registered === false
@@ -444,11 +461,25 @@ function AddAgentDialog({
     isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
   const trimmed = useDefault ? (chosen?.harnessName ?? '') : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
+  const supportsProviders = !!chosen && supportsModelProviders(chosen.harnessId)
+  const usableSelectedProviderIds = supportsProviders
+    ? selectedProviderIds.filter((providerId) => {
+        const provider = hostProviders.find((p) => p.id === providerId)
+        return (
+          provider !== undefined &&
+          resolveProviderRoute(chosen.harnessId, provider, null).kind !== 'unavailable'
+        )
+      })
+    : []
+  const deepseekSkipApiKey =
+    chosen?.harnessId === 'deepseek' && (!officialEnabled || usableSelectedProviderIds.length > 0)
   // An added agent of such a harness has no other sign-in, and picks the site its key is from.
   const keyOnly = !useDefault && !!chosen && KEY_ONLY_ADDED_HARNESSES.includes(chosen.harnessId)
   // A harness Kettu hands no key to, such as Google Antigravity, signs in on the agent's page.
   const takesKey = !!chosen?.apiKey
   const loginMode: Login = keyOnly ? 'api-key' : takesKey ? login : 'terminal'
+  const showLoginField =
+    !useDefault && (takesKey || keyOnly) && (!supportsProviders || officialEnabled)
   const trimmedProxyUrl = proxyUrl.trim()
   const proxyUrlIssue = proxyMode === 'custom' ? checkCustomProxyUrl(trimmedProxyUrl) : null
   const shownProxyIssue =
@@ -464,7 +495,11 @@ function AddAgentDialog({
     !tooLong &&
     (useDefault || multiple) &&
     (selectedFolder !== 'existing' || picked !== null) &&
-    (useDefault || loginMode === 'terminal' || key.key.trim().length > 0) &&
+    (useDefault ||
+      !showLoginField ||
+      loginMode === 'terminal' ||
+      deepseekSkipApiKey ||
+      key.key.trim().length > 0) &&
     (proxyMode !== 'custom' || proxyUrlIssue === null)
 
   const runFolderProbe = (folderPath: string): void => {
@@ -500,8 +535,17 @@ function AddAgentDialog({
     setProxyTouched(false)
     setFolderProbe(null)
     setProbingFolder(false)
+    setOfficialEnabled(true)
+    setSelectedProviderIds([])
     setError(null)
     setBusy(false)
+  }
+
+  const toggleProviderSelection = (providerId: string, nextOn: boolean): void => {
+    setSelectedProviderIds((prev) => {
+      if (nextOn) return prev.includes(providerId) ? prev : [...prev, providerId]
+      return prev.filter((id) => id !== providerId)
+    })
   }
 
   const pick = async (): Promise<void> => {
@@ -553,10 +597,29 @@ function AddAgentDialog({
         }
       }
       await listed(useAgentsStore, id)
+      if (supportsProviders) {
+        if (usableSelectedProviderIds.length > 0) {
+          const nextCfg = await request('agentProviders.setSelected', {
+            agentId: id,
+            selections: usableSelectedProviderIds.map((providerId) => ({ providerId })),
+          })
+          setAgentProviderConfig(hostId, id, nextCfg)
+          const needsBridge = usableSelectedProviderIds.some((providerId) => {
+            const provider = hostProviders.find((p) => p.id === providerId)
+            if (!provider) return false
+            const binding = nextCfg.bindings.find((b) => b.providerId === providerId) ?? null
+            return resolveProviderRoute(chosen.harnessId, provider, binding).kind === 'convert'
+          })
+          if (needsBridge) ensureProtocolBridge(hostId)
+        }
+        if (!officialEnabled) {
+          await setAgentOfficialDisabled(hostId, id, true)
+        }
+      }
       if (keyOnly) {
         await request('agents.setCodebuddySite', { agentId: id, change: { site } })
       }
-      if (!useDefault && loginMode === 'api-key') {
+      if (!useDefault && showLoginField && loginMode === 'api-key' && key.key.trim().length > 0) {
         await request('agents.setApiKey', {
           agentId: id,
           key: key.key.trim(),
@@ -659,6 +722,20 @@ function AddAgentDialog({
                   setFolder('default')
                   setAgyConfigMode('isolated')
                   setFolderProbe(null)
+                  if (!supportsModelProviders(next)) {
+                    setOfficialEnabled(true)
+                    setSelectedProviderIds([])
+                  } else {
+                    setSelectedProviderIds((prev) =>
+                      prev.filter((providerId) => {
+                        const provider = hostProviders.find((p) => p.id === providerId)
+                        return (
+                          provider !== undefined &&
+                          resolveProviderRoute(next, provider, null).kind !== 'unavailable'
+                        )
+                      }),
+                    )
+                  }
                   setError(null)
                 }}
               />
@@ -942,6 +1019,139 @@ function AddAgentDialog({
               </SettingsField>
             )}
 
+            {supportsProviders &&
+              chosen &&
+              (() => {
+                const isNativeProviders = usesModelProviders(chosen)
+                const officialTitle = t(
+                  isNativeProviders
+                    ? 'agents.modelProviders.officialRow.nativeTitle'
+                    : 'agents.modelProviders.officialRow.officialTitle',
+                )
+                const officialBadge = t(
+                  isNativeProviders
+                    ? 'agents.modelProviders.officialRow.nativeBadge'
+                    : 'agents.modelProviders.officialRow.officialBadge',
+                )
+                const officialSubtitle = officialEnabled
+                  ? t(
+                      isNativeProviders
+                        ? 'agents.add.modelSources.nativeEnabledHint'
+                        : 'agents.add.modelSources.officialEnabledHint',
+                    )
+                  : t(
+                      isNativeProviders
+                        ? 'agents.modelProviders.officialRow.disabledNativeSubtitle'
+                        : 'agents.modelProviders.officialRow.disabledSubtitle',
+                    )
+                const effectHint =
+                  !officialEnabled && usableSelectedProviderIds.length > 0
+                    ? t('agents.add.modelSources.effectProviderOnly', {
+                        count: usableSelectedProviderIds.length,
+                      })
+                    : !officialEnabled
+                      ? t('agents.add.modelSources.effectNone')
+                      : usableSelectedProviderIds.length > 0
+                        ? t('agents.add.modelSources.effectBoth', {
+                            count: usableSelectedProviderIds.length,
+                          })
+                        : undefined
+                return (
+                  <SettingsField label={t('agents.add.modelSources.label')} hint={effectHint}>
+                    <div className="kmp-card">
+                      <div className="kmp-arow" data-off={!officialEnabled ? '' : undefined}>
+                        <div className="kmp-arow__main kmp-arow__main--compact">
+                          <span className="kmp-arow__mark" aria-hidden="true">
+                            <AgentMark agent={chosen.harnessId} size={18} hostId={hostId} />
+                          </span>
+                          <b>{officialTitle}</b>
+                          <span className="kmp-tag">{officialBadge}</span>
+                          <span className="kmp-arow__models" title={officialSubtitle}>
+                            {officialSubtitle}
+                          </span>
+                          <span className="kmp-arow__end">
+                            <SettingSwitch
+                              label={officialTitle}
+                              checked={officialEnabled}
+                              onChange={setOfficialEnabled}
+                            />
+                          </span>
+                        </div>
+                      </div>
+                      {hostProviders.length === 0 ? (
+                        <p className="kmp-add-sources-empty">
+                          {t('agents.add.modelSources.emptyProvidersHint')}
+                        </p>
+                      ) : (
+                        hostProviders.map((provider) => {
+                          const route = resolveProviderRoute(chosen.harnessId, provider, null)
+                          const needsConvert = route.kind === 'convert'
+                          const isUnavailable = route.kind === 'unavailable'
+                          const checked =
+                            !isUnavailable && selectedProviderIds.includes(provider.id)
+                          const enabledCount =
+                            enabledModelsCount(provider.models) || provider.models.length
+                          const modelsSummary =
+                            provider.models.length === 0
+                              ? t('agents.modelProviders.noModelsHint')
+                              : t('agents.modelProviders.modelCount', { count: enabledCount })
+                          const balance = provider.isLocal
+                            ? null
+                            : formatProviderBalance(
+                                provider.balance,
+                                t('providers.detail.balance.unlimited'),
+                              )
+                          const hasIssue =
+                            provider.status.state === 'auth_error' ||
+                            provider.status.state === 'unreachable' ||
+                            provider.status.state === 'error'
+                          return (
+                            <div
+                              key={provider.id}
+                              className="kmp-arow"
+                              data-unavail={isUnavailable ? '' : undefined}
+                            >
+                              <div className="kmp-arow__main kmp-arow__main--compact">
+                                <ProviderMark
+                                  id={provider.icon || provider.presetId || provider.id}
+                                  name={provider.name}
+                                  isLocal={provider.isLocal}
+                                  size={18}
+                                  boxSize={18}
+                                />
+                                <b>{provider.name}</b>
+                                {needsConvert && (
+                                  <span className="kmp-via">
+                                    <Icon icon={Exchange01Icon} size={11} />
+                                    {t('agents.modelProviders.convertedBadge')}
+                                  </span>
+                                )}
+                                <span className="kmp-arow__models" title={modelsSummary}>
+                                  {modelsSummary}
+                                </span>
+                                <span className="kmp-arow__end">
+                                  {hasIssue ? (
+                                    <ProviderStatusDot provider={provider} />
+                                  ) : balance ? (
+                                    <span className="kmp-num kmp-muted">{balance}</span>
+                                  ) : null}
+                                  <SettingSwitch
+                                    label={provider.name}
+                                    checked={checked}
+                                    disabled={isUnavailable}
+                                    onChange={(next) => toggleProviderSelection(provider.id, next)}
+                                  />
+                                </span>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </SettingsField>
+                )
+              })()}
+
             {keyOnly && (
               <SettingsField label={t('agents.add.site')} hint={t('agents.add.siteHint')}>
                 <SettingSelect
@@ -957,7 +1167,7 @@ function AddAgentDialog({
               </SettingsField>
             )}
 
-            {!useDefault && (takesKey || keyOnly) && (
+            {showLoginField && (
               <SettingsField
                 label={t('agents.add.login')}
                 hint={keyOnly && t('agents.keyOnly.note', { name: chosen?.harnessName ?? '' })}

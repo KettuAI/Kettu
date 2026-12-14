@@ -51,6 +51,7 @@ import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
@@ -1113,7 +1114,8 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const { hostId } = useHostScope()
   const others = useOtherHosts()
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
-  const names = pinNames(entry, pick)
+  const { providers } = useHostModelProviders(hostId)
+  const names = pinNames(entry, pick, providers)
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1191,11 +1193,9 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
       pin && pin.agentId === agentId
         ? pinValues(entryOptions, pin)
         : { ...(picksOf(useAgentOptionsStore.getState(), hostId, agentId) ?? {}) }
-    const modelOption = entryOptions?.config.find((o) => o.category === 'model')
-    if (modelOption) {
-      if (model === null) delete seed[modelOption.id]
-      else seed[modelOption.id] = model
-    }
+    const modelOptionId = entryOptions?.config.find((o) => o.category === 'model')?.id ?? 'model'
+    if (model === null) delete seed[modelOptionId]
+    else seed[modelOptionId] = model
     void save(pinOf(entryOptions, agentId, seed, model))
   }
 

@@ -2873,6 +2873,7 @@ export class AgentHost {
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
+        this.routines?.limitsChanged(agentId)
       },
       onOpenCodeEnvChanged: (agentId) => this.agents.agentEnvChanged(agentId).catch(() => {}),
       onTerminalConfigChanged: (agentId, cleared) =>
@@ -3628,6 +3629,7 @@ export class AgentHost {
           this.agentOptions.get(agentId)?.config.find((option) => option.category === 'model'),
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
+        isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       },
       bots: {
         prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
@@ -4069,8 +4071,11 @@ export class AgentHost {
           marketplace: this.settings.marketplace,
           customModels: this.settings.workflow.customModels,
           customModelTiers: this.settings.workflow.customModelTiers,
+          agentProviders: (agentId) => this.agentProviders?.getConfig(agentId),
+          providers: this.providers.list(),
         }),
       readAgentOptions: async (agentId) => {
+        if (this.agentProviders?.isOfficialDisabled(agentId)) return
         if (
           this.agentOptions.known(agentId) &&
           !(await this.agents.hasStaleConfigOptions(agentId))

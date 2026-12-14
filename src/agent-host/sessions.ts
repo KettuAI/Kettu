@@ -5,6 +5,7 @@ import {
   buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
+  encodeProviderModelChoice,
   resolveProviderRoute,
   routeUpstreamProtocol,
   sameSessionProvider,
@@ -33091,7 +33092,11 @@ export class SessionManager {
     overrides?: SideQuestionOverrides,
   ): Promise<('claude' | 'codex' | 'fork')[]> {
     if (entry.route === 'claude') {
-      return sideOverridesDiffer(live.thread.session.config, overrides)
+      const officialDisabledWithoutSessionProvider =
+        !live.record.provider &&
+        this.deps.agentProviders?.isOfficialDisabled(live.record.agentId) === true
+      return officialDisabledWithoutSessionProvider ||
+        sideOverridesDiffer(live.thread.session.config, overrides, live.record.provider)
         ? ['fork']
         : ['claude', 'fork']
     }
@@ -33131,17 +33136,49 @@ export class SessionManager {
     this.assertSideSupportsImages(live.record.agentId, runtime.init.capabilities.prompt, ask.images)
     const { connection } = runtime
     if (!connection.sideQuestion) throw new SideQuestionUnsupported()
+    const decoded = ask.model ? decodeProviderModelChoice(ask.model) : null
     // A fork of Codex's thread keeps the session's tools so that its prompt starts as the
     // session's and reads its cache.
     const attach =
       route === 'codex' ? await this.attachOptions(live.id, live.record, runtime) : undefined
+    let resolvedModel = decoded ? decoded.modelId : ask.model
     try {
-      return await connection.sideQuestion(
-        live.record.acpSessionId,
-        { ...ask, ...(attach ? { options: attach } : {}) },
-        events,
-        signal,
-      )
+      if (route === 'codex' && attach && this.deps.agentProviders) {
+        const officialDisabled = this.deps.agentProviders.isOfficialDisabled(live.record.agentId)
+        if (decoded) {
+          attach.providerLaunch?.bridgeLease?.release()
+          const prepared = await this.deps.agentProviders.prepareSessionLaunch({
+            agentId: live.record.agentId,
+            providerId: decoded.providerId,
+            model: decoded.modelId,
+          })
+          attach.providerLaunch = prepared.launch
+          resolvedModel = prepared.model || decoded.modelId
+        } else if (ask.model !== undefined && !officialDisabled) {
+          attach.providerLaunch?.bridgeLease?.release()
+          delete attach.providerLaunch
+        } else if (!attach.providerLaunch && officialDisabled) {
+          const status = this.deps.agents.status?.(live.record.agentId)
+          const missingOfficialSignIn =
+            status?.signIn === 'required' || status?.account?.kind === 'none'
+          const providerLaunch = await this.deps.agentProviders.prepareLightTaskLaunch({
+            agentId: live.record.agentId,
+            model: { pinned: Boolean(ask.model), model: ask.model ?? null, small: false },
+            preferredProvider: live.record.provider ?? null,
+            missingOfficialSignIn,
+          })
+          if (providerLaunch) {
+            attach.providerLaunch = providerLaunch
+            if (!ask.model) resolvedModel = undefined
+          }
+        }
+      }
+      const nextAsk = {
+        ...ask,
+        ...(resolvedModel !== undefined ? { model: resolvedModel } : { model: undefined }),
+        ...(attach ? { options: attach } : {}),
+      }
+      return await connection.sideQuestion(live.record.acpSessionId, nextAsk, events, signal)
     } finally {
       // Release only the ephemeral side-question lease; never disturb the main session's token.
       attach?.providerLaunch?.bridgeLease?.release()
@@ -33180,34 +33217,78 @@ export class SessionManager {
     this.assertSideSupportsImages(live.record.agentId, runtime.init.capabilities.prompt, ask.images)
     if (!runtime.init.capabilities.forkSession) throw new SideQuestionUnsupported()
     const { connection } = runtime
-    const result = await answerForkWithUsage(runtime, {
-      // The session's folder: an agent forks a session only where it was made.
-      open: (openSignal) =>
-        connection.forkSession(live.record.acpSessionId, workDir(live.record), {
-          hidden: options?.hidden ?? 'side',
-          ...(openSignal ? { signal: openSignal } : {}),
-        }),
-      model: ask.model ?? modelOf(live.thread.session.config),
-      effort: options?.minimizeEffort ? null : (ask.effort ?? effortOf(live.thread.session.config)),
-      fast: options?.minimizeEffort ? null : (ask.fast ?? fastOf(live.thread.session.config)),
-      ...(options?.minimizeEffort ? { minimizeEffort: true } : {}),
-      prompt: forkPrompt(ask),
-      ...(ask.images ? { images: ask.images } : {}),
-      signal,
-      text: events.text,
-      log: (message) => this.deps.diagnostics.log(options?.logLevel ?? 'warn', message),
-      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    })
-    return {
-      text: result.text,
-      synthetic: false,
-      tokens: result.tokens,
-      model: result.model,
-      models: result.models,
-      durationMs: result.durationMs,
-      coldStartMs: result.coldStartMs,
-      forkOpenMs: result.forkOpenMs,
-      collectDurationMs: result.collectDurationMs,
+    const decoded = ask.model ? decodeProviderModelChoice(ask.model) : null
+    const officialDisabled =
+      this.deps.agentProviders?.isOfficialDisabled(live.record.agentId) === true
+    let providerLaunch: SessionProviderLaunchSpec | undefined
+    let forkModel: string | null = ask.model ?? modelOf(live.thread.session.config)
+    if (this.deps.agentProviders) {
+      if (decoded) {
+        const prepared = await this.deps.agentProviders.prepareSessionLaunch({
+          agentId: live.record.agentId,
+          providerId: decoded.providerId,
+          model: decoded.modelId,
+        })
+        providerLaunch = prepared.launch
+        forkModel = prepared.model || decoded.modelId
+      } else if (ask.model === undefined && live.record.provider) {
+        const prepared = await this.deps.agentProviders.prepareSessionLaunch({
+          agentId: live.record.agentId,
+          providerId: live.record.provider.providerId,
+          model: live.record.provider.model,
+        })
+        providerLaunch = prepared.launch
+        forkModel = prepared.model || live.record.provider.model || forkModel
+      } else if (officialDisabled) {
+        const status = this.deps.agents.status?.(live.record.agentId)
+        const missingOfficialSignIn =
+          status?.signIn === 'required' || status?.account?.kind === 'none'
+        providerLaunch = await this.deps.agentProviders.prepareLightTaskLaunch({
+          agentId: live.record.agentId,
+          model: { pinned: Boolean(ask.model), model: ask.model ?? null, small: false },
+          preferredProvider: live.record.provider ?? null,
+          missingOfficialSignIn,
+        })
+        // Let the prepared provider launch spec select the provider's model rather than overriding
+        // it with an official model id from the main session config.
+        forkModel = null
+      }
+    }
+    try {
+      const result = await answerForkWithUsage(runtime, {
+        // The session's folder: an agent forks a session only where it was made.
+        open: (openSignal) =>
+          connection.forkSession(live.record.acpSessionId, workDir(live.record), {
+            hidden: options?.hidden ?? 'side',
+            ...(providerLaunch ? { providerLaunch } : {}),
+            ...(openSignal ? { signal: openSignal } : {}),
+          }),
+        model: forkModel,
+        effort: options?.minimizeEffort
+          ? null
+          : (ask.effort ?? effortOf(live.thread.session.config)),
+        fast: options?.minimizeEffort ? null : (ask.fast ?? fastOf(live.thread.session.config)),
+        ...(options?.minimizeEffort ? { minimizeEffort: true } : {}),
+        prompt: forkPrompt(ask),
+        ...(ask.images ? { images: ask.images } : {}),
+        signal,
+        text: events.text,
+        log: (message) => this.deps.diagnostics.log(options?.logLevel ?? 'warn', message),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      })
+      return {
+        text: result.text,
+        synthetic: false,
+        tokens: result.tokens,
+        model: result.model,
+        models: result.models,
+        durationMs: result.durationMs,
+        coldStartMs: result.coldStartMs,
+        forkOpenMs: result.forkOpenMs,
+        collectDurationMs: result.collectDurationMs,
+      }
+    } finally {
+      providerLaunch?.bridgeLease?.release()
     }
   }
 
@@ -33219,11 +33300,23 @@ export class SessionManager {
     signal: AbortSignal,
     fellBackFrom: SideChatSaw['fellBackFrom'],
   ): Promise<SideAnswer> {
+    const decoded = ask.model ? decodeProviderModelChoice(ask.model) : null
+    // The session's own window only counts when its own agent answers.
+    const own = entry.agentId === live.record.agentId
+    const preferredProvider = decoded
+      ? { providerId: decoded.providerId, model: decoded.modelId }
+      : own && !ask.model
+        ? (live.record.provider ?? null)
+        : null
+    if (preferredProvider) {
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(
+        entry.agentId,
+        preferredProvider,
+      )
+    }
     const runtime = await this.deps.agents.ensureReady(entry.agentId)
     this.assertSideSupportsImages(entry.agentId, runtime.init.capabilities.prompt, ask.images)
     await this.ensureWhole(live)
-    // The session's own window only counts when its own agent answers.
-    const own = entry.agentId === live.record.agentId
     const carried = sideContext(threadEntries(live.thread), {
       firstAgent: this.firstAgentOf(live.record),
       agentName: (agentId) => this.deps.agents.name(agentId),
@@ -33234,17 +33327,49 @@ export class SessionManager {
     })
     // Kettu's own folder, never the project's: an agent without permissions could change it.
     await mkdir(this.deps.reportsDir, { recursive: true })
-    const text = await answerHidden(runtime, {
-      dir: this.deps.reportsDir,
-      prompt: hiddenPrompt(carried?.text ?? null, ask),
-      ...(ask.images ? { images: ask.images } : {}),
-      model: ask.model ?? (own ? modelOf(live.thread.session.config) : null),
-      effort: ask.effort ?? (own ? effortOf(live.thread.session.config) : null),
-      fast: ask.fast ?? (own ? fastOf(live.thread.session.config) : null),
-      signal,
-      text: events.text,
-      log: (message) => this.deps.diagnostics.log('warn', message),
-    })
+    const runHidden = (providerLaunch?: SessionProviderLaunchSpec): Promise<string> => {
+      const model = decoded
+        ? decoded.modelId
+        : providerLaunch
+          ? own && !ask.model && live.record.provider
+            ? live.record.provider.model || null
+            : null
+          : (ask.model ?? (own ? modelOf(live.thread.session.config) : null))
+      return answerHidden(runtime, {
+        dir: this.deps.reportsDir,
+        prompt: hiddenPrompt(carried?.text ?? null, ask),
+        ...(ask.images ? { images: ask.images } : {}),
+        model,
+        effort: ask.effort ?? (own ? effortOf(live.thread.session.config) : null),
+        fast: ask.fast ?? (own ? fastOf(live.thread.session.config) : null),
+        ...(providerLaunch ? { providerLaunch } : {}),
+        signal,
+        text: events.text,
+        log: (message) => this.deps.diagnostics.log('warn', message),
+      })
+    }
+    const agentProviders = this.deps.agentProviders
+    const status = this.deps.agents.status?.(entry.agentId)
+    const missingOfficialSignIn = status?.signIn === 'required' || status?.account?.kind === 'none'
+    const officialDisabled = agentProviders?.isOfficialDisabled(entry.agentId) === true
+    const explicitOfficialChoice =
+      Boolean(ask.model) && !decoded && !officialDisabled && !missingOfficialSignIn
+    const text =
+      agentProviders && !explicitOfficialChoice
+        ? await agentProviders.runLightTaskWithProvider(
+            {
+              agentId: entry.agentId,
+              model: {
+                pinned: Boolean(ask.model),
+                model: ask.model ?? (own ? modelOf(live.thread.session.config) : null),
+                small: false,
+              },
+              preferredProvider,
+              missingOfficialSignIn,
+            },
+            (providerLaunch) => runHidden(providerLaunch),
+          )
+        : await runHidden()
     return { text, synthetic: false }
   }
 
@@ -33426,6 +33551,12 @@ export class SessionManager {
   /** An agent the user has and can start: added, installed and shown, not a catalog entry. */
   private sideUsable(agentId: AgentId): boolean {
     const status = this.deps.agents.status(agentId)
+    if (
+      this.deps.agentProviders?.isOfficialDisabled(agentId) &&
+      !this.deps.agentProviders.hasUsableBoundProviderSync(agentId)
+    ) {
+      return false
+    }
     return (
       status.registered !== false &&
       !status.uninstalled &&
@@ -36947,11 +37078,19 @@ export class SessionManager {
   ): Promise<Record<string, string | boolean>> {
     const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
     if (!record) return {}
-    const config = await this.toolConfig(record)
+    const rawConfig = await this.toolConfig(record)
+    const encodedProvider = record.provider
+      ? encodeProviderModelChoice(record.provider.providerId, record.provider.model)
+      : null
+    const config = encodedProvider
+      ? rawConfig.map((o) =>
+          o.category === 'model' && o.type === 'select' ? { ...o, value: encodedProvider } : o,
+        )
+      : rawConfig
     return workflowOptionsFromConfig(
       record.agentId,
       config,
-      record.model ?? null,
+      encodedProvider ?? record.model ?? null,
       targetAgentId,
       this.deps.options?.get(targetAgentId) ?? null,
     )

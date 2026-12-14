@@ -19,7 +19,12 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { AgentOptions } from '@shared/agent-host'
-import { isFullAccessMode } from '@shared/agents'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  providerEffortOptionId,
+} from '@shared/agent-providers'
+import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import {
   CODEX_COLLABORATION_OPTION_ID,
@@ -80,6 +85,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { HostScopeContext, hostScope, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -90,7 +96,7 @@ import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
-import { menuAgents, startValues } from '../new-session/start-options'
+import { applyMenuModelChoice, menuAgents, startValues } from '../new-session/start-options'
 import { AutoModelPoolPicker } from '../new-session/workflow-auto-pool-picker'
 import {
   listOf,
@@ -274,9 +280,14 @@ function levelOption(
 function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
   const values: OptionValues = {}
   const model = modelOption(entry)
-  if (model && pick.model !== null) values[model.id] = pick.model
-  const level = levelOption(entry, pick.model)
-  if (level && pick.effort !== null) values[level.id] = pick.effort
+  const modelId = model?.id ?? 'model'
+  if (pick.model !== null) values[modelId] = pick.model
+  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
+  const effortId =
+    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
+    levelOption(entry, pick.model)?.id ??
+    providerEffortOptionId(harnessOf(pick.agentId))
+  if (effortId && pick.effort !== null) values[effortId] = pick.effort
   return values
 }
 
@@ -316,8 +327,9 @@ function resolveLockedPick(params: {
   if (!agentId) return null
   const modelOpt =
     modelOption(entry) ?? liveConfig?.find((o) => o.category === 'model' && o.type === 'select')
+  const modelId = modelOpt?.id ?? 'model'
   const trimmedCustom = customModel.trim()
-  const chosenModel = modelOpt ? values[modelOpt.id] : undefined
+  const chosenModel = values[modelId] ?? (modelId !== 'model' ? values.model : undefined)
   const modelValue =
     trimmedCustom !== ''
       ? trimmedCustom
@@ -326,11 +338,17 @@ function resolveLockedPick(params: {
         : typeof modelOpt?.value === 'string'
           ? modelOpt.value
           : null
-  const levelOpt =
-    levelOption(entry, modelValue) ??
-    liveConfig?.find((o) => o.category === 'thought_level' && o.type === 'select') ??
-    entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
-  const chosenEffort = levelOpt ? values[levelOpt.id] : undefined
+  const isProviderModel = Boolean(modelValue && decodeProviderModelChoice(modelValue))
+  const levelOpt = isProviderModel
+    ? undefined
+    : (levelOption(entry, modelValue) ??
+      liveConfig?.find((o) => o.category === 'thought_level' && o.type === 'select') ??
+      entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select'))
+  const effortId =
+    (isProviderModel ? providerEffortOptionId(harnessOf(agentId)) : null) ??
+    levelOpt?.id ??
+    providerEffortOptionId(harnessOf(agentId))
+  const chosenEffort = effortId ? values[effortId] : undefined
   const effortValue =
     typeof chosenEffort === 'string'
       ? chosenEffort
@@ -374,7 +392,9 @@ function initialStepModelSelection(
     model: defaultStepAgent.model,
     effort: defaultStepAgent.effort ?? null,
   }
-  const listed = modelOption(entry)?.choices?.some((c) => c.value === defaultStepAgent.model)
+  const listed =
+    decodeProviderModelChoice(defaultStepAgent.model) !== null ||
+    modelOption(entry)?.choices?.some((c) => c.value === defaultStepAgent.model)
   return {
     mode: 'locked',
     touched: false,
@@ -600,6 +620,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
                   card={card}
                   sourceAgentId={sourceAgentId}
                   sourceConfig={config}
+                  sourceProvider={summary?.provider ?? null}
                   stepModel={stepModelState}
                   lockedPick={lockedPick}
                   onStepModelChange={setStepModelState}
@@ -617,6 +638,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
                   workflow={card.workflow}
                   sourceAgentId={sourceAgentId}
                   sourceConfig={config}
+                  sourceProvider={summary?.provider ?? null}
                   value={stepModelState}
                   lockedPick={lockedPick}
                   onChange={setStepModelState}
@@ -737,6 +759,7 @@ function Facts({
   card,
   sourceAgentId,
   sourceConfig,
+  sourceProvider,
   stepModel,
   lockedPick,
   onStepModelChange,
@@ -749,6 +772,7 @@ function Facts({
   card: WorkflowSuggestion
   sourceAgentId: AgentId
   sourceConfig: readonly ConfigOption[] | undefined
+  sourceProvider: { providerId: string; model: string } | null
   stepModel: StepModelSelection
   lockedPick: StepPick | null
   onStepModelChange: (next: StepModelSelection) => void
@@ -778,6 +802,7 @@ function Facts({
         workflow={card.workflow}
         sourceAgentId={sourceAgentId}
         sourceConfig={sourceConfig}
+        sourceProvider={sourceProvider}
         value={stepModel}
         lockedPick={lockedPick}
         onChange={onStepModelChange}
@@ -945,6 +970,7 @@ function StepModelPicker({
   workflow,
   sourceAgentId,
   sourceConfig,
+  sourceProvider,
   value,
   lockedPick,
   onChange,
@@ -953,6 +979,7 @@ function StepModelPicker({
   workflow: Workflow
   sourceAgentId: AgentId
   sourceConfig: readonly ConfigOption[] | undefined
+  sourceProvider: { providerId: string; model: string } | null
   value: StepModelSelection
   lockedPick: StepPick | null
   onChange: (next: StepModelSelection) => void
@@ -961,6 +988,7 @@ function StepModelPicker({
   const { t } = useTranslation('session')
   const { hostId } = useHostScope()
   const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers: hostProviders } = useHostModelProviders(hostId)
   const hostWorkflows = useHostWorkflows(hostId)
   const settingsPool = hostWorkflows.settings?.autoModelPool ?? null
   const effectivePool = value.poolOverride !== undefined ? value.poolOverride : settingsPool
@@ -968,7 +996,7 @@ function StepModelPicker({
   const lockedTarget = (() => {
     if (!lockedPick) return null
     const entry = entries[lockedPick.agentId]
-    const names = pickNames(entry, lockedPick)
+    const names = pickNames(entry, lockedPick, hostProviders)
     const live = lockedPick.agentId === sourceAgentId ? sourceConfig : undefined
     const modelLabel =
       names.model ?? optionChoiceName(live, 'model', lockedPick.model) ?? lockedPick.model
@@ -1005,7 +1033,17 @@ function StepModelPicker({
       seedAgentId === sourceAgentId && sourceConfig && sourceConfig.length > 0
         ? valuesFromConfig(sourceConfig)
         : (picksOf(useAgentOptionsStore.getState(), hostId, seedAgentId) ?? {})
-    const settled = entry ? startValues(entry, baseValues) : baseValues
+    const settled =
+      seedAgentId === sourceAgentId && sourceProvider
+        ? applyMenuModelChoice(
+            entry,
+            seedAgentId,
+            baseValues,
+            encodeProviderModelChoice(sourceProvider.providerId, sourceProvider.model),
+          )
+        : entry
+          ? startValues(entry, baseValues)
+          : baseValues
     void readFirstOptions(hostId, seedAgentId)
     onChange({
       mode: 'locked',
@@ -1127,15 +1165,10 @@ function StepModelPicker({
                 triggerClassName="w-full justify-between px-2"
                 onChoose={(id, model) => {
                   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
-                  const next = {
+                  const seed = {
                     ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}),
                   }
-                  const opt = modelOption(entry)
-                  if (opt) {
-                    if (model === null) delete next[opt.id]
-                    else next[opt.id] = model
-                  }
-                  const settled = entry ? startValues(entry, next) : next
+                  const settled = applyMenuModelChoice(entry, id, seed, model)
                   onChange({
                     mode: 'locked',
                     touched: true,
