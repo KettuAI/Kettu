@@ -15,7 +15,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { collectBotWorkflowTasks, resolveBotLiveSidebarState } from '@shared/bot-sidebar-state'
+import {
+  collectBotWorkflowTasks,
+  countVisibleRunningBotChats,
+  resolveBotLiveSidebarState,
+  resolveBotRowRunningHeader,
+} from '@shared/bot-sidebar-state'
 import {
   BOT_WORKING_STATUSES,
   botChats,
@@ -452,11 +457,17 @@ const BotRow = memo(function BotRow({
   const tree = useSessionsStore(
     useShallow((s) => botWorkTrees(s.byId).get(bot.id) ?? EMPTY_BOT_TREES),
   )
-  const hasPendingSend = useBotsStore(
-    (s) =>
-      Boolean(s.pendingMain?.[bot.id]) ||
-      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
+  const pendingMain = useBotsStore((s) => Boolean(s.pendingMain?.[bot.id]))
+  const pendingChat = useBotsStore(
+    useShallow((s) => {
+      const map: Record<string, boolean> = {}
+      for (const chat of openChats) {
+        if (s.pendingChat?.[chat.id]) map[chat.id] = true
+      }
+      return map
+    }),
   )
+  const hasPendingSend = pendingMain || Object.keys(pendingChat).length > 0
   const workflowTasks = useTasksStore(
     useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)),
   )
@@ -518,8 +529,6 @@ const BotRow = memo(function BotRow({
       liveState.liveWorkingCount,
     )
   }, [bot, chatSummaries, tree, requests, away, liveState.liveWorkingCount])
-  const showRowRunningBadge =
-    !away && status.waiting === 0 && !status.failed && runningSessionCount > 0
   const openNeedsYou = () => {
     openBot(bot.id)
     openBotColumn(bot.id, 'tasks')
@@ -543,11 +552,63 @@ const BotRow = memo(function BotRow({
     () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries) : []),
     [showSubchats, bot, openChats, chatSummaries],
   )
+  const visibleChats = useMemo(() => orderedChats.slice(0, MAX_EXPANDED_CHATS), [orderedChats])
   const defaultChatId = botDefaultChat(bot)?.id ?? null
   const activeChatId = shownChatId ?? defaultChatId ?? orderedChats[0]?.id ?? null
+  const visibleRunningChatCount = useMemo(
+    () =>
+      showSubchats
+        ? countVisibleRunningBotChats({
+            openChats,
+            visibleChats,
+            chatSummaries,
+            defaultChatId,
+            pendingMain,
+            pendingChatIds: pendingChat,
+            away,
+          })
+        : 0,
+    [
+      showSubchats,
+      openChats,
+      visibleChats,
+      chatSummaries,
+      defaultChatId,
+      pendingMain,
+      pendingChat,
+      away,
+    ],
+  )
+  const headerRunning = useMemo(
+    () =>
+      resolveBotRowRunningHeader({
+        away,
+        showSubchats,
+        waitingCount: status.waiting,
+        failed: status.failed,
+        running: status.running,
+        totalRunningCount: runningSessionCount,
+        visibleRunningChatCount,
+      }),
+    [
+      away,
+      showSubchats,
+      status.waiting,
+      status.failed,
+      status.running,
+      runningSessionCount,
+      visibleRunningChatCount,
+    ],
+  )
+  const headerIndicatorStatus = useMemo(
+    () =>
+      headerRunning.suppressRunningIndicator
+        ? { ...status, running: false, starting: false }
+        : status,
+    [headerRunning.suppressRunningIndicator, status],
+  )
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
-  const chatSelected =
-    viewing && orderedChats.slice(0, MAX_EXPANDED_CHATS).some((chat) => chat.id === activeChatId)
+  const chatSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
   const avatarSize = DENSITY_AVATAR_SIZE[density]
 
   const menuItems =
@@ -617,11 +678,17 @@ const BotRow = memo(function BotRow({
             </span>
           )}
           <span className="kettu-bot-row__top-end">
-            <BotRowTime away={away} running={status.running} lastActivityAt={lastActivityAt} />
-            {showRowRunningBadge ? (
+            {!headerRunning.hideTimeText && (
+              <BotRowTime
+                away={away}
+                running={headerRunning.showActiveNow}
+                lastActivityAt={lastActivityAt}
+              />
+            )}
+            {headerRunning.showRunningBadge ? (
               <SidebarRunningPill
-                count={runningSessionCount}
-                label={t('bots:sidebar.runningCount', { count: runningSessionCount })}
+                count={headerRunning.badgeCount}
+                label={t('bots:sidebar.runningCount', { count: headerRunning.badgeCount })}
                 className="ml-0"
               />
             ) : !away && status.waiting > 0 ? (
@@ -643,8 +710,8 @@ const BotRow = memo(function BotRow({
                 </span>
               </RowEnd>
             ) : (
-              <RowEnd empty={!hasSessionIndicator(status, null)}>
-                <SessionIndicator status={status} expiring={null} />
+              <RowEnd empty={!hasSessionIndicator(headerIndicatorStatus, null)}>
+                <SessionIndicator status={headerIndicatorStatus} expiring={null} />
               </RowEnd>
             )}
           </span>

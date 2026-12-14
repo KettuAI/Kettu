@@ -335,13 +335,7 @@ export const TaskRow = memo(function TaskRow({
           </span>
         )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
-        {!away && (
-          <SessionIndicator
-            status={status}
-            expiring={null}
-            collapseEmpty={hasDraft || Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
-          />
-        )}
+        {!away && <SessionIndicator status={status} expiring={null} collapseEmpty />}
       </RowEnd>
     </RowBody>
   )
@@ -688,9 +682,7 @@ function OriginRowItem({
                     {t('sidebar:row.draft')}
                   </span>
                 )}
-                {!away && (
-                  <SessionIndicator status={status} expiring={expiring} collapseEmpty={hasDraft} />
-                )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>
@@ -884,13 +876,7 @@ function StepRowItem({
                     {hostName}
                   </span>
                 )}
-                {!away && (
-                  <SessionIndicator
-                    status={status}
-                    expiring={expiring}
-                    collapseEmpty={hasDraft || Boolean(hostName)}
-                  />
-                )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>

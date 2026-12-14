@@ -2,13 +2,13 @@
 
 // .ks-outline spans 0..36px from the viewport's left edge in full mode (hovered dashes reach
 // 34px), and 0..22px in compact mode (hovered dashes reach 20px). .ks-width-grip[data-side='left']
-// sits at column.left + 16px with a 14px hit zone (9..23px).
+// sits at column.left + 20px with a 10px hit zone (15..25px).
 export const RAIL_WIDTH_PX = 36
 export const COMPACT_RAIL_WIDTH_PX = 22
 export const RAIL_CLEARANCE_PX = 4
 export const ROOM_PX = RAIL_WIDTH_PX + RAIL_CLEARANCE_PX
 export const COMPACT_ROOM_PX = COMPACT_RAIL_WIDTH_PX + RAIL_CLEARANCE_PX
-export const LEFT_GRIP_INSET_PX = 9
+export const LEFT_GRIP_INSET_PX = 15
 
 export type RailDensity = 'full' | 'compact'
 
