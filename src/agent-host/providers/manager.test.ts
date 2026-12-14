@@ -968,4 +968,108 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(manualToml).toContain('model_provider = "corp_proxy"')
     expect(manualToml).not.toContain('kettu_acct-a')
   })
+
+  it('finds Kettu providers by Codex model_provider key and detects managed kettu_* config.toml entries (#5518)', async () => {
+    const root = await makeTempDir()
+    const codexDir = path.join(root, '.codex')
+    await mkdir(codexDir, { recursive: true })
+    await writeFile(
+      path.join(codexDir, 'config.toml'),
+      'profile = "work"\n\n[profiles.work]\nmodel_provider = "kettu_844621257-qq-com"\n',
+      'utf8',
+    )
+
+    const boundProvider = makeProvider({
+      id: '844621257-qq-com',
+      name: 'Primary Codex Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://primary.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const unboundProvider = makeProvider({
+      id: 'op844',
+      name: 'Unbound Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: { responses: 'https://op844.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [{ providerId: boundProvider.id, mainModel: 'gpt-5' }],
+      },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [boundProvider, unboundProvider],
+        getProvider: async (id) =>
+          [boundProvider, unboundProvider].find((p) => p.id === id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => boundProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    expect(manager.inspectCodexManagedProvider('codex')).toBe('kettu_844621257-qq-com')
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_844621257-qq-com')).toMatchObject({
+      provider: { id: '844621257-qq-com' },
+      binding: { providerId: '844621257-qq-com' },
+    })
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_op844')).toMatchObject({
+      provider: { id: 'op844' },
+      binding: null,
+    })
+    expect(await manager.findProviderByCodexKey('codex', 'kettu_deleted')).toBeNull()
+    expect(await manager.findProviderByCodexKey('codex', 'openai')).toBeNull()
+
+    // External edit to a non-Kettu provider must return null from inspectCodexManagedProvider.
+    await writeFile(
+      path.join(codexDir, 'config.toml'),
+      'model_provider = "my_custom"\n[model_providers.my_custom]\nbase_url = "https://custom.example/v1"\n',
+      'utf8',
+    )
+    expect(manager.inspectCodexManagedProvider('codex')).toBeNull()
+  })
 })

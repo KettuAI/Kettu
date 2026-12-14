@@ -240,6 +240,11 @@ export interface SessionSetup {
    */
   modelSpeeds?: Record<string, ConfigOption | null>
   /**
+   * Model provider key reported by the agent for this session (for example, Codex's
+   * `modelProvider`, such as `'openai'` or `'kettu_<id>'`).
+   */
+  modelProvider?: string
+  /**
    * Set when loading or resuming a session whose recorded model was deleted fell back to another
    * model or a local history replay without attaching a live remote session.
    */
@@ -641,6 +646,12 @@ export interface SessionOptions {
    * 默认透传会话严禁设置此项。
    */
   officialProviderIsolation?: boolean
+  /**
+   * Explicit Codex `model_provider` override when launching or resuming without a full Kettu
+   * `providerLaunch` (for example, pinning official `'openai'` or preserving an existing thread's
+   * original non-Kettu provider across external `config.toml` changes).
+   */
+  codexModelProvider?: string
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
   /** Preferred available model to use when a stored session's recorded model was deleted. */
@@ -729,6 +740,13 @@ export interface AgentConnection {
   ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /**
+   * Reads a persisted session's native model provider metadata without loading its runtime config
+   * (for example, Codex `thread/read`). Returns null when unavailable.
+   */
+  readSessionProvider?(
+    sessionId: string,
+  ): Promise<{ modelProvider: string; model?: string | null } | null>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */
   forkSession(
     sessionId: string,

@@ -32,6 +32,7 @@ import {
   clearTerminalProviderConfig,
   discoverConfigProviders,
   inspectClaudeNativeEndpoint,
+  inspectCodexManagedProvider,
   mergeOpenCodeConfigContent,
   requireCompatibleProtocol,
   resolveRequiredProviderRoute,
@@ -41,6 +42,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { managedProviderKey } from './backup'
 import { geminiProviderHome } from './gemini-home'
 import type { ProviderLibraryPort } from './port'
 
@@ -170,6 +172,37 @@ export class AgentProviderManager {
       return { customBaseUrl: false, hasApiKeyHelper: false }
     }
     return inspectClaudeNativeEndpoint(this.terminalContext(agentId))
+  }
+
+  /** Returns the active Kettu-managed `kettu_*` `model_provider` key in Codex `config.toml`, or null. */
+  inspectCodexManagedProvider(agentId: AgentId): string | null {
+    if (this.deps.agents.harnessOf(agentId) !== 'codex') return null
+    return inspectCodexManagedProvider(this.terminalContext(agentId))
+  }
+
+  /**
+   * Resolves a Kettu-managed provider matching a Codex `model_provider` key (`kettu_<slug>`),
+   * preferring bindings configured on `agentId` before searching the full provider store.
+   */
+  async findProviderByCodexKey(
+    agentId: AgentId,
+    modelProviderKey: string,
+  ): Promise<{ provider: ModelProvider; binding: AgentProviderBinding | null } | null> {
+    const target = modelProviderKey.trim().toLowerCase()
+    if (!target.startsWith('kettu_')) return null
+    const config = this.getConfig(agentId)
+    for (const binding of config.bindings) {
+      if (managedProviderKey(binding.providerId) !== target) continue
+      const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+      if (provider) return { provider, binding }
+    }
+    const all = await this.port.listProviders().catch(() => [])
+    for (const provider of all) {
+      if (managedProviderKey(provider.id) === target) {
+        return { provider, binding: null }
+      }
+    }
+    return null
   }
 
   getProvider(providerId: string): Promise<ModelProvider | null> {

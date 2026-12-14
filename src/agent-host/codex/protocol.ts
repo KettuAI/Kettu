@@ -120,6 +120,8 @@ export interface Thread {
   /** Path to the thread's rollout JSONL on disk, when reported by app-server. */
   path?: string | null
   model: string | null
+  /** Model provider key recorded with the thread (for example `'openai'` or `'kettu_<id>'`). */
+  modelProvider?: string | null
   reasoningEffort: ReasoningEffort | null
   /** Unix seconds. */
   createdAt: number

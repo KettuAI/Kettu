@@ -677,6 +677,8 @@ interface ThreadRecord {
   lastCompletedTurnId: string | null
   /** True when the thread runs on a custom/third-party model provider rather than official OpenAI. */
   customProvider: boolean
+  /** Model provider key reported by Codex for this thread (for example `'openai'` or `'kettu_<id>'`). */
+  modelProvider: string | null
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
 }
@@ -726,12 +728,57 @@ function threadRecord(
     sandboxConstrained: false,
     lastCompletedTurnId: null,
     customProvider: false,
+    modelProvider: null,
   }
+}
+
+export type CodexResumeProviderError =
+  { kind: 'missing'; modelProvider: string } | { kind: 'mismatch'; from: string; to: string }
+
+const CODEX_MISSING_PROVIDER_RE =
+  /model provider\s+["'`\u201c]?([^"'`\u201d\s,]+)["'`\u201d]?,?\s*which is no longer configured|model provider\s+["'`\u201c]?([^"'`\u201d\s,]+)["'`\u201d]?\s+is no longer configured/i
+
+const CODEX_MISMATCH_PROVIDER_RE =
+  /cannot change this thread['\u2019]s model provider from\s+["'`\u201c]?([^"'`\u201d\s]+)["'`\u201d]?\s+to\s+["'`\u201c]?([^"'`\u201d\s]+)["'`\u201d]?\s+on resume/i
+
+/**
+ * Parses Codex `thread/resume` failures caused by a missing `model_provider` definition or an
+ * immutable `model_provider` mismatch (Codex 0.174+).
+ */
+export function parseCodexResumeProviderError(error: unknown): CodexResumeProviderError | null {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'object' && error !== null && 'message' in error
+          ? String((error as { message: unknown }).message)
+          : ''
+  if (!message) return null
+  const mismatch = CODEX_MISMATCH_PROVIDER_RE.exec(message)
+  if (mismatch?.[1] && mismatch[2]) {
+    return { kind: 'mismatch', from: mismatch[1].trim(), to: mismatch[2].trim() }
+  }
+  const missing = CODEX_MISSING_PROVIDER_RE.exec(message)
+  const provider = (missing?.[1] ?? missing?.[2])?.trim()
+  if (provider) {
+    return { kind: 'missing', modelProvider: provider }
+  }
+  return null
 }
 
 function isCustomModelProvider(modelProvider: string | null | undefined): boolean {
   const trimmed = modelProvider?.trim().toLowerCase()
   return Boolean(trimmed && trimmed !== 'openai')
+}
+
+function explicitCodexModelProvider(options: SessionOptions): string | null {
+  const fromLaunch = options.providerLaunch?.codexThreadConfig?.modelProvider?.trim()
+  if (fromLaunch) return fromLaunch
+  const explicit = options.codexModelProvider?.trim()
+  if (explicit) return explicit
+  if (options.officialProviderIsolation) return 'openai'
+  return null
 }
 
 const UNKNOWN_SETTINGS: Settings = {
@@ -1287,11 +1334,20 @@ export class CodexConnection implements AgentConnection {
     ])
     const built = sessionConfig(cwd, options, folders, configured)
     const providerConfig = options.providerLaunch?.codexThreadConfig?.config
-    if (!providerConfig) return built
-    return {
-      config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
-      dynamicMcpServers: built.dynamicMcpServers,
+    if (providerConfig) {
+      return {
+        config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
+        dynamicMcpServers: built.dynamicMcpServers,
+      }
     }
+    const explicitProvider = explicitCodexModelProvider(options)
+    if (explicitProvider) {
+      return {
+        config: { ...built.config, model_provider: explicitProvider },
+        dynamicMcpServers: built.dynamicMcpServers,
+      }
+    }
+    return built
   }
 
   private async record(
@@ -1348,6 +1404,11 @@ export class CodexConnection implements AgentConnection {
     record.usage = seen?.usage ?? null
     record.rolloutPath = response.thread.path ?? seen?.rolloutPath ?? null
     record.customProvider = isCustom
+    record.modelProvider =
+      response.modelProvider?.trim() ||
+      response.thread.modelProvider?.trim() ||
+      seen?.modelProvider ||
+      null
     record.customEffortLevels = resolvedCustomEffortLevels
     if (seen) {
       record.contextTracker = seen.contextTracker
@@ -1365,6 +1426,7 @@ export class CodexConnection implements AgentConnection {
     record.configKey = JSON.stringify(config)
     return {
       config,
+      ...(record.modelProvider ? { modelProvider: record.modelProvider } : {}),
       ...(models.length > 0
         ? {
             modelLevels: buildModelLevels(models),
@@ -1376,10 +1438,11 @@ export class CodexConnection implements AgentConnection {
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
     if (options.hidden === 'options') {
       await this.tokenRefresh?.catch(() => {})
     }
-    if (!codexProvider) await this.requireSignIn()
+    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels({ force: true })
     const hidden = options.hidden !== undefined
@@ -1403,7 +1466,9 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : {}),
+        : explicitProvider
+          ? { modelProvider: explicitProvider }
+          : {}),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -1438,7 +1503,8 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions,
   ): Promise<ThreadRecord> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
-    if (!codexProvider) await this.requireSignIn()
+    const explicitProvider = explicitCodexModelProvider(options)
+    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
     const hidden = options.hidden !== undefined
@@ -1463,7 +1529,9 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : {}),
+        : explicitProvider
+          ? { modelProvider: explicitProvider }
+          : {}),
       ...developerInstructions(options),
       excludeTurns: true,
     })
@@ -1549,6 +1617,23 @@ export class CodexConnection implements AgentConnection {
     const record = await this.resume(sessionId, cwd, options)
     this.scheduleContextSync(record.id)
     return this.setup(record)
+  }
+
+  async readSessionProvider(
+    sessionId: string,
+  ): Promise<{ modelProvider: string; model?: string | null } | null> {
+    const seen = this.threads.get(sessionId)
+    if (seen?.modelProvider) {
+      return { modelProvider: seen.modelProvider, model: seen.settings.model || null }
+    }
+    try {
+      const { thread } = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      const modelProvider = thread.modelProvider?.trim()
+      if (!modelProvider) return null
+      return { modelProvider, model: thread.model ?? null }
+    } catch {
+      return null
+    }
   }
 
   /** `thread/resume`, then the thread's items to its target, as a replay. */
@@ -1744,7 +1829,9 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
-    await this.requireSignIn()
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
     const from = this.threads.get(sessionId)
     const source = from?.known ? from.settings : undefined
     const lastTurnId = point ? await this.turnOf(sessionId, point) : null
@@ -1762,7 +1849,16 @@ export class CodexConnection implements AgentConnection {
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
       // A fork takes the model and effort of the configuration, not of its source.
-      ...(source ? { model: source.model } : {}),
+      ...(codexProvider
+        ? {
+            modelProvider: codexProvider.modelProvider,
+            model: codexProvider.model,
+            serviceTier: STANDARD_SERVICE_TIER,
+          }
+        : {
+            ...(source ? { model: source.model } : {}),
+            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+          }),
       config: builtConfig.config,
       ...developerInstructions(options),
       ephemeral: hidden,

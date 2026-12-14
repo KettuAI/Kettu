@@ -818,6 +818,36 @@ export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeN
 }
 
 /**
+ * Synchronously inspects Codex `config.toml` and returns the active `kettu_*` `model_provider`
+ * key (checking the active profile first, then top-level `model_provider`), or null otherwise.
+ */
+export function inspectCodexManagedProvider(ctx: TerminalConfigContext): string | null {
+  if (ctx.harnessId !== 'codex') return null
+  const file = terminalConfigPath(ctx)
+  if (!file) return null
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  if (text.trim() === '') return null
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return null
+  }
+  if (!isObject(parsed)) return null
+  const profileName = nonEmpty(parsed.profile)
+  const profiles = isObject(parsed.profiles) ? parsed.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  const active = nonEmpty(activeProfile?.model_provider) ?? nonEmpty(parsed.model_provider)
+  return active && active.startsWith('kettu_') ? active : null
+}
+
+/**
  * 仅当用户显式从第三方服务商切回官方订阅时调用，用于屏蔽用户终端 `settings.json` 或 shell 中
  * 残留的第三方 `ANTHROPIC_*` 环境变量。未显式切换的默认会话严禁调用本函数。
  * 若用户配置依赖 `apiKeyHelper` 配合非官方端点，清空 `ANTHROPIC_BASE_URL` 会导致把第三方
