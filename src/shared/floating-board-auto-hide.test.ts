@@ -299,8 +299,98 @@ describe('floating-board-auto-hide state machine', () => {
       const closedState: FloatingBoardAutoHideMaps = { open: {}, autoHidden: {} }
       const noopClose = applyManualFloatingBoardChange(closedState, 's1', false)
       expect(noopClose.changed).toBe(false)
+      expect(noopClose.shouldCollapseSidePanel).toBe(false)
       expect(noopClose.open).toBe(closedState.open)
       expect(noopClose.autoHidden).toBe(closedState.autoHidden)
+    })
+
+    it('collapses an open right side panel when manually opening the floating board with auto-hide enabled', () => {
+      // Auto-hidden floating board (e.g. Swarm auto-opened right side panel): toggling board open
+      // clears autoHidden and requests collapsing the side panel for clean 3-column mutual exclusion.
+      const hidden: FloatingBoardAutoHideMaps = { open: {}, autoHidden: { s1: true } }
+      const openedFromHidden = applyManualFloatingBoardChange(hidden, 's1', undefined, {
+        enabled: true,
+        sidePanelOpen: true,
+      })
+      expect(openedFromHidden.changed).toBe(true)
+      expect(openedFromHidden.nextOpen).toBe(true)
+      expect(openedFromHidden.shouldCollapseSidePanel).toBe(true)
+      expect(openedFromHidden.open).toEqual({ s1: true })
+      expect(openedFromHidden.autoHidden).toEqual({})
+
+      // Opening from a closed floating board while a side panel is open also collapses the side panel.
+      const closed: FloatingBoardAutoHideMaps = { open: {}, autoHidden: {} }
+      const openedFromClosed = applyManualFloatingBoardChange(closed, 's1', true, {
+        enabled: true,
+        sidePanelOpen: true,
+      })
+      expect(openedFromClosed.changed).toBe(true)
+      expect(openedFromClosed.nextOpen).toBe(true)
+      expect(openedFromClosed.shouldCollapseSidePanel).toBe(true)
+
+      // Explicit open when already open alongside a side panel still collapses the side panel.
+      const bothOpen: FloatingBoardAutoHideMaps = { open: { s1: true }, autoHidden: {} }
+      const enforcedOpen = applyManualFloatingBoardChange(bothOpen, 's1', true, {
+        enabled: true,
+        sidePanelOpen: true,
+      })
+      expect(enforcedOpen.changed).toBe(false)
+      expect(enforcedOpen.nextOpen).toBe(true)
+      expect(enforcedOpen.shouldCollapseSidePanel).toBe(true)
+
+      // Subsequent side-panel re-open auto-hides the floating board again, and closing restores it.
+      const rehidden = reconcileFloatingBoardSidePanelTransition(openedFromHidden, 's1', {
+        wasSidePanelOpen: false,
+        isSidePanelOpen: true,
+        enabled: true,
+        floating: true,
+      })
+      expect(rehidden.open).toEqual({})
+      expect(rehidden.autoHidden).toEqual({ s1: true })
+
+      const restored = reconcileFloatingBoardSidePanelTransition(rehidden, 's1', {
+        wasSidePanelOpen: true,
+        isSidePanelOpen: false,
+        enabled: true,
+        floating: true,
+      })
+      expect(restored.open).toEqual({ s1: true })
+      expect(restored.autoHidden).toEqual({})
+    })
+
+    it('preserves side-by-side coexistence when auto-hide is disabled or when closing the floating board', () => {
+      const closed: FloatingBoardAutoHideMaps = { open: {}, autoHidden: {} }
+      const coexistOpen = applyManualFloatingBoardChange(closed, 's1', undefined, {
+        enabled: false,
+        sidePanelOpen: true,
+      })
+      expect(coexistOpen.nextOpen).toBe(true)
+      expect(coexistOpen.shouldCollapseSidePanel).toBe(false)
+
+      const noSidePanel = applyManualFloatingBoardChange(closed, 's1', undefined, {
+        enabled: true,
+        sidePanelOpen: false,
+      })
+      expect(noSidePanel.nextOpen).toBe(true)
+      expect(noSidePanel.shouldCollapseSidePanel).toBe(false)
+
+      // Closing the floating board never collapses the open side panel.
+      const openState: FloatingBoardAutoHideMaps = { open: { s1: true }, autoHidden: {} }
+      const toggledClosed = applyManualFloatingBoardChange(openState, 's1', undefined, {
+        enabled: true,
+        sidePanelOpen: true,
+      })
+      expect(toggledClosed.nextOpen).toBe(false)
+      expect(toggledClosed.shouldCollapseSidePanel).toBe(false)
+
+      const explicitClosed = applyManualFloatingBoardChange(
+        { open: {}, autoHidden: { s1: true } },
+        's1',
+        false,
+        { enabled: true, sidePanelOpen: true },
+      )
+      expect(explicitClosed.nextOpen).toBe(false)
+      expect(explicitClosed.shouldCollapseSidePanel).toBe(false)
     })
   })
 

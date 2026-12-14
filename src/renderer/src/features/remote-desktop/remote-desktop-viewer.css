@@ -24,20 +24,27 @@
   box-shadow: inset 0 -0.5px 0 var(--border-subtle);
 }
 
+.k-rd-header[data-cornered] {
+  min-height: var(--top-bar);
+  padding-left: var(--corner-inset);
+}
+
 .k-rd-header__left,
 .k-rd-header__right {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  -webkit-app-region: no-drag;
 }
 
 .k-rd-header__left {
-  flex: 1;
+  flex: 0 1 auto;
 }
 
 .k-rd-header__right {
   flex: none;
+  margin-left: auto;
 }
 
 .k-rd-back {

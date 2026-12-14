@@ -9,6 +9,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { DropdownMenuItem } from '@renderer/components/ui/dropdown-menu'
 import { SetButton } from '@renderer/features/settings/controls'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
+import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { openRemoteDesktop } from '@renderer/stores/view'
 import { useRemoteDesktopHostStatus } from './remote-desktop-client'
 
@@ -49,27 +50,30 @@ export function RemoteDesktopMenuItem({
   if (!online && !status) return null
 
   const reasonKey = loading && !status ? 'entry.checking' : unavailableReasonKey(status, online)
+  const reasonText = reasonKey ? t(reasonKey) : undefined
   const ready = Boolean(
     online && status?.supported && status.installed && status.enabled && status.permissionsReady,
   )
 
   return (
-    <DropdownMenuItem
-      disabled={!ready}
-      onClick={() => {
-        if (ready) openRemoteDesktop(hostId, hostName)
-      }}
-    >
-      <span className="mr-1.5 inline-flex shrink-0">
-        <Icon icon={ComputerIcon} size={14} />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{t('entry.open')}</span>
-        {reasonKey && (
-          <span className="truncate text-[11px] text-muted-foreground">{t(reasonKey)}</span>
-        )}
-      </span>
-    </DropdownMenuItem>
+    <div role="none" title={!ready ? reasonText : undefined}>
+      <DropdownMenuItem
+        disabled={!ready}
+        onClick={() => {
+          if (ready) openRemoteDesktop(hostId, hostName)
+        }}
+      >
+        <MenuGlyph icon={ComputerIcon} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{t('entry.open')}</span>
+          {reasonText && (
+            <span title={reasonText} className="truncate text-[11px] text-muted-foreground">
+              {reasonText}
+            </span>
+          )}
+        </span>
+      </DropdownMenuItem>
+    </div>
   )
 }
 

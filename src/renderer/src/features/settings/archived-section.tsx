@@ -53,6 +53,7 @@ import { RemoveProjectDialog } from '@renderer/features/sidebar/remove-project'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -1366,6 +1367,21 @@ function noMatchDescription(
   return t('archived.noMatchGeneric')
 }
 
+const ARCHIVED_FILTER_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('.k-ar-mi')
+    if (row) return row.matches(':disabled') ? null : row
+    if (target.closest('.k-ar-pop__empty')) return null
+    return undefined
+  },
+  followFocus: true,
+}
+
+function attachArchivedFilterGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, ARCHIVED_FILTER_GLIDE)
+}
+
 function ProjectFilterMenu({
   value,
   selectedLabel,
@@ -1435,7 +1451,12 @@ function ProjectFilterMenu({
             />
           </label>
         )}
-        <div className="k-ar-pop__list" role="listbox" aria-label={t('archived.filterProject')}>
+        <div
+          ref={attachArchivedFilterGlide}
+          className="k-ar-pop__list"
+          role="listbox"
+          aria-label={t('archived.filterProject')}
+        >
           {needle === '' && (
             <>
               <button
@@ -1528,7 +1549,12 @@ function AgentFilterMenu({
         <Icon icon={ArrowDown01Icon} size={12} />
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6} className="k-ar-pop">
-        <div className="k-ar-pop__list" role="listbox" aria-label={t('archived.filterAgent')}>
+        <div
+          ref={attachArchivedFilterGlide}
+          className="k-ar-pop__list"
+          role="listbox"
+          aria-label={t('archived.filterAgent')}
+        >
           <button
             type="button"
             role="option"

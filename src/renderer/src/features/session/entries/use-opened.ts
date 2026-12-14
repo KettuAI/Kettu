@@ -36,6 +36,7 @@ export function shouldAutoExpandRun(
   let hasNonThought = false
   let hasFailedTool = false
   for (const entry of entries) {
+    if (entry.kind === 'notice') continue
     if (entry.kind === 'thought') hasThought = true
     else {
       hasNonThought = true

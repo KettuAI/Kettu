@@ -17,12 +17,23 @@ export function isDeviceMethod(method: unknown): method is string {
 // Built when used, so their words follow the language the host was last told.
 const unavailable = (): PortError => portError('unavailable', 'devices.hostNotRunning')
 const tooMany = (): PortError => portError('busy', 'devices.tooMany')
+const mainRelayRestricted = (): PortError => portError('restricted', 'devices.mainRelayRestricted')
 const MAX_WAITING = 1024
+
+function isDeviceFrameEvent(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null) return false
+  const message = data as Record<string, unknown>
+  if (message.type !== 'event') return false
+  const event = message.event as Record<string, unknown> | null
+  return event?.type === 'device.frame'
+}
 
 type Request = { type: 'request'; id?: unknown; method: string; params?: unknown }
 
 export interface DeviceDevicesOptions {
   device: PortDevice
+  /** True when the paired device's active connection runs over the official primary fallback relay. */
+  viaMainRelay?: () => boolean
   /** A port to the device host for the device, or null while it cannot have one. */
   open(device: PortDevice): Promise<PortChannel | null>
   send(value: unknown): void
@@ -98,6 +109,9 @@ export class DeviceDevices {
 
   request(request: Request): void {
     if (this.state === 'ended') return
+    if (request.method === 'devices.watch' && this.options.viaMainRelay?.() === true) {
+      return this.refuse(request.id, mainRelayRestricted())
+    }
     if (this.queued.length + this.waiting.size >= MAX_WAITING)
       return this.refuse(request.id, tooMany())
     let outgoing = request
@@ -156,6 +170,16 @@ export class DeviceDevices {
     this.sendInternal('devices.watchList', seq, true)
   }
 
+  /**
+   * Closes and resets the device port when the session dynamically moves onto the official
+   * primary fallback relay, immediately tearing down any active live screen stream.
+   */
+  movedToMainRelay(): void {
+    if (this.state === 'open' || this.state === 'opening') {
+      this.close(mainRelayRestricted())
+    }
+  }
+
   /** Closes the port; with `error` the waiting requests get it and a later request opens again. */
   close(error: PortError | null): void {
     if (this.state === 'ended') return
@@ -205,6 +229,9 @@ export class DeviceDevices {
           }
         }
         this.waiting.delete(id)
+      }
+      if (this.options.viaMainRelay?.() === true && isDeviceFrameEvent(data)) {
+        return
       }
       this.options.send(forChannel(data))
     })

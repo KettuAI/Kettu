@@ -321,6 +321,13 @@ export function openMedia(
       const current = entries.get(key) ?? entry
       if (current.inFlight?.promise === promise) current.inFlight = null
       if (current.latestRequestId !== requestId) {
+        // Seed the baseline grant if a superseded request finished first so the newer
+        // revalidation compares against what the caller already mounted instead of rotating URLs.
+        if (current.grant === null && result.kind === 'granted') {
+          current.grant = result.grant
+          current.lastResult = result
+          touchEntry(key, current)
+        }
         return current.grant ? { kind: 'granted', grant: current.grant } : result
       }
 

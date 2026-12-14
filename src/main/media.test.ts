@@ -180,4 +180,43 @@ describe('HostMedia.grant cache invalidation', () => {
     expect(v3.url).not.toBe(v2.url)
     expect(sameMediaGrant(v2, v3)).toBe(false)
   })
+
+  it('stops pulling further remote video chunks cleanly when a range stream is cancelled', async () => {
+    let calls = 0
+    const totalSize = 3 * 1024 * 1024
+    const hostMedia = new HostMedia(async (_hostId, params) => {
+      calls++
+      const len = params.length ?? 0
+      return {
+        kind: 'granted',
+        media: { size: totalSize },
+        offset: params.offset ?? 0,
+        length: len,
+        bytes: new ArrayBuffer(len),
+      }
+    })
+    const grant = hostMedia.grant(
+      { hostId: 'remote-1', projectPath: '/work', path: 'clip.mp4', sessionId: 'sess-1' },
+      {
+        name: 'clip.mp4',
+        kind: 'video',
+        mimeType: 'video/mp4',
+        size: totalSize,
+        mtimeMs: 1_700_000_001_000,
+        version: `${totalSize}:1:1:mp4`,
+      },
+    )
+    const record = hostMedia.byUrl(grant.url)
+    expect(record).not.toBeNull()
+    const response = await hostMedia.respond(
+      new Request(grant.url, { headers: { range: 'bytes=0-' } }),
+      record!,
+    )
+    expect(response.status).toBe(206)
+    const reader = response.body!.getReader()
+    const first = await reader.read()
+    expect(first.done).toBe(false)
+    await reader.cancel()
+    expect(calls).toBeLessThanOrEqual(2)
+  })
 })

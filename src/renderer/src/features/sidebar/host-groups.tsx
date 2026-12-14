@@ -22,13 +22,14 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { prefetchRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { useOtherHost, type OtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   findProjectForPath,
@@ -216,11 +217,18 @@ export function HostHeading({
       </RowEnd>
     </button>
   )
+  const prefetchRemoteDesktop = () => {
+    if (hostId !== null && host && !isAway(host.connection)) {
+      prefetchRemoteDesktopHostStatus(hostId)
+    }
+  }
   return (
     <div
       className="ui-as-chat-folder-row kettu-host-row"
       data-has-tools=""
       data-menu={ctxOpen || moreOpen || addOpen || undefined}
+      onPointerEnter={prefetchRemoteDesktop}
+      onFocus={prefetchRemoteDesktop}
     >
       <ContextMenu
         onOpenChange={setCtxOpen}
@@ -229,7 +237,7 @@ export function HostHeading({
         }}
       >
         <ContextMenuTrigger render={row} />
-        {ctxMounted && <ContextMenuContent>{menu()}</ContextMenuContent>}
+        {ctxMounted && <ContextMenuContent className="w-56">{menu()}</ContextMenuContent>}
       </ContextMenu>
       <span className="ui-as-chat-row__tools">
         <DropdownMenu
@@ -252,7 +260,11 @@ export function HostHeading({
           >
             <Glyph icon={MoreHorizontalIcon} size={15} />
           </DropdownMenuTrigger>
-          {moreMounted && <DropdownMenuContent align="start">{menu()}</DropdownMenuContent>}
+          {moreMounted && (
+            <DropdownMenuContent align="start" className="w-56">
+              {menu()}
+            </DropdownMenuContent>
+          )}
         </DropdownMenu>
         {addMenu && (
           <DropdownMenu

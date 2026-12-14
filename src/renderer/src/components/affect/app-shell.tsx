@@ -72,6 +72,7 @@ import {
 import { useBackLayer } from "@renderer/stores/back-layers";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
+import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 
 /*
  * App Shell – the frame every affectUI screen sits in, in a single file.
@@ -1785,10 +1786,60 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   }
 }
 
+/** Finds the direct `.ui-as-menu__sub` child of `list` containing `target`, if any. */
+function directSubmenuOf(list: HTMLElement, target: Element): Element | null {
+  let sub = target.closest(".ui-as-menu__sub");
+  while (sub && sub.parentElement !== list) {
+    sub = sub.parentElement?.closest(".ui-as-menu__sub") ?? null;
+  }
+  return sub;
+}
+
 /** List of actions or choices inside a popover */
-export function MenuList({ items, onPick }: { items: MenuItem[]; onPick: () => void }) {
+export function MenuList({
+  items,
+  onPick,
+  restOnChecked = false,
+}: {
+  items: MenuItem[];
+  onPick: () => void;
+  /** Keep the gliding fill resting on the checked item while nothing is pointed at. */
+  restOnChecked?: boolean;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !supportsFineHover()) return;
+    return attachGlideFill(list, {
+      resolve: (target) => {
+        const sub = directSubmenuOf(list, target);
+        if (sub) {
+          // Keep the parent fill anchored on the submenu trigger while crossing the bridge or
+          // browsing a nested MenuList, which manages its own independent glide fill.
+          const trigger = sub.querySelector(":scope > .ui-as-menu__item");
+          return trigger && !trigger.matches(":disabled") ? trigger : null;
+        }
+        const row = target.closest(".ui-as-menu__item");
+        if (row && row.closest(".ui-as-menu__list") === list) {
+          return row.matches(":disabled") ? null : row;
+        }
+        if (target.closest(".ui-as-menu__heading, .ui-as-menu__empty")) return null;
+        return undefined;
+      },
+      ownsFill: restOnChecked
+        ? undefined
+        : (row) =>
+            row.matches('[aria-checked="true"]') && Boolean(list.closest(".k-select-anchor--full")),
+      rest: restOnChecked
+        ? () => list.querySelector(':scope > .ui-as-menu__item[aria-checked="true"]')
+        : undefined,
+      followFocus: true,
+    });
+  }, [restOnChecked]);
+
   return (
-    <div role="menu" className="ui-as-menu__list" onKeyDown={onMenuKey}>
+    <div ref={listRef} role="menu" className="ui-as-menu__list" onKeyDown={onMenuKey}>
       {items.length === 0 && <span className="ui-as-menu__empty">Nothing here yet</span>}
       {items.map((item, i) => {
         const face = (
@@ -3691,6 +3742,8 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-menu__title { display: block; padding: 6px 10px 4px; font-size: 12px; font-weight: 500; color: var(--faint); }
 .ui-as-menu__list {
   position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
   display: grid;
   align-content: start;
   flex: 1 1 auto;

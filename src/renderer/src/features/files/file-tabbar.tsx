@@ -409,7 +409,7 @@ function FileTabItem({
             {tab.agent ? (
               <AgentMark agent={tab.agent.agentId} hostId={hostId} size={14} dot={null} />
             ) : (
-              <FileTypeIcon path={filePath} className="size-3.5 shrink-0" />
+              <FileTypeIcon path={filePath} projectPath={tab.root} className="size-3.5 shrink-0" />
             )}
           </span>
           <span className="kp-ftab__name">

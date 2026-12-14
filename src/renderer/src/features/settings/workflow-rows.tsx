@@ -59,6 +59,7 @@ import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -87,6 +88,22 @@ import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
 
 const STEP_LIMITS = WORKING_STEP_LIMITS.map((n) => ({ value: String(n), label: String(n) }))
+
+const AUTO_POOL_LIST_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('button[role="checkbox"]')
+    if (row) return row.matches(':disabled') ? null : row
+    if (target.closest('p')) return null
+    return undefined
+  },
+  ownsFill: (row) => row.matches('[aria-checked="true"]'),
+  followFocus: true,
+}
+
+function attachAutoPoolListGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, AUTO_POOL_LIST_GLIDE)
+}
 
 // 避免缺省配置时 selector 每次返回新对象引用，触发 React #185 无限更新循环。
 const EMPTY_CUSTOM_MODELS: Partial<Record<AgentId, string[]>> = {}
@@ -879,7 +896,10 @@ export function AutoPickRow({
                   </button>
                 )}
               </div>
-              <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+              <div
+                ref={attachAutoPoolListGlide}
+                className="relative isolate flex max-h-56 flex-col gap-0.5 overflow-x-hidden overflow-y-auto [--glide-fill-bg:var(--bg-hover)]"
+              >
                 {(agentCatalog?.models ?? []).length === 0 ? (
                   <p className="px-1 py-1 text-small text-tertiary">
                     {agentCatalog?.reading
