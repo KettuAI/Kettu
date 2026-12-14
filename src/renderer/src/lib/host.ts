@@ -1352,6 +1352,38 @@ export const errorCode = portErrorCode
 
 const UNTRUSTED_IPC_ERROR = /Rejected "[^"]+" (?:call|message) from untrusted sender/
 
+function rawErrorMessage(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message: unknown }).message)
+      : String(error)
+}
+
+/** Whether `error` indicates main revoked this window's IPC access until it reloads. */
+export function isWindowRevokedError(error: unknown): boolean {
+  if (errorCode(error) === 'window_revoked') return true
+  return UNTRUSTED_IPC_ERROR.test(rawErrorMessage(error))
+}
+
+/**
+ * Reloads the current app window via Electron's dedicated recovery IPC on desktop (which hides
+ * browser views and bypasses subframe revocation), falling back to `window.location.reload()`.
+ */
+export function reloadAppWindow(): void {
+  if (typeof window === 'undefined') return
+  const kettu = window.kettu
+  if (kettu?.client !== 'web' && typeof kettu?.app?.reloadWindow === 'function') {
+    try {
+      kettu.app.reloadWindow()
+      return
+    } catch {
+      // Fall through to a renderer-side reload if the preload bridge is unavailable.
+    }
+  }
+  window.location.reload()
+}
+
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
@@ -1360,12 +1392,7 @@ export function errorMessage(error: unknown): string {
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'object' && error !== null && 'message' in error
-        ? String((error as { message: unknown }).message)
-        : String(error)
+  const raw = rawErrorMessage(error)
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
   return raw
 }

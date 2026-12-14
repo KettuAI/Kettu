@@ -5,6 +5,7 @@
 // discovery requests; they only hear when a device joined.
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import {
@@ -16,18 +17,20 @@ import {
 } from '@shared/remote/discovery'
 import type { JoinedDevice } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { countdown } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { LoadingDots, SetButton } from './controls'
+import { LoadingDots, SetButton, WindowRevokedNotice } from './controls'
 import { askRemoveDevice } from './device-remove'
 import { nextShownDiscovery, type DiscoveryEntry, type ShownDiscovery } from './discovery-queue'
 import { PairCode } from './host-account'
@@ -256,13 +259,16 @@ function DiscoveryConfirm({
   /** Turned down here: the dialog moves on without waiting for the hosts. */
   onRejected: (entries: DiscoveryEntry[]) => void
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const first = entries[0]!
   const { device, expiresAt } = first.request
   const [name, setName] = useState(device.name)
   const [answering, setAnswering] = useState(false)
   const [approved, setApproved] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorRevoked, setErrorRevoked] = useState(false)
+  const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
+  const windowRevoked = errorRevoked || connectionRevoked
   const trimmed = name.trim()
   const valid = trimmed.length > 0 && [...trimmed].length <= DEVICE_NAME_CHARS
   const confirmed = entries.every((entry) => entry.request.deviceConfirmed)
@@ -270,9 +276,14 @@ function DiscoveryConfirm({
   const soonest = Math.min(...entries.map((entry) => entry.request.expiresAt))
 
   const answer = (add: boolean): void => {
+    if (!add && windowRevoked) {
+      onRejected(entries)
+      return
+    }
     if (answering || (add && (!valid || code === null))) return
     setAnswering(true)
     setError(null)
+    setErrorRevoked(false)
     const named = add ? trimmed : ''
     for (const entry of entries) onAnswered(entry, add)
     if (!add) onRejected(entries)
@@ -291,6 +302,7 @@ function DiscoveryConfirm({
       if (failed) {
         setAnswering(false)
         setError(errorMessage(failed.reason))
+        setErrorRevoked(isWindowRevokedError(failed.reason))
         return
       }
       setApproved(true)
@@ -305,6 +317,10 @@ function DiscoveryConfirm({
 
   const submit = (event: FormEvent): void => {
     event.preventDefault()
+    if (windowRevoked) {
+      reloadAppWindow()
+      return
+    }
     answer(true)
   }
   const named = hosts.filter((host): host is string => host !== null)
@@ -351,7 +367,7 @@ function DiscoveryConfirm({
           label={t('remote.pair.confirm.name')}
           htmlFor="discovery-name"
           hint={
-            error ? (
+            !windowRevoked && error ? (
               <span role="alert" className="kettu-sd__error">
                 {error}
               </span>
@@ -367,10 +383,11 @@ function DiscoveryConfirm({
             spellCheck={false}
             className={DIALOG_FIELD}
             aria-invalid={!valid || undefined}
-            disabled={answering}
+            disabled={answering || windowRevoked}
             onChange={(event) => setName(event.target.value)}
           />
         </SettingsField>
+        {windowRevoked && <WindowRevokedNotice showAction={false} />}
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
@@ -385,24 +402,43 @@ function DiscoveryConfirm({
           )
         }
       >
-        <SetButton
-          size="md"
-          type="button"
-          variant="ghost"
-          disabled={answering}
-          onClick={() => answer(false)}
-        >
-          {t('remote.discovery.reject')}
-        </SetButton>
-        <SetButton
-          size="md"
-          variant="primary"
-          type="submit"
-          loading={answering}
-          disabled={!valid || code === null || answering}
-        >
-          {t('remote.pair.confirm.add')}
-        </SetButton>
+        {windowRevoked ? (
+          <>
+            <SetButton size="md" type="button" variant="ghost" onClick={() => onRejected(entries)}>
+              {t('common:actions.close')}
+            </SetButton>
+            <SetButton
+              size="md"
+              variant="primary"
+              type="button"
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={reloadAppWindow}
+            >
+              {t('common:errors.reloadWindow')}
+            </SetButton>
+          </>
+        ) : (
+          <>
+            <SetButton
+              size="md"
+              type="button"
+              variant="ghost"
+              disabled={answering}
+              onClick={() => answer(false)}
+            >
+              {t('remote.discovery.reject')}
+            </SetButton>
+            <SetButton
+              size="md"
+              variant="primary"
+              type="submit"
+              loading={answering}
+              disabled={!valid || code === null || answering}
+            >
+              {t('remote.pair.confirm.add')}
+            </SetButton>
+          </>
+        )}
       </SettingsDialogFooter>
     </form>
   )

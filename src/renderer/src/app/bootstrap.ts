@@ -26,6 +26,7 @@ import {
   host,
   hostAt,
   learnSessionHosts,
+  reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
 import { whenHostHas } from '@renderer/lib/host-features'
@@ -535,7 +536,7 @@ export async function loadHostState(): Promise<void> {
 export async function retryHostState(): Promise<void> {
   const state = useConnectionStore.getState().agentHost
   if (state === 'revoked') {
-    window.location.reload()
+    reloadAppWindow()
     return
   }
   if (state !== 'failed') return loadHostState()

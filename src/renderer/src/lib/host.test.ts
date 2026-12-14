@@ -20,6 +20,7 @@ import {
   hasBotOnHost,
   hintArtifactHost,
   hostOfBotKey,
+  isWindowRevokedError,
   learnArtifactHost,
   learnBotHost,
   learnBotWorkspaceHost,
@@ -1874,5 +1875,29 @@ describe('synced Bots sharing botId across hosts', () => {
         chatShown: {},
       })
     }
+  })
+})
+
+describe('isWindowRevokedError', () => {
+  it('detects both window_revoked port errors and main untrusted-sender IPC rejections', () => {
+    expect(
+      isWindowRevokedError(
+        new PortRequestError({ code: 'window_revoked', message: 'Window access was paused' }),
+      ),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(
+        new Error(
+          'Error invoking remote method: Rejected "remote:discovery-answer" call from untrusted sender',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(new Error('Rejected "settings:get" message from untrusted sender')),
+    ).toBe(true)
+    expect(
+      isWindowRevokedError(new PortRequestError({ code: 'host_offline', message: 'offline' })),
+    ).toBe(false)
+    expect(isWindowRevokedError(new Error('Network timeout'))).toBe(false)
   })
 })
