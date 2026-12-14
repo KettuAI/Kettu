@@ -1,5 +1,5 @@
 {
-  "sequence": 7,
+  "sequence": 8,
   "updatedAt": "2026-12-14T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
@@ -10,8 +10,8 @@
       "icon": "yuyu",
       "category": "partner",
       "catalogGroup": "partner",
-      "description": "Unified LLM API",
-      "zhDescription": "多模型统一 API",
+      "description": "Unified LLM API · Dual-route",
+      "zhDescription": "多模型统一 API · 双线加速",
       "currency": "USD",
       "keyUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "consoleName": "YUYU.API",
@@ -95,6 +95,107 @@
           "contextWindow": 131072,
           "reasoning": true,
           "price": { "currency": "USD", "input": 0.55, "output": 2.19 }
+        }
+      ]
+    },
+    {
+      "id": "infistar",
+      "name": "Infistar.cc",
+      "zhName": "无限星河AI",
+      "icon": "infistar",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "description": "200+ official models · ¥5 credit",
+      "zhDescription": "200+ 官方模型 · 注册送 ¥5",
+      "currency": "USD",
+      "keyUrl": "https://www.kettu.sh/go/infistar/app-provider",
+      "consoleName": "Infistar.cc",
+      "zhConsoleName": "无限星河AI",
+      "dashboardUrl": "https://www.kettu.sh/go/infistar/app-provider",
+      "endpoints": {
+        "anthropic": "https://infistar.cc",
+        "chat": "https://infistar.cc/v1",
+        "responses": "https://infistar.cc/v1",
+        "gemini": "https://infistar.cc/v1beta"
+      },
+      "routes": [
+        {
+          "id": "cn",
+          "name": "China Accelerated",
+          "zhName": "国内加速",
+          "endpoints": {
+            "anthropic": "https://infistar.cc",
+            "chat": "https://infistar.cc/v1",
+            "responses": "https://infistar.cc/v1",
+            "gemini": "https://infistar.cc/v1beta"
+          }
+        },
+        {
+          "id": "global",
+          "name": "Global",
+          "zhName": "国际线路",
+          "endpoints": {
+            "anthropic": "https://infistar.ai",
+            "chat": "https://infistar.ai/v1",
+            "responses": "https://infistar.ai/v1",
+            "gemini": "https://infistar.ai/v1beta"
+          }
+        }
+      ],
+      "authKind": "bearer",
+      "balance": {
+        "reader": "new-api"
+      },
+      "modelKeywords": [
+        "claude",
+        "gpt",
+        "gemini",
+        "grok",
+        "deepseek",
+        "qwen",
+        "glm",
+        "kimi",
+        "minimax"
+      ],
+      "servedModelCounts": {
+        "claude": 17,
+        "gpt": 41,
+        "gemini": 25,
+        "grok": 6,
+        "deepseek": 3
+      },
+      "models": [
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 2, "output": 10 }
+        },
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 4, "output": 20 }
+        },
+        {
+          "id": "gpt-5.4",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 2.5, "output": 15 }
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 2, "output": 12 }
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 0.33, "output": 0.65 }
         }
       ]
     },
