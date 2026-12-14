@@ -168,12 +168,19 @@ import {
   hasNativeOmpFullMode,
   isOmpMode,
   ompPermissionOptions,
+  restoreOmpConfig,
   supportsOmpPlanMode,
   withOmpMode,
   type OmpBuildMode,
   type OmpMode,
   type OmpPolicyDecision,
 } from './omp-access'
+import {
+  appendOmpModelChange,
+  findOmpSessionFile,
+  parseOmpModelRestoreError,
+  replayOmpLocalHistory,
+} from '../omp/session-restore'
 import {
   OMP_ELICITATION,
   askOmpInCard,
@@ -3004,9 +3011,8 @@ export class AcpConnection implements AgentConnection {
       this.agyCleanResumes.add(sessionId)
       this.agySuppressedMessages.delete(sessionId)
     }
-    let response
-    try {
-      response = await this.call(() =>
+    const sendLoad = () =>
+      this.call(() =>
         this.connection.agent.request(methods.agent.session.load, {
           sessionId,
           cwd,
@@ -3015,9 +3021,26 @@ export class AcpConnection implements AgentConnection {
           ...(meta ? { _meta: meta } : {}),
         }),
       )
+    let response: Awaited<ReturnType<typeof sendLoad>>
+    let modelFallback: SessionSetup['modelFallback']
+    try {
+      response = await sendLoad()
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
-      throw error
+      const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
+      if (!missingModel) throw error
+      const recovered = await this.recoverOmpModelRestore(
+        'load',
+        sessionId,
+        cwd,
+        options,
+        missingModel,
+        sendLoad,
+      )
+      if (!recovered) throw error
+      if (recovered.detached) return recovered.setup
+      response = recovered.response
+      modelFallback = recovered.modelFallback
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
     }
@@ -3055,6 +3078,7 @@ export class AcpConnection implements AgentConnection {
         ),
         hasNativeModelOption,
       ),
+      ...(modelFallback ? { modelFallback } : {}),
     }
   }
 
@@ -3126,21 +3150,49 @@ export class AcpConnection implements AgentConnection {
       this.agySuppressedMessages.delete(sessionId)
     }
     let response: Awaited<ReturnType<typeof open>>
+    let modelFallback: SessionSetup['modelFallback']
     try {
       response = await open(full)
     } catch (error) {
       if (!full) {
         this.clearAgyCleanResume(sessionId)
-        throw error
-      }
-      // 带完全访问参数恢复失败时回退为普通恢复，由后续模式切换逻辑再处理。
-      this.hooks.log('warn', `agy did not resume with full access: ${(error as Error).message}`)
-      full = false
-      try {
-        response = await open(false)
-      } catch (fallbackError) {
-        this.clearAgyCleanResume(sessionId)
-        throw fallbackError
+        const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
+        if (!missingModel) throw error
+        const recovered = await this.recoverOmpModelRestore(
+          'resume',
+          sessionId,
+          cwd,
+          options,
+          missingModel,
+          () => open(false),
+        )
+        if (!recovered) throw error
+        if (recovered.detached) return recovered.setup
+        response = recovered.response
+        modelFallback = recovered.modelFallback
+      } else {
+        // 带完全访问参数恢复失败时回退为普通恢复，由后续模式切换逻辑再处理。
+        this.hooks.log('warn', `agy did not resume with full access: ${(error as Error).message}`)
+        full = false
+        try {
+          response = await open(false)
+        } catch (fallbackError) {
+          this.clearAgyCleanResume(sessionId)
+          const missingModel = this.omp ? parseOmpModelRestoreError(fallbackError) : null
+          if (!missingModel) throw fallbackError
+          const recovered = await this.recoverOmpModelRestore(
+            'resume',
+            sessionId,
+            cwd,
+            options,
+            missingModel,
+            () => open(false),
+          )
+          if (!recovered) throw fallbackError
+          if (recovered.detached) return recovered.setup
+          response = recovered.response
+          modelFallback = recovered.modelFallback
+        }
       }
     }
     this.readPlan(response._meta)
@@ -3185,6 +3237,7 @@ export class AcpConnection implements AgentConnection {
         ),
         hasNativeModelOption,
       ),
+      ...(modelFallback ? { modelFallback } : {}),
     }
   }
 
@@ -4944,6 +4997,150 @@ export class AcpConnection implements AgentConnection {
   }
 
   // Kettu-managed permission modes and form elicitations for OMP (`omp acp`).
+
+  private async probeOmpFallbackConfig(cwd: string): Promise<{
+    config: ConfigOption[]
+    defaultModel: string | null
+  }> {
+    let createdId: string | null = null
+    try {
+      const res = await this.call(() =>
+        this.connection.agent.request(methods.agent.session.new, {
+          cwd,
+          mcpServers: [],
+        }),
+      )
+      createdId = res.sessionId
+      const rawConfig = this.config(res.configOptions, res.modes, res._meta)
+      const modelOption = rawConfig.find((option) => option.category === 'model')
+      let defaultModel: string | null = null
+      if (modelOption?.type === 'select') {
+        if (typeof modelOption.value === 'string' && modelOption.value.trim() !== '') {
+          defaultModel = modelOption.value.trim()
+        } else {
+          defaultModel = modelOption.choices?.[0]?.value?.trim() || null
+        }
+      }
+      return { config: restoreOmpConfig(rawConfig), defaultModel }
+    } catch {
+      return { config: [], defaultModel: null }
+    } finally {
+      if (createdId && !this.isClosed) {
+        await this.closeSession(createdId).catch(() => {})
+      }
+    }
+  }
+
+  private async recoverOmpModelRestore<T>(
+    mode: 'load' | 'resume',
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions,
+    missingModel: string,
+    retry: () => Promise<T>,
+  ): Promise<
+    | { detached: false; response: T; modelFallback: NonNullable<SessionSetup['modelFallback']> }
+    | { detached: true; setup: SessionSetup }
+    | null
+  > {
+    const probe = await this.probeOmpFallbackConfig(cwd)
+    const modelOption = probe.config.find((option) => option.category === 'model')
+    const preferred = options.fallbackModel?.trim() || null
+    let fallbackModel: string | null = null
+    if (
+      preferred &&
+      preferred !== missingModel &&
+      (!modelOption ||
+        (modelOption.type === 'select' &&
+          (modelOption.choices ?? []).some((choice) => choice.value === preferred)))
+    ) {
+      fallbackModel = preferred
+    } else if (probe.defaultModel && probe.defaultModel !== missingModel) {
+      fallbackModel = probe.defaultModel
+    } else if (modelOption?.type === 'select') {
+      fallbackModel =
+        (modelOption.choices ?? []).find(
+          (choice) => choice.value.trim() !== '' && choice.value !== missingModel,
+        )?.value ?? null
+    }
+
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    const located = await findOmpSessionFile({
+      sessionId,
+      cwd,
+      env: this.hooks.env ?? process.env,
+      home: this.hooks.home ?? os.homedir(),
+      platform,
+    })
+
+    if (located && fallbackModel) {
+      const appended = await appendOmpModelChange({
+        file: located.file,
+        root: located.root,
+        sessionId: located.sessionId,
+        model: fallbackModel,
+        platform,
+      })
+      if (appended) {
+        this.hooks.log(
+          'warn',
+          `OMP session ${sessionId}: could not restore deleted model ${missingModel}; retrying with ${fallbackModel}`,
+        )
+        try {
+          const response = await retry()
+          return {
+            detached: false,
+            response,
+            modelFallback: { missingModel, fallbackModel },
+          }
+        } catch (retryError) {
+          this.hooks.log(
+            'warn',
+            `OMP session ${sessionId}: retry after model fallback to ${fallbackModel} failed: ${(retryError as Error).message}`,
+          )
+        }
+      }
+    }
+
+    if (mode !== 'load' && options.allowDetachedModelFallback !== true) {
+      return null
+    }
+
+    if (mode === 'load' && located) {
+      const target = this.targets.get(sessionId)
+      if (target) {
+        await replayOmpLocalHistory({
+          file: located.file,
+          root: located.root,
+          sessionId: located.sessionId,
+          cwd,
+          platform,
+          deliver: (build) => {
+            const out = build(target.context())
+            if (!out || (out.patches.length === 0 && out.effects.length === 0)) return false
+            target.apply(out)
+            return out.patches.length > 0
+          },
+        })
+      }
+    }
+
+    this.hooks.log(
+      'warn',
+      `OMP session ${sessionId}: could not restore deleted model ${missingModel}; opening detached history`,
+    )
+    return {
+      detached: true,
+      setup: {
+        config: probe.config,
+        modelFallback: {
+          missingModel,
+          fallbackModel,
+          detached: true,
+        },
+      },
+    }
+  }
 
   private async openedOmp(
     sessionId: string,

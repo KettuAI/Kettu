@@ -445,6 +445,7 @@ import {
   supportsOmpPlanMode,
   withOmpMode,
 } from './acp/omp-access'
+import { parseOmpModelRestoreError } from './omp/session-restore'
 import { CONFIG as PI_CONFIG } from './pi/options'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
@@ -519,6 +520,7 @@ import {
   type OpenedSession,
   type SessionMemory,
   type SessionOptions,
+  type SessionSetup,
   type SessionTarget,
   type SideAnswer,
   type SideAnswerEvents,
@@ -19072,7 +19074,7 @@ export class SessionManager {
     if (this.live.has(sessionId) || !this.has(sessionId))
       return this.open(sessionId, images, digest)
     if (page) {
-      if (!isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
+      if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
         // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
         if ((await this.outsideState(record)) === 'current') {
           const hydrated = await this.hydratePage(sessionId, page)
@@ -19111,7 +19113,7 @@ export class SessionManager {
         (subagentHarness === 'antigravity' || subagentHarness === 'pi') &&
         record.acpSessionId !== ''
       ) {
-        const standalone = await this.loadAgySubagentStandalone(record, images, digest)
+        const standalone = await this.loadAgySubagentStandalone(record, images, digest, page)
         if (standalone) return standalone
       }
       // A subagent's thread comes back with its parent's load, which replays the children.
@@ -19138,10 +19140,11 @@ export class SessionManager {
     record: SessionRecord,
     images: ImageMode,
     digest = false,
+    priorPage: ThreadPage | null = null,
   ): Promise<SessionSnapshot | null> {
     let inflight = this.loadingSubagents.get(record.id)
     if (!inflight) {
-      inflight = this.runLoadAgySubagentStandalone(record, images).finally(() =>
+      inflight = this.runLoadAgySubagentStandalone(record, images, priorPage).finally(() =>
         this.loadingSubagents.delete(record.id),
       )
       this.loadingSubagents.set(record.id, inflight)
@@ -19152,7 +19155,7 @@ export class SessionManager {
       const page = await this.readPage(record, (store) =>
         store.page(record.id, null, null, images, digest),
       )
-      if (page && !isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
+      if (page && !isEmptyStoredThread(record, page.entries, page.from, page.older)) {
         return this.storedSnapshot(record, await this.hydratePage(record.id, page))
       }
     }
@@ -19162,6 +19165,7 @@ export class SessionManager {
   private async runLoadAgySubagentStandalone(
     record: SessionRecord,
     images: ImageMode,
+    priorPage: ThreadPage | null = null,
   ): Promise<SessionSnapshot | null> {
     if (this.live.has(record.id)) return null
     let runtime: AgentRuntime
@@ -19174,6 +19178,17 @@ export class SessionManager {
     if (!connection.loadStandaloneSubagent) return null
     if (this.live.has(record.id)) return null
     const temp = this.makeLive(record, this.records.has(record.id), 'starting')
+    if (priorPage) {
+      // Preserve completed subagent metadata (stopReason, stateKnown, description, model, usage)
+      // persisted before the subagent was ever opened, and rewrite the lifecycle-only stored rows.
+      if (priorPage.session.subagent) {
+        temp.thread.session.subagent = { ...priorPage.session.subagent, canCancel: false }
+      }
+      if (priorPage.session.usage) {
+        temp.thread.session.usage = priorPage.session.usage
+      }
+      temp.rewrite = true
+    }
     temp.replaying = true
     temp.unread = false
     this.attach(temp, connection)
@@ -19185,6 +19200,21 @@ export class SessionManager {
       await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
       loaded = true
       temp.replaying = false
+      const priorTurnEnd = priorPage?.entries.findLast((entry) => entry.kind === 'turn_end')
+      const lastEntryId = temp.thread.order[temp.thread.order.length - 1]
+      const lastEntry = lastEntryId ? temp.thread.byId[lastEntryId] : undefined
+      if (priorTurnEnd && lastEntry?.kind !== 'turn_end') {
+        this.emit(temp, [
+          {
+            op: 'entry.add',
+            entry: {
+              ...priorTurnEnd,
+              id: priorTurnEnd.id in temp.thread.byId ? this.nextId(temp) : priorTurnEnd.id,
+              after: agentEntryBefore(temp.thread),
+            },
+          },
+        ])
+      }
       this.update(temp, { status: 'closed', error: null })
       this.persist(temp)
       if (this.deps.threads) {
@@ -19343,12 +19373,20 @@ export class SessionManager {
       live.routineScope === null &&
       typeof resumeMode === 'string' &&
       isFullAccessMode(resumeMode)
+    const isOmp = harnessOf(live.record.agentId) === 'omp'
+    const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
     const attachBase = await this.attachOptions(live.id, live.record, runtime)
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     const attach: SessionOptions = {
       ...attachBase,
       ...(resumeFullAccess ? { fullAccess: true } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
+      ...(isOmp
+        ? {
+            allowDetachedModelFallback: true,
+            ...(ompFallbackModel ? { fallbackModel: ompFallbackModel } : {}),
+          }
+        : {}),
     }
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
@@ -19359,6 +19397,7 @@ export class SessionManager {
     let config: ConfigOption[]
     let modelLevels: Record<string, ConfigOption | null> | undefined
     let modelSpeeds: Record<string, ConfigOption | null> | undefined
+    let modelFallback: SessionSetup['modelFallback']
     let resumed = false
     let renewed = false
     try {
@@ -19375,26 +19414,46 @@ export class SessionManager {
         config = setup.config
         modelLevels = setup.modelLevels
         modelSpeeds = setup.modelSpeeds
+        modelFallback = setup.modelFallback
         resumed = !takeover
       } else {
         const setup = await connection.resumeSession(acpSessionId, projectPath, attach)
         config = setup.config
         modelLevels = setup.modelLevels
         modelSpeeds = setup.modelSpeeds
+        modelFallback = setup.modelFallback
         resumed = !takeover
       }
-      if (!this.hasPromptPrefixFor(live.record, acpSessionId)) {
-        this.freezePromptPrefix(
-          live.record,
-          attach,
-          acpSessionId,
-          Boolean(runtime.connection.systemPromptAppend),
-        )
-        this.save(live)
+      if (!modelFallback?.detached) {
+        if (!this.hasPromptPrefixFor(live.record, acpSessionId)) {
+          this.freezePromptPrefix(
+            live.record,
+            attach,
+            acpSessionId,
+            Boolean(runtime.connection.systemPromptAppend),
+          )
+          this.save(live)
+        }
+        this.adoptBridgeLease(live, attach.providerLaunch)
       }
-      this.adoptBridgeLease(live, attach.providerLaunch)
     } catch (error) {
       attach.providerLaunch?.bridgeLease?.release()
+      const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+      if (missingOmpModel) {
+        const probed = await this.probeDetachedOmpFallbackConfig(
+          live,
+          connection,
+          projectPath,
+          runtime,
+          missingOmpModel,
+        )
+        await this.finishDetachedOmpModelFallback(live, connection, attach, probed.config, {
+          missingModel: missingOmpModel,
+          fallbackModel: probed.fallbackModel,
+          detached: true,
+        })
+        return
+      }
       const checked = this.otherConfig(live, error)
       if (
         canRenewEmpty &&
@@ -19421,6 +19480,18 @@ export class SessionManager {
       } else {
         throw this.failStart(live, checked, { action: useLoad ? 'load' : 'resume' })
       }
+    }
+    if (modelFallback?.detached) {
+      await this.finishDetachedOmpModelFallback(
+        live,
+        connection,
+        attach,
+        config,
+        modelFallback,
+        modelLevels,
+        modelSpeeds,
+      )
+      return
     }
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     if (gone()) return
@@ -19474,6 +19545,9 @@ export class SessionManager {
     live.failure = null
     if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
     this.update(live, { status: 'ready', error: null })
+    if (modelFallback) {
+      this.emitModelFallbackNotice(live, modelFallback, config)
+    }
     if (!hasOutside && !takeover && wanted.length > 0) {
       const modes = wanted.filter((option) => option.category === 'mode')
       if (lostValues(modes, config).length > 0) this.modeLost(live, lostValues(wanted, config))
@@ -19483,6 +19557,161 @@ export class SessionManager {
     if (live.agyPoisonedProcess && !live.turn) {
       await this.evictPoisonedAgySession(live, 'omitted model restore failed')
     }
+  }
+
+  private preferredOmpFallbackModel(live: Live, own: readonly ConfigOption[]): string | undefined {
+    const ownModel = modelOf(own)
+    if (ownModel) return ownModel
+    const saved = live.record.config?.model
+    if (typeof saved === 'string' && saved.trim() !== '') return saved.trim()
+    const remembered = this.deps.options?.rememberedOf(live.record.agentId)?.model
+    if (typeof remembered === 'string' && remembered.trim() !== '') return remembered.trim()
+    return undefined
+  }
+
+  private async probeDetachedOmpFallbackConfig(
+    live: Live,
+    connection: AgentConnection,
+    projectPath: string,
+    runtime: AgentRuntime,
+    missingModel: string,
+  ): Promise<{ config: ConfigOption[]; fallbackModel: string | null }> {
+    const pickModel = (options: readonly ConfigOption[]): string | null => {
+      const opt = options.find((item) => item.category === 'model')
+      if (opt?.type !== 'select') return null
+      if (typeof opt.value === 'string' && opt.value.trim() !== '' && opt.value !== missingModel) {
+        return opt.value.trim()
+      }
+      return (
+        (opt.choices ?? []).find(
+          (choice) => choice.value.trim() !== '' && choice.value !== missingModel,
+        )?.value ?? null
+      )
+    }
+
+    const cachedRaw = this.deps.options?.get(live.record.agentId)?.config ?? []
+    const cached =
+      cachedRaw.length > 0
+        ? this.deps.agents.restoreConfig(live.record.agentId, cachedRaw, live.record)
+        : []
+    const cachedModel = pickModel(cached)
+    if (cachedModel) return { config: cached, fallbackModel: cachedModel }
+
+    if (typeof connection.newSession === 'function' && !connection.isClosed) {
+      let createdId: string | null = null
+      try {
+        const opened = await connection.newSession(projectPath, { hidden: 'options' })
+        createdId = opened.sessionId
+        const restored = this.deps.agents.restoreConfig(
+          live.record.agentId,
+          opened.config,
+          live.record,
+        )
+        return { config: restored, fallbackModel: pickModel(restored) }
+      } catch {
+        // Fall through to cached config if probing fails.
+      } finally {
+        if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
+          await connection.closeSession(createdId).catch(() => {})
+        }
+      }
+    }
+    return { config: cached, fallbackModel: cachedModel }
+  }
+
+  private async finishDetachedOmpModelFallback(
+    live: Live,
+    connection: AgentConnection,
+    attach: SessionOptions,
+    config: ConfigOption[],
+    modelFallback: NonNullable<SessionSetup['modelFallback']>,
+    modelLevels?: Record<string, ConfigOption | null>,
+    modelSpeeds?: Record<string, ConfigOption | null>,
+  ): Promise<void> {
+    attach.providerLaunch?.bridgeLease?.release()
+    connection.unregister(live.record.acpSessionId, live.target)
+    if (live.connection === connection) {
+      live.connection = null
+      this.syncIdleRelease()
+    }
+    if (live.closing || this.live.get(live.id) !== live) return
+    const hadHistory = live.thread.order.length > 0
+    live.partial = false
+    live.emptyReplay = !hadHistory
+    const cachedRaw =
+      config.length === 0 ? (this.deps.options?.get(live.record.agentId)?.config ?? []) : []
+    const effectiveConfig =
+      config.length > 0
+        ? config
+        : cachedRaw.length > 0
+          ? this.deps.agents.restoreConfig(live.record.agentId, cachedRaw, live.record)
+          : []
+    const fallbackModel =
+      modelFallback.fallbackModel ??
+      (() => {
+        const opt = effectiveConfig.find((item) => item.category === 'model')
+        if (opt?.type !== 'select') return null
+        if (
+          typeof opt.value === 'string' &&
+          opt.value.trim() !== '' &&
+          opt.value !== modelFallback.missingModel
+        ) {
+          return opt.value.trim()
+        }
+        return (
+          (opt.choices ?? []).find(
+            (choice) => choice.value.trim() !== '' && choice.value !== modelFallback.missingModel,
+          )?.value ?? null
+        )
+      })()
+    this.opened(live, effectiveConfig, modelLevels, modelSpeeds)
+    this.emitModelFallbackNotice(live, { ...modelFallback, fallbackModel }, effectiveConfig)
+    live.failure = null
+    this.update(live, { status: 'closed', error: null })
+    this.touch(live.id)
+    if (hadHistory) {
+      this.checkpoint(live)
+    }
+  }
+
+  private emitModelFallbackNotice(
+    live: Live,
+    modelFallback: NonNullable<SessionSetup['modelFallback']>,
+    config: readonly ConfigOption[],
+  ): void {
+    const modelOption = config.find((option) => option.category === 'model')
+    const optionName = modelOption?.name ?? 'Model'
+    const actual =
+      modelFallback.fallbackModel && modelOption?.type === 'select'
+        ? ((modelOption.choices ?? []).find(
+            (choice) => choice.value === modelFallback.fallbackModel,
+          )?.name ?? modelFallback.fallbackModel)
+        : modelFallback.fallbackModel
+    const notice = lostValuesNotice(
+      [
+        {
+          option: optionName,
+          type: 'select',
+          wanted: modelFallback.missingModel,
+          actual: actual ?? null,
+        },
+      ],
+      { subject: 'session' },
+    )
+    if (!notice) return
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: notice.severity,
+          title: notice.title,
+          description: notice.description,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
@@ -21429,7 +21658,13 @@ export class SessionManager {
     const stored = threads[0]
     if (
       !stored ||
-      isEmptyStoredThread(record, stored.entries.length, 0, null, stored.setAside.length)
+      isEmptyStoredThread(
+        record,
+        stored.entries.map((item) => item.entry),
+        0,
+        null,
+        stored.setAside.length,
+      )
     ) {
       // Keep a removed agent's uncached session closed so operations such as switching agents can
       // still take over instead of failing in an unrecoverable replay. Likewise, a gone-worktree
@@ -21790,6 +22025,7 @@ export class SessionManager {
     let config: ConfigOption[]
     let modelLevels: Record<string, ConfigOption | null> | undefined
     let modelSpeeds: Record<string, ConfigOption | null> | undefined
+    let modelFallback: SessionSetup['modelFallback']
     let version: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
@@ -21818,9 +22054,12 @@ export class SessionManager {
         void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
       }
     } else if (caps.resumeSession) {
+      const ompFallbackModel =
+        harnessOf(record.agentId) === 'omp' ? this.preferredOmpFallbackModel(live, own) : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       try {
         const setup = await connection.resumeSession(
           record.acpSessionId,
@@ -21831,6 +22070,7 @@ export class SessionManager {
         config = setup.config
         modelLevels = setup.modelLevels
         modelSpeeds = setup.modelSpeeds
+        modelFallback = setup.modelFallback
         version = setup.harnessVersion
         resumed = !takeover
         if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
@@ -21963,6 +22203,9 @@ export class SessionManager {
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
     this.opened(live, config, modelLevels, modelSpeeds)
+    if (modelFallback && !modelFallback.detached) {
+      this.emitModelFallbackNotice(live, modelFallback, config)
+    }
     await this.takeOutside(live, connection)
     for (const child of this.descendants(live.id, 'subagent')) {
       const childLive = this.live.get(child.id)
@@ -24068,7 +24311,13 @@ export class SessionManager {
     const stored = await this.readThread(record)
     if (
       !stored ||
-      isEmptyStoredThread(record, stored.entries.length, 0, null, stored.setAside.length) ||
+      isEmptyStoredThread(
+        record,
+        stored.entries.map((item) => item.entry),
+        0,
+        null,
+        stored.setAside.length,
+      ) ||
       (await this.writtenOutside(record))
     ) {
       return null
@@ -40856,26 +41105,38 @@ function unmetValues(
   return out
 }
 
+function isLifecycleOnlyEntry(entry: ThreadEntry): boolean {
+  return entry.kind === 'turn_end'
+}
+
+function hasStoredThreadContent(entries: readonly ThreadEntry[]): boolean {
+  return entries.some((entry) => !isLifecycleOnlyEntry(entry))
+}
+
 /**
- * Whether a stored thread with 0 entries should be treated as an empty cached replay and re-loaded
- * from the agent instead of rendering a permanently blank thread.
+ * Whether a stored thread with 0 entries (or only lifecycle markers on a lazily-loaded subagent)
+ * should be treated as an empty cached replay and re-loaded from the agent instead of rendering a
+ * permanently blank thread.
  */
 function isEmptyStoredThread(
   record: SessionRecord,
-  entriesCount: number,
+  entries: readonly ThreadEntry[],
   nextPos: number,
   older: number | null,
   setAsideCount = 0,
 ): boolean {
-  if (entriesCount > 0 || nextPos > 0 || older !== null || setAsideCount > 0) return false
+  if (older !== null || setAsideCount > 0) return false
   if (record.acpSessionId === '') return false
-  // Metadata-only historical subagents (agy, Pi) have 0 stored entries until opened and lazily loaded.
+  // Metadata-only historical subagents (agy, Pi) may have 0 entries or only lifecycle markers
+  // (e.g. `turn_end` written when a subagent completed before it was ever opened) until lazily
+  // loaded.
   if (
     record.origin === 'subagent' &&
     (harnessOf(record.agentId) === 'antigravity' || harnessOf(record.agentId) === 'pi')
   ) {
-    return true
+    return !hasStoredThreadContent(entries)
   }
+  if (entries.length > 0 || nextPos > 0) return false
   if (record.origin !== 'user') return false
   if (
     record.rewound ||

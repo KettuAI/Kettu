@@ -239,6 +239,16 @@ export interface SessionSetup {
    * listed model (e.g. Codex's `model/list`); `null` marks a model known to offer no speed tiers.
    */
   modelSpeeds?: Record<string, ConfigOption | null>
+  /**
+   * Set when loading or resuming a session whose recorded model was deleted fell back to another
+   * model or a local history replay without attaching a live remote session.
+   */
+  modelFallback?: {
+    missingModel: string
+    fallbackModel: string | null
+    /** True when history was loaded locally without attaching a live remote session. */
+    detached?: true
+  }
 }
 
 /** A session the agent opened, with its own id for it. */
@@ -633,6 +643,13 @@ export interface SessionOptions {
   officialProviderIsolation?: boolean
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
+  /** Preferred available model to use when a stored session's recorded model was deleted. */
+  fallbackModel?: string
+  /**
+   * When true, allow loading/opening a session whose recorded model was deleted in a detached
+   * readable state if the harness cannot reattach live on a fallback model.
+   */
+  allowDetachedModelFallback?: boolean
 }
 
 /** Kettu's memory as a session starts with it. */

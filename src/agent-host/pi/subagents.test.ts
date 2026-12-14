@@ -1,7 +1,7 @@
 // Unit tests for `pi-subagents` public RPC protocol parsing, node projection/collapsing,
 // local `.jsonl` resolution & security containment, fork prefix deduplication, and inspect mapping.
 
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -465,6 +465,80 @@ describe('local .jsonl resolution, security containment, and fork prefix dedupli
       cwd,
     )
     expect(listed.map((s) => s.sessionId)).toEqual([parentId])
+  })
+
+  it('prioritizes nested child paths and never falls back to the outer task file when childId is set (#5742)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-pi-nested-subagent-'))
+    tempDirs.push(root)
+    const sessionsDir = path.join(root, 'sessions')
+    const cwd = path.join(root, 'repo')
+    const cwdDir = path.join(sessionsDir, folderName(cwd))
+    await mkdir(cwdDir, { recursive: true })
+
+    const parentId = 'parent-nested-1'
+    const parentFile = path.join(cwdDir, `2026-12-14T09-00-00-000Z_${parentId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: parentId, cwd })}\n`,
+    )
+
+    const outerFile = path.join(parentBase, 'outer', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(outerFile), { recursive: true })
+    await writeFile(
+      outerFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'outer-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const innerFile = path.join(parentBase, 'outer', 'inner', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(innerFile), { recursive: true })
+    await writeFile(
+      innerFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'inner-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const childOwnRunFile = path.join(parentBase, 'child-run-99', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(childOwnRunFile), { recursive: true })
+    await writeFile(
+      childOwnRunFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: 'child-own-run', cwd, parentSession: parentFile })}\n`,
+    )
+
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+
+    // Both outer and nested child files exist: nested child resolves to its own file, not outer.
+    const nested = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'inner',
+      segments: ['outer', 'inner'],
+    })
+    expect(nested?.realFile).toBe(await realpath(innerFile))
+
+    // Missing nested child file must return null rather than hijacking the outer task's file.
+    const missingChild = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'other-missing',
+      segments: ['outer', 'other-missing'],
+    })
+    expect(missingChild).toBeNull()
+
+    // Child with its own run ID under parentBase resolves to childRunId, never outer.
+    const byChildRunId = await resolveSubagentSessionFile({
+      parentFile,
+      trustedRoots: [sessionsDir],
+      platform,
+      asyncId: 'outer',
+      childId: 'step-a',
+      childRunId: 'child-run-99',
+      segments: ['outer', 'step-a'],
+    })
+    expect(byChildRunId?.realFile).toBe(await realpath(childOwnRunFile))
   })
 
   it('deduplicates inherited parent entries on fork subagents by shared entry ID and marker fallback', () => {

@@ -1376,8 +1376,9 @@ export async function resolveSubagentSessionFile(options: {
   asyncId: string
   childId?: string
   childRunId?: string
+  segments?: readonly string[]
 }): Promise<{ realFile: string; isFork: boolean } | null> {
-  const { parentFile, platform, knownSessionFile, asyncId, childId, childRunId } = options
+  const { parentFile, platform, knownSessionFile, asyncId, childId, childRunId, segments } = options
   const parentBase =
     parentFile && parentFile.endsWith('.jsonl') ? parentFile.slice(0, -'.jsonl'.length) : null
   const roots = [...new Set([...options.trustedRoots, ...(parentBase ? [parentBase] : [])])]
@@ -1392,26 +1393,14 @@ export async function resolveSubagentSessionFile(options: {
     return { realFile: validated.realFile, isFork }
   }
 
-  // 1. Explicit session path recorded by `subagent-notify` or tool details.
-  if (knownSessionFile) {
-    const hit = await check(knownSessionFile)
-    if (hit) return hit
-  }
-
-  if (!parentBase) return null
-
-  const runIds = [
-    ...new Set([childRunId, childId, asyncId].filter((id): id is string => Boolean(id))),
-  ]
-
-  // 2. Fresh subagent deterministic layout: `<parentBase>/<id>/run-0/session.jsonl` (and `run-*`).
-  for (const id of runIds) {
-    const direct = path.join(parentBase, id, 'run-0', 'session.jsonl')
+  const checkRunDir = async (
+    runDir: string,
+  ): Promise<{ realFile: string; isFork: boolean } | null> => {
+    const direct = path.join(runDir, 'run-0', 'session.jsonl')
     const hit = await check(direct)
     if (hit) return hit
 
-    // Check additional `run-*` subdirs or direct `session.jsonl`.
-    const runDir = path.join(parentBase, id)
+    // Check additional `run-*` subdirs or direct `.jsonl` files.
     const dirEntries = await readdir(runDir, { withFileTypes: true }).catch(() => [])
     for (const entry of dirEntries) {
       if (entry.isDirectory() && entry.name.startsWith('run-') && entry.name !== 'run-0') {
@@ -1422,38 +1411,80 @@ export async function resolveSubagentSessionFile(options: {
         if (fileHit) return fileHit
       }
     }
+    return null
   }
 
+  const checkForksDir = async (
+    forksDir: string,
+    ids: readonly string[],
+  ): Promise<{ realFile: string; isFork: boolean } | null> => {
+    for (const id of ids) {
+      for (const file of await listJsonlInDir(path.join(forksDir, id))) {
+        const hit = await check(file)
+        if (hit) return { realFile: hit.realFile, isFork: true }
+      }
+    }
+
+    const forkEntries = await readdir(forksDir, { withFileTypes: true }).catch(() => [])
+    for (const entry of forkEntries) {
+      if (!entry.isDirectory()) continue
+      if (!ids.some((id) => entry.name === id || entry.name.includes(id))) continue
+      for (const file of await listJsonlInDir(path.join(forksDir, entry.name))) {
+        const hit = await check(file)
+        if (hit) return { realFile: hit.realFile, isFork: true }
+      }
+    }
+    return null
+  }
+
+  // 1. Explicit session path recorded by `subagent-notify` or tool details.
+  if (knownSessionFile) {
+    const hit = await check(knownSessionFile)
+    if (hit) return hit
+  }
+
+  if (!parentBase) return null
+
+  // For nested subagents (`childId` set), prioritize nested paths and the child's own run IDs and
+  // never fall back to the outer task's `asyncId` directory, which holds the outer transcript.
   if (childId) {
-    for (const rel of [
-      path.join(parentBase, asyncId, childId, 'run-0', 'session.jsonl'),
-      path.join(parentBase, asyncId, childId, 'session.jsonl'),
-    ]) {
-      const hit = await check(rel)
+    const childIds = [...new Set([childRunId, childId].filter((id): id is string => Boolean(id)))]
+    const nestedDirs = new Set<string>()
+    if (segments && segments.length > 2) {
+      nestedDirs.add(path.join(parentBase, ...segments))
+    }
+    for (const id of childIds) {
+      nestedDirs.add(path.join(parentBase, asyncId, id))
+    }
+
+    // 2a. Nested fresh layout: `<parentBase>/<asyncId>/<childId>/run-0/session.jsonl` (and `run-*`).
+    for (const dir of nestedDirs) {
+      const hit = await checkRunDir(dir)
       if (hit) return hit
     }
+
+    // 2b. Child's own run directory directly under `<parentBase>/<childRunId|childId>/...`.
+    for (const id of childIds) {
+      const hit = await checkRunDir(path.join(parentBase, id))
+      if (hit) return hit
+    }
+
+    // 3. Fork layout matching only the child's own IDs.
+    const nestedForkHit = await checkForksDir(path.join(parentBase, asyncId, 'forks'), childIds)
+    if (nestedForkHit) return nestedForkHit
+    return checkForksDir(path.join(parentBase, 'forks'), childIds)
+  }
+
+  const runIds = [...new Set([childRunId, asyncId].filter((id): id is string => Boolean(id)))]
+
+  // 2. Fresh subagent deterministic layout: `<parentBase>/<id>/run-0/session.jsonl` (and `run-*`).
+  for (const id of runIds) {
+    const hit = await checkRunDir(path.join(parentBase, id))
+    if (hit) return hit
   }
 
   // 3. Fork subagent deterministic layout: `<parentBase>/forks/<runDirName>/*.jsonl`.
-  const forksDir = path.join(parentBase, 'forks')
-  for (const id of runIds) {
-    for (const file of await listJsonlInDir(path.join(forksDir, id))) {
-      const hit = await check(file)
-      if (hit) return { realFile: hit.realFile, isFork: true }
-    }
-  }
-
-  const forkEntries = await readdir(forksDir, { withFileTypes: true }).catch(() => [])
-  for (const entry of forkEntries) {
-    if (!entry.isDirectory()) continue
-    if (!runIds.some((id) => entry.name === id || entry.name.includes(id))) continue
-    for (const file of await listJsonlInDir(path.join(forksDir, entry.name))) {
-      const hit = await check(file)
-      if (hit) return { realFile: hit.realFile, isFork: true }
-    }
-  }
-
-  return null
+  return checkForksDir(path.join(parentBase, 'forks'), runIds)
 }
 
 function isSubagentInstructionEntry(entry: PiEntry): boolean {
