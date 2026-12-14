@@ -551,4 +551,89 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(onlyExec).toHaveLength(1)
     expect(onlyExec[0]?.id).toBe('a2')
   })
+
+  it('validates local key_file credentials on save and persists sanitized probe error codes', async () => {
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-keyfile'),
+    })
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-keyfile'),
+    })
+
+    const pair = generateEd25519Pair()
+    const validKeyPath = join(dir, 'id_ed25519')
+    const ppkPath = join(dir, 'putty.ppk')
+    const pubPath = join(dir, 'id_ed25519.pub')
+    const emptyPath = join(dir, 'empty.key')
+    const folderPath = join(dir, 'keys-dir')
+    await Promise.all([
+      writeFile(validKeyPath, pair.private, 'utf8'),
+      writeFile(ppkPath, 'PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n', 'utf8'),
+      writeFile(pubPath, pair.public, 'utf8'),
+      writeFile(emptyPath, '', 'utf8'),
+      mkdir(folderPath),
+    ])
+
+    await expect(
+      vault.upsertCredential({ name: 'bad-ppk', authType: 'key_file', keyFilePath: ppkPath }),
+    ).rejects.toThrow(/PuTTY \.ppk/i)
+    await expect(
+      vault.upsertCredential({ name: 'bad-pub', authType: 'key_file', keyFilePath: pubPath }),
+    ).rejects.toThrow(/public key/i)
+    await expect(
+      vault.upsertCredential({
+        name: 'missing',
+        authType: 'key_file',
+        keyFilePath: join(dir, 'missing_key'),
+      }),
+    ).rejects.toThrow(/not found/i)
+    await expect(
+      vault.upsertCredential({ name: 'folder', authType: 'key_file', keyFilePath: folderPath }),
+    ).rejects.toThrow(/folder/i)
+    await expect(
+      vault.upsertCredential({ name: 'empty', authType: 'key_file', keyFilePath: emptyPath }),
+    ).rejects.toThrow(/empty/i)
+
+    const savedCred = await vault.upsertCredential({
+      name: 'local-ed25519',
+      authType: 'key_file',
+      keyFilePath: `"${validKeyPath}"`,
+    })
+    expect(savedCred.keyFilePath).toBe(validKeyPath)
+    expect(savedCred.keyAlgorithm).toBe('ssh-ed25519')
+
+    const srv = await vault.upsertServer({
+      alias: 'check-err-box',
+      host: '10.0.0.9',
+      username: 'ops',
+      tier: 'standard',
+      credentialId: savedCred.id,
+    })
+    await vault.applyProbeResults([
+      {
+        serverId: srv.id,
+        alias: srv.alias,
+        host: srv.host,
+        port: srv.port,
+        username: srv.username,
+        status: 'auth_failed',
+        authReason: 'unsupported_key_format',
+        errorCode: 'unsupported_key_format',
+        error:
+          'Cannot parse privateKey: Unsupported key format\n-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n-----END OPENSSH PRIVATE KEY-----',
+      },
+    ])
+
+    const updated = vault.snapshot().servers.find((s) => s.id === srv.id)
+    expect(updated?.lastCheck?.status).toBe('signin_failed')
+    expect(updated?.lastCheck?.errorCode).toBe('unsupported_key_format')
+    expect(updated?.lastCheck?.error).toContain('Unsupported key format')
+    expect(updated?.lastCheck?.error).not.toContain('SECRET')
+  })
 })
