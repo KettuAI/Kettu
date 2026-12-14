@@ -1,7 +1,7 @@
 import { Wifi01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   isRemoteDataReadOnly,
@@ -11,6 +11,7 @@ import {
 import { openSettingsItem } from '@renderer/stores/view'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
+import { RemoteDesktopManageRow } from './remote-desktop-row'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
@@ -96,6 +97,16 @@ export function useRemoteSection(): SectionDef {
     layout: 'custom',
     render: () => <RemoteSwitchRow />,
   }
+  const remoteDesktopRow: RowDef | null =
+    !readOnly && !isDaemon && (isMac || isWindows)
+      ? {
+          id: 'remote-desktop',
+          setting: 'remote.remote-desktop',
+          group: state,
+          layout: 'custom',
+          render: () => <RemoteDesktopManageRow />,
+        }
+      : null
   const base = {
     id: 'remote' as const,
     title: t('sections.remote'),
@@ -147,8 +158,10 @@ export function useRemoteSection(): SectionDef {
       : []),
   ]
   // Off, the devices are still listed to rename and remove; only adding one waits.
-  if (!enabled)
-    return { ...base, rows: devices.length > 0 ? [switchRow, ...deviceRows] : [switchRow] }
+  if (!enabled) {
+    const topRows = remoteDesktopRow ? [switchRow, remoteDesktopRow] : [switchRow]
+    return { ...base, rows: devices.length > 0 ? [...topRows, ...deviceRows] : topRows }
+  }
   const direct = group('direct', t('remote.direct.group'))
   // The card draws its rows itself, since the choice decides which rows follow it.
   const relayGroup = group('relay', t('remote.relay.group'), {
@@ -200,6 +213,7 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
+    ...(remoteDesktopRow ? [remoteDesktopRow] : []),
     ...deviceRows,
     {
       id: 'relay',

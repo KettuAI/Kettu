@@ -210,19 +210,25 @@ export class HostMedia implements HostMediaGrants {
     end: number,
   ): ReadableStream<Uint8Array> {
     let next = from
+    let cancelled = false
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         controller.enqueue(new Uint8Array(first))
         if (next > end) controller.close()
       },
       pull: async (controller) => {
+        if (cancelled) return
         const part = await this.part(record, next, Math.min(PART_BYTES, end - next + 1))
+        if (cancelled) return
         if (part.kind !== 'granted' || part.length === 0) {
           throw new Error(t('media.changedOnHost'))
         }
         controller.enqueue(new Uint8Array(part.bytes))
         next += part.length
         if (next > end) controller.close()
+      },
+      cancel: () => {
+        cancelled = true
       },
     })
   }

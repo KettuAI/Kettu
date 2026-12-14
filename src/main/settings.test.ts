@@ -29,6 +29,8 @@ import {
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
 import { readThemeMix } from '@shared/theme-mix'
+import enHostsLocale from '@shared/locales/en/hosts.json'
+import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
 import { extractPortableSettings } from './sync/provider'
@@ -5120,5 +5122,40 @@ describe('appearance effort picker settings', () => {
     expect(legacy.settings.appearance.effortStyle).toBe('harmonic')
     expect(legacy.settings.appearance.effortGlow).toBe(true)
     expect(Object.hasOwn(legacy.settings.appearance, 'effortTriggerBars')).toBe(false)
+  })
+})
+
+describe('Settings › Remote Access Remote Desktop shortcut catalog & locale parity (#5736)', () => {
+  it('registers remote.remote-desktop action entry for macOS and Windows desktop hosts only', () => {
+    const entry = CATALOG['remote.remote-desktop']
+    expect(entry.section).toBe('remote')
+    expect(entry.row).toBe('remote-desktop')
+    expect(entry.part).toBe('desktop')
+    expect(entry.kind).toBe('action')
+
+    const baseCtx = {
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
+    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
+    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
+    expect(entry.on?.({ ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+  })
+
+  it('keeps en and zh-CN locale keys aligned for remote.remoteDesktop and mainRelayRestricted errors', () => {
+    expect(Object.keys(zhSettingsLocale.remote.remoteDesktop).sort()).toEqual(
+      Object.keys(enSettingsLocale.remote.remoteDesktop).sort(),
+    )
+    expect(Object.keys(zhSettingsLocale.remote.remoteDesktop.status).sort()).toEqual(
+      Object.keys(enSettingsLocale.remote.remoteDesktop.status).sort(),
+    )
+    expect(enHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)
+    expect(zhHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)
+    expect(enHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
+    expect(zhHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
   })
 })

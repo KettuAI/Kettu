@@ -130,6 +130,36 @@ export function filePreviewHeaderNoteState(options: {
   }
 }
 
+/**
+ * Default narrow-mode file drawer state when entering the Files workspace: opens the project root
+ * tree immediately when no file tabs are open, and stays collapsed when a file is already open.
+ */
+export function initialFilesNarrowDrawerOpen(hasOpenFiles: boolean): boolean {
+  return !hasOpenFiles
+}
+
+/**
+ * Resolves the narrow file drawer open state across a workspace width measurement or resize.
+ * - Initial measurement (`prevWide === null`): clears the drawer flag in wide mode and preserves
+ *   it in narrow mode (keeping empty-state auto-open and folder reveal requests intact).
+ * - Narrow -> wide: closes the narrow drawer so wide mode uses the docked rail.
+ * - Wide -> narrow: collapses when a file is open to preserve reading space, or preserves the
+ *   visible file tree when no file is open.
+ */
+export function nextFilesDrawerOpenOnWidthChange(options: {
+  prevWide: boolean | null
+  nextWide: boolean
+  drawerOpen: boolean
+  railOpen: boolean
+  hasOpenFiles: boolean
+}): boolean {
+  const { prevWide, nextWide, drawerOpen, railOpen, hasOpenFiles } = options
+  if (prevWide === null) return nextWide ? false : drawerOpen
+  if (prevWide === nextWide) return drawerOpen
+  if (nextWide) return false
+  return !hasOpenFiles && railOpen
+}
+
 /** Read and write byte limit for `path`: 10 MB for HTML files, 1 MB for other text files. */
 export function fileReadLimit(
   path: string,

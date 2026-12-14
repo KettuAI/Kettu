@@ -4,12 +4,14 @@ import type { BotRequest } from '@shared/bots'
 import type { BrowserState } from '@shared/browser'
 import {
   DEFAULT_BOT_BROWSER_WIDTH,
+  defaultBotMemoryDocMode,
   findBotWorkSessionForRepo,
   normalizeBotWorkspaceRelPath,
   resolveBotBrowserButtonState,
   resolveBotBrowserLayout,
   resolveBotFileOpenTarget,
   resolveBotFolderRevealTarget,
+  shouldAnchorBotToastToChatColumn,
   shouldAutoCloseBotBrowserOnState,
   shouldAutoOpenBotBrowserOnState,
 } from './bot-open-targets'
@@ -396,5 +398,90 @@ describe('bot open-target containment & browser visibility (#4660, #4751)', () =
       width: DEFAULT_BOT_BROWSER_WIDTH,
     })
     expect(resolveBotBrowserLayout(760).overlay).toBe(true)
+  })
+})
+
+describe('shouldAnchorBotToastToChatColumn', () => {
+  it('anchors toasts to the chat column when the docked right column or right drawer is open', () => {
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: true,
+        rightDrawerOpen: false,
+        showProfileArea: true,
+        floating: false,
+        dockedOpen: true,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: true,
+        rightDrawerOpen: true,
+        showProfileArea: false,
+        floating: true,
+        dockedOpen: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('waits until the chat column DOM node is mounted before enabling toast anchoring', () => {
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: false,
+        rightDrawerOpen: false,
+        showProfileArea: true,
+        floating: false,
+        dockedOpen: true,
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: false,
+        rightDrawerOpen: true,
+        showProfileArea: false,
+        floating: false,
+        dockedOpen: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('falls back to the full main area when the right column is floating, collapsed, or hidden', () => {
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: true,
+        rightDrawerOpen: false,
+        showProfileArea: true,
+        floating: true,
+        dockedOpen: true,
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: true,
+        rightDrawerOpen: false,
+        showProfileArea: true,
+        floating: false,
+        dockedOpen: false,
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldAnchorBotToastToChatColumn({
+        hasChatCol: true,
+        rightDrawerOpen: false,
+        showProfileArea: false,
+        floating: false,
+        dockedOpen: true,
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('defaultBotMemoryDocMode', () => {
+  it('defaults existing memory entries to preview mode and new entries to edit mode', () => {
+    expect(defaultBotMemoryDocMode('edit')).toBe('preview')
+    expect(defaultBotMemoryDocMode('create')).toBe('edit')
   })
 })

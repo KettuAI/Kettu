@@ -230,6 +230,7 @@ export const ChangesCard = memo(function ChangesCard({
       }),
     [ordered, projectPath, sessionFolders, projectRepositories, repoSummaries, statusHints],
   )
+  const orderedPaths = useMemo(() => ordered.map((change) => change.path), [ordered])
   const undone = undoneLocally || undoneFromEntries
   const busy =
     sessionStatus === 'running' ||
@@ -495,6 +496,7 @@ export const ChangesCard = memo(function ChangesCard({
                 projectPath={projectPath}
                 panelProjectPath={projectPath}
                 groupRoot={singleGroup.repoRoot}
+                contextPaths={orderedPaths}
                 local={local}
                 deleted={deletedOf(change, singleGroup.gitRoot)}
                 counting={!settled}
@@ -565,6 +567,7 @@ function ChangeGroupSection({
 }) {
   const { t } = useTranslation('session')
   const groupDiffs = useMemo(() => group.items.flatMap((item) => item.change.diffs), [group.items])
+  const groupPaths = useMemo(() => group.items.map((item) => item.change.path), [group.items])
   const groupTotals = useDiffStats(groupDiffs)
   const visible: GroupedTurnChange[] = groupOpen ? group.items : group.items.slice(0, SHOWN)
   const hiddenInGroup = group.items.length - SHOWN
@@ -670,6 +673,7 @@ function ChangeGroupSection({
                 projectPath={rowProjectPath}
                 panelProjectPath={projectPath}
                 groupRoot={group.repoRoot}
+                contextPaths={groupPaths}
                 displayPath={item.displayPath}
                 local={isLocalProject(rowProjectPath)}
                 deleted={deletedOf(item.change, group.gitRoot)}
@@ -717,6 +721,7 @@ function ChangeRow({
   projectPath,
   panelProjectPath,
   groupRoot,
+  contextPaths,
   displayPath,
   local,
   deleted,
@@ -729,6 +734,7 @@ function ChangeRow({
   projectPath: string
   panelProjectPath: string
   groupRoot: string | null
+  contextPaths?: readonly string[]
   displayPath?: string
   local: boolean
   deleted: boolean
@@ -770,7 +776,12 @@ function ChangeRow({
       className={cn('ks-file focus-ring', counting && !pages && 'invisible')}
       title={shown}
     >
-      <FileTypeIcon path={change.path} className="size-4" />
+      <FileTypeIcon
+        path={change.path}
+        projectPath={projectPath}
+        contextPaths={contextPaths}
+        className="size-4"
+      />
       <span className="ks-file__name">
         <span className="ks-file__dir">{shown.slice(0, cut)}</span>
         {shown.slice(cut)}

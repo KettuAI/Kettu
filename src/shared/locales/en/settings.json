@@ -3396,6 +3396,23 @@
       "name_web": "The host’s name",
       "description": "What your devices show for it."
     },
+    "remoteDesktop": {
+      "name": "Remote Desktop",
+      "description": "View and control this computer’s screen from your paired devices over an end-to-end encrypted stream.",
+      "keywords": "remote desktop screen share control vnc rdp stream marketplace plugin",
+      "manage": "Manage in Marketplace",
+      "install": "Install in Marketplace",
+      "openAria": "Manage Remote Desktop in Marketplace",
+      "installAria": "Open Marketplace to install Remote Desktop",
+      "status": {
+        "notInstalled": "Not installed · Available in Marketplace › Discover › Plugins",
+        "permissionsRequired": "Permissions required · Grant Screen Recording & Accessibility in Marketplace",
+        "off": "Off · Enable in Marketplace to allow paired devices to view or control this screen",
+        "ready": "Ready · Paired devices can view and control this screen",
+        "connected_one": "Connected · {{count}} viewer active",
+        "connected_other": "Connected · {{count}} viewers active"
+      }
+    },
     "devices": {
       "group": "Devices",
       "emptyTitle": "No devices yet",

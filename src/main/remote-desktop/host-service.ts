@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ComputerHold } from '@shared/computer-use'
+import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
@@ -121,6 +122,14 @@ interface ViewerRecord {
   inFlightSeqs: number[]
   pendingFrame: RemoteDesktopVideoPacket | null
   skippedSinceAck: boolean
+  /** Latest `avcC` config packet cached for replay before recovery keyframes. */
+  lastConfigPacket: RemoteDesktopVideoPacket | null
+  /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
+  needsConfigReplay: boolean
+  /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
+  lastDeliveredWasConfig: boolean
+  /** Deferred `session.start` control frame flushed right after `remoteDesktop.open` responds. */
+  pendingStart: RemoteDesktopHostToPluginControl | null
   closing: boolean
 }
 
@@ -181,6 +190,9 @@ export class RemoteDesktopHostService {
 
   private activeControllerId: string | null = null
   private pluginState: RemoteDesktopPluginState
+  private hasProbedState: boolean
+  private initialProbeInFlight: Promise<boolean> | null = null
+  private probeEpoch = 0
   private lastIndicatorJson: string | null = null
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
@@ -204,8 +216,12 @@ export class RemoteDesktopHostService {
     }
 
     this.pluginState = this.bridge.state
+    this.hasProbedState = this.pluginState.version !== null
     this.unsubBridgeState = this.bridge.onStateChange((state) => {
       this.pluginState = state
+      if (state.version !== null) {
+        this.hasProbedState = true
+      }
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
@@ -235,28 +251,42 @@ export class RemoteDesktopHostService {
           this.runStateListeners.delete(listener)
         }
       },
-      sync: async ({ installed, enabled }) => {
+      sync: async ({ installed, enabled, binaryPath }) => {
         if (!installed || !enabled) {
+          this.probeEpoch++
+          this.initialProbeInFlight = null
           await this.disconnectAll('plugin_stopped')
           await this.bridge.stop()
+          this.hasProbedState = this.bridge.state.version !== null
+        } else {
+          await this.ensureInitialStatusProbed(binaryPath)
         }
         this.broadcastStatus()
       },
       restart: async ({ installed, enabled, binaryPath }) => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
         if (installed && enabled && binaryPath && this.deps.getSettings().enabled) {
-          await this.ensurePluginStarted(binaryPath)
+          await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
         }
         this.broadcastStatus()
       },
       stop: async () => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
       },
       onUninstall: async () => {
+        this.probeEpoch++
+        this.initialProbeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
+        this.hasProbedState = this.bridge.state.version !== null
         this.deps.disableRemoteDesktopSetting?.()
         this.broadcastStatus()
       },
@@ -329,6 +359,11 @@ export class RemoteDesktopHostService {
       }
     }
     this.broadcastStatus()
+    if (next.enabled && !this.hasProbedState) {
+      void this.ensureInitialStatusProbed().then((changed) => {
+        if (changed) this.broadcastStatus()
+      })
+    }
   }
 
   /** Notified by main when Computer Use hold changes. */
@@ -515,6 +550,8 @@ export class RemoteDesktopHostService {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.probeEpoch++
+    this.initialProbeInFlight = null
     await this.disconnectAll('plugin_stopped')
     this.unsubBridgeState?.()
     this.unsubBridgeRunState?.()
@@ -546,8 +583,11 @@ export class RemoteDesktopHostService {
     }
 
     switch (method) {
-      case 'remoteDesktop.status':
+      case 'remoteDesktop.status': {
+        const changed = await this.ensureInitialStatusProbed()
+        if (changed) this.broadcastStatus()
         return this.getStatus()
+      }
 
       case 'remoteDesktop.probePermissions':
         return this.handleProbePermissions()
@@ -650,6 +690,22 @@ export class RemoteDesktopHostService {
         return { paused: viewer.paused }
       }
 
+      case 'remoteDesktop.requestKeyframe': {
+        const record = asRecord(params)
+        const viewerId = requireViewerId(record)
+        const viewer = this.requireOwnedViewer(caller, viewerId)
+        viewer.needsConfigReplay = true
+        // Clear stale RPC backpressure so the recovery keyframe is never wedged behind lost frames.
+        viewer.inFlightSeqs = []
+        viewer.pendingFrame = null
+        viewer.skippedSinceAck = false
+        if (!viewer.dataLaneVideo && viewer.lastConfigPacket !== null) {
+          this.deliverRpcVideoPacket(viewer, viewer.lastConfigPacket)
+        }
+        await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        return { ok: true }
+      }
+
       case 'remoteDesktop.ack': {
         const record = asRecord(params)
         const viewerId = requireViewerId(record)
@@ -716,8 +772,18 @@ export class RemoteDesktopHostService {
       const { id, method, params } = msg
       void this.handleRequest(caller, method, params, entry).then(
         (result) => {
+          const openedViewer =
+            method === 'remoteDesktop.open' &&
+            result &&
+            typeof result === 'object' &&
+            typeof (result as { viewerId?: unknown }).viewerId === 'string'
+              ? this.viewers.get((result as { viewerId: string }).viewerId)
+              : undefined
           if (this.ports.has(entry)) {
             port.send({ type: 'response', id, result })
+            if (openedViewer) this.flushViewerStart(openedViewer)
+          } else if (openedViewer) {
+            void this.closeViewer(openedViewer, 'host_disconnected', false)
           }
         },
         (error) => {
@@ -743,6 +809,10 @@ export class RemoteDesktopHostService {
     request: IncomingLaneRequest,
     channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
   ): Promise<void> {
+    if (request.viaMainRelay === true) {
+      request.reject(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+      return
+    }
     const caller: RemoteDesktopCaller = {
       kind: 'remote',
       deviceId: request.device.id,
@@ -958,6 +1028,7 @@ export class RemoteDesktopHostService {
     if (!plugin.installed || !plugin.binaryPath) return this.getStatus()
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
     this.pluginState = await this.bridge.probe()
+    this.hasProbedState = true
     this.broadcastStatus()
     return this.getStatus()
   }
@@ -980,6 +1051,7 @@ export class RemoteDesktopHostService {
     }
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
     this.pluginState = await this.bridge.requestPermission(permission)
+    this.hasProbedState = true
     this.broadcastStatus()
     return this.getStatus()
   }
@@ -1084,6 +1156,10 @@ export class RemoteDesktopHostService {
       inFlightSeqs: [],
       pendingFrame: null,
       skippedSinceAck: false,
+      lastConfigPacket: null,
+      needsConfigReplay: true,
+      lastDeliveredWasConfig: false,
+      pendingStart: null,
       closing: false,
     }
 
@@ -1118,11 +1194,13 @@ export class RemoteDesktopHostService {
       displayIndex: activeDisplay.index,
       mapPrimaryModifier,
     }
-    try {
-      await pluginStreams.sendControl(startMsg)
-    } catch (error) {
-      await this.closeViewer(viewer, 'plugin_stopped', false)
-      throw error
+    // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
+    // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.
+    viewer.pendingStart = startMsg
+    if (portEntry === null) {
+      queueMicrotask(() => {
+        this.flushViewerStart(viewer)
+      })
     }
 
     this.syncIndicator()
@@ -1257,6 +1335,9 @@ export class RemoteDesktopHostService {
 
     // Release acknowledged frames (cumulative up to `seq`).
     viewer.inFlightSeqs = viewer.inFlightSeqs.filter((s) => s > seq)
+    if (viewer.lastConfigPacket !== null && seq >= viewer.lastConfigPacket.seq) {
+      viewer.needsConfigReplay = false
+    }
 
     if (
       viewer.pendingFrame !== null &&
@@ -1385,6 +1466,8 @@ export class RemoteDesktopHostService {
    */
   private enqueueRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
     if (packet.kind === 'config') {
+      viewer.lastConfigPacket = packet
+      viewer.needsConfigReplay = true
       this.deliverRpcVideoPacket(viewer, packet)
       return
     }
@@ -1404,9 +1487,26 @@ export class RemoteDesktopHostService {
   }
 
   private deliverRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
-    if (packet.kind !== 'config') {
-      viewer.inFlightSeqs.push(packet.seq)
+    if (packet.kind === 'config') {
+      viewer.lastDeliveredWasConfig = true
+      this.emitRpcVideoPacket(viewer, packet)
+      return
     }
+    if (
+      packet.kind === 'key' &&
+      viewer.needsConfigReplay &&
+      viewer.lastConfigPacket !== null &&
+      !viewer.lastDeliveredWasConfig &&
+      packet.seq > viewer.lastConfigPacket.seq + 1
+    ) {
+      this.emitRpcVideoPacket(viewer, viewer.lastConfigPacket)
+    }
+    viewer.lastDeliveredWasConfig = false
+    viewer.inFlightSeqs.push(packet.seq)
+    this.emitRpcVideoPacket(viewer, packet)
+  }
+
+  private emitRpcVideoPacket(viewer: ViewerRecord, packet: RemoteDesktopVideoPacket): void {
     this.emitToViewer(viewer, {
       type: 'remoteDesktop.frame',
       viewerId: viewer.viewerId,
@@ -1419,6 +1519,17 @@ export class RemoteDesktopHostService {
       cursorIncluded: packet.cursorIncluded,
       hardwareEncoded: packet.hardwareEncoded,
       data: packet.payload,
+    })
+  }
+
+  private flushViewerStart(viewer: ViewerRecord): void {
+    const startMsg = viewer.pendingStart
+    if (!startMsg || viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) return
+    viewer.pendingStart = null
+    void viewer.pluginStreams.sendControl(startMsg).catch(() => {
+      if (!viewer.closing) {
+        void this.closeViewer(viewer, 'plugin_stopped', true)
+      }
     })
   }
 
@@ -1521,12 +1632,61 @@ export class RemoteDesktopHostService {
     return viewer
   }
 
+  private async ensureInitialStatusProbed(binaryPathOverride?: string | null): Promise<boolean> {
+    if (this.disposed || !this.deps.supported || this.hasProbedState) return false
+    const plugin = this.deps.getInstalledBinary()
+    const binaryPath = binaryPathOverride ?? plugin.binaryPath
+    if (!plugin.installed || !plugin.enabled || !binaryPath || !this.deps.getSettings().enabled) {
+      return false
+    }
+
+    if (this.initialProbeInFlight) {
+      return this.initialProbeInFlight
+    }
+
+    const epoch = this.probeEpoch
+    const beforeJson = JSON.stringify(this.pluginState)
+    const run = (async (): Promise<boolean> => {
+      try {
+        const startedState = await this.ensurePluginStarted(binaryPath, plugin.version)
+        if (this.disposed || this.probeEpoch !== epoch) return false
+        if (startedState.version === null) {
+          const probedState = await this.bridge.probe()
+          if (this.disposed || this.probeEpoch !== epoch) return false
+          this.pluginState = probedState
+        }
+        this.hasProbedState = true
+        return JSON.stringify(this.pluginState) !== beforeJson
+      } catch (error) {
+        this.log.warn(
+          `Failed to probe initial Remote Desktop status: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return false
+      } finally {
+        if (this.probeEpoch === epoch) {
+          this.initialProbeInFlight = null
+        }
+      }
+    })()
+
+    this.initialProbeInFlight = run
+    return run
+  }
+
   private async ensurePluginStarted(
     binaryPath: string,
     version?: string,
   ): Promise<RemoteDesktopPluginState> {
+    const epoch = this.probeEpoch
     const state = await this.bridge.ensureStarted(binaryPath, version)
-    this.pluginState = state
+    if (!this.disposed && this.probeEpoch === epoch) {
+      this.pluginState = state
+      if (state.version !== null) {
+        this.hasProbedState = true
+      }
+    }
     return state
   }
 

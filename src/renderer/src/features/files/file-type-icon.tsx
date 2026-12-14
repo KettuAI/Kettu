@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { File01Icon, Folder01Icon, FolderOpenIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { resolveThemeFileIcon } from '@shared/theme-icons'
@@ -9,9 +9,26 @@ import { useProtectedContainer } from '@renderer/components/ui/protected-surface
 import { useDark } from '@renderer/hooks/use-dark'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { cn } from '@renderer/lib/utils'
+import { useFilesStore, type ProjectFiles } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
-import { iconId } from './file-icons'
+import { buildMContextIndex, iconId, isAmbiguousMFile, type MContextIndex } from './file-icons'
+import { FileIconProjectContext, ProjectPathContext } from './file-refs'
+
+const projectMContexts = new WeakMap<ProjectFiles, MContextIndex>()
+
+function projectMContextOf(files: ProjectFiles | undefined): MContextIndex | null {
+  if (!files) return null
+  let cached = projectMContexts.get(files)
+  if (!cached) {
+    cached = buildMContextIndex(
+      [...files.paths, ...files.ignored],
+      [...files.folders, ...files.ignoredFolders, ...files.knownFolders],
+    )
+    projectMContexts.set(files, cached)
+  }
+  return cached
+}
 
 type Theme = typeof import('./file-icon-theme')
 
@@ -41,14 +58,29 @@ export function FileTypeIcon({
   path,
   folder = false,
   open = false,
+  projectPath,
+  contextPaths,
   className,
 }: {
   path: string
   folder?: boolean
   open?: boolean
+  projectPath?: string | null
+  contextPaths?: readonly string[]
   className?: string
 }) {
   const protectedContainer = useProtectedContainer()
+  const iconProjectPath = useContext(FileIconProjectContext)
+  const sessionProjectPath = useContext(ProjectPathContext)
+  const effectiveProjectPath = projectPath ?? iconProjectPath ?? sessionProjectPath
+  const ambiguousM = !folder && isAmbiguousMFile(path)
+  const projectFiles = useFilesStore((s) =>
+    ambiguousM && effectiveProjectPath ? s.byProject[effectiveProjectPath] : undefined,
+  )
+  const mContext = useMemo(
+    () => (ambiguousM ? projectMContextOf(projectFiles) : null),
+    [ambiguousM, projectFiles],
+  )
   const loaded = useSyncExternalStore(
     subscribe,
     () => theme,
@@ -91,7 +123,13 @@ export function FileTypeIcon({
   }
 
   const url = loaded?.iconUrl(
-    iconId(loaded.manifest, path, folder ? 'folder' : 'file', { open, light: !dark }),
+    iconId(loaded.manifest, path, folder ? 'folder' : 'file', {
+      open,
+      light: !dark,
+      projectPath: effectiveProjectPath,
+      mContext,
+      contextPaths: ambiguousM ? contextPaths : undefined,
+    }),
   )
   if (!url) {
     return (

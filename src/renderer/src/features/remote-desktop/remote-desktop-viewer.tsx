@@ -31,6 +31,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   avcCodecFromConfig,
+  planRemoteDesktopKeyEvent,
+  RemoteDesktopOpenEventBuffer,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
   type RemoteDesktopControllerInfo,
@@ -48,6 +50,8 @@ import { canShow } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
+import { useCornered } from '@renderer/features/shell/corner'
+import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -68,34 +72,6 @@ interface CursorOverlayState {
   visible: boolean
   shape: RemoteDesktopCursorShape
 }
-
-const CAPTURE_BYPASS_CODES = new Set([
-  'Tab',
-  'Escape',
-  'F1',
-  'F2',
-  'F3',
-  'F4',
-  'F5',
-  'F6',
-  'F7',
-  'F8',
-  'F9',
-  'F10',
-  'F11',
-  'F12',
-  'Space',
-  'Backspace',
-  'Delete',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  'Home',
-  'End',
-  'PageUp',
-  'PageDown',
-])
 
 function supportsWebCodecs(): boolean {
   return typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function'
@@ -200,6 +176,7 @@ function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
 
 export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
   const { t } = useTranslation('remoteDesktop')
+  const cornered = useCornered()
   const desktopHost = useHostsStore((s) =>
     hostId ? (s.status?.hosts?.find((h) => h.id === hostId) ?? null) : null,
   )
@@ -266,6 +243,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const moveRafRef = useRef<number | null>(null)
   const jpegBusyRef = useRef<boolean>(false)
   const composingRef = useRef<boolean>(false)
+  const lastKeyframeReqAtRef = useRef<number>(0)
+  const cancelConnectRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     viewerIdRef.current = viewerId
@@ -329,6 +308,30 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     [hostId],
   )
 
+  const requestFreshKeyframe = useCallback(() => {
+    const id = viewerIdRef.current
+    if (!id) return
+    const now = performance.now()
+    if (now - lastKeyframeReqAtRef.current < 1200) return
+    lastKeyframeReqAtRef.current = now
+    void requestRemoteDesktop(hostId, 'remoteDesktop.requestKeyframe', { viewerId: id }).catch(
+      async () => {
+        // Older hosts without `remoteDesktop.requestKeyframe` re-emit config + keyframe on resume.
+        if (viewerIdRef.current !== id) return
+        try {
+          await requestRemoteDesktop(hostId, 'remoteDesktop.pause', { viewerId: id, paused: true })
+          if (viewerIdRef.current !== id) return
+          await requestRemoteDesktop(hostId, 'remoteDesktop.pause', {
+            viewerId: id,
+            paused: false,
+          })
+        } catch {
+          // Ignore transient recovery failures; the watchdog or subsequent frames will retry.
+        }
+      },
+    )
+  }, [hostId])
+
   const handleVideoFrame = useCallback(
     (event: Extract<RemoteDesktopEvent, { type: 'remoteDesktop.frame' }>) => {
       if (event.viewerId !== viewerIdRef.current) return
@@ -390,6 +393,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             },
             error: () => {
               closeDecoder()
+              requestFreshKeyframe()
             },
           })
           decoder.configure({
@@ -402,6 +406,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           decoderNeedsKeyRef.current = true
         } catch {
           closeDecoder()
+          requestFreshKeyframe()
         }
         return
       }
@@ -409,10 +414,12 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       const decoder = decoderRef.current
       if (!decoder || decoder.state !== 'configured') {
         sendAck(event.seq)
+        requestFreshKeyframe()
         return
       }
       if (decoderNeedsKeyRef.current && event.kind !== 'key') {
         sendAck(event.seq)
+        requestFreshKeyframe()
         return
       }
 
@@ -434,18 +441,27 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         decoderNeedsKeyRef.current = false
       } catch {
         sendAck(event.seq)
+        requestFreshKeyframe()
       }
     },
-    [closeDecoder, drawFrameToCanvas, recordFrameMetrics, sendAck],
+    [closeDecoder, drawFrameToCanvas, recordFrameMetrics, requestFreshKeyframe, sendAck],
   )
 
   // Connect & open viewer session on mount or reconnect.
   useEffect(() => {
     let disposed = false
     let openedId: string | null = null
+    const openBuffer = new RemoteDesktopOpenEventBuffer()
     frameTimestampsRef.current = []
+    lastKeyframeReqAtRef.current = 0
 
-    const unsub = subscribeRemoteDesktop(hostId, (event) => {
+    const cancelConnect = (): void => {
+      disposed = true
+      openBuffer.clear()
+    }
+    cancelConnectRef.current = cancelConnect
+
+    const applyEvent = (event: RemoteDesktopEvent): void => {
       if (disposed) return
       switch (event.type) {
         case 'remoteDesktop.status':
@@ -482,12 +498,19 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         case 'remoteDesktop.closed':
           if (event.viewerId !== viewerIdRef.current) return
           openedId = null
+          viewerIdRef.current = null
+          openBuffer.clear()
           setViewerId(null)
           setClosedReason(event.reason)
           setPhase('closed')
           closeDecoder()
           break
       }
+    }
+
+    const unsub = subscribeRemoteDesktop(hostId, (event) => {
+      if (disposed) return
+      openBuffer.push(event, applyEvent)
     })
 
     const requestedCodec: RemoteDesktopCodec = webCodecsAvailable ? 'h264' : 'jpeg'
@@ -499,6 +522,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     })
       .then((res) => {
         if (disposed) {
+          openBuffer.clear()
           void requestRemoteDesktop(hostId, 'remoteDesktop.close', {
             viewerId: res.viewerId,
           }).catch(() => {})
@@ -506,6 +530,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         }
         openedId = res.viewerId
         viewerIdRef.current = res.viewerId
+        if (canvasRef.current && res.width > 0 && res.height > 0) {
+          canvasRef.current.width = res.width
+          canvasRef.current.height = res.height
+        }
         setViewerId(res.viewerId)
         setMode(res.mode)
         setCodec(res.codec)
@@ -513,12 +541,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         setActiveDisplayIndex(res.activeDisplayIndex)
         setActiveController(res.activeController)
         setPhase('live')
-        if (canvasRef.current && res.width > 0 && res.height > 0) {
-          canvasRef.current.width = res.width
-          canvasRef.current.height = res.height
-        }
+        openBuffer.resolve(res.viewerId, applyEvent)
       })
       .catch((err) => {
+        openBuffer.clear()
         if (disposed) return
         setErrorText(errorMessage(err))
         setPhase('error')
@@ -534,6 +560,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
     return () => {
       disposed = true
+      openBuffer.clear()
+      if (cancelConnectRef.current === cancelConnect) {
+        cancelConnectRef.current = null
+      }
       unsub()
       closeDecoder()
       if (moveRafRef.current !== null) {
@@ -549,6 +579,21 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       }
     }
   }, [hostId, reconnectToken, webCodecsAvailable, handleVideoFrame, closeDecoder])
+
+  // Watchdog: if live without a rendered first frame, ask the host for a fresh config + keyframe.
+  useEffect(() => {
+    if (phase !== 'live' || hasFirstFrame) return
+    const firstTimer = window.setTimeout(() => {
+      if (!document.hidden) requestFreshKeyframe()
+    }, 1500)
+    const retryTimer = window.setTimeout(() => {
+      if (!document.hidden) requestFreshKeyframe()
+    }, 4000)
+    return () => {
+      window.clearTimeout(firstTimer)
+      window.clearTimeout(retryTimer)
+    }
+  }, [phase, hasFirstFrame, requestFreshKeyframe])
 
   // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
   useEffect(() => {
@@ -675,44 +720,48 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   )
 
   const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
-      if (modeRef.current !== 'control') return
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      const hasSystemMod = event.metaKey || event.ctrlKey || event.altKey
-      if (!captureShortcuts && hasSystemMod && (event.code === 'KeyW' || event.code === 'KeyQ')) {
-        return
-      }
-      // Allow native paste handler to forward full clipboard text on Cmd/Ctrl+V when not capturing all shortcuts.
-      if (!captureShortcuts && (event.metaKey || event.ctrlKey) && event.code === 'KeyV') {
-        return
-      }
-      if (captureShortcuts || CAPTURE_BYPASS_CODES.has(event.code) || hasSystemMod) {
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const plan = planRemoteDesktopKeyEvent(
+        'down',
+        {
+          code: event.code,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          isComposing: event.nativeEvent.isComposing,
+          keyCode: event.keyCode,
+        },
+        { mode: modeRef.current, captureShortcuts },
+      )
+      if (plan.intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
-      if (event.code) {
-        sendInput({
-          kind: 'key',
-          code: event.code,
-          action: 'down',
-          modifiers: modifiersOf(event),
-        })
+      if (plan.event) {
+        sendInput(plan.event)
       }
     },
     [captureShortcuts, sendInput],
   )
 
   const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement | HTMLDivElement>) => {
-      if (modeRef.current !== 'control') return
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (event.code) {
-        sendInput({
-          kind: 'key',
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const plan = planRemoteDesktopKeyEvent(
+        'up',
+        {
           code: event.code,
-          action: 'up',
-          modifiers: modifiersOf(event),
-        })
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          isComposing: event.nativeEvent.isComposing,
+          keyCode: event.keyCode,
+        },
+        { mode: modeRef.current },
+      )
+      if (plan.event) {
+        sendInput(plan.event)
       }
     },
     [sendInput],
@@ -746,6 +795,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   )
 
   const handleDisconnect = useCallback(async () => {
+    cancelConnectRef.current?.()
     const id = viewerIdRef.current
     viewerIdRef.current = null
     setViewerId(null)
@@ -858,8 +908,9 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
   return (
     <div className="k-rd-page">
-      <header className="k-rd-header">
-        <div className="k-rd-header__left">
+      <header className="k-rd-header app-region-drag" data-cornered={cornered || undefined}>
+        {cornered && <CornerControlsSpace />}
+        <div className="k-rd-header__left app-region-no-drag">
           <button
             type="button"
             className="k-rd-back"
@@ -876,7 +927,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           </span>
         </div>
 
-        <div className="k-rd-header__right">
+        <div className="k-rd-header__right app-region-no-drag">
           {displays.length > 1 && (
             <Segmented<string>
               size="sm"
@@ -931,7 +982,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           <button
             type="button"
             className="k-rd-disconnect"
-            disabled={phase !== 'live'}
+            disabled={phase === 'closed'}
             onClick={() => void handleDisconnect()}
           >
             <Icon icon={StopCircleIcon} size={13} />
@@ -1011,8 +1062,6 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           onPaste={handlePaste}

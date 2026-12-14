@@ -50,6 +50,8 @@ export interface IncomingLaneRequest {
   readonly device: PairedDevice
   /** 该数据面连接的接入路径：直连或中继。 */
   readonly via: 'direct' | 'relay'
+  /** 是否经由官方保底主中继接入（仅允许会话控制与配置同步，禁止持续视频推流）。 */
+  readonly viaMainRelay?: boolean
   readonly target: LaneTarget
   readonly initWindow: number
   readonly meta?: Record<string, unknown>
@@ -182,6 +184,7 @@ function pluginRouteKey(pluginId: string, channel: string): string {
 export interface HostDataLaneOptions {
   device: PairedDevice
   via: 'direct' | 'relay'
+  viaMainRelay?: boolean
   version: number
   channel: Channel
   transport: Transport
@@ -199,6 +202,7 @@ export interface HostDataLaneOptions {
 export class HostDataLane {
   readonly device: PairedDevice
   readonly via: 'direct' | 'relay'
+  readonly viaMainRelay: boolean
   readonly mux: StreamMux
 
   private readonly channel: Channel
@@ -215,6 +219,7 @@ export class HostDataLane {
   constructor(options: HostDataLaneOptions) {
     this.device = options.device
     this.via = options.via
+    this.viaMainRelay = options.viaMainRelay === true
     this.channel = options.channel
     this.transport = options.transport
     this.router = options.router
@@ -309,6 +314,7 @@ export class HostDataLane {
       streamId: request.streamId,
       device: this.device,
       via: this.via,
+      viaMainRelay: this.viaMainRelay,
       target: request.target,
       initWindow: request.initWindow,
       ...(request.meta !== undefined ? { meta: request.meta } : {}),
@@ -350,6 +356,7 @@ export interface ClientDataLaneOptions {
   hostId: string
   channel: DeviceChannel
   via: Via
+  viaMainRelay?: boolean
   welcome: Welcome
   rateLimited: boolean
   rateLimiter: StreamRateLimiter | null
@@ -366,6 +373,7 @@ export interface ClientDataLaneOptions {
 export class ClientDataLane {
   readonly hostId: string
   readonly via: Via
+  readonly viaMainRelay: boolean
   readonly welcome: Welcome
   readonly rateLimited: boolean
   readonly mux: StreamMux
@@ -383,6 +391,7 @@ export class ClientDataLane {
   constructor(options: ClientDataLaneOptions) {
     this.hostId = options.hostId
     this.via = options.via
+    this.viaMainRelay = options.viaMainRelay === true
     this.welcome = options.welcome
     this.rateLimited = options.rateLimited
     this.channel = options.channel
@@ -551,12 +560,21 @@ export interface OpenDataStreamOptions {
   timeoutMs?: number
   /** 可选取消信号，作用于按需建连与开流握手阶段。 */
   signal?: AbortSignal
+  /** 为 true 时禁止复用或拨号至官方保底主中继（用于视频推流等高带宽流）。 */
+  disallowMainRelay?: boolean
+}
+
+export interface DialDataLaneOptions {
+  /** 为 false 时排除官方保底主中继，仅保留直连/SSH、区域中继节点与自建中继。 */
+  allowMainRelay?: boolean
 }
 
 /** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/`bulk` 中继选路及握手后交付给连接池。 */
 export interface DialedDataLane {
   channel: DeviceChannel
   via: Via
+  /** 是否经由官方保底主中继建立连接。 */
+  viaMainRelay?: boolean
   welcome: Welcome
   /** 是否经由非 `bulk` 官方中继节点回落连接；为 true 时自动启用保守发送限速。 */
   rateLimited: boolean
@@ -568,7 +586,7 @@ export interface DialedDataLane {
 
 export interface ClientDataLanePoolOptions {
   /** 按主机 ID 拨号建立 `role: 'data'` 连接并完成 welcome 验证。 */
-  dial(hostId: string, signal: AbortSignal): Promise<DialedDataLane>
+  dial(hostId: string, signal: AbortSignal, options?: DialDataLaneOptions): Promise<DialedDataLane>
   log: LogFn
   idleMs?: number
   keepalive?: KeepaliveTimings
@@ -578,6 +596,7 @@ export interface ClientDataLanePoolOptions {
 }
 
 interface PendingDial {
+  hostId: string
   controller: AbortController
   promise: Promise<ClientDataLane>
 }
@@ -631,8 +650,9 @@ export class ClientDataLanePool {
       throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted')
     }
 
+    const allowMainRelay = options.disallowMainRelay !== true
     const reused = this.getActiveLane(hostId)
-    if (reused) {
+    if (reused && (allowMainRelay || !reused.viaMainRelay)) {
       try {
         return await reused.openStream(target, meta, options)
       } catch (error) {
@@ -641,15 +661,15 @@ export class ClientDataLanePool {
       }
     }
 
-    const lane = await this.acquireLane(hostId, options.signal)
+    const lane = await this.acquireLane(hostId, options.signal, { allowMainRelay })
     return lane.openStream(target, meta, options)
   }
 
   /** 关闭指定主机的所有数据面连接及进行中的拨号。 */
   closeHost(hostId: string): void {
-    const pending = this.pendingDials.get(hostId)
-    if (pending) {
-      this.pendingDials.delete(hostId)
+    for (const [key, pending] of [...this.pendingDials.entries()]) {
+      if (pending.hostId !== hostId) continue
+      this.pendingDials.delete(key)
       pending.controller.abort(new Error('Host data lane closed'))
     }
     const active = this.activeLanes.get(hostId)
@@ -668,27 +688,36 @@ export class ClientDataLanePool {
   closeAll(): void {
     if (this.closed) return
     this.closed = true
-    for (const hostId of [...this.pendingDials.keys()]) this.closeHost(hostId)
-    for (const hostId of [...this.activeLanes.keys()]) this.closeHost(hostId)
-    for (const hostId of [...this.drainingLanes.keys()]) this.closeHost(hostId)
+    const hostIds = new Set<string>([
+      ...[...this.pendingDials.values()].map((pending) => pending.hostId),
+      ...this.activeLanes.keys(),
+      ...this.drainingLanes.keys(),
+    ])
+    for (const hostId of hostIds) this.closeHost(hostId)
   }
 
-  private async acquireLane(hostId: string, signal?: AbortSignal): Promise<ClientDataLane> {
+  private async acquireLane(
+    hostId: string,
+    signal?: AbortSignal,
+    dialOptions: DialDataLaneOptions = {},
+  ): Promise<ClientDataLane> {
+    const allowMainRelay = dialOptions.allowMainRelay !== false
     const existing = this.getActiveLane(hostId)
-    if (existing) return existing
+    if (existing && (allowMainRelay || !existing.viaMainRelay)) return existing
 
-    let pending = this.pendingDials.get(hostId)
+    const dialKey = allowMainRelay ? hostId : `${hostId}\0no-main`
+    let pending = this.pendingDials.get(dialKey)
     if (!pending) {
       const controller = new AbortController()
-      const promise = this.dialAndWrap(hostId, controller.signal).finally(() => {
-        if (this.pendingDials.get(hostId)?.controller === controller) {
-          this.pendingDials.delete(hostId)
+      const promise = this.dialAndWrap(hostId, controller.signal, dialOptions).finally(() => {
+        if (this.pendingDials.get(dialKey)?.controller === controller) {
+          this.pendingDials.delete(dialKey)
         }
       })
       // 避免单次调用取消后孤立建连失败触发未捕获 Rejection
       promise.catch(() => {})
-      pending = { controller, promise }
-      this.pendingDials.set(hostId, pending)
+      pending = { hostId, controller, promise }
+      this.pendingDials.set(dialKey, pending)
     }
 
     if (!signal) return pending.promise
@@ -713,8 +742,12 @@ export class ClientDataLanePool {
     })
   }
 
-  private async dialAndWrap(hostId: string, signal: AbortSignal): Promise<ClientDataLane> {
-    const dialed = await this.options.dial(hostId, signal)
+  private async dialAndWrap(
+    hostId: string,
+    signal: AbortSignal,
+    dialOptions: DialDataLaneOptions,
+  ): Promise<ClientDataLane> {
+    const dialed = await this.options.dial(hostId, signal, dialOptions)
     if (this.closed || signal.aborted) {
       dialed.channel.close()
       throw new PortRequestError({ code: 'unavailable', message: 'Data lane dial aborted' })
@@ -728,10 +761,12 @@ export class ClientDataLanePool {
       : null
 
     let unsubscribeDrain: (() => void) | null = null
+    const viaMainRelay = dialed.viaMainRelay === true
     const lane = new ClientDataLane({
       hostId,
       channel: dialed.channel,
       via: dialed.via,
+      viaMainRelay,
       welcome: dialed.welcome,
       rateLimited: dialed.rateLimited,
       rateLimiter,
@@ -756,6 +791,15 @@ export class ClientDataLanePool {
       // 握手刚完成中继就已发出 drain：放进排空集合允许首条流正常收尾，同时不再接纳后续新流。
       this.moveToDraining(hostId, lane, false)
     } else {
+      const previous = this.activeLanes.get(hostId)
+      if (previous && previous !== lane) {
+        if (viaMainRelay && !previous.viaMainRelay && !previous.closed && !previous.draining) {
+          // 已有更优的非主中继连接活跃时，不降级覆盖，仅让本次主中继连接服务当前流后自然关闭。
+          this.moveToDraining(hostId, lane, false)
+          return lane
+        }
+        this.moveToDraining(hostId, previous, true)
+      }
       this.activeLanes.set(hostId, lane)
       unsubscribeDrain = dialed.onDrained(() => {
         this.moveToDraining(hostId, lane, true)

@@ -1,6 +1,7 @@
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
@@ -31,6 +32,17 @@ const forbiddenLocalOnly = (method: string): PortError => ({
   code: 'forbidden',
   message: `Method "${method}" is only allowed locally on the host computer`,
 })
+
+const mainRelayRestricted = (): PortError =>
+  portError('restricted', 'remoteDesktop.mainRelayRestricted')
+
+function isRemoteDesktopFrameEvent(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null) return false
+  const message = data as Record<string, unknown>
+  if (message.type !== 'event') return false
+  const event = message.event as Record<string, unknown> | null
+  return event?.type === 'remoteDesktop.frame'
+}
 
 type Request = { type: 'request'; id?: unknown; method: string; params?: unknown }
 
@@ -65,6 +77,8 @@ export interface DeviceRemoteDesktopOptions {
   device: PortDevice
   /** Current network path of the paired device's session (`direct` or `relay`). */
   via(): 'direct' | 'relay'
+  /** True when the paired device's active connection runs over the official primary fallback relay. */
+  viaMainRelay?: () => boolean
   open(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
   send(value: unknown): void
   log: LogFn
@@ -85,6 +99,10 @@ export class DeviceRemoteDesktop {
       this.refuse(request.id, forbiddenLocalOnly(request.method))
       return
     }
+    if (request.method === 'remoteDesktop.open' && this.options.viaMainRelay?.() === true) {
+      this.refuse(request.id, mainRelayRestricted())
+      return
+    }
     if (this.queued.length + this.waiting.size >= MAX_WAITING) {
       this.refuse(request.id, tooMany())
       return
@@ -95,6 +113,16 @@ export class DeviceRemoteDesktop {
     }
     this.queued.push(request)
     if (this.state === 'idle') void this.openPort()
+  }
+
+  /**
+   * Stops any active or opening Remote Desktop session immediately when the paired device
+   * falls back onto the official primary fallback relay.
+   */
+  movedToMainRelay(): void {
+    if (this.state === 'open' || this.state === 'opening') {
+      this.close(mainRelayRestricted())
+    }
   }
 
   close(error: PortError | null): void {
@@ -128,6 +156,9 @@ export class DeviceRemoteDesktop {
       const { type, id } = (data ?? {}) as Record<string, unknown>
       if ((type === 'response' || type === 'error') && typeof id === 'number') {
         this.waiting.delete(id)
+      }
+      if (this.options.viaMainRelay?.() === true && isRemoteDesktopFrameEvent(data)) {
+        return
       }
       this.options.send(forRemoteDesktopChannel(data))
     })
@@ -183,6 +214,10 @@ export function bridgeRemoteDesktopDataLane(
   log: LogFn,
 ): () => void {
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
+    if (request.viaMainRelay === true) {
+      request.reject(mainRelayRestricted())
+      return
+    }
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
       via: request.via,

@@ -9,6 +9,8 @@ import { networkInterfaces } from 'node:os'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
+import { portError } from '@shared/hosts-text'
+import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
@@ -85,6 +87,7 @@ import {
   parseRelayHosts,
   parseRelayInfo,
   relayInfoPath,
+  relayOrigin,
   isOwnRelay,
   relayList,
   trustedRelay,
@@ -141,6 +144,7 @@ import { ClientForwards } from './client-forwards'
 import {
   ClientDataLanePool,
   type ClientDataLane,
+  type DialDataLaneOptions,
   type DialedDataLane,
   type OpenDataStreamOptions,
 } from './data-lane'
@@ -3149,7 +3153,7 @@ export class HostClient {
       options.relay?.regions?.setPreference?.(this.relayPreference)
     }
     this.dataLanes = new ClientDataLanePool({
-      dial: (hostId, signal) => this.dialDataLane(hostId, signal),
+      dial: (hostId, signal, dialOptions) => this.dialDataLane(hostId, signal, dialOptions),
       log: options.log,
       idleMs: options.dataLaneIdleMs,
       keepalive: options.keepalive,
@@ -4469,7 +4473,11 @@ export class HostClient {
     meta?: Record<string, unknown>,
     options?: OpenDataStreamOptions,
   ): Promise<MuxStream> {
-    return this.dataLanes.openDataStream(hostId, target, meta, options)
+    const disallowMainRelay = options?.disallowMainRelay ?? disallowsMainOfficialRelay(target)
+    return this.dataLanes.openDataStream(hostId, target, meta, {
+      ...options,
+      disallowMainRelay,
+    })
   }
 
   /** 返回指定主机当前活跃的客户端数据面连接（未建立或已排空时返回 null）。 */
@@ -4544,13 +4552,16 @@ export class HostClient {
     relay: HostRelay | undefined,
     hostId: string,
     drained: RegionDrained,
-  ): RelayRoute | RelayProblem | null {
+    options?: { allowMainRelay?: boolean },
+  ): RelayRoute | RelayProblem | 'main_relay_restricted' | null {
     const client = this.options.relay
     if (!relay || !client) return null
+    const allowMainRelay = options?.allowMainRelay ?? true
     const own = this.ownRelayFor(relay, hostId, client.main)
     const token = client.token()
     const hasOfficial = relay.urls.some((url) => trustedRelay(url, client.main))
     const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null; bulk: boolean }[] = []
+    let excludedMainRelay = false
 
     if (token && hasOfficial) {
       const seen = new Set<string>()
@@ -4560,6 +4571,10 @@ export class HostClient {
         rtt?: number | null
         bulk?: boolean
       }): void => {
+        if (!allowMainRelay && this.isMainOfficialRelay(region.url)) {
+          excludedMainRelay = true
+          return
+        }
         if (seen.has(region.url)) return
         seen.add(region.url)
         officialEndpoints.push({
@@ -4597,7 +4612,9 @@ export class HostClient {
       ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
       : null
     if (!ownEndpoint && officialEndpoints.length === 0) {
-      return !token && hasOfficial ? 'signed_out' : null
+      if (!token && hasOfficial) return 'signed_out'
+      if (!allowMainRelay && excludedMainRelay) return 'main_relay_restricted'
+      return null
     }
 
     const hostRoute = this.hostRelayRoutePreference(hostId)
@@ -4625,6 +4642,14 @@ export class HostClient {
     return this.relayVia(relay.id, token, endpoints, drained)
   }
 
+  /** 判断中继 URL 是否指向官方保底主中继（`relay.main`）。 */
+  private isMainOfficialRelay(url: string): boolean {
+    const main = this.options.relay?.main
+    if (!main) return false
+    const mainOrigin = relayOrigin(main)
+    return mainOrigin !== null && relayOrigin(url) === mainOrigin
+  }
+
   /** 判断官方中继 origin 是否属于 `bulk: true` 大流量节点。 */
   private isBulkOfficialRelay(url: string, hostId: string): boolean {
     const regions = this.options.relay?.regions
@@ -4642,7 +4667,11 @@ export class HostClient {
    * 为指定主机拨号建立一条独立的 `role: 'data'` Noise_IK 连接并完成 welcome 验证。
    * 选路优先级：SSH > 直连地址（优先窗口） > 官方 `bulk` 中继 / 自建中继 > 常规官方中继（触发温和限速）。
    */
-  private async dialDataLane(hostId: string, signal: AbortSignal): Promise<DialedDataLane> {
+  private async dialDataLane(
+    hostId: string,
+    signal: AbortSignal,
+    dialOptions?: DialDataLaneOptions,
+  ): Promise<DialedDataLane> {
     if (this.stopped) {
       throw new PortRequestError({ code: 'unavailable', message: 'Host client is stopped' })
     }
@@ -4669,11 +4698,18 @@ export class HostClient {
       for (const listener of [...drainListeners]) listener()
     }
 
+    const allowMainRelay = dialOptions?.allowMainRelay ?? true
     const hello: Hello = { ...this.hello(), role: 'data' }
     const route = host.ssh ?? null
     const forward = route ? new SshForward(this.ssh, route) : null
-    const rawRelay = route ? null : this.dataRelayRoute(host.relay, hostId, onRelayDrained)
+    const rawRelay = route
+      ? null
+      : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { allowMainRelay })
     const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+
+    if (addresses.length === 0 && rawRelay === 'main_relay_restricted') {
+      throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+    }
 
     let connectFn: Connect = forward?.connect ?? this.connect
     let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
@@ -4729,6 +4765,9 @@ export class HostClient {
       })
     }
     if (result.kind !== 'open') {
+      if (rawRelay === 'main_relay_restricted') {
+        throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+      }
       const problem = result.relay ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
       throw new PortRequestError({
         code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
@@ -4736,6 +4775,13 @@ export class HostClient {
           ? `Could not open data lane to host ${hostId}: ${problem}`
           : `Host ${hostId} is unreachable for data lane`,
       })
+    }
+
+    const viaMainRelay =
+      'relay' in result.via && !result.via.own && this.isMainOfficialRelay(result.via.relay)
+    if (!allowMainRelay && viaMainRelay) {
+      result.channel.close()
+      throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
     }
 
     let welcome: Welcome
@@ -4762,6 +4808,7 @@ export class HostClient {
     return {
       channel: result.channel,
       via: result.via,
+      viaMainRelay,
       welcome,
       rateLimited,
       alreadyDrained,
@@ -4959,4 +5006,12 @@ function waitDataLaneWelcome(
       )
     })
   })
+}
+
+/**
+ * Returns true when a Data Lane target must never traverse the official primary fallback relay
+ * (continuous video streaming targets such as `sh.kettu.remote-desktop`).
+ */
+export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
+  return target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID
 }
