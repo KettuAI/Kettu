@@ -678,6 +678,65 @@ describe('runMarketCall', () => {
     expect(dir.items[0]?.locales).toEqual(listing.locales)
   })
 
+  it('maps workflow locale name keys to title while preferring explicit title (#5700)', async () => {
+    const rawWorkflowListing = {
+      id: 'wf23456723',
+      handle: 'community',
+      slug: 'code-review',
+      name: 'Code Review',
+      kind: 'workflow',
+      description: 'Review changes safely.',
+      locales: {
+        'zh-CN': {
+          name: '代码审查',
+          description: '安全审查改动。',
+        },
+        ja: {
+          title: 'コードレビュー',
+          name: 'fallback-should-not-win',
+          description: '変更をレビューします。',
+        },
+        ko: {
+          title: '   ',
+          name: '코드 리뷰',
+        },
+        fr: {
+          name: 42,
+        },
+      },
+      visibility: 'public',
+      official: false,
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 3,
+      updatedAt: '2026-12-14T00:00:00Z',
+      mine: false,
+    }
+    const { fetch } = fake((sent) =>
+      sent.url.includes('/directory')
+        ? json(200, { items: [rawWorkflowListing], next: null })
+        : json(200, { listing: rawWorkflowListing }),
+    )
+
+    const listing = await api(fetch).listing('wf23456723')
+    expect(listing.locales).toEqual({
+      'zh-CN': {
+        title: '代码审查',
+        description: '安全审查改动。',
+      },
+      ja: {
+        title: 'コードレビュー',
+        description: '変更をレビューします。',
+      },
+      ko: {
+        title: '코드 리뷰',
+      },
+    })
+
+    const dir = await api(fetch).directory({ kind: 'workflow' })
+    expect(dir.items[0]?.locales).toEqual(listing.locales)
+  })
+
   it('parses theme listings and sanitizes MarketThemeSummary fields', async () => {
     const rawThemeListing = {
       id: 'themeaaa23',

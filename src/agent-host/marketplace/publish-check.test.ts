@@ -414,6 +414,38 @@ steps:
       expect(check.problems).toHaveLength(1)
       expect(check.problems[0]!.message).toMatch(/no Latin letters or digits/)
     })
+
+    it('extracts workflow locales normalized to title and description (#5700)', async () => {
+      const localizedWorkflow = `${WORKFLOW}locales:
+  zh-CN:
+    name: 发布说明
+    description: 根据合入记录整理发布说明，并由你确认。
+    steps:
+      gather: 收集变更
+  en:
+    name: Release Notes
+  ja:
+    steps:
+      gather: 収集
+`
+      await put({ 'workflow.yaml': localizedWorkflow })
+      const check = await checkFolder(root, APP)
+      expect(check.problems).toEqual([])
+      expect(check.locales).toEqual({
+        'zh-CN': {
+          title: '发布说明',
+          description: '根据合入记录整理发布说明，并由你确认。',
+        },
+        en: {
+          title: 'Release Notes',
+        },
+      })
+
+      const plainDir = await put({ 'workflow.yaml': WORKFLOW }, path.join(root, 'plain'))
+      const plainCheck = await checkFolder(plainDir, APP)
+      expect(plainCheck.problems).toEqual([])
+      expect(plainCheck.locales).toBeNull()
+    })
   })
 
   it('reads an MCP server from its server.json, uploading no file but a bundle', async () => {

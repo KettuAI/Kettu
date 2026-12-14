@@ -25,6 +25,7 @@ jobs:
     name: Refresh README contributors wall
     runs-on: ubuntu-24.04
     permissions:
+      checks: read
       contents: write
       # GET /repos/{owner}/{repo}/issues omits standard issues unless issues: read is granted.
       issues: read
@@ -40,6 +41,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: dev
+          # Prefer CONTRIBUTORS_TOKEN over github.token so pushes and PR creation emit events
+          # that trigger required CI checks on dev.
+          token: ${{ secrets.CONTRIBUTORS_TOKEN || github.token }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -60,19 +64,73 @@ jobs:
           fi
       - name: Push branch and open or update pull request
         if: inputs.dry_run != true && steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CONTRIBUTORS_TOKEN || github.token }}
+          HAS_CONTRIBUTORS_TOKEN: ${{ secrets.CONTRIBUTORS_TOKEN != '' }}
         run: |
           branch="chore/update-contributors"
           base_branch="dev"
+          used_custom_token="$HAS_CONTRIBUTORS_TOKEN"
+          token_lacked_write=false
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          existing="$(gh pr list --head "$branch" --base "$base_branch" --state open --json number --jq '.[0].number // empty')"
+          note_ci_trigger_guidance() {
+            if [ "$used_custom_token" = "true" ]; then
+              return
+            fi
+            if [ "$token_lacked_write" = "true" ]; then
+              echo "::warning::CONTRIBUTORS_TOKEN lacked write permission to push or open the pull request; fell back to github.token, so CI will not trigger automatically."
+              {
+                echo "### CI did not trigger automatically"
+                echo ""
+                echo "\`secrets.CONTRIBUTORS_TOKEN\` could not push or open the pull request on \`$GITHUB_REPOSITORY\`, so this run fell back to \`github.token\`. Events created by \`github.token\` do not trigger required \`CI\` workflows on \`$base_branch\`."
+                echo ""
+                echo "- Grant \`CONTRIBUTORS_TOKEN\` **Contents: Read and write** and **Pull requests: Read and write** on \`$GITHUB_REPOSITORY\` (or replace it with a token that has those permissions) so updates trigger \`CI\` automatically."
+                echo "- Until updated, trigger \`CI\` manually by pushing a commit or closing and reopening the PR."
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::CONTRIBUTORS_TOKEN is not configured; fell back to github.token, so CI will not trigger automatically."
+              {
+                echo "### CI did not trigger automatically"
+                echo ""
+                echo "\`secrets.CONTRIBUTORS_TOKEN\` is not configured, so this run fell back to \`github.token\`. GitHub does not trigger downstream workflows (including required \`CI\` checks on \`$base_branch\`) from pushes or pull requests created by \`github.token\`."
+                echo ""
+                echo "- Configure repository secret \`CONTRIBUTORS_TOKEN\` with a fine-grained PAT (or GitHub App token) granted **Contents: Read and write** and **Pull requests: Read and write** on \`$GITHUB_REPOSITORY\` so updates trigger \`CI\` automatically."
+                echo "- Until configured, trigger \`CI\` manually by pushing a commit or closing and reopening the PR."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
 
-          # 先拉取远端分支以提供 --force-with-lease 预期提交；若已有打开中的 PR 且 README 变更完全一致则跳过重复推送。
+          pr_meta="$(GH_TOKEN="$GITHUB_TOKEN" gh pr list --head "$branch" --base "$base_branch" --state open --json number,headRefOid --jq 'if length > 0 then .[0] | "\(.number)\t\(.headRefOid)" else empty end')"
+          existing=""
+          existing_sha=""
+          if [ -n "$pr_meta" ]; then
+            IFS=$'\t' read -r existing existing_sha <<< "$pr_meta"
+          fi
+
+          # Fetch the remote branch for --force-with-lease; skip pushing when an open PR already
+          # has identical README contents and a CI check run on its head commit.
+          missing_ci_check=false
           if git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
             if [ -n "$existing" ] && git diff --quiet "origin/$branch" -- README.md README.zh-CN.md; then
-              echo "Remote branch $branch already has the latest contributors wall"
-              need_push=false
+              ci_runs=""
+              if [ -n "$existing_sha" ]; then
+                ci_runs="$(GH_TOKEN="$GITHUB_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/$existing_sha/check-runs" --jq '[.check_runs[] | select(.name == "CI")] | length' 2>/dev/null || echo "")"
+              fi
+              if [ "$ci_runs" = "0" ]; then
+                missing_ci_check=true
+                if [ "$HAS_CONTRIBUTORS_TOKEN" = "true" ]; then
+                  echo "Existing pull request #$existing has no CI check on $existing_sha; pushing a refreshed commit to trigger CI"
+                  need_push=true
+                else
+                  echo "Existing pull request #$existing has no CI check on $existing_sha, and CONTRIBUTORS_TOKEN is not configured"
+                  need_push=false
+                fi
+              else
+                echo "Remote branch $branch already has the latest contributors wall"
+                need_push=false
+              fi
             else
               need_push=true
             fi
@@ -80,40 +138,94 @@ jobs:
             need_push=true
           fi
 
+          push_branch() {
+            local use_fallback="$1"
+            local -a push_args=(push)
+            if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+              local expected_sha
+              expected_sha="$(git rev-parse "refs/remotes/origin/$branch")"
+              push_args+=("--force-with-lease=refs/heads/$branch:$expected_sha")
+            fi
+            push_args+=(origin "HEAD:refs/heads/$branch")
+            if [ "$use_fallback" = "true" ]; then
+              git config --local --unset-all "http.${GITHUB_SERVER_URL}/.extraheader" || true
+              local fallback_auth
+              fallback_auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+              git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $fallback_auth" "${push_args[@]}" 2>&1
+            else
+              git "${push_args[@]}" 2>&1
+            fi
+          }
+
           if [ "$need_push" = true ]; then
             git checkout -B "$branch"
             git add README.md README.zh-CN.md
             git commit -m "docs(readme): refresh community contributors wall"
-            if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-              expected_sha="$(git rev-parse "refs/remotes/origin/$branch")"
-              git push --force-with-lease="refs/heads/$branch:$expected_sha" origin "HEAD:refs/heads/$branch"
-            else
-              git push origin "HEAD:refs/heads/$branch"
+            set +e
+            push_output="$(push_branch false)"
+            push_status=$?
+            set -e
+            if [ "$push_status" -ne 0 ] && [ "$HAS_CONTRIBUTORS_TOKEN" = "true" ] && grep -qiE '403|permission.*denied|write access.*not granted|resource not accessible' <<< "$push_output"; then
+              echo "$push_output" >&2
+              used_custom_token=false
+              token_lacked_write=true
+              set +e
+              push_output="$(push_branch true)"
+              push_status=$?
+              set -e
             fi
+            if [ "$push_status" -ne 0 ]; then
+              echo "$push_output" >&2
+              exit "$push_status"
+            fi
+            echo "$push_output"
           fi
 
           if [ -n "$existing" ]; then
             echo "Updated existing pull request #$existing"
             echo "Updated existing pull request #$existing on \`$branch\`." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$need_push" = true ] || [ "$missing_ci_check" = true ]; then
+              note_ci_trigger_guidance
+            fi
             exit 0
           fi
 
+          create_pr() {
+            local token="$1"
+            GH_TOKEN="$token" gh pr create \
+              --base "$base_branch" \
+              --head "$branch" \
+              --title "docs(readme): refresh contributors wall" \
+              --body "Automatically refreshes the contributors avatar wall in README.md and README.zh-CN.md ranked by contribution score across all public Kettu ecosystem repositories (Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes)." 2>&1
+          }
+
           set +e
-          pr_output="$(gh pr create \
-            --base "$base_branch" \
-            --head "$branch" \
-            --title "docs(readme): refresh contributors wall" \
-            --body "Automatically refreshes the contributors avatar wall in README.md and README.zh-CN.md ranked by contribution score across all public Kettu ecosystem repositories (Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes)." 2>&1)"
+          if [ "$used_custom_token" = "true" ]; then
+            pr_output="$(create_pr "$GH_TOKEN")"
+          else
+            pr_output="$(create_pr "$GITHUB_TOKEN")"
+          fi
           pr_status=$?
           set -e
+
+          if [ "$pr_status" -ne 0 ] && [ "$used_custom_token" = "true" ] && grep -qiE '403|resource not accessible|not accessible by personal access token|must have push access|permission.*denied' <<< "$pr_output"; then
+            echo "$pr_output" >&2
+            used_custom_token=false
+            token_lacked_write=true
+            set +e
+            pr_output="$(create_pr "$GITHUB_TOKEN")"
+            pr_status=$?
+            set -e
+          fi
 
           if [ "$pr_status" -eq 0 ]; then
             echo "$pr_output"
             echo "Opened pull request: $pr_output" >> "$GITHUB_STEP_SUMMARY"
+            note_ci_trigger_guidance
             exit 0
           fi
 
-          # 当仓库未允许 GitHub Actions 创建或批准 PR 时，保留已推送分支并给出手动建 PR 引导。
+          # When Actions is not permitted to open PRs, keep the pushed branch and guide manual creation.
           if grep -qi 'not permitted to create or approve pull requests' <<< "$pr_output"; then
             compare_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$base_branch...$branch?expand=1"
             echo "::warning::Pushed updated contributors wall to $branch, but GitHub Actions is not permitted to create pull requests. Open the PR at $compare_url or enable 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
@@ -125,6 +237,7 @@ jobs:
               echo "- [Create pull request from \`$branch\`]($compare_url)"
               echo "- To let this workflow open PRs automatically, enable **Allow GitHub Actions to create and approve pull requests** in **Settings > Actions > General > Workflow permissions**."
             } >> "$GITHUB_STEP_SUMMARY"
+            note_ci_trigger_guidance
             exit 0
           fi
 
