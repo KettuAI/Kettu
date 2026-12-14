@@ -3029,6 +3029,8 @@ export interface HostContract {
   'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
   'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
+  // Permanently dismisses a recovered `turn_failed` notice entry and broadcasts the update.
+  'sessions.dismissNotice': { params: { sessionId: string; entryId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
   // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
   // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
@@ -4428,6 +4430,7 @@ export const HOST_METHODS = [
   'sessions.cancelContinue',
   'sessions.resumeInterrupted',
   'sessions.dismissInterrupted',
+  'sessions.dismissNotice',
   'sessions.rewind',
   'sessions.putBack',
   'sessions.previewUndoTurn',

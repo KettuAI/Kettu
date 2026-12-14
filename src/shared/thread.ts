@@ -1269,6 +1269,8 @@ export type ThreadEntry =
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      /** True when the user permanently dismissed a recovered `turn_failed` notice. */
+      dismissed?: boolean
     }
   | {
       kind: 'compaction'
@@ -3189,6 +3191,7 @@ function turnEndedOn(
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) return notice && { notice, prompt: entry }
     if (notice) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     if (entry.kind === 'notice' && entry.cause && causes.includes(entry.cause)) notice = entry
     // A retry runs under the same prompt, so work after the notice means it went through.
     else if (entry.kind !== 'notice' && entry.kind !== 'git') return null
@@ -3220,6 +3223,7 @@ export function trailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) return null
     if (notice) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     if (
       entry.kind === 'notice' &&
       entry.cause &&
@@ -3256,6 +3260,7 @@ export function lastVisibleEntry(state: Pick<ThreadState, 'order' | 'byId'>): Th
     if (!entry) continue
     if (entry.kind === 'plan') continue
     if (entry.kind === 'user' && entry.approval) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     return entry
   }
   return null
@@ -3280,13 +3285,72 @@ export function trailingSameErrorNotice(
   return existing === expected ? entry : null
 }
 
-/** 倒序查找线程中最后一条错误级别（`severity === 'error'`）的提示卡。 */
+/** 倒序查找线程中最后一条未关闭的错误级别（`severity === 'error'`）提示卡。 */
 export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
-    if (entry?.kind === 'notice' && entry.severity === 'error') return entry
+    if (entry?.kind === 'notice' && entry.severity === 'error' && !entry.dismissed) return entry
   }
   return null
+}
+
+/** Presentation state of a `turn_failed` notice entry. */
+export type TurnFailedNoticeState = 'active' | 'recovered' | 'dismissed'
+
+const TURN_ENDING_NOTICE_CAUSES: ReadonlySet<NonNullable<Notice['cause']>> = new Set([
+  'agent_stopped',
+  'out_of_credit',
+  'turn_failed',
+  'protocol_conversion_failed',
+  'update_resume_blocked',
+])
+
+/**
+ * Returns the trailing unrecovered `turn_failed` notice at the end of a thread, or `null` when
+ * subsequent user input, agent output, tool/thought/turn_end work, or another terminal notice
+ * followed it. Trailing `git` events, dismissed notices, and non-causal notices do not mark the
+ * failure recovered, matching `turnEndedOn`.
+ */
+export function trailingTurnFailedNotice(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+): Notice | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'notice') {
+      if (entry.dismissed) continue
+      if (entry.cause === 'turn_failed') return entry
+      if (entry.cause && TURN_ENDING_NOTICE_CAUSES.has(entry.cause)) return null
+      continue
+    }
+    if (entry.kind === 'git') continue
+    return null
+  }
+  return null
+}
+
+/**
+ * Classifies a `turn_failed` notice as still trailing/active (`'active'`), recovered or superseded
+ * by subsequent activity (`'recovered'`), or permanently dismissed (`'dismissed'`). Returns `null`
+ * when `entryId` is missing or not a `turn_failed` notice.
+ */
+export function turnFailedNoticeState(
+  state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
+  entryId: string,
+): TurnFailedNoticeState | null {
+  if (!state) return null
+  const entry = state.byId[entryId]
+  if (entry?.kind !== 'notice' || entry.cause !== 'turn_failed') return null
+  if (entry.dismissed) return 'dismissed'
+  return trailingTurnFailedNotice(state)?.id === entryId ? 'active' : 'recovered'
+}
+
+/** Whether a notice entry can be permanently dismissed via `sessions.dismissNotice`. */
+export function canDismissTurnFailedNotice(
+  state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
+  entryId: string,
+): boolean {
+  return turnFailedNoticeState(state, entryId) === 'recovered'
 }
 
 /** 分页截断导致起始用户消息在页外时，供失败卡片重试按钮使用的稳定空内容引用。 */
@@ -3999,7 +4063,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.cause === 'update_resume_blocked') &&
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
-        (value.configWarning === undefined || isConfigWarningDetail(value.configWarning))
+        (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean')
       )
     case 'compaction':
       return typeof value.status === 'string' && typeof value.summary === 'string'

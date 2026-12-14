@@ -12,6 +12,7 @@ import {
   harnessOf,
   type AgentId,
   type ConfigOption,
+  type PatchBatch,
   type StopReason,
   type ThreadEntry,
   type TurnUsage,
@@ -29771,6 +29772,347 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       cause: 'turn_failed',
       description: 'stream interrupted mid-reply',
     })
+  })
+})
+
+describe('dismissNotice for recovered turn_failed cards (#5765)', () => {
+  it('validates eligibility, persists dismissal, broadcasts across watchers, and survives cold reopen and replay', async () => {
+    const repo = path.join(dir, 'repo-5765-dismiss')
+    await mkdir(repo, { recursive: true })
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+      putOrigin: async () => {},
+    }
+
+    let registeredTarget: SessionTarget | null = null
+    let shouldFail = true
+    const patchEvents: Array<{ batch: PatchBatch; ports: string[] }> = []
+    const capabilities = {
+      resumeSession: false,
+      loadSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: SessionTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-5765', config: [] }),
+      loadSession: async () => {
+        if (registeredTarget) {
+          registeredTarget.apply({
+            patches: [
+              { op: 'thread.reset' },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'user',
+                  id: 'e:replayed-u1',
+                  content: [{ type: 'text', text: 'do the task' }],
+                },
+              },
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: 'e:replayed-a1',
+                  markdown: 'Retry succeeded',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        return { config: [] }
+      },
+      prompt: async () => {
+        if (shouldFail) throw new Error('temporary 503')
+        if (registeredTarget) {
+          const id = registeredTarget.context().nextId()
+          registeredTarget.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id,
+                  markdown: 'Retry succeeded',
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const makeManager = () =>
+      manager(
+        {},
+        {
+          threads,
+          timings: { flushMs: 0, checkpointMs: 5 },
+          events: {
+            patches: (batch, ports) => {
+              patchEvents.push({ batch, ports: [...ports] })
+            },
+          },
+          agents: {
+            name: () => 'Claude Code',
+            has: () => true,
+            isDisabled: () => false,
+            status: () => ({ state: 'ready', capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+
+    const first = makeManager()
+    await first.sessions.load()
+
+    const created = await first.sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'do the task' }],
+    })
+    const sid = created.id
+    first.sessions.watch(sid, 'win-desktop')
+    first.sessions.watch(sid, 'paired-phone')
+
+    await vi.waitFor(() => {
+      expect(first.sessions.summary(sid).lastTurn?.reason).toBe('failed')
+    })
+
+    const initialEntries = (await first.sessions.snapshot(sid)).entries
+    const failedNotice = initialEntries.find(
+      (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> =>
+        entry.kind === 'notice' && entry.cause === 'turn_failed',
+    )
+    expect(failedNotice).toBeDefined()
+
+    // 1. Trailing unrecovered turn_failed notice cannot be dismissed; missing entry throws not_found.
+    await expect(first.sessions.dismissNotice(sid, failedNotice!.id)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(first.sessions.dismissNotice(sid, 'e:missing')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+
+    // 2. Retry succeeds -> notice becomes recovered and can be dismissed.
+    shouldFail = false
+    await first.sessions.retry(sid)
+    await vi.waitFor(() => {
+      expect(first.sessions.summary(sid).status).toBe('ready')
+      expect(first.sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+    })
+
+    patchEvents.length = 0
+    await first.sessions.dismissNotice(sid, failedNotice!.id)
+    await vi.waitFor(() => {
+      expect(
+        patchEvents.some(
+          (item) =>
+            item.ports.includes('win-desktop') &&
+            item.ports.includes('paired-phone') &&
+            item.batch.patches.some(
+              (p) =>
+                p.op === 'entry.update' &&
+                p.id === failedNotice!.id &&
+                'dismissed' in p.changes &&
+                p.changes.dismissed === true,
+            ),
+        ),
+      ).toBe(true)
+    })
+
+    // 3. Repeated dismiss is idempotent and emits no duplicate error or patch.
+    const countBeforeRepeat = patchEvents.length
+    await first.sessions.dismissNotice(sid, failedNotice!.id)
+    expect(patchEvents.length).toBe(countBeforeRepeat)
+
+    await first.sessions.flush()
+    first.sessions.shutdown()
+
+    // 4. After restart, reopening the session preserves dismissed: true from storage.
+    const second = makeManager()
+    await second.sessions.load()
+    const reopened = await second.sessions.open(sid)
+    const persistedNotice = reopened.entries.find((entry) => entry.id === failedNotice!.id)
+    expect(persistedNotice).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+
+    // 5. Re-attaching via loadSession replay (ReplayKeeper) keeps the dismissed flag intact.
+    await second.sessions.attachEarly(sid)
+    const afterReplayNotice = (await second.sessions.snapshot(sid)).entries.find(
+      (entry) => entry.id === failedNotice!.id,
+    )
+    expect(afterReplayNotice).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+
+    // 6. Cold-stored (non-live) session supports dismissing a recovered notice and refuses trailing active ones.
+    const coldId = 'sess-cold-5765'
+    const baseNow = Date.now()
+    const coldRecoveredNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:cold-recovered',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'upstream 502',
+      cause: 'turn_failed',
+      after: 'e:cold-u1',
+    }
+    const coldActiveNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:cold-active',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'upstream 503',
+      cause: 'turn_failed',
+      after: 'e:cold-u2',
+    }
+    storedThreads.set(coldId, {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-cold-5765' },
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'e:cold-u1', content: [{ type: 'text', text: 'first' }] },
+        },
+        { pos: 1, entry: coldRecoveredNotice },
+        {
+          pos: 2,
+          entry: {
+            kind: 'agent',
+            id: 'e:cold-a1',
+            markdown: 'Recovered',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 3,
+          entry: { kind: 'user', id: 'e:cold-u2', content: [{ type: 'text', text: 'second' }] },
+        },
+        { pos: 4, entry: coldActiveNotice },
+      ],
+      setAside: [],
+    })
+    const existingIndex = await second.file.load()
+    second.file.save({
+      version: 1,
+      sessions: [
+        ...existingIndex.sessions,
+        {
+          id: coldId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-cold-5765',
+          projectPath: repo,
+          title: 'Cold session',
+          createdAt: baseNow,
+          updatedAt: baseNow,
+          lastViewedAt: baseNow,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await second.file.flush()
+
+    const third = makeManager()
+    await third.sessions.load()
+    const coldSnapBefore = await third.sessions.open(coldId)
+    third.sessions.watch(coldId, 'cold-win')
+    third.sessions.watch(coldId, 'cold-phone')
+
+    await expect(third.sessions.dismissNotice(coldId, 'e:cold-active')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    patchEvents.length = 0
+    await third.sessions.dismissNotice(coldId, 'e:cold-recovered')
+    expect(patchEvents).toContainEqual({
+      batch: {
+        sessionId: coldId,
+        seq: coldSnapBefore.seq + 1,
+        patches: [{ op: 'entry.update', id: 'e:cold-recovered', changes: { dismissed: true } }],
+      },
+      ports: ['cold-win', 'cold-phone'],
+    })
+
+    const coldSnapAfter = await third.sessions.open(coldId)
+    expect(coldSnapAfter.entries.find((e) => e.id === 'e:cold-recovered')).toMatchObject({
+      kind: 'notice',
+      cause: 'turn_failed',
+      dismissed: true,
+    })
+    expect(coldSnapAfter.entries.find((e) => e.id === 'e:cold-active')).not.toHaveProperty(
+      'dismissed',
+      true,
+    )
+    third.sessions.shutdown()
+    second.sessions.shutdown()
   })
 })
 

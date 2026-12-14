@@ -88,6 +88,7 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.kind === 'plan') return 'n'
   if (entry.kind === 'compaction') return 'p'
   if (entry.kind === 'memory') return isMemoryStep(entry) ? 'm' : 'o'
+  if (entry.kind === 'notice' && entry.dismissed) return 'd'
   if (isStepInfoNotice(entry)) return 'i'
   // A question, a plan and an MCP server's request are the user's to answer, never folded work.
   if (

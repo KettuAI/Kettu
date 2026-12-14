@@ -141,8 +141,8 @@ export function BoardStatusRow({
         </span>
       ) : (
         issue.labels.slice(0, 2).map((label) => (
-          <span key={label.name} className="kb-sub-tag">
-            {label.name}
+          <span key={label.name} className="kb-sub-tag" title={label.name}>
+            <span className="kb-sub-tag__text">{label.name}</span>
           </span>
         ))
       )}
@@ -164,7 +164,11 @@ export function BoardStatusRow({
     </>
   ) : stack ? (
     <>
-      {stack.base && <code className="kb-sub-code">{`→ ${stack.base}`}</code>}
+      {stack.base && (
+        <code className="kb-sub-code" title={`→ ${stack.base}`}>
+          {`→ ${stack.base}`}
+        </code>
+      )}
       {entry.updatedAt > 0 && (
         <>
           {stack.base && (

@@ -84,7 +84,11 @@ function turnEnding(state: ThreadState | null | undefined): Ending {
       if (entry.stopReason === 'cancelled') return NO_ENDING
       return { kind: 'ended', stopReason: entry.stopReason, durationMs: entry.durationMs }
     }
-    if (entry.kind === 'notice' && (entry.cause || entry.severity === 'error')) {
+    if (
+      entry.kind === 'notice' &&
+      !entry.dismissed &&
+      (entry.cause || entry.severity === 'error')
+    ) {
       return { ...NO_ENDING, kind: 'failed' }
     }
     if (!AFTER_END.has(entry.kind)) return NO_ENDING

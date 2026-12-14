@@ -294,6 +294,7 @@ import {
   toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
+  turnFailedNoticeState,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   stripToolOutputMeta,
@@ -11917,6 +11918,70 @@ export class SessionManager {
     if (entry.dismissed) return
     this.emit(live, [{ op: 'entry.update', id: entryId, changes: { dismissed: true } }])
     this.persist(live)
+  }
+
+  /**
+   * Permanently dismisses a recovered `turn_failed` notice entry, persisting `dismissed: true`
+   * and broadcasting `entry.update` to all watching windows and paired devices. Rejects missing
+   * entries, non-`turn_failed` notices, and trailing unrecovered failure cards.
+   */
+  async dismissNotice(sessionId: string, entryId: string): Promise<void> {
+    const record = this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      if (!(entryId in live.thread.byId) && this.leftOut(live) > 0) {
+        await this.ensureWhole(live)
+      }
+      const current = this.live.get(sessionId)
+      if (!current) return this.dismissNotice(sessionId, entryId)
+      const existing = current.thread.byId[entryId]
+      if (!existing) throw notFound(t('hostError.noticeNotFound'))
+      const state = turnFailedNoticeState(current.thread, entryId)
+      if (state === 'dismissed') return
+      if (state !== 'recovered') {
+        throw new HostError('conflict', t('hostError.noticeCannotDismiss'))
+      }
+      this.emit(current, [{ op: 'entry.update', id: entryId, changes: { dismissed: true } }])
+      this.persist(current)
+      if (!this.stopped && !current.closing) this.checkpoint(current)
+      return
+    }
+
+    if (!this.deps.threads) throw notFound(t('hostError.noticeNotFound'))
+    const stored = await this.readThread(record)
+    if (this.live.has(sessionId)) return this.dismissNotice(sessionId, entryId)
+    if (!stored) throw notFound(t('hostError.noticeNotFound'))
+    const order: string[] = []
+    const byId: Record<string, ThreadEntry> = {}
+    let target: PositionedEntry | null = null
+    for (const item of stored.entries) {
+      order.push(item.entry.id)
+      byId[item.entry.id] = item.entry
+      if (item.entry.id === entryId) target = item
+    }
+    if (!target) throw notFound(t('hostError.noticeNotFound'))
+    const state = turnFailedNoticeState({ order, byId }, entryId)
+    if (state === 'dismissed') return
+    if (state !== 'recovered' || target.entry.kind !== 'notice') {
+      throw new HostError('conflict', t('hostError.noticeCannotDismiss'))
+    }
+    await this.deps.threads.write(record.id, {
+      head: stored.head,
+      entries: [{ pos: target.pos, entry: { ...target.entry, dismissed: true } }],
+    })
+    const ports = this.watchers.get(sessionId)
+    if (ports && ports.size > 0) {
+      const seq = (this.seqs.get(sessionId) ?? 0) + 1
+      this.seqs.set(sessionId, seq)
+      this.deps.events.patches(
+        {
+          sessionId,
+          seq,
+          patches: [{ op: 'entry.update', id: entryId, changes: { dismissed: true } }],
+        },
+        [...ports],
+      )
+    }
   }
 
   /**

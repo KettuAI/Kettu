@@ -1708,6 +1708,14 @@
       "details": "详情",
       "copy": "复制原始信息"
     },
+    "turnFailedRecovered": {
+      "summary": "上一轮曾出错，已恢复",
+      "expand": "展开详情",
+      "collapse": "收起详情",
+      "dismiss": "永久关闭此提示",
+      "dismissFailed": "没能关闭错误提示",
+      "copy": "复制错误信息"
+    },
     "configWarning": {
       "title": "Codex 配置警告",
       "impact": {
