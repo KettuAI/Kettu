@@ -59,6 +59,7 @@ import {
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
+  relayOrigin,
   relayTokenFamily,
   type HostRelay,
 } from '@shared/remote/relay'
@@ -849,6 +850,7 @@ export function startRemoteHost(
     if (present !== null) notifications?.setPresent(present)
     const relay = new RelaySwitch(() => {
       if (!relayKey || !relayId || !relayUrl) return null
+      const mainRelayOrigin = relayOrigin(relayUrl)
       const host = new RelayHost({
         main: relayUrl,
         id: relayId,
@@ -857,11 +859,16 @@ export function startRemoteHost(
         fetchInfo: fetchRelayInfo,
         // Each device the relay joins is a connection like a direct one, which may also ask to be
         // added as a device of the account.
-        accepted: (socket) =>
+        accepted: (socket, origin) => {
+          const acceptedVia =
+            mainRelayOrigin !== null && relayOrigin(origin) === mainRelayOrigin
+              ? 'main-relay'
+              : 'relay'
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, 'relay'),
+            (transport) => server.accept(transport, acceptedVia),
             () => {},
-          ),
+          )
+        },
         profile: () =>
           discovery.on
             ? hostProfile(staticKey.publicKey, server.options.host.name, platform)

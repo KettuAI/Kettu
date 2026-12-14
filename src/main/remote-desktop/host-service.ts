@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ComputerHold } from '@shared/computer-use'
+import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
@@ -743,6 +744,10 @@ export class RemoteDesktopHostService {
     request: IncomingLaneRequest,
     channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
   ): Promise<void> {
+    if (request.viaMainRelay === true) {
+      request.reject(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+      return
+    }
     const caller: RemoteDesktopCaller = {
       kind: 'remote',
       deviceId: request.device.id,

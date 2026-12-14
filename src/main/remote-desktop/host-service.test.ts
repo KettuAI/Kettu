@@ -1061,4 +1061,51 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       await realBridge.dispose()
     }
   }, 20_000)
+
+  it('rejects rd/video and rd/control Data Lane requests arriving over the primary fallback relay', async () => {
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge: new MockPluginBridge(),
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+    const device: PairedDevice = {
+      id: '77777777777777777777777777777777',
+      publicKey: '',
+      name: 'Remote Laptop',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+      addedAt: 0,
+      lastConnectedAt: Date.now(),
+      account: null,
+    }
+
+    for (const channel of [REMOTE_DESKTOP_VIDEO_CHANNEL, REMOTE_DESKTOP_CONTROL_CHANNEL] as const) {
+      let rejected: unknown = null
+      await router.dispatch({
+        streamId: 1,
+        device,
+        via: 'relay',
+        viaMainRelay: true,
+        target: { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+        initWindow: 262_144,
+        accept: () => {
+          throw new Error(`Expected ${channel} over main-relay to be rejected`)
+        },
+        reject: (err) => {
+          rejected = err
+        },
+      })
+      expect(rejected).toMatchObject({ code: 'restricted' })
+    }
+
+    offLane()
+    await service.dispose()
+  })
 })
