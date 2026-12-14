@@ -36,6 +36,7 @@ import grokSvg from '@lobehub/icons-static-svg/icons/xai.svg?raw'
 import mimoSvg from '@lobehub/icons-static-svg/icons/xiaomimimo.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
+import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 
 export type BrandAsset =
@@ -55,6 +56,7 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   grok: { kind: 'inline', svg: grokSvg },
   groq: { kind: 'inline', svg: groqSvg },
   hunyuan: { kind: 'img', src: hunyuanUrl },
+  infistar: { kind: 'img', src: infistarUrl, tile: true },
   kimi: { kind: 'inline', svg: kimiSvg },
   lmstudio: { kind: 'inline', svg: lmstudioSvg },
   longcat: { kind: 'inline', svg: longcatSvg },
@@ -118,6 +120,8 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   zai: 'zhipu',
   zeroone: 'yi',
   'zhipu-coding': 'zhipu',
+  'infistar-ai': 'infistar',
+  'infistar-cc': 'infistar',
   'yuyu-api': 'yuyu',
 }
 

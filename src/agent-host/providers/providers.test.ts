@@ -466,10 +466,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 44-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 44-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 45-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 45-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(44)
+    expect(manifest.presets.length).toBe(45)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })
@@ -484,6 +484,21 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(yuyu?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
       { id: 'cn', chat: 'https://www.anzhiyu.com/v1' },
       { id: 'cf', chat: 'https://cf.anzhiyu.com/v1' },
+    ])
+    const infistar = manifest.presets.find((p) => p.id === 'infistar')
+    expect(infistar?.category).toBe('partner')
+    expect(infistar?.balance).toEqual({ reader: 'new-api' })
+    expect(infistar?.keyUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.dashboardUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.endpoints).toEqual({
+      anthropic: 'https://infistar.cc',
+      chat: 'https://infistar.cc/v1',
+      responses: 'https://infistar.cc/v1',
+      gemini: 'https://infistar.cc/v1beta',
+    })
+    expect(infistar?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'cn', chat: 'https://infistar.cc/v1' },
+      { id: 'global', chat: 'https://infistar.ai/v1' },
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
