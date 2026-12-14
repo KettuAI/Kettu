@@ -1948,9 +1948,11 @@ export class SessionTools {
   private async resolveRemoteHost(
     host: string | null | undefined,
     requireOnline = true,
+    caller?: Caller,
   ): Promise<HostBridgeTarget | null> {
     if (host === undefined || host === null) return null
-    const lower = host.trim().toLowerCase()
+    const clean = host.trim()
+    const lower = clean.toLowerCase()
     if (lower === '' || lower === 'local' || lower === 'self' || lower === 'this') return null
     if (!this.deps.dispatcher) {
       throw new SessionToolError(
@@ -1962,7 +1964,45 @@ export class SessionTools {
     try {
       resolved = await this.deps.dispatcher.resolveHost(host)
     } catch (error) {
-      mapHostError(error)
+      // If the host bridge timed out on a cold dispatcher cache for a Bot caller, fall back to
+      // BotManager's target list (which preserves known paired hosts on discovery timeout).
+      const botId = caller && !caller.external ? this.callerBot(caller) : null
+      if (
+        botId &&
+        this.deps.botTargets &&
+        error instanceof HostError &&
+        error.code === 'not_found'
+      ) {
+        const botTargets = await this.deps.botTargets(botId, caller!.sessionId).catch(() => null)
+        const matched =
+          botTargets?.find((item) => item.hostId === clean) ??
+          botTargets?.find((item) => item.name.trim().toLowerCase() === lower)
+        if (matched) {
+          if (matched.self) return null
+          resolved = {
+            hostId: matched.hostId,
+            name: matched.name,
+            platform: matched.platform,
+            online: matched.online,
+            self: false,
+            projects: matched.projects,
+            agents: matched.agents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              harnessId: harnessOf(a.id),
+              harnessName: a.name,
+              ready: a.ready,
+              status: a.ready ? 'ready' : 'failed',
+              mcp: a.mcp,
+            })),
+            load: matched.load,
+          }
+        } else {
+          mapHostError(error)
+        }
+      } else {
+        mapHostError(error)
+      }
     }
     if (resolved.self) return null
     if (requireOnline && !resolved.online) {
@@ -2418,7 +2458,7 @@ export class SessionTools {
 
   private async listAgents(caller: Caller, o: Args): Promise<CallToolResult> {
     const only = agent(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     if (remoteHost && remoteHost.hostId) {
       return this.listRemoteAgents(caller, remoteHost, only)
     }
@@ -2799,7 +2839,7 @@ export class SessionTools {
         ? LIST_DEFAULT
         : wholeNumber(o, 'limit', 1, LIST_LIMIT)
     const projectFilter = projectFilterArg(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     let source: ToolSession[]
     let showProject = false
@@ -2917,7 +2957,7 @@ export class SessionTools {
       o.reply_limit === undefined || o.reply_limit === null
         ? undefined
         : wholeNumber(o, 'reply_limit', 1, MAX_REPLY_LIMIT)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     let session: ToolSession
     let whole: string | null
@@ -3017,7 +3057,7 @@ export class SessionTools {
   private async rename(caller: Caller, o: Args): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const value = title(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3084,7 +3124,7 @@ export class SessionTools {
     const agentName = caller.external
       ? caller.external.label
       : this.deps.agentName(caller.sessionId)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3234,7 +3274,7 @@ export class SessionTools {
       throw notAllowed('A session started by another session cannot unarchive sessions.')
     }
     const targetId = id(o, true)!
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let resolvedTargetId = await this.resolveRemoteExternalTarget(
@@ -3363,7 +3403,7 @@ export class SessionTools {
     ) {
       throw notAllowed('A session started by another session cannot mark sessions as read.')
     }
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(
@@ -3445,7 +3485,7 @@ export class SessionTools {
       )
     }
     const visibility = visibilityArg(o, true)!
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
       const { session } = await this.inspectForBot(remoteHost, rawTargetId, caller)
@@ -3552,6 +3592,7 @@ export class SessionTools {
     const remoteHost = await this.resolveRemoteHost(
       hostArg(o),
       botMainId === null && botFolderId === null,
+      caller,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
@@ -4289,7 +4330,7 @@ export class SessionTools {
       o.limit === undefined || o.limit === null
         ? HISTORY_DEFAULT
         : wholeNumber(o, 'limit', 1, HISTORY_LIMIT)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
 
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
@@ -4382,7 +4423,7 @@ export class SessionTools {
     const value = text(o, 'text')
     const reported = external ? false : report(o)
     const urgent = now(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
 
     if (remoteHost && remoteHost.hostId) {
@@ -4732,7 +4773,7 @@ export class SessionTools {
   private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
     const cascade = cascadeArg(o)
-    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
     const botId = this.callerBot(caller)
     if (remoteHost && remoteHost.hostId) {
       let targetId = await this.resolveRemoteExternalTarget(

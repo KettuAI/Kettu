@@ -6,7 +6,11 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
-import { handleHostBridgeCall, listBridgeTargets } from './host-bridge'
+import {
+  handleHostBridgeCall,
+  listBridgeTargets,
+  REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+} from './host-bridge'
 
 function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
   return {
@@ -505,5 +509,148 @@ describe('main host-bridge', () => {
       { hostId: 'new-host', sessionId: 'child-under-user' },
       { hostId: 'old-host', sessionId: 'old-arch' },
     ])
+  })
+
+  it('bounds discovery per host in listBridgeTargets so one hung peer degrades only itself (#5862)', async () => {
+    vi.useFakeTimers()
+    try {
+      const hosts: HostStatus[] = [
+        makeHost({ id: 'host-healthy', name: 'Office Linux', platform: 'linux' }),
+        makeHost({ id: 'host-hung', name: 'Stalled Mac', platform: 'darwin' }),
+        makeHost({ id: 'host-partial', name: 'Partial Win', platform: 'win32' }),
+      ]
+      const lateRejectors: ((err: Error) => void)[] = []
+      const callHost = vi.fn((hostId: string, method: string): Promise<unknown> => {
+        if (hostId === 'host-hung') {
+          if (method === 'projects.list') {
+            return new Promise((_resolve, reject) => {
+              lateRejectors.push(reject)
+            })
+          }
+          return new Promise(() => {})
+        }
+        if (hostId === 'host-partial') {
+          if (method === 'projects.list') {
+            return Promise.resolve([{ path: 'C:\\repo', name: 'repo', missing: false }])
+          }
+          return new Promise(() => {})
+        }
+        if (method === 'projects.list') {
+          return Promise.resolve([{ path: '/srv/api', name: 'api', missing: false }])
+        }
+        if (method === 'agents.list') {
+          return Promise.resolve([
+            {
+              id: 'claude-code',
+              name: 'Claude Code',
+              harnessId: 'claude-code',
+              harnessName: 'Claude Code',
+              signIn: 'signed_in',
+            },
+          ])
+        }
+        if (method === 'sessions.list') {
+          return Promise.resolve([{ id: 's1', status: 'running' }])
+        }
+        return Promise.resolve([])
+      })
+
+      expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeGreaterThan(0)
+      expect(REMOTE_HOST_DISCOVERY_TIMEOUT_MS).toBeLessThan(10_000)
+
+      const pending = handleHostBridgeCall({
+        call: { kind: 'list_targets' },
+        hosts,
+        openHostIds: new Set(['host-healthy', 'host-hung', 'host-partial']),
+        callHost,
+        perHostTimeoutMs: 250,
+      })
+
+      await vi.advanceTimersByTimeAsync(250)
+      const res = await pending
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(res.ok).toBe(true)
+      if (res.ok) {
+        const targets = res.data as Awaited<ReturnType<typeof listBridgeTargets>>
+        expect(targets).toHaveLength(3)
+        expect(targets[0]).toMatchObject({
+          hostId: 'host-healthy',
+          name: 'Office Linux',
+          online: true,
+          projects: [{ path: '/srv/api', name: 'api' }],
+          load: { workingSessions: 1 },
+        })
+        expect(targets[0]!.agents.map((a) => a.id)).toEqual(['claude-code'])
+        expect(targets[1]).toEqual({
+          hostId: 'host-hung',
+          name: 'Stalled Mac',
+          platform: 'darwin',
+          online: false,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        })
+        expect(targets[2]).toMatchObject({
+          hostId: 'host-partial',
+          name: 'Partial Win',
+          platform: 'win32',
+          online: true,
+          projects: [{ path: 'C:\\repo', name: 'repo' }],
+          agents: [],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        })
+      }
+
+      for (const reject of lateRejectors) reject(new Error('late timeout rejection'))
+      await Promise.resolve()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears discovery timers immediately on fast settlement and degrades all-failed host probes (#5862)', async () => {
+    vi.useFakeTimers()
+    try {
+      const hosts: HostStatus[] = [
+        makeHost({ id: 'host-ok', name: 'Fast Linux', platform: 'linux' }),
+        makeHost({ id: 'host-broken', name: 'Broken Mac', platform: 'darwin' }),
+      ]
+      const targets = await listBridgeTargets({
+        hosts,
+        openHostIds: new Set(['host-ok', 'host-broken']),
+        callHost: async (hostId, method) => {
+          if (hostId === 'host-broken') {
+            throw new PortRequestError({ code: 'host_offline', message: 'disconnected' })
+          }
+          if (method === 'projects.list') {
+            return [{ path: '/srv/app', name: 'app', missing: false }]
+          }
+          return []
+        },
+        perHostTimeoutMs: 5_000,
+      })
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(targets).toHaveLength(2)
+      expect(targets[0]).toMatchObject({
+        hostId: 'host-ok',
+        online: true,
+        projects: [{ path: '/srv/app', name: 'app' }],
+      })
+      expect(targets[1]).toEqual({
+        hostId: 'host-broken',
+        name: 'Broken Mac',
+        platform: 'darwin',
+        online: false,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
