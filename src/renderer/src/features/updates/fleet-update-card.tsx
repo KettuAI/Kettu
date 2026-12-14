@@ -997,7 +997,7 @@ export function AboutCrossHostBanner() {
         <small>{view.sub}</small>
       </span>
       <span className="ui-sg-control k-fleet-actions">
-        <SetButton onClick={openFleetUpdatesSettings}>{t('fleet.openComputers')}</SetButton>
+        <SetButton onClick={() => openFleetUpdatesSettings()}>{t('fleet.openComputers')}</SetButton>
         {view.canUpdateAll && view.state !== 'updating' && (
           <SetButton variant="primary" onClick={() => void startFleetUpdateAllWithHarnesses()}>
             {t('fleet.updateAll')}

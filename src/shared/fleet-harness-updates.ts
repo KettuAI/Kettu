@@ -150,6 +150,8 @@ export interface FleetCombinedView {
   overallPhase: FleetOverallPhase
   progressPercent: number
   dismissKey: string | null
+  /** Stable per-task/per-offer IDs active in this view, used for subset-based anti-bounce dismissal. */
+  activeDismissIds: string[]
   hasRemoteParticipation: boolean
   totalTriggerable: number
   totalFailed: number
@@ -188,36 +190,73 @@ export interface FleetSidebarSurfaceInput {
 
 export const FLEET_UPDATE_ROW = 'fleet-update'
 
-/** Settings navigation target that resets to local scope and focuses the fleet updates card. */
+/** Stable anchor ID for a specific pending task row in Settings › Updates. */
+export function fleetTaskRowId(taskId: string): string {
+  return `fleet-task:${taskId}`
+}
+
+/** Stable anchor ID for a specific computer row in Settings › Updates. */
+export function fleetNodeRowId(hostId: string | null): string {
+  return `fleet-node:${fleetHarnessHostKey(hostId)}`
+}
+
+/** Stable dismissal key for a Kettu client update or attention state, immune to requestId/error churn. */
+export function fleetClientDismissId(hostId: string | null, version: string | null): string {
+  return `client:${fleetHarnessHostKey(hostId)}:${version ?? ''}`
+}
+
+/** Stable dismissal key for a harness update or attention state on a given host. */
+export function fleetHarnessDismissId(
+  hostId: string | null,
+  agentId: AgentId,
+  version: string,
+): string {
+  return `harness:${fleetHarnessHostKey(hostId)}:${agentId}:${version}`
+}
+
+/**
+ * Whether every active local sidebar update item is already covered by `dismissedTaskIds`,
+ * suppressing the fallback single-host UpdateCardView after dismissing the fleet card.
+ */
+export function isLocalUpdateDismissed(
+  localDismissIds: readonly string[],
+  dismissedTaskIds: readonly string[],
+): boolean {
+  if (localDismissIds.length === 0 || dismissedTaskIds.length === 0) return false
+  const dismissed = new Set(dismissedTaskIds)
+  return localDismissIds.every((id) => dismissed.has(id))
+}
+
+/** Settings navigation target that opens the global Settings › Updates section. */
 export const FLEET_UPDATE_SETTINGS_TARGET = {
   hostId: null as string | null,
-  section: 'remote' as const,
+  section: 'updates' as const,
   item: null as string | null,
   row: FLEET_UPDATE_ROW,
 } as const
 
 export interface FleetUpdatesNavigationTarget {
   hostId: null
-  section: 'remote'
+  section: 'updates'
   item: null
-  row: typeof FLEET_UPDATE_ROW
+  row: string
   /** True when navigation switches Settings back from a paired remote host scope to local. */
   resetHostScope: boolean
 }
 
 /**
- * Resolves the Settings navigation target when jumping from the sidebar update card or popover.
- * Always resets the host scope to local (`null`) regardless of the previously selected remote host
- * and focuses the `fleet-update` anchor in Settings › Remote access.
+ * Resolves the Settings navigation target when jumping from the sidebar update card, popover,
+ * or another Settings page. Opens the global `Settings › Updates` section and focuses `focusRow`.
  */
 export function resolveFleetUpdatesNavigation(
   currentHostId: string | null = null,
+  focusRow: string = FLEET_UPDATE_ROW,
 ): FleetUpdatesNavigationTarget {
   return {
     hostId: null,
-    section: 'remote',
+    section: 'updates',
     item: null,
-    row: FLEET_UPDATE_ROW,
+    row: focusRow,
     resetHostScope: currentHostId !== null,
   }
 }
@@ -759,6 +798,7 @@ export function deriveFleetCombinedView(
   harnesses: FleetHarnessSummary,
   options: {
     dismissedKey: string | null
+    dismissedTaskIds?: readonly string[]
     batchActive: boolean
     pendingConfirmKeys?: readonly string[]
   },
@@ -842,9 +882,12 @@ export function deriveFleetCombinedView(
     overallPhase = 'available'
   }
 
-  const attentionParts: string[] = []
+  // Collect strictly stable task/offer IDs (host + program + target version) without volatile
+  // confirmation requestIds, transient error wording, or background polling phases.
+  const activeDismissSet = new Set<string>()
   for (const node of clients.primaryNodes) {
     if (
+      node.phase === 'available' ||
       node.phase === 'failed' ||
       node.phase === 'awaiting_confirmation' ||
       node.phase === 'awaiting_host' ||
@@ -852,49 +895,61 @@ export function deriveFleetCombinedView(
       node.phase === 'ready' ||
       (node.phase === 'restarting' && node.restartTimedOut)
     ) {
-      attentionParts.push(
-        `n:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.phase}:${node.targetVersion ?? ''}:${node.confirmation?.requestId ?? ''}:${node.error ?? ''}`,
+      activeDismissSet.add(
+        fleetClientDismissId(
+          node.id,
+          node.targetVersion ?? clients.highestTargetVersion ?? node.currentVersion,
+        ),
       )
     }
   }
   for (const node of clients.skippedNodes) {
-    if (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') {
-      attentionParts.push(
-        `s:${node.id ?? FLEET_HARNESS_SELF_KEY}:${node.skipReason}:${node.targetVersion ?? ''}`,
-      )
+    if (
+      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
+      node.targetVersion
+    ) {
+      activeDismissSet.add(fleetClientDismissId(node.id, node.targetVersion))
     }
   }
+  const harnessByKey = new Map<string, FleetHarnessItem>()
   for (const item of harnesses.items) {
-    if (item.phase === 'failed' || item.phase === 'manual') {
-      attentionParts.push(`h:${item.key}:${item.phase}:${item.to}:${item.failure?.error ?? ''}`)
+    harnessByKey.set(item.key, item)
+    if (item.phase === 'available' || item.phase === 'failed' || item.phase === 'manual') {
+      activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
     }
   }
   for (const key of options.pendingConfirmKeys ?? []) {
-    attentionParts.push(`p:${key}`)
+    const item = harnessByKey.get(key)
+    if (item) {
+      activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
+    } else {
+      const parsed = parseFleetHarnessKey(key)
+      if (parsed) {
+        activeDismissSet.add(fleetHarnessDismissId(parsed.hostId, parsed.agentId, ''))
+      }
+    }
   }
-  attentionParts.sort()
-
-  const clientParts = [
-    clients.highestTargetVersion ? `c:${clients.highestTargetVersion}` : null,
-    harnesses.fingerprint ? `h:${harnesses.fingerprint}` : null,
-    attentionParts.length > 0
-      ? `a:${attentionParts.join(',')}`
-      : overallPhase === 'attention' || overallPhase === 'self_ready' || overallPhase === 'done'
-        ? `a:${overallPhase}`
-        : null,
-  ].filter((part): part is string => part !== null)
-  const dismissKey = clientParts.length > 0 ? clientParts.join('||') : null
+  const activeDismissIds = [...activeDismissSet].sort()
+  const dismissKey =
+    activeDismissIds.length > 0
+      ? activeDismissIds.join('|')
+      : overallPhase === 'done' && totalUpdated > 0
+        ? `done:${totalUpdated}`
+        : null
 
   const isDismissible =
     overallPhase === 'available' ||
     overallPhase === 'attention' ||
     overallPhase === 'self_ready' ||
     overallPhase === 'done'
-  const isDismissed =
-    isDismissible &&
-    options.dismissedKey !== null &&
-    dismissKey !== null &&
-    options.dismissedKey === dismissKey
+  const dismissedIdSet = new Set(options.dismissedTaskIds ?? [])
+  const dismissedByIds =
+    activeDismissIds.length > 0 &&
+    dismissedIdSet.size > 0 &&
+    activeDismissIds.every((id) => dismissedIdSet.has(id))
+  const dismissedByKey =
+    options.dismissedKey !== null && dismissKey !== null && options.dismissedKey === dismissKey
+  const isDismissed = isDismissible && (dismissedByIds || dismissedByKey)
 
   const shouldShowSidebar =
     hasRemoteParticipation && overallPhase !== 'idle' && overallPhase !== 'checking' && !isDismissed
@@ -911,6 +966,7 @@ export function deriveFleetCombinedView(
     overallPhase,
     progressPercent,
     dismissKey,
+    activeDismissIds,
     hasRemoteParticipation,
     totalTriggerable,
     totalFailed,

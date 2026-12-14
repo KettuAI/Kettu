@@ -25,6 +25,9 @@ export function useSettingsAttention(): boolean {
   const { items } = useUpdates()
   const { combined, harnesses } = useFleetCombinedView()
   const fleetPending =
-    combined.totalTriggerable > 0 || harnesses.counts.manual > 0 || harnesses.counts.skipped > 0
+    combined.totalAttention > 0 ||
+    combined.totalTriggerable > 0 ||
+    harnesses.counts.manual > 0 ||
+    harnesses.counts.skipped > 0
   return settingsAttention({ signIn: signIn.length, dot, status, items, fleetPending })
 }

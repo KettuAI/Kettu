@@ -607,10 +607,14 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   // 6. Status not yet loaded from host.
   if (!status) {
     if (localError) {
+      const trailsFleet = Boolean(
+        fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+      )
       return {
         ...base,
         channel,
         phase: 'failed',
+        targetVersion: base.targetVersion ?? (trailsFleet ? fleetLatestVersion : null),
         error: localError,
         canTrigger: false,
         inPrimaryList: true,
@@ -830,12 +834,17 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         canTrigger: true,
         inPrimaryList: true,
       }
-    case 'error':
+    case 'error': {
+      const trailsFleet = Boolean(
+        fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+      )
+      const fallbackTarget = base.targetVersion ?? (trailsFleet ? fleetLatestVersion : null)
       if (batchSkipped) {
         return {
           ...base,
           channel,
           phase: 'skipped',
+          targetVersion: fallbackTarget,
           canTrigger: false,
           inPrimaryList: false,
         }
@@ -844,10 +853,12 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         ...base,
         channel,
         phase: 'failed',
+        targetVersion: fallbackTarget,
         error: status.state.message || localError || 'Update failed',
         canTrigger: true,
         inPrimaryList: true,
       }
+    }
     case 'idle': {
       const trailsFleet = Boolean(
         !isSelf &&

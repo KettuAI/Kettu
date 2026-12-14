@@ -1,8 +1,18 @@
 // Sidebar footer card and attached details popover for cross-computer updates.
-// Renders pending attention tasks with in-place Retry/Skip controls, jumps to local Settings ›
-// Remote access focused on `fleet-update`, and unmounts ProtectedSurface once dismissed or clear.
+// Uses a calm neutral surface (single 7px status dot, no full-card orange ring or icon `!` badge),
+// concrete single-item / multi-item copy, an embedded 24x24px top-right close button backed by
+// stable `dismissedTaskIds` anti-bounce state with an undoable toast, and direct routing into the
+// global `Settings › Updates` section with pulse-focus.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -19,7 +29,9 @@ import {
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { WaveFill } from '@renderer/components/wave-fill'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   openFleetUpdatesSettings,
@@ -29,13 +41,15 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
+  cancelFleetBatch,
   confirmPendingHostCommands,
-  dismissFleetBanner,
+  dismissFleetTasks,
   dismissPendingConfirmHarnesses,
   reconnectFleetNode,
   resetFleetCompleted,
   restartFleetNodeNow,
   restartLocalToFinish,
+  restoreFleetDismissed,
   retryFleetNode,
   skipFleetNode,
   startFleetUpdateAllWithHarnesses,
@@ -55,12 +69,13 @@ import { UpdateMark } from './update-parts'
 
 const BESIDE_SIDEBAR = 18
 const DONE_AUTO_HIDE_MS = 3500
+const DISMISS_TOAST_MS = 3500
 const MINUTE = 60_000
-const LOCAL_DISMISS_FALLBACK = '__dismissed__'
+const WATER_WIDTH = 254
 
 const TASK_DOT_TONE: Record<FleetTaskItem['tone'], string> = {
   bad: 'bg-danger',
-  warn: 'bg-warning',
+  warn: 'bg-(--attention-dot)',
   new: 'bg-(--control-on)',
 }
 
@@ -68,7 +83,6 @@ const TASK_DOT_TONE: Record<FleetTaskItem['tone'], string> = {
 export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const listAsked = useUpdatesStore((s) => s.listAsked)
   const asked = useRef(listAsked)
@@ -82,8 +96,6 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   }, [listAsked])
 
   const view = deriveFleetViewModel(fleet, { now, t })
-  const currentKey = fleet.combined.dismissKey ?? LOCAL_DISMISS_FALLBACK
-  const locallyDismissed = dismissedKey !== null && dismissedKey === currentKey
 
   // Once all pending attention tasks clear out, close the popover and settle the batch so the
   // ProtectedSurface wrapper unmounts cleanly instead of lingering with reserved footer height.
@@ -112,42 +124,84 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
     taskCount: view.tasks.length,
     programCount: view.programs.length,
     totalUpdated: fleet.combined.totalUpdated,
-    dismissed: locallyDismissed,
+    dismissed: false,
   })
 
   if (!shouldMount) return null
 
   const dismissCard = (resetOnly = false): void => {
     setOpen(false)
-    setDismissedKey(currentKey)
     if (resetOnly) {
       resetFleetCompleted()
-    } else {
-      dismissFleetBanner(fleet.combined.dismissKey, true)
+      return
+    }
+    const snapshot = dismissFleetTasks(fleet.combined.activeDismissIds, {
+      dismissKey: fleet.combined.dismissKey,
+      markDot: true,
+    })
+    undoToast(
+      {
+        title: t('fleet.dismissedToast'),
+        description: t('fleet.dismissedToastDesc'),
+      },
+      {
+        label: t('review.undo'),
+        onClick: () => restoreFleetDismissed(snapshot),
+      },
+      { id: 'fleet-update-dismissed', duration: DISMISS_TOAST_MS },
+    )
+  }
+
+  const runDirectTask = (task: FleetTaskItem): void => {
+    const { action } = task
+    setOpen(false)
+    switch (action.kind) {
+      case 'restart-self':
+        restartLocalToFinish()
+        return
+      case 'restart-remote':
+        void restartFleetNodeNow(action.hostId)
+        return
+      case 'retry-client':
+        void retryFleetNode(action.hostId)
+        return
+      case 'retry-harness':
+        retryFleetHarnessUpdate(action.hostId, action.agentId, action.route)
+        return
+      case 'confirm-commands':
+        void confirmPendingHostCommands(action.items)
+        return
+      case 'check-host':
+        void syncRemoteHostUpdates(action.hostId)
+        return
+      case 'reconnect':
+        void reconnectFleetNode(action.hostId)
+        return
+      case 'download-self':
+        void window.kettu.updates.download()
+        return
+      case 'open-harness-settings':
+        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        return
+      default:
+        openFleetUpdatesSettings({ focusRow: task.focusRow })
+        return
     }
   }
 
   let icon: ReactNode
-  let titleNode: ReactNode = view.title
   let action: ReactNode = null
-  let below: ReactNode = null
+  let fill: ReactNode = null
   let onClose: (() => void) | undefined
-  let attentionRing = false
+  let closeLabel = t('close')
 
   switch (view.state) {
     case 'available': {
       const onlyHarness = view.programs.length === 1 && view.programs[0]?.agentId != null
       icon = onlyHarness ? (
-        <span className="relative flex size-6 shrink-0 items-center justify-center">
-          <UpdateMark agentId={view.programs[0]!.agentId} size={22} />
-        </span>
+        <UpdateMark agentId={view.programs[0]!.agentId} size={20} />
       ) : (
-        <span className="relative flex size-6 shrink-0">
-          <BrandIcon size={24} />
-          <span className="absolute -right-1 -bottom-0.75 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-(--control-on) px-1 text-[9.5px] font-bold text-(--on-fill) shadow-[0_0_0_1.5px_var(--shell-card)] tabular">
-            {view.programs.length}
-          </span>
-        </span>
+        <BrandIcon size={20} />
       )
       action = (
         <Button
@@ -158,86 +212,109 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
           }}
           className={CARD_BUTTON}
         >
-          {t('fleet.updateAll')}
+          {t('app.update')}
         </Button>
       )
       onClose = () => dismissCard(false)
       break
     }
 
-    case 'updating':
+    case 'updating': {
       icon = <TurnDots phase="working" className="size-3.5" />
-      below = (
-        <div className="relative h-0.75 w-full overflow-hidden rounded-full bg-border-default">
-          <div
-            className="h-full rounded-full bg-(--control-on) transition-[width] duration-(--duration-morph)"
-            style={{ width: `${Math.max(6, view.progressPercent)}%` }}
+      fill = (
+        <ProgressPrimitive.Root
+          value={view.progressPercent}
+          max={100}
+          aria-label={view.sidebarTitle}
+          className="kettu-update-water pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+        >
+          <WaveFill
+            percent={Math.max(8, view.progressPercent)}
+            width={WATER_WIDTH}
+            settleMs={600}
+            style={
+              {
+                '--wave-level-duration': 'calc(900ms * var(--motion-scale))',
+                '--wave-level-ease': 'var(--ease-out-quint)',
+              } as CSSProperties
+            }
           />
-        </div>
+        </ProgressPrimitive.Root>
       )
-      break
-
-    case 'attention':
-      attentionRing = !view.onlyRestartSelf
-      icon = view.onlyRestartSelf ? (
-        <span className="relative flex size-6 shrink-0">
-          <BrandIcon size={24} />
-          <span className="absolute -right-1 -bottom-0.75 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-(--control-on) px-1 text-[9.5px] font-bold text-(--on-fill) shadow-[0_0_0_1.5px_var(--shell-card)] tabular">
-            1
-          </span>
-        </span>
-      ) : (
-        <span className="relative flex size-6 shrink-0">
-          <BrandIcon size={24} />
-          <span className="absolute -right-1 -bottom-0.75 grid size-3.5 place-items-center rounded-full bg-(--attention-dot) text-[9.5px] font-bold text-(--on-fill) shadow-[0_0_0_1.5px_var(--shell-card)]">
-            !
-          </span>
-        </span>
-      )
-      if (!view.onlyRestartSelf) {
-        titleNode = (
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--attention-dot)" />
-            <span className="truncate">{view.title}</span>
+      if (view.updatingAside) {
+        action = (
+          <span className="shrink-0 text-small font-medium text-(--control-on) tabular">
+            {view.updatingAside}
           </span>
         )
       }
-      action = view.onlyRestartSelf ? (
-        <Button
-          size="xs"
-          onClick={(event) => {
-            event.stopPropagation()
-            restartLocalToFinish()
-          }}
-          className={CARD_BUTTON}
-        >
-          {t('app.restart')}
-        </Button>
-      ) : (
-        <Button
-          size="xs"
-          variant="outline"
-          onClick={(event) => {
-            event.stopPropagation()
-            setOpen(false)
-            openFleetUpdatesSettings()
-          }}
-          className={CARD_BUTTON}
-        >
-          {t('fleet.openComputers')}
-        </Button>
-      )
+      onClose = () => {
+        setOpen(false)
+        void cancelFleetBatch()
+      }
+      closeLabel = t('fleet.stop')
+      break
+    }
+
+    case 'attention': {
+      const single = view.tasks.length === 1 ? view.tasks[0]! : null
+      icon = <BrandIcon size={20} />
+      if (single) {
+        const isPrimary = Boolean(single.primary) || single.directOnCard
+        action = (
+          <Button
+            size="xs"
+            variant={isPrimary ? 'default' : 'outline'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (single.directOnCard) {
+                runDirectTask(single)
+              } else {
+                setOpen(false)
+                openFleetUpdatesSettings({ focusRow: single.focusRow })
+              }
+            }}
+            className={CARD_BUTTON}
+          >
+            {single.cardActionLabel}
+          </Button>
+        )
+      } else {
+        action = (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={(event) => {
+              event.stopPropagation()
+              setOpen(false)
+              openFleetUpdatesSettings()
+            }}
+            className={CARD_BUTTON}
+          >
+            {t('fleet.openComputers')}
+          </Button>
+        )
+      }
       onClose = () => dismissCard(false)
       break
+    }
 
     default:
       icon = (
-        <span className="grid size-5.5 shrink-0 place-items-center rounded-full bg-(--success-tint) text-success">
-          <Glyph icon={Tick02Icon} size={12} />
+        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-(--success-tint) text-success">
+          <Glyph icon={Tick02Icon} size={11} />
         </span>
       )
       onClose = () => dismissCard(true)
       break
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onClose || (event.key !== 'Backspace' && event.key !== 'Delete')) return
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    if (!event.currentTarget.contains(event.target as Node)) return
+    event.preventDefault()
+    onClose()
   }
 
   return (
@@ -246,17 +323,17 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
         <div
           ref={cardRef}
           role="group"
-          aria-label={view.title}
+          aria-label={view.sidebarTitle}
           data-update-card=""
+          onKeyDown={onKeyDown}
           className={cn(
-            'group/card relative rounded-xl bg-(--shell-card) transition-shadow duration-(--duration-fast)',
-            attentionRing
-              ? 'ring-1 ring-(--attention) shadow-(--shell-card-shadow)'
-              : open
-                ? 'shadow-(--shell-card-shadow-hover)'
-                : 'shadow-(--shell-card-shadow) hover:shadow-(--shell-card-shadow-hover)',
+            'group/card relative overflow-hidden rounded-xl bg-(--shell-card) transition-shadow duration-(--duration-fast)',
+            open
+              ? 'shadow-(--shell-card-shadow-hover)'
+              : 'shadow-(--shell-card-shadow) hover:shadow-(--shell-card-shadow-hover)',
           )}
         >
+          {fill}
           <PopoverTrigger
             render={
               <button
@@ -266,38 +343,56 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
               />
             }
           />
-          <div className="pointer-events-none relative flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-2.5">
-            <span className="pointer-events-auto relative flex shrink-0">{icon}</span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-control font-medium text-(--shell-ink)">
-                {titleNode}
+          <div className="pointer-events-none relative flex flex-col gap-1.5 px-2.5 py-2.25">
+            <div className="flex items-center gap-2">
+              <span className="relative flex size-5 shrink-0 items-center justify-center">
+                {icon}
               </span>
-              <span className="truncate text-small text-(--shell-muted)">{view.sub}</span>
-            </span>
-            {action && <span className="pointer-events-auto relative flex shrink-0">{action}</span>}
-          </div>
-          {below && <div className="relative px-2.5 pb-2.25">{below}</div>}
-          {onClose && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-xs"
-                    aria-label={t('close')}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onClose()
-                    }}
-                    className="absolute -top-1.5 -right-1.5 z-10 size-4.5 rounded-full bg-(--shell-card) text-(--shell-faint) opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:text-(--shell-ink) focus-visible:opacity-100 no-hover:opacity-100 [&_svg:not([class*=size-])]:size-3"
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-control leading-4.5 font-medium text-(--shell-ink)">
+                {view.sidebarDotTone && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'size-1.75 shrink-0 rounded-full',
+                      TASK_DOT_TONE[view.sidebarDotTone],
+                    )}
                   />
-                }
+                )}
+                <span className="truncate">{view.sidebarTitle}</span>
+              </span>
+              {onClose && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={closeLabel}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onClose()
+                        }}
+                        className="pointer-events-auto relative z-10 -my-0.75 -mr-0.75 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring"
+                      />
+                    }
+                  >
+                    <Glyph icon={Cancel01Icon} size={13} />
+                  </TooltipTrigger>
+                  <TooltipContent>{closeLabel}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 pl-7">
+              <span
+                title={view.sidebarSub}
+                className="min-w-0 flex-1 truncate text-small leading-4 text-(--shell-muted)"
               >
-                <Glyph icon={Cancel01Icon} size={12} />
-              </TooltipTrigger>
-              <TooltipContent>{t('close')}</TooltipContent>
-            </Tooltip>
-          )}
+                {view.sidebarSub}
+              </span>
+              {action && (
+                <span className="pointer-events-auto relative z-10 flex shrink-0">{action}</span>
+              )}
+            </div>
+          </div>
         </div>
 
         <PopoverContent
@@ -337,9 +432,9 @@ function FleetReviewPopover({
     onlyRestartSelf: view.onlyRestartSelf,
   })
 
-  const openUpdatesSettings = (): void => {
+  const openUpdatesSettings = (focusRow?: string): void => {
     onClose()
-    openFleetUpdatesSettings()
+    openFleetUpdatesSettings(focusRow ? { focusRow } : undefined)
   }
 
   const runTask = (task: FleetTaskItem): void => {
@@ -376,7 +471,7 @@ function FleetReviewPopover({
         return
       case 'confirm-dialog':
       case 'link-only-dialog':
-        openUpdatesSettings()
+        openUpdatesSettings(task.focusRow)
         return
       case 'open-harness-settings':
         onClose()
@@ -436,10 +531,10 @@ function FleetReviewPopover({
           )}
           <button
             type="button"
-            onClick={openUpdatesSettings}
+            onClick={() => openUpdatesSettings()}
             className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
           >
-            {t('fleet.openSettings')}
+            {t('fleet.openUpdatesSettings')}
           </button>
         </div>
       </div>
@@ -543,7 +638,7 @@ function FleetReviewPopover({
             <Button
               size="xs"
               variant="outline"
-              onClick={openUpdatesSettings}
+              onClick={() => openUpdatesSettings()}
               className={CARD_BUTTON}
             >
               {t('fleet.viewAll')}

@@ -65,7 +65,7 @@ function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string 
   return deriveFleetViewModel(fleet, {
     now,
     t: i18n.getFixedT(null, 'updates'),
-  }).title
+  }).sidebarTitle
 }
 
 /** The sign-in and update notices, from the agents and the updater, and their summary. */

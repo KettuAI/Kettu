@@ -1,4 +1,8 @@
-import { FLEET_UPDATE_ROW, resolveFleetUpdatesNavigation } from '@shared/fleet-harness-updates'
+import {
+  FLEET_UPDATE_ROW,
+  fleetNodeRowId,
+  resolveFleetUpdatesNavigation,
+} from '@shared/fleet-harness-updates'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import {
   openSettings,
@@ -74,8 +78,14 @@ export const FAVORITE_MODELS_ROW = 'favorite-models'
 
 export { FLEET_UPDATE_ROW }
 
-/** Opens Settings › Remote access on this computer and focuses the cross-computer updates card. */
-export function openFleetUpdatesSettings(): void {
-  const target = resolveFleetUpdatesNavigation(useSettingsHostStore.getState().hostId)
+/** Opens the global Settings › Updates section and focuses the target task, computer, or header. */
+export function openFleetUpdatesSettings(options?: {
+  focusRow?: string
+  hostId?: string | null
+}): void {
+  const focusRow =
+    options?.focusRow ??
+    (options?.hostId !== undefined ? fleetNodeRowId(options.hostId) : FLEET_UPDATE_ROW)
+  const target = resolveFleetUpdatesNavigation(useSettingsHostStore.getState().hostId, focusRow)
   openHostSettingsRow(target.hostId, target.section, target.item, target.row)
 }

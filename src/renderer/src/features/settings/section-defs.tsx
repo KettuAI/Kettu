@@ -11,6 +11,7 @@ import {
   PackageIcon,
   PaintBoardIcon,
   PieChartIcon,
+  RefreshIcon,
   ServerStack02Icon,
   Settings02Icon,
   Share08Icon,
@@ -57,6 +58,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import {
   openAgentSettings,
@@ -68,6 +70,7 @@ import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/too
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
+  AboutUpdatesSummaryRow,
   AutomaticUpdates,
   ContactEmailText,
   CopyContactEmail,
@@ -75,10 +78,9 @@ import {
   FollowOnX,
   JoinWeChat,
   NewIssue,
-  NoUpdates,
   RefreshWebCache,
-  UpdateRow,
 } from './about-section'
+import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
 import { TrayIconSection } from './tray-icon-section'
@@ -1514,14 +1516,90 @@ export function useBrowserSection(): SectionDef {
   }
 }
 
+export function useUpdatesSection(): SectionDef {
+  const { t } = useTranslation(['settings', 'updates'])
+  const status = useUpdatesStore((s) => s.status)
+  const fleet = useFleetCombinedView()
+  const updatable = useHostHas('updates')
+  const githubOnly = useGitHubOnly()
+  const cloudOffHere = useCloudOffHere()
+  const onHost = useHostContext()
+
+  const attentionCount = !isWeb
+    ? fleet.combined.totalAttention +
+      fleet.harnesses.counts.manual +
+      fleet.summary.skippedNodes.filter(
+        (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+      ).length
+    : 0
+  const availableCount = !isWeb
+    ? fleet.combined.totalTriggerable
+    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+      ? 1
+      : 0
+  const badge =
+    attentionCount > 0 ? attentionCount : availableCount > 0 ? availableCount : undefined
+  const badgeTone: 'attention' | 'info' | undefined =
+    attentionCount > 0 ? 'attention' : availableCount > 0 ? 'info' : undefined
+
+  const overview = group('updates-overview', t('settings:about.groups.updates'), {
+    unlabeled: true,
+    plain: true,
+  })
+  const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+
+  return {
+    id: 'updates',
+    title: t('settings:sections.updates'),
+    description: t('settings:pages.updates', onHost),
+    icon: RefreshIcon,
+    hero: <UpdatesHero />,
+    ...(badge !== undefined ? { badge, badgeTone } : {}),
+    ...(badge !== undefined
+      ? {
+          mark:
+            attentionCount > 0
+              ? t('settings:about.updates.summaryAttention', { count: attentionCount })
+              : t('settings:about.updates.summaryAvailable', { count: availableCount }),
+        }
+      : {}),
+    rows: [
+      {
+        id: 'update',
+        setting: 'about.update',
+        group: overview,
+        layout: 'custom',
+        render: () => <UpdatesOverview />,
+      },
+      ...(updatable === false || status?.state.kind === 'off'
+        ? []
+        : ([
+            {
+              id: 'automatic',
+              setting: 'about.automatic',
+              group: preferences,
+              render: () => <AutomaticUpdates />,
+            },
+            {
+              id: 'source',
+              setting: 'about.source',
+              description: cloudOffHere
+                ? t('settings:about.source.local')
+                : githubOnly
+                  ? t('settings:about.source.githubDetail')
+                  : t('settings:about.source.autoDetail'),
+              group: preferences,
+              render: () => <DownloadSource />,
+            },
+          ] satisfies RowDef[])),
+    ],
+  }
+}
+
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  // A host whose Kettu Settings cannot update, as the daemon's, says so in the row.
-  const updatable = useHostHas('updates')
-  const githubOnly = useGitHubOnly()
-  const cloudOffHere = useCloudOffHere()
   const web = group('web', t('about.groups.web'))
   const updates = group('updates', t('about.groups.updates'))
   const contact = group('contact', t('about.groups.contact'))
@@ -1543,33 +1621,13 @@ export function useAboutSection(): SectionDef {
           ] satisfies RowDef[])
         : []),
       {
-        id: 'update',
+        id: 'about-updates-summary',
         setting: 'about.update',
         group: updates,
         layout: 'block',
-        render: () => (updatable === false ? <NoUpdates /> : <UpdateRow status={status} />),
+        unsearched: true,
+        render: () => <AboutUpdatesSummaryRow status={status} />,
       },
-      ...(updatable === false || status?.state.kind === 'off'
-        ? []
-        : ([
-            {
-              id: 'automatic',
-              setting: 'about.automatic',
-              group: updates,
-              render: () => <AutomaticUpdates />,
-            },
-            {
-              id: 'source',
-              setting: 'about.source',
-              description: cloudOffHere
-                ? t('about.source.local')
-                : githubOnly
-                  ? t('about.source.githubDetail')
-                  : t('about.source.autoDetail'),
-              group: updates,
-              render: () => <DownloadSource />,
-            },
-          ] satisfies RowDef[])),
       { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
       {
         id: 'email',

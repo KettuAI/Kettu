@@ -4,6 +4,7 @@
 import type { TFunction } from 'i18next'
 import {
   fleetHarnessHostKey,
+  fleetTaskRowId,
   type FleetHarnessItem,
   type FleetHarnessRoute,
 } from '@shared/fleet-harness-updates'
@@ -53,8 +54,22 @@ export type FleetTaskSkipAction =
 export interface FleetTaskItem {
   id: string
   tone: 'bad' | 'warn' | 'new'
+  /** Display name of the computer this task belongs to ("This computer" / host name). */
+  hostLabel: string
+  /** Target host ID (`null` for this computer) for anchor routing. */
+  hostId: string | null
   title: string
   sub: string
+  /** Concise single-item title for the sidebar card naming the computer and issue. */
+  cardTitle: string
+  /** Concise single-item subtitle for the sidebar card. */
+  cardSub: string
+  /** Concise action label on a single-item sidebar card. */
+  cardActionLabel: string
+  /** True when the sidebar card button can run the action directly without opening Settings. */
+  directOnCard: boolean
+  /** Settings › Updates anchor row ID when jumping directly to this task. */
+  focusRow: string
   actionLabel: string
   primary?: boolean
   pendingKey?: string
@@ -68,6 +83,14 @@ export interface FleetViewModel {
   checking: boolean
   title: string
   sub: string
+  /** Redesigned sidebar card title (concrete host/issue for 1 item; summary for ≥2 items). */
+  sidebarTitle: string
+  /** Redesigned sidebar card subtitle (concrete reason or computer names). */
+  sidebarSub: string
+  /** Single 7px status dot tone for the sidebar card title, or null when no dot is needed. */
+  sidebarDotTone: 'bad' | 'warn' | 'new' | null
+  /** Quiet progress indicator shown at the right edge while updating (e.g. "1/3" or "42%"). */
+  updatingAside: string | null
   progressPercent: number
   programs: FleetProgramDetail[]
   tasks: FleetTaskItem[]
@@ -196,6 +219,27 @@ function activeNowDescriptor(
   return null
 }
 
+function nodeVersionsText(node: FleetNodeSnapshot): string {
+  if (node.targetVersion && node.currentVersion && node.targetVersion !== node.currentVersion) {
+    return `${node.currentVersion} → ${node.targetVersion}`
+  }
+  return node.targetVersion ?? node.currentVersion
+}
+
+function summarizeTaskHosts(tasks: readonly FleetTaskItem[], t: TFunction<'updates'>): string {
+  const uniqueHosts: string[] = []
+  for (const task of tasks) {
+    if (!uniqueHosts.includes(task.hostLabel)) uniqueHosts.push(task.hostLabel)
+  }
+  const joiner = t('fleet.cardAttentionSummaryJoin')
+  if (tasks.length <= 2 && uniqueHosts.length === tasks.length) {
+    return uniqueHosts.join(joiner)
+  }
+  const shown = uniqueHosts.slice(0, 2).join(joiner)
+  const rest = Math.max(1, tasks.length - Math.min(2, uniqueHosts.length))
+  return t('fleet.cardAttentionSummaryMore', { hosts: shown, count: tasks.length, rest })
+}
+
 function buildTasks(
   fleet: FleetSidebarState,
   hasActiveWork: boolean,
@@ -217,11 +261,21 @@ function buildTasks(
       : node.error === FLEET_RESTART_INCOMPLETE_ERROR
         ? t('fleet.failedCauseRestartIncomplete')
         : node.error || t('fleet.failedCauseGeneric')
+    const id = `fail-client:${hostKeyOf(node.id)}`
     badTasks.push({
-      id: `fail-client:${hostKeyOf(node.id)}`,
+      id,
       tone: 'bad',
+      hostLabel: host,
+      hostId: node.id,
       title: t('fleet.taskFailedTitle', { name: 'Kettu', host }),
       sub: formatFailedSub(cause, node.currentVersion, t),
+      cardTitle: isForeground
+        ? t('fleet.cardSingleOldDaemonTitle', { host })
+        : t('fleet.cardSingleFailedTitle', { host }),
+      cardSub: cleanCause(cause) || t('fleet.failedCauseGeneric'),
+      cardActionLabel: isForeground ? t('fleet.viewCommand') : t('harness.retry'),
+      directOnCard: !isForeground,
+      focusRow: fleetTaskRowId(id),
       actionLabel: isForeground ? t('fleet.viewCommand') : t('harness.retry'),
       pendingKey: hostKeyOf(node.id),
       manualCommand: isForeground ? (node.manualCommand ?? 'kettu update') : null,
@@ -236,11 +290,19 @@ function buildTasks(
   for (const item of harnesses.items) {
     if (item.phase !== 'failed' || !item.failure) continue
     const host = hostLabelOf(item.isSelf, item.hostName, t)
+    const id = `fail-harness:${item.key}`
     badTasks.push({
-      id: `fail-harness:${item.key}`,
+      id,
       tone: 'bad',
+      hostLabel: host,
+      hostId: item.hostId,
       title: t('fleet.taskFailedTitle', { name: item.name, host }),
       sub: formatFailedSub(item.failure.error, item.from, t),
+      cardTitle: t('fleet.cardSingleFailedHarnessTitle', { host, name: item.name }),
+      cardSub: cleanCause(item.failure.error) || t('fleet.failedCauseGeneric'),
+      cardActionLabel: t('harness.retry'),
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
       actionLabel: t('harness.retry'),
       action: {
         kind: 'retry-harness',
@@ -253,7 +315,10 @@ function buildTasks(
   }
 
   // 3. Self-installed CLIs awaiting command confirmation, grouped per computer
-  const pendingByHost = new Map<string, { host: string; items: FleetHarnessItem[] }>()
+  const pendingByHost = new Map<
+    string,
+    { hostId: string | null; host: string; items: FleetHarnessItem[] }
+  >()
   const pendingKeySet = new Set<string>()
   for (const item of harnesses.items) {
     if (item.phase !== 'available' || !item.requiresConfirm) continue
@@ -262,19 +327,28 @@ function buildTasks(
     const hKey = fleetHarnessHostKey(item.hostId)
     let bucket = pendingByHost.get(hKey)
     if (!bucket) {
-      bucket = { host: hostLabelOf(item.isSelf, item.hostName, t), items: [] }
+      bucket = { hostId: item.hostId, host: hostLabelOf(item.isSelf, item.hostName, t), items: [] }
       pendingByHost.set(hKey, bucket)
     }
     bucket.items.push(item)
   }
   for (const [hKey, bucket] of pendingByHost) {
     const names = [...new Set(bucket.items.map((item) => item.name))].join(sep)
+    const id = `confirm-commands:${hKey}`
+    const actionLabel = bucket.items.length === 1 ? t('fleet.viewCommand') : t('fleet.viewCommands')
     warnTasks.push({
-      id: `confirm-commands:${hKey}`,
+      id,
       tone: 'warn',
+      hostLabel: bucket.host,
+      hostId: bucket.hostId,
       title: t('fleet.taskCommandsTitle', { host: bucket.host, count: bucket.items.length }),
       sub: t('fleet.taskCommandsSub', { names }),
-      actionLabel: bucket.items.length === 1 ? t('fleet.viewCommand') : t('fleet.viewCommands'),
+      cardTitle: t('fleet.cardSingleCommandsTitle', { host: bucket.host }),
+      cardSub: names,
+      cardActionLabel: actionLabel,
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
+      actionLabel,
       action: { kind: 'confirm-commands', items: bucket.items },
       skipAction: { kind: 'skip-confirm-commands', items: bucket.items },
     })
@@ -292,11 +366,19 @@ function buildTasks(
           : hc?.kind === 'macos_authorization' || hc?.platform === 'darwin'
             ? t('fleet.taskAuthMac', { host })
             : t('fleet.taskAuthGeneric', { host })
+      const id = `auth:${node.id}`
       warnTasks.push({
-        id: `auth:${node.id}`,
+        id,
         tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
         title: t('fleet.taskAuthTitle', { host }),
         sub,
+        cardTitle: t('fleet.cardSingleAuthTitle', { host }),
+        cardSub: sub,
+        cardActionLabel: t('fleet.checkStatus'),
+        directOnCard: true,
+        focusRow: fleetTaskRowId(id),
         actionLabel: t('fleet.checkStatus'),
         pendingKey: node.id,
         action: { kind: 'check-host', hostId: node.id },
@@ -308,37 +390,62 @@ function buildTasks(
       const conf = node.confirmation
       const canAnswer = Boolean(conf && conf.initiator.kind === 'remote')
       if (!canAnswer) {
+        const id = `confirm-other:${node.id}`
+        const sub = t('fleet.taskOtherInitiatorSub', {
+          initiator: conf?.initiator.deviceName || host,
+          host,
+        })
         warnTasks.push({
-          id: `confirm-other:${node.id}`,
+          id,
           tone: 'warn',
+          hostLabel: host,
+          hostId: node.id,
           title: t('fleet.taskOtherInitiatorTitle', { host }),
-          sub: t('fleet.taskOtherInitiatorSub', {
-            initiator: conf?.initiator.deviceName || host,
-            host,
-          }),
+          sub,
+          cardTitle: t('fleet.taskOtherInitiatorTitle', { host }),
+          cardSub: sub,
+          cardActionLabel: t('fleet.checkStatus'),
+          directOnCard: true,
+          focusRow: fleetTaskRowId(id),
           actionLabel: t('fleet.checkStatus'),
           pendingKey: node.id,
           action: { kind: 'check-host', hostId: node.id },
         })
       } else if (node.unsavedFiles > 0) {
+        const id = `confirm-unsaved:${node.id}`
         warnTasks.push({
-          id: `confirm-unsaved:${node.id}`,
+          id,
           tone: 'warn',
+          hostLabel: host,
+          hostId: node.id,
           title: t('fleet.taskUnsavedTitle', { host, count: node.unsavedFiles }),
           sub: t('fleet.taskUnsavedSub'),
+          cardTitle: t('fleet.cardSingleUnsavedTitle', { host }),
+          cardSub: t('fleet.cardSingleUnsavedSub', { count: node.unsavedFiles }),
+          cardActionLabel: t('fleet.cardSingleActionResolve'),
+          directOnCard: false,
+          focusRow: fleetTaskRowId(id),
           actionLabel: t('fleet.resolve'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
           skipAction: { kind: 'skip-client', hostId: node.id },
         })
       } else if (node.backgroundTerminals > 0) {
+        const id = `confirm-bg:${node.id}`
         warnTasks.push({
-          id: `confirm-bg:${node.id}`,
+          id,
           tone: 'warn',
+          hostLabel: host,
+          hostId: node.id,
           title: t('fleet.taskBackgroundTitle', { host, count: node.backgroundTerminals }),
           sub: node.systemdCgroupKill
             ? t('fleet.taskBackgroundCgroupSub')
             : t('fleet.taskBackgroundSub'),
+          cardTitle: t('fleet.cardSingleBackgroundTitle', { host }),
+          cardSub: t('fleet.cardSingleBackgroundSub', { count: node.backgroundTerminals }),
+          cardActionLabel: t('fleet.cardSingleActionResolve'),
+          directOnCard: false,
+          focusRow: fleetTaskRowId(id),
           actionLabel: t('fleet.viewProcesses'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
@@ -346,11 +453,19 @@ function buildTasks(
         })
       } else {
         const hasTerminals = node.busyTerminals > 0 || node.terminalDetails.length > 0
+        const id = `confirm-busy:${node.id}`
         warnTasks.push({
-          id: `confirm-busy:${node.id}`,
+          id,
           tone: 'warn',
+          hostLabel: host,
+          hostId: node.id,
           title: t('fleet.taskBusyTitle', { host }),
           sub: hasTerminals ? t('fleet.taskBusyTerminalsSub') : t('fleet.taskBusySub'),
+          cardTitle: t('fleet.cardSingleBusyTitle', { host }),
+          cardSub: t('fleet.cardSingleBusySub'),
+          cardActionLabel: t('fleet.cardSingleActionResolve'),
+          directOnCard: false,
+          focusRow: fleetTaskRowId(id),
           actionLabel: t('fleet.chooseTiming'),
           pendingKey: node.id,
           action: { kind: 'confirm-dialog', node },
@@ -361,11 +476,20 @@ function buildTasks(
     }
 
     if (node.phase === 'restarting' && node.restartTimedOut) {
+      const id = `timeout:${node.id}`
+      const sub = t('fleet.taskTimeoutSub', { host })
       warnTasks.push({
-        id: `timeout:${node.id}`,
+        id,
         tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
         title: t('fleet.taskTimeoutTitle', { host }),
-        sub: t('fleet.taskTimeoutSub', { host }),
+        sub,
+        cardTitle: t('fleet.cardSingleTimeoutTitle', { host }),
+        cardSub: sub,
+        cardActionLabel: t('fleet.reconnect'),
+        directOnCard: true,
+        focusRow: fleetTaskRowId(id),
         actionLabel: t('fleet.reconnect'),
         pendingKey: node.id,
         action: { kind: 'reconnect', hostId: node.id },
@@ -390,12 +514,21 @@ function buildTasks(
       (batchActive || badTasks.length > 0 || warnTasks.length > 0 || remainingAutoTriggerable === 0)
     ) {
       const host = hostLabelOf(false, node.name, t)
+      const id = `restart-remote:${node.id}`
       newTasks.push({
-        id: `restart-remote:${node.id}`,
+        id,
         tone: 'new',
+        hostLabel: host,
+        hostId: node.id,
         title: t('fleet.taskRestartRemoteTitle', { host }),
         sub: t('fleet.taskRestartRemoteSub'),
+        cardTitle: t('fleet.cardSingleRestartRemoteTitle', { host }),
+        cardSub: t('fleet.cardSingleRestartRemoteSub', { versions: nodeVersionsText(node) }),
+        cardActionLabel: t('app.restart'),
+        directOnCard: true,
+        focusRow: fleetTaskRowId(id),
         actionLabel: t('app.restart'),
+        primary: true,
         pendingKey: node.id,
         action: { kind: 'restart-remote', hostId: node.id },
         skipAction: { kind: 'skip-client', hostId: node.id },
@@ -412,11 +545,21 @@ function buildTasks(
       remainingAutoTriggerable === 0 &&
       newTasks.length === 0)
   if (selfReadyToRestart) {
+    const id = 'restart-self'
     newTasks.push({
-      id: 'restart-self',
+      id,
       tone: 'new',
+      hostLabel: t('fleet.thisComputer'),
+      hostId: null,
       title: t('fleet.taskRestartSelfTitle'),
       sub: t('fleet.taskRestartSelfSub'),
+      cardTitle: t('fleet.cardSingleRestartSelfTitle'),
+      cardSub: selfNode
+        ? t('fleet.cardSingleRestartSelfSub', { versions: nodeVersionsText(selfNode) })
+        : t('fleet.taskRestartSelfSub'),
+      cardActionLabel: t('app.restart'),
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
       actionLabel: t('app.restart'),
       primary: true,
       action: { kind: 'restart-self' },
@@ -429,11 +572,21 @@ function buildTasks(
   for (const node of summary.skippedNodes) {
     if (node.skipReason === 'old_daemon' && node.targetVersion) {
       const host = hostLabelOf(node.isSelf, node.name, t)
+      const id = `old-daemon:${hostKeyOf(node.id)}`
       warnTasks.push({
-        id: `old-daemon:${hostKeyOf(node.id)}`,
+        id,
         tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
         title: t('fleet.taskOldDaemonTitle', { host }),
         sub: t('fleet.taskOldDaemonSub'),
+        cardTitle: t('fleet.cardSingleOldDaemonTitle', { host }),
+        cardSub: node.targetVersion
+          ? t('fleet.cardSingleOldDaemonSub', { version: node.targetVersion })
+          : t('fleet.cardSingleOldDaemonSubNoVer'),
+        cardActionLabel: t('fleet.viewCommand'),
+        directOnCard: false,
+        focusRow: fleetTaskRowId(id),
         actionLabel: t('fleet.viewCommand'),
         manualCommand: node.manualCommand ?? 'kettu update',
         action: { kind: 'manual-command-dialog', node, variant: 'old_daemon' },
@@ -441,13 +594,23 @@ function buildTasks(
       })
     } else if (node.skipReason === 'link_only' && node.targetVersion) {
       const host = hostLabelOf(node.isSelf, node.name, t)
+      const id = `link-only:${hostKeyOf(node.id)}`
       warnTasks.push({
-        id: `link-only:${hostKeyOf(node.id)}`,
+        id,
         tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
         title: node.isSelf
           ? t('fleet.taskLinkOnlySelfTitle', { version: node.targetVersion })
           : t('fleet.taskLinkOnlyTitle', { host, version: node.targetVersion }),
         sub: node.isSelf ? t('fleet.taskLinkOnlySelfSub') : t('fleet.taskLinkOnlySub'),
+        cardTitle: node.isSelf
+          ? t('fleet.taskLinkOnlySelfTitle', { version: node.targetVersion })
+          : t('fleet.cardSingleLinkOnlyTitle', { host }),
+        cardSub: node.isSelf ? t('fleet.taskLinkOnlySelfSub') : t('fleet.taskLinkOnlySub'),
+        cardActionLabel: node.isSelf ? t('app.download') : t('fleet.openComputers'),
+        directOnCard: node.isSelf,
+        focusRow: fleetTaskRowId(id),
         actionLabel: node.isSelf ? t('app.download') : t('fleet.viewSteps'),
         action: node.isSelf ? { kind: 'download-self' } : { kind: 'link-only-dialog', node },
         skipAction: { kind: 'skip-client', hostId: node.id },
@@ -458,11 +621,19 @@ function buildTasks(
   for (const item of harnesses.items) {
     if (item.phase !== 'manual') continue
     const host = hostLabelOf(item.isSelf, item.hostName, t)
+    const id = `manual-harness:${item.key}`
     warnTasks.push({
-      id: `manual-harness:${item.key}`,
+      id,
       tone: 'warn',
+      hostLabel: host,
+      hostId: item.hostId,
       title: t('fleet.taskManualHarnessTitle', { name: item.name, host }),
       sub: t('fleet.taskManualHarnessSub'),
+      cardTitle: t('fleet.cardSingleManualHarnessTitle', { host, name: item.name }),
+      cardSub: t('fleet.taskManualHarnessSub'),
+      cardActionLabel: t('fleet.openSettings'),
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
       actionLabel: t('fleet.openSettings'),
       action: { kind: 'open-harness-settings', hostId: item.hostId, agentId: item.agentId },
       skipAction: { kind: 'skip-harness', hostId: item.hostId, agentId: item.agentId },
@@ -499,15 +670,27 @@ export function deriveFleetViewModel(
 
   if (tasks.length > 0) {
     const { programs } = collectPrograms(fleet, true, t)
+    const single = tasks.length === 1 ? tasks[0]! : null
+    const dotTone: 'bad' | 'warn' | 'new' = tasks.some((item) => item.tone === 'bad')
+      ? 'bad'
+      : tasks.some((item) => item.tone === 'warn')
+        ? 'warn'
+        : 'new'
     return {
       state: 'attention',
       checking,
-      title: t('fleet.titleAttention', { count: tasks.length }),
+      title: t('fleet.cardAttentionMany', { count: tasks.length }),
       sub: hasActiveWork
         ? t('fleet.subAttentionRunning')
         : canUpdateAll
           ? t('fleet.subAttentionAvailable')
-          : t('fleet.subAttentionDone'),
+          : summarizeTaskHosts(tasks, t),
+      sidebarTitle: single
+        ? single.cardTitle
+        : t('fleet.cardAttentionMany', { count: tasks.length }),
+      sidebarSub: single ? single.cardSub : summarizeTaskHosts(tasks, t),
+      sidebarDotTone: dotTone,
+      updatingAside: null,
       progressPercent: combined.progressPercent,
       programs,
       tasks,
@@ -519,6 +702,14 @@ export function deriveFleetViewModel(
   if (hasActiveWork) {
     const active = activeNowDescriptor(fleet, t)
     const { programs } = collectPrograms(fleet, true, t)
+    const totalScope = combined.totalScope
+    const updatingAside =
+      totalScope > 1
+        ? t('batch.of', {
+            done: Math.min(totalScope, combined.totalUpdated + 1),
+            total: totalScope,
+          })
+        : `${Math.max(1, combined.progressPercent)}%`
     return {
       state: 'updating',
       checking,
@@ -526,6 +717,12 @@ export function deriveFleetViewModel(
       sub: active
         ? t('fleet.subUpdating', { host: active.host, name: active.name })
         : t('fleet.subUpdatingGeneric'),
+      sidebarTitle: active
+        ? t('fleet.cardUpdatingHost', { host: active.host })
+        : t('fleet.titleUpdating'),
+      sidebarSub: active ? active.name : t('fleet.subUpdatingGeneric'),
+      sidebarDotTone: null,
+      updatingAside,
       progressPercent: combined.progressPercent,
       programs,
       tasks: [],
@@ -545,11 +742,16 @@ export function deriveFleetViewModel(
         : hasKettu
           ? t('fleet.subAvailableKettu', { count: hostCount })
           : t('fleet.subAvailableHarnesses', { count: harnessCount, computers })
+    const title = t('fleet.cardAvailableTitle', { count: programs.length })
     return {
       state: 'available',
       checking,
-      title: t('fleet.titleAvailable', { count: programs.length }),
+      title,
       sub,
+      sidebarTitle: title,
+      sidebarSub: sub,
+      sidebarDotTone: null,
+      updatingAside: null,
       progressPercent: 0,
       programs,
       tasks: [],
@@ -572,6 +774,10 @@ export function deriveFleetViewModel(
     checking,
     title: t('fleet.titleDone'),
     sub,
+    sidebarTitle: t('fleet.titleDone'),
+    sidebarSub: sub,
+    sidebarDotTone: null,
+    updatingAside: null,
     progressPercent: 0,
     programs: [],
     tasks: [],
