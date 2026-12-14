@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { branchProblem, fillBranchTemplate } from '@shared/branch-name'
+import type { ProjectWorktreeSettings } from '@shared/git'
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 
 // New session's workspace choice (Local vs New worktree), branch base, and custom branch slug.
@@ -23,6 +24,8 @@ interface WorktreeChoiceStore {
   template: Record<string, string>
   /** Why a project's template couldn't be read, until it is. */
   templateError: Record<string, string>
+  /** Each project's full worktree settings as last read or saved from its host. */
+  settings: Record<string, ProjectWorktreeSettings>
   /** User-selected source repository paths per project for multi-repo worktrees. */
   repositories: Record<string, string[]>
   /** Project worktree default repository selection (`'all'` or paths), as last read from host. */
@@ -50,6 +53,7 @@ export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
   slug: null,
   template: {},
   templateError: {},
+  settings: {},
   repositories: {},
   defaultRepositories: {},
 }))
@@ -137,6 +141,12 @@ export function keepTemplate(projectPath: string, template: string): void {
 export function templateFailed(projectPath: string, message: string): void {
   useWorktreeChoice.setState((s) => ({
     templateError: { ...s.templateError, [projectPath]: message },
+  }))
+}
+
+export function keepWorktreeSettings(projectPath: string, settings: ProjectWorktreeSettings): void {
+  useWorktreeChoice.setState((s) => ({
+    settings: { ...s.settings, [projectPath]: settings },
   }))
 }
 
