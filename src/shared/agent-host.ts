@@ -21,6 +21,13 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
+import type {
+  ComputerToolName,
+  RemoteComputerCallResult,
+  RemoteComputerCaller,
+  RemoteComputerControlAction,
+  RemoteComputerHoldSnapshot,
+} from './computer-use'
 import type { ExternalMcpStatus } from './external-mcp'
 import type {
   SshAccessLease,
@@ -4051,6 +4058,23 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // Cross-host Computer use: a paired computer's local Agent invokes a `computer_*` tool on this host.
+  'computer.remoteCall': {
+    params: {
+      caller: RemoteComputerCaller
+      tool: ComputerToolName
+      input: Record<string, unknown>
+    }
+    result: RemoteComputerCallResult
+  }
+  // Cross-host Computer use control: Take over, Hand back, Stop or Release from the calling session.
+  'computer.remoteControl': {
+    params: {
+      sourceSessionId: string
+      action: RemoteComputerControlAction
+    }
+    result: { hold: RemoteComputerHoldSnapshot | null }
+  }
   // macOS file access cards: decline, single-file picker copy, live probe, reopen, and fallback actions.
   'fileAccess.decline': {
     params: { sessionId: string; entryId: string }
@@ -4799,6 +4823,8 @@ export const HOST_METHODS = [
   'computer.handBack',
   'computer.show',
   'computer.declineSetup',
+  'computer.remoteCall',
+  'computer.remoteControl',
   'fileAccess.decline',
   'fileAccess.pickFile',
   'fileAccess.probe',

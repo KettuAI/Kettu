@@ -1290,6 +1290,13 @@
       "description_web": "Agents read the windows of apps on {{host}} and click and type in them, in the background, for turns sent from {{host}}. Each app asks before its first use in a session.",
       "keywords": "computer use desktop apps screen mouse keyboard accessibility automation"
     },
+    "allowRemoteAgentAutomation": {
+      "name": "Allow paired computers’ Agents to automate this computer",
+      "description": "Off by default and changeable only on this computer. When on, local Agents on your paired computers can call Computer use here over the encrypted channel, subject to blocked apps, shortcut guards, and the top-of-screen indicator.",
+      "keywords": "remote agent automation paired computer cross-host computer use",
+      "localOnlyNote": "Can only be turned on or off locally on {{host}}.",
+      "localOnlyNoteGeneric": "Can only be turned on or off locally on that computer."
+    },
     "pauseOnUse": {
       "name": "Pause when you use the same app",
       "description": "Your click or key in the app an agent uses takes it over, and the agent waits; Hand back lets it go on.",

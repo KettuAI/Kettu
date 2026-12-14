@@ -142,7 +142,9 @@
       "activeNotice": "The top-of-screen indicator bar stays visible while any device is connected.",
       "disconnectAll": "Disconnect all",
       "manage": "Manage ›",
-      "install": "Install ›"
+      "install": "Install ›",
+      "allowRemoteAgent": "Allow paired computers’ Agents to automate this computer",
+      "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local Agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
     },
     "state": {
       "live": "Live",
@@ -151,7 +153,8 @@
       "ready": "Ready",
       "p2pNeeded": "Direct P2P required",
       "offline": "Offline",
-      "agentActive": "{{agent}} operating"
+      "agentActive": "{{agent}} operating",
+      "remoteAgentActive": "{{agent}} from {{host}} operating"
     },
     "actions": {
       "open": "Open",

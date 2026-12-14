@@ -383,11 +383,26 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       p2.host,
     )
 
-    // Computer Use agent operator exposed in status before opening.
-    const statusBefore = (await p1.rpc('remoteDesktop.status', {})) as {
-      agentOperator: { sessionId: string; agentName: string } | null
+    // Computer Use agent operator exposed in status before opening (including cross-host provenance when set).
+    currentHold = {
+      ...currentHold!,
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-sess-1',
     }
-    expect(statusBefore.agentOperator).toEqual({ sessionId: 'sess-cu-1', agentName: 'Codex' })
+    const statusBefore = (await p1.rpc('remoteDesktop.status', {})) as {
+      agentOperator: {
+        sessionId: string
+        agentName: string
+        sourceHostName?: string
+        sourceSessionId?: string
+      } | null
+    }
+    expect(statusBefore.agentOperator).toEqual({
+      sessionId: 'sess-cu-1',
+      agentName: 'Codex',
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-sess-1',
+    })
 
     // Viewer 1 opens -> gets control, pauses Computer Use, and updates top indicator pill.
     const open1 = (await p1.rpc('remoteDesktop.open', { mode: 'control' })) as {

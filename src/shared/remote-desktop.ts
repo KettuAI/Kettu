@@ -161,6 +161,10 @@ export interface RemoteDesktopControllerInfo {
 export interface RemoteDesktopAgentOperator {
   sessionId: string
   agentName: string
+  /** Display name of the paired computer whose local Agent is automating this host, if cross-host. */
+  sourceHostName?: string
+  /** Origin session id on the paired computer, if cross-host. */
+  sourceSessionId?: string
 }
 
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */

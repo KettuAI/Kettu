@@ -122,7 +122,7 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: 'all',
+  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
   usage: ['fromComputer'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
@@ -134,6 +134,7 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
+  computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
     'terminal',
@@ -414,6 +415,10 @@ function computerUseOf(
   }
   return {
     enabled: part.enabled,
+    allowRemoteAgentAutomation:
+      typeof part.allowRemoteAgentAutomation === 'boolean'
+        ? part.allowRemoteAgentAutomation
+        : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
     allowedApps: Array.isArray(part.allowedApps)
       ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
       : [],
@@ -462,13 +467,27 @@ export function assertRemoteSettingsPatchAllowed(
   patch: Record<string, unknown>,
 ): void {
   const rd = patch.remoteDesktop
-  if (typeof rd !== 'object' || rd === null || Array.isArray(rd)) return
-  const enabled = (rd as Record<string, unknown>).enabled
-  if (enabled === true && !current.remoteDesktop.enabled) {
-    throw new PortRequestError({
-      code: 'forbidden',
-      message: 'Remote desktop can only be enabled locally on the host computer',
-    })
+  if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
+    const enabled = (rd as Record<string, unknown>).enabled
+    if (enabled === true && !current.remoteDesktop.enabled) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote desktop can only be enabled locally on the host computer',
+      })
+    }
+  }
+  const cu = patch.computerUse
+  if (typeof cu === 'object' && cu !== null && !Array.isArray(cu)) {
+    const allowRemote = (cu as Record<string, unknown>).allowRemoteAgentAutomation
+    if (
+      allowRemote !== undefined &&
+      allowRemote !== current.computerUse.allowRemoteAgentAutomation
+    ) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote Agent automation can only be changed locally on the host computer',
+      })
+    }
   }
 }
 

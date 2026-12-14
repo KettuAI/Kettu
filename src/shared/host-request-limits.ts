@@ -572,6 +572,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'computer.handBack': HOST_MS,
   'computer.show': AGENT_MS,
   'computer.declineSetup': HOST_MS,
+  'computer.remoteCall': 90_000,
+  'computer.remoteControl': HOST_MS,
   'fileAccess.decline': HOST_MS,
   'fileAccess.pickFile': 10 * 60_000,
   'fileAccess.probe': HOST_MS,

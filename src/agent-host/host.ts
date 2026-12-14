@@ -435,6 +435,7 @@ import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
+import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
@@ -838,6 +839,8 @@ export class AgentHost {
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
+  /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
+  private readonly computerRouter: ComputerToolsRouter
   /** What the user allowed the artifacts' pages, and the questions asking for it. */
   private readonly consents: ArtifactConsents
   /** The page runtime's requests in flight, from main and from devices' remote hosts. */
@@ -2197,6 +2200,8 @@ export class AgentHost {
             name: this.sessions.agentName(sessionId),
           }),
           held: (hold) => options.send({ type: 'host:computer-hold', hold }),
+          hostName: () => this.localHostName(),
+          strictPermissions: () => this.settings.strictPermissions === true,
           log,
         })
       : null
@@ -2311,6 +2316,21 @@ export class AgentHost {
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
+      log,
+    })
+    this.computerRouter = new ComputerToolsRouter({
+      local: this.computer,
+      resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
+      bridge: (call) => this.hostBridgeCall(call),
+      localHostName: () => this.localHostName(),
+      turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
+      sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
+      agent: (sessionId) => ({
+        id: this.sessions.sessionAgent(sessionId) ?? '',
+        name: this.sessions.agentName(sessionId),
+      }),
+      using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
+      stopped: (sessionId) => this.sessions.computerStopped(sessionId),
       log,
     })
     this.artifactService = new ArtifactService({
@@ -2466,7 +2486,7 @@ export class AgentHost {
       },
       sessionProject: (sessionId) => this.sessions.sessionProject(sessionId),
       sessionFolder: (sessionId) => this.sessions.sessionFolder(sessionId),
-      ...(this.computer ? { computer: this.computer } : {}),
+      ...(this.computer ? { computer: this.computerRouter } : {}),
       market: this.marketTools,
       extensions: this.extensionTools,
       settings: this.settingsTools,
@@ -3192,6 +3212,7 @@ export class AgentHost {
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
+          this.computerRouter.forget(sessionId)
           this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
         },
@@ -3213,6 +3234,7 @@ export class AgentHost {
         turnEnded: (sessionId) => {
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
+          this.computerRouter.turnEnded(sessionId)
           this.browserTurnEnded(sessionId)
           this.marketTools.turnEnded(sessionId)
           this.settingsTools.turnEnded(sessionId)
@@ -7415,6 +7437,7 @@ export class AgentHost {
   /** The floating label's buttons and the stop shortcut, from main. */
   computerControl(sessionId: string, action: ComputerControlAction): void {
     this.computer?.control(sessionId, action)
+    this.computerRouter.control(sessionId, action)
   }
 
   /** `host:computer-frame-request`: where the window the holding session uses is now. */
@@ -8452,7 +8475,11 @@ export class AgentHost {
     }
     const callId = this.nextHostBridgeCall++
     const timeoutMs =
-      call.kind === 'list_targets' ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS : HOST_BRIDGE_CALL_TIMEOUT_MS
+      call.kind === 'list_targets'
+        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
+        : call.kind === 'computer_call'
+          ? 95_000
+          : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostBridgeCalls.delete(callId)) return
@@ -8738,6 +8765,7 @@ export class AgentHost {
         }),
         this.autofix.dispose(),
         this.computer?.shutdown(),
+        this.computerRouter.shutdown(),
       ])
       await Promise.all([
         this.artifactService.stop(),
@@ -10774,14 +10802,17 @@ export class AgentHost {
       'computer.stop': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.stop(sessionId)
+        this.computerRouter.control(sessionId, 'stop')
       },
       'computer.takeOver': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.takeOver(sessionId)
+        this.computerRouter.control(sessionId, 'take-over')
       },
       'computer.handBack': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         this.computer?.handBack(sessionId)
+        this.computerRouter.control(sessionId, 'hand-back')
       },
       'computer.show': async ({ sessionId }, { device }) => {
         // The window comes forward on this computer, for someone in front of it.
@@ -10793,6 +10824,34 @@ export class AgentHost {
         if (!this.computer?.declineSetup(requestId)) {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
+      },
+      'computer.remoteCall': async ({ caller, tool, input }, { device }) => {
+        if (!device) {
+          throw new HostError(
+            'forbidden',
+            'computer.remoteCall is only available to paired computers.',
+          )
+        }
+        if (!this.computer) {
+          const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the Kettu desktop app.`
+          return {
+            content: [{ type: 'text' as const, text: message }],
+            structuredContent: { code: 'unavailable', message },
+            isError: true,
+            hold: null,
+          }
+        }
+        return this.computer.callRemote(device.id, caller, tool, input)
+      },
+      'computer.remoteControl': ({ sourceSessionId, action }, { device }) => {
+        if (!device) {
+          throw new HostError(
+            'forbidden',
+            'computer.remoteControl is only available to paired computers.',
+          )
+        }
+        const hold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
+        return { hold }
       },
       'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))

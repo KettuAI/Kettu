@@ -786,6 +786,7 @@ const SECTION_FIELDS = {
   },
   computerUse: {
     enabled: isBoolean,
+    allowRemoteAgentAutomation: isBoolean,
     allowedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,

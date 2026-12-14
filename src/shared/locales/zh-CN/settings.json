@@ -1288,6 +1288,13 @@
       "description_web": "在从 {{host}} 发出的回合里，智能体可以读取 {{host}} 上应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先询问。",
       "keywords": "computer use 电脑 桌面 应用 屏幕 鼠标 键盘 辅助功能 自动化"
     },
+    "allowRemoteAgentAutomation": {
+      "name": "允许已配对电脑的 Agent 自动化操作这台电脑",
+      "description": "默认关闭，且仅可在这台电脑本机更改。开启后，其他已配对电脑上的本地 Agent 可经加密通道调用 Computer use 操作本机应用（完整继承应用黑名单、快捷键限制与屏幕顶栏提醒）。",
+      "keywords": "远程 跨机 自动化 远端 Agent 配对电脑 remote automation computer use",
+      "localOnlyNote": "仅可在 {{host}} 本机开启或关闭，无法从远程设备修改。",
+      "localOnlyNoteGeneric": "仅可在该电脑本机开启或关闭，无法从远程设备修改。"
+    },
     "pauseOnUse": {
       "name": "你用同一个应用时暂停",
       "description": "你在智能体正在用的应用里点击或按键时就算接管，智能体会等着；交还后它接着做。",

@@ -32,7 +32,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { panelSession } from '@renderer/stores/view'
+import { openRemoteDesktop, panelSession } from '@renderer/stores/view'
 import './computer-pane.css'
 
 /** The real window's corner in points: macOS draws its windows rounder than the others. */
@@ -206,10 +206,11 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const hostId = summary ? hostOfSession(summary) : null
   const agent = summary ? agentName(summary.agentId, hostId) : ''
   const view: ComputerUseView | null = session?.computer ?? null
-  const windowId = hostId === null && view?.window ? view.window.id : null
+  const remoteHost = view?.remoteHost ?? null
+  const windowId = hostId === null && !remoteHost && view?.window ? view.window.id : null
   const { capture, retry } = useWindowCapture(windowId)
   const [showError, setShowError] = useState<string | null>(null)
-  const icon = useAppIcon(view?.appPath ?? null)
+  const icon = useAppIcon(!remoteHost ? (view?.appPath ?? null) : null)
   const app = view?.app ?? null
   const paused = view?.control === 'you'
   const readOnly = useBotWorkReadOnly(summary)
@@ -252,6 +253,22 @@ export default function ComputerPane({ panel }: { panel: string }) {
         title={t('computerPane.idle', { agent })}
         text={t('computerPane.idleHint')}
       />
+    )
+  } else if (remoteHost) {
+    body = (
+      <PaneEmpty
+        icon={<PaneIcon icon={ComputerIcon} size={20} />}
+        title={t('computerPane.remoteTitle', { agent, host: remoteHost.hostName })}
+        text={t('computerPane.remoteHint', { host: remoteHost.hostName })}
+      >
+        <button
+          type="button"
+          className="kp-btn"
+          onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
+        >
+          {t('computerPane.openRemoteDesktop')}
+        </button>
+      </PaneEmpty>
     )
   } else if (!view.window) {
     body = (
@@ -312,10 +329,18 @@ export default function ComputerPane({ panel }: { panel: string }) {
         tools={
           view && hostId === null ? (
             <>
-              {view.window && (
+              {!remoteHost && view.window && (
                 <PanelButton
                   label={app ? t('computerPane.show', { app }) : t('computerPane.showApp')}
                   onClick={show}
+                >
+                  <PaneIcon icon={LinkSquare02Icon} />
+                </PanelButton>
+              )}
+              {remoteHost && (
+                <PanelButton
+                  label={t('computerPane.openRemoteDesktop')}
+                  onClick={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
                 >
                   <PaneIcon icon={LinkSquare02Icon} />
                 </PanelButton>
@@ -342,7 +367,13 @@ export default function ComputerPane({ panel }: { panel: string }) {
           ) : undefined
         }
       >
-        {view && app ? (
+        {view && remoteHost ? (
+          <span className="kp-cph">
+            <PaneIcon icon={ComputerIcon} />
+            <b>{remoteHost.hostName}</b>
+            {app && <span>{app}</span>}
+          </span>
+        ) : view && app ? (
           <span className="kp-cph">
             {icon ? (
               <img src={icon} alt="" className="kp-cph__icon" draggable={false} />
@@ -374,7 +405,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
           {body}
           <PillDock kind="computer" className="kp-cpill">
             <AnimatePresence>
-              {view && hostId === null && (
+              {view && hostId === null && !remoteHost && (
                 <SurfacePill
                   key="pill"
                   control={computerControl(view.control)}
@@ -390,7 +421,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
             </AnimatePresence>
           </PillDock>
         </div>
-        {view && hostId === null && (
+        {view && hostId === null && !remoteHost && (
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {t('computerPane.note', { agent })}

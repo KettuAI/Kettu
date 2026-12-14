@@ -15,6 +15,8 @@ export type ComputerOverlayPart = 'light' | 'label'
 export interface ComputerOverlayState {
   agentId: string
   agentName: string
+  /** When held by an Agent on another paired computer, that computer's display name. */
+  sourceHostName?: string | null
   /** The app it uses; null before its first. */
   app: string | null
   /** The app's icon as a data URL; null until main has read it, or when it has none. */

@@ -46,6 +46,12 @@ const MODIFIERS: Schema = {
   items: { type: 'string', enum: ['cmd', 'ctrl', 'alt', 'shift'] },
   description: 'Modifier keys: cmd (Windows or Super key elsewhere), ctrl, alt (option), shift.',
 }
+const HOST: Schema = {
+  type: 'string',
+  maxLength: 200,
+  description:
+    'Optional paired computer id or display name from list_targets. Omit to use this computer.',
+}
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const
 const ACTS = { readOnlyHint: false, destructiveHint: true, openWorldHint: false } as const
@@ -55,9 +61,9 @@ export const COMPUTER_TOOLS: Tool[] = [
     name: 'computer_list_apps',
     title: 'List apps',
     description:
-      'Lists the apps running on the user’s computer with their process ids, and which of them ' +
-      'computer use cannot use.',
-    inputSchema: object({}),
+      'Lists the apps running on this computer (or a paired desktop computer named by host) ' +
+      'with their process ids, and which of them computer use cannot use.',
+    inputSchema: object({ host: HOST }),
     annotations: READ_ONLY,
   },
   {
@@ -68,6 +74,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'screen. The first use of an app asks the user.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         on_screen_only: {
           type: 'boolean',
@@ -88,6 +95,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'again with since to get only what changed. The first use of an app asks the user.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         query: {
@@ -123,6 +131,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'window to the front for the click, then gives the front back.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         element_token: TOKEN,
@@ -147,6 +156,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Types text into the window’s focused element, or on macOS into the element a token names.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         text: { type: 'string', maxLength: MAX_TEXT_CHARS },
@@ -164,6 +174,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'the window. Shortcuts that quit, log out or lock are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         key: { type: 'string', minLength: 1, maxLength: 30 },
@@ -181,6 +192,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'lock are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         keys: {
@@ -200,6 +212,7 @@ export const COMPUTER_TOOLS: Tool[] = [
     description: 'Scrolls the window at a point of its latest screenshot.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         x: COORD,
@@ -219,6 +232,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Presses, drags and releases between two points of the window’s latest screenshot.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         from_x: COORD,
@@ -242,6 +256,7 @@ export const COMPUTER_TOOLS: Tool[] = [
       'Items that quit, log out or shut down are refused.',
     inputSchema: object(
       {
+        host: HOST,
         pid: PID,
         window_id: WINDOW,
         path: {
@@ -463,19 +478,43 @@ function put(args: Args, key: string, value: unknown): void {
 }
 
 /**
+ * Extracts and validates the optional cross-host `host` argument from a `computer_*` call,
+ * returning the remaining arguments without `host` so `host` never reaches the local driver.
+ */
+export function extractComputerHost(input: unknown): {
+  host: string | null
+  rest: Record<string, unknown>
+} {
+  if (input === undefined || input === null) return { host: null, rest: {} }
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw invalid('The arguments must be an object.')
+  }
+  const o = input as Args
+  const rawHost = o.host
+  if (rawHost === undefined || rawHost === null) {
+    const rest = { ...o }
+    delete rest.host
+    return { host: null, rest }
+  }
+  if (typeof rawHost !== 'string') {
+    throw invalid('host must be a computer id or display name.')
+  }
+  const trimmed = rawHost.trim()
+  if (trimmed.length > 200) {
+    throw invalid('host must be text of at most 200 characters.')
+  }
+  const rest = { ...o }
+  delete rest.host
+  return { host: trimmed.length > 0 ? trimmed : null, rest }
+}
+
+/**
  * Checks a call against its schema and builds the driver's call. Throws `ComputerToolError`
  * with `invalid` for arguments that do not fit, naming what to change.
  */
 export function computerCall(name: string, input: unknown, platform: Platform): ComputerCall {
   if (!isComputerToolName(name)) throw invalid(`Unknown tool ${name}.`)
-  if (
-    input !== undefined &&
-    input !== null &&
-    (typeof input !== 'object' || Array.isArray(input))
-  ) {
-    throw invalid('The arguments must be an object.')
-  }
-  const o = (input ?? {}) as Args
+  const { rest: o } = extractComputerHost(input)
   for (const key of Object.keys(o)) {
     if (!ALLOWED[name].includes(key)) throw invalid(`Unknown argument ${key}.`)
   }

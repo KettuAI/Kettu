@@ -2179,6 +2179,17 @@ const ENTRIES = {
     warning: 'agentSettings.warning.computer',
     ...flag('computerUse', 'enabled', (file) => file.computerUse.enabled),
   },
+  'computer-use.allow-remote-agent-automation': {
+    section: 'computer-use',
+    row: 'allow-remote-agent-automation',
+    group: 'sections.computer-use',
+    name: 'computer.allowRemoteAgentAutomation.name',
+    description: 'computer.allowRemoteAgentAutomation.description',
+    keywords: 'computer.allowRemoteAgentAutomation.keywords',
+    part: 'desktop',
+    kind: 'info',
+    get: (file) => file.computerUse.allowRemoteAgentAutomation,
+  },
   'computer-use.pause-on-use': {
     section: 'computer-use',
     row: 'pause-on-use',
