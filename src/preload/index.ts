@@ -781,6 +781,8 @@ const api: KettuApi = {
     disconnect: (agentId, providerId) =>
       requestHost('agentProviders.disconnect', { agentId, providerId }),
     setDefault: (agentId, choice) => requestHost('agentProviders.setDefault', { agentId, choice }),
+    setOfficialDisabled: (agentId, disabled) =>
+      requestHost('agentProviders.setOfficialDisabled', { agentId, disabled }),
     discover: (agentId) => requestHost('agentProviders.discover', { agentId }),
     importDiscovered: (input) => requestHost('agentProviders.import', input),
     onChanged: (listener) =>

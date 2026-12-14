@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildProviderEffortOption,
   classifyProviderSwitch,
+  hasUsableBoundProvider,
   isProviderConversionEnabled,
   providerModelEffortLevels,
   resolveConvertedProtocolProbe,
@@ -593,5 +594,52 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         { value: 'max', name: 'Thinking: max' },
       ],
     })
+  })
+})
+
+describe('hasUsableBoundProvider', () => {
+  it('returns true only when at least one bound provider resolves a direct or converted route', () => {
+    const anthropicProvider = {
+      id: 'p-anth',
+      endpoints: { anthropic: 'https://anth.example/v1' },
+      status: { protocols: {} },
+    }
+    const chatOnlyProvider = {
+      id: 'p-chat',
+      endpoints: { chat: 'https://chat.example/v1' },
+      status: { protocols: {} },
+    }
+
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'p-anth' }] }, [
+        anthropicProvider,
+      ]),
+    ).toBe(true)
+
+    // Conversion enabled by default makes chat-only provider usable on Claude Code.
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'p-chat' }] }, [
+        chatOnlyProvider,
+      ]),
+    ).toBe(true)
+
+    // Disabling conversion on an incompatible protocol makes the binding unusable.
+    expect(
+      hasUsableBoundProvider(
+        'claude-code',
+        { bindings: [{ providerId: 'p-chat', convert: false }] },
+        [chatOnlyProvider],
+      ),
+    ).toBe(false)
+
+    // Missing provider or unsupported harness returns false.
+    expect(
+      hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'missing' }] }, []),
+    ).toBe(false)
+    expect(
+      hasUsableBoundProvider('antigravity', { bindings: [{ providerId: 'p-anth' }] }, [
+        anthropicProvider,
+      ]),
+    ).toBe(false)
   })
 })

@@ -166,6 +166,77 @@ export class AgentProviderManager {
     return this.deps.persistence.read(agentId)
   }
 
+  /** Whether official/native source is disabled for `agentId`. */
+  isOfficialDisabled(agentId: AgentId): boolean {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return false
+    return this.getConfig(agentId).officialDisabled === true
+  }
+
+  /** Synchronous check for whether `agentId` has at least one routable bound provider. */
+  hasUsableBoundProviderSync(agentId: AgentId): boolean {
+    return this.pickUsableBindingSync(agentId) !== null
+  }
+
+  /** Picks the first usable bound provider synchronously for initial session routing. */
+  pickUsableBindingSync(agentId: AgentId): { providerId: string; model: string } | null {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    const config = this.getConfig(agentId)
+    if (config.bindings.length === 0) return null
+    const getSync = this.port.getProviderSync
+    if (!getSync) {
+      const binding =
+        config.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? config.bindings[0]
+      return binding
+        ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
+        : null
+    }
+    for (const binding of config.bindings) {
+      const provider = getSync(binding.providerId)
+      if (!provider) continue
+      const model = this.resolveBindingDefaultModel(provider, binding)
+      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
+        continue
+      }
+      return { providerId: binding.providerId, model }
+    }
+    return null
+  }
+
+  private resolveBindingDefaultModel(
+    provider: ModelProvider,
+    binding: Pick<AgentProviderBinding, 'mainModel'>,
+  ): string {
+    return (
+      binding.mainModel?.trim() ||
+      provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
+      provider.models.find((m) => !m.missingUpstream)?.id ||
+      provider.models[0]?.id ||
+      ''
+    )
+  }
+
+  private async pickFirstUsableDefault(
+    harnessId: HarnessId,
+    bindings: readonly AgentProviderBinding[],
+  ): Promise<AgentDefaultProviderChoice | null> {
+    for (const binding of bindings) {
+      const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+      if (!provider) continue
+      const model = this.resolveBindingDefaultModel(provider, binding)
+      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
+        continue
+      }
+      return model
+        ? { kind: 'provider', providerId: binding.providerId, model }
+        : { kind: 'provider', providerId: binding.providerId }
+    }
+    return null
+  }
+
   /** 检查指定智能体的 Claude Code 原生 settings/环境是否指向非官方端点或配置了 `apiKeyHelper`。 */
   inspectClaudeNativeEndpoint(agentId: AgentId): ClaudeNativeEndpointInfo {
     if (this.deps.agents.harnessOf(agentId) !== 'claude-code') {
@@ -266,7 +337,10 @@ export class AgentProviderManager {
       const explicitTerminal = config.bindings.find((b) => b.terminal?.enabled === true) ?? null
       if (!explicitTerminal) {
         if (!(await canAutoInjectAddedCodexConfig(ctx))) return
-        if (config.defaultSelection?.kind === 'official' || config.bindings.length === 0) {
+        if (
+          (!config.officialDisabled && config.defaultSelection?.kind === 'official') ||
+          config.bindings.length === 0
+        ) {
           const cleared = await clearManagedCodexProviderConfig({
             ...ctx,
             backups: this.deps.backups,
@@ -605,9 +679,17 @@ export class AgentProviderManager {
       }
     }
 
+    if (
+      current.officialDisabled === true &&
+      (!defaultSelection || defaultSelection.kind === 'official')
+    ) {
+      defaultSelection = await this.pickFirstUsableDefault(ctx.harnessId, nextBindings)
+    }
+
     const next: AgentProvidersConfig = {
       bindings: nextBindings,
       ...(defaultSelection ? { defaultSelection } : {}),
+      ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
     await this.saveConfig(agentId, next)
     return next
@@ -726,9 +808,19 @@ export class AgentProviderManager {
         ? { kind: 'provider', providerId: defaultSelection.providerId, model: resolvedMainModel }
         : { kind: 'provider', providerId: defaultSelection.providerId }
     }
+    if (current.officialDisabled === true) {
+      const defaultBroken =
+        defaultSelection?.kind === 'provider' &&
+        defaultSelection.providerId === input.providerId &&
+        effectiveRoute.kind === 'unavailable'
+      if (!defaultSelection || defaultSelection.kind === 'official' || defaultBroken) {
+        defaultSelection = await this.pickFirstUsableDefault(ctx.harnessId, bindings)
+      }
+    }
     const next: AgentProvidersConfig = {
       bindings,
       ...(defaultSelection ? { defaultSelection } : {}),
+      ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
     await this.saveConfig(agentId, next)
     return next
@@ -757,9 +849,44 @@ export class AgentProviderManager {
     const next: AgentProvidersConfig = {
       bindings: current.bindings,
       ...(choice ? { defaultSelection: choice } : {}),
+      ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
     await this.saveConfig(agentId, next)
     return next
+  }
+
+  /** Toggles whether `agentId` hides and blocks its official/native source. */
+  async setOfficialDisabled(agentId: AgentId, disabled: boolean): Promise<AgentProvidersConfig> {
+    const ctx = this.terminalContext(agentId)
+    const current = this.getConfig(agentId)
+    let defaultSelection = current.defaultSelection ?? null
+    if (disabled && (!defaultSelection || defaultSelection.kind === 'official')) {
+      defaultSelection = await this.pickFirstUsableDefault(ctx.harnessId, current.bindings)
+    }
+    const next: AgentProvidersConfig = {
+      bindings: current.bindings,
+      ...(defaultSelection ? { defaultSelection } : {}),
+      ...(disabled ? { officialDisabled: true } : {}),
+    }
+    await this.saveConfig(agentId, next)
+    return next
+  }
+
+  /** Cleans up bindings and defaultSelection referencing a removed provider without resetting officialDisabled. */
+  async handleProviderRemoved(providerId: string): Promise<void> {
+    const all = this.deps.persistence.readAll()
+    for (const [id, cfg] of Object.entries(all)) {
+      if (!cfg) continue
+      const agentId = id as AgentId
+      const hasBinding = cfg.bindings.some((b) => b.providerId === providerId)
+      const isDefault =
+        cfg.defaultSelection?.kind === 'provider' && cfg.defaultSelection.providerId === providerId
+      if (!hasBinding && !isDefault) continue
+      const harnessId = this.deps.agents.harnessOf(agentId)
+      if (!harnessId || !supportsModelProviders(harnessId)) continue
+      const nextSelections = cfg.bindings.filter((b) => b.providerId !== providerId)
+      await this.setSelectedProviders(agentId, nextSelections).catch(() => {})
+    }
   }
 
   /** 列出从指定智能体配置文件中只读发现的第三方服务商或本机反代。 */
@@ -1072,6 +1199,11 @@ export class AgentProviderManager {
     const harnessId = this.deps.agents.harnessOf(params.agentId)
     if (!harnessId || !supportsModelProviders(harnessId)) return undefined
     const cfg = this.getConfig(params.agentId)
+    const officialDisabled = cfg.officialDisabled === true
+    const noProviderError = (): Error =>
+      new Error(
+        `Official source is disabled for ${this.deps.agents.nameOf(params.agentId)}, and no usable model provider is configured`,
+      )
     const findBinding = (providerId: string): AgentProviderBinding | undefined =>
       cfg.bindings.find((b) => b.providerId === providerId)
     const launchFor = async (
@@ -1092,37 +1224,68 @@ export class AgentProviderManager {
       const raw = params.model.model?.trim() ?? ''
       const decoded = decodeProviderModelChoice(raw)
       if (decoded) {
-        return launchFor(decoded.providerId, decoded.modelId)
+        const launch = await launchFor(decoded.providerId, decoded.modelId)
+        if (launch) return launch
+        if (officialDisabled) throw noProviderError()
+        return undefined
       }
-      if (raw === '') return undefined
-      if (cfg.defaultSelection?.kind === 'provider') {
-        const provider = await this.port
-          .getProvider(cfg.defaultSelection.providerId)
-          .catch(() => null)
-        if (
-          provider &&
-          (params.missingOfficialSignIn || provider.models.some((m) => m.id === raw))
-        ) {
-          return launchFor(provider.id, raw)
-        }
-      }
-      if (params.missingOfficialSignIn && cfg.defaultSelection?.kind !== 'official') {
-        for (const binding of cfg.bindings) {
-          const provider = await this.port.getProvider(binding.providerId).catch(() => null)
-          if (provider?.models.some((m) => m.id === raw)) {
+      if (!officialDisabled) {
+        if (raw === '') return undefined
+        if (cfg.defaultSelection?.kind === 'provider') {
+          const provider = await this.port
+            .getProvider(cfg.defaultSelection.providerId)
+            .catch(() => null)
+          if (
+            provider &&
+            (params.missingOfficialSignIn || provider.models.some((m) => m.id === raw))
+          ) {
             return launchFor(provider.id, raw)
           }
         }
+        if (params.missingOfficialSignIn && cfg.defaultSelection?.kind !== 'official') {
+          for (const binding of cfg.bindings) {
+            const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+            if (provider?.models.some((m) => m.id === raw)) {
+              return launchFor(provider.id, raw)
+            }
+          }
+          for (const binding of cfg.bindings) {
+            try {
+              const launch = await launchFor(binding.providerId, raw)
+              if (launch) return launch
+            } catch {
+              // Skip broken bindings when falling back without an explicit default provider.
+            }
+          }
+        }
+        return undefined
+      }
+      if (raw !== '') {
+        if (cfg.defaultSelection?.kind === 'provider') {
+          const provider = await this.port
+            .getProvider(cfg.defaultSelection.providerId)
+            .catch(() => null)
+          if (provider?.models.some((m) => m.id === raw)) {
+            try {
+              const launch = await launchFor(provider.id, raw)
+              if (launch) return launch
+            } catch {
+              // Fall through to other usable bindings before rejecting.
+            }
+          }
+        }
         for (const binding of cfg.bindings) {
-          try {
-            const launch = await launchFor(binding.providerId, raw)
-            if (launch) return launch
-          } catch {
-            // Skip broken bindings when falling back without an explicit default provider.
+          const provider = await this.port.getProvider(binding.providerId).catch(() => null)
+          if (provider?.models.some((m) => m.id === raw)) {
+            try {
+              const launch = await launchFor(provider.id, raw)
+              if (launch) return launch
+            } catch {
+              // Skip broken bindings when probing fallback providers.
+            }
           }
         }
       }
-      return undefined
     }
 
     if (params.preferredProvider) {
@@ -1130,11 +1293,15 @@ export class AgentProviderManager {
       const model =
         (params.model.small ? binding?.fastModel?.trim() : '') ||
         params.preferredProvider.model?.trim() ||
-        params.model.model?.trim() ||
+        (!params.model.pinned ? params.model.model?.trim() : '') ||
         binding?.mainModel?.trim() ||
         ''
-      const launch = await launchFor(params.preferredProvider.providerId, model)
-      if (launch) return launch
+      try {
+        const launch = await launchFor(params.preferredProvider.providerId, model)
+        if (launch) return launch
+      } catch (error) {
+        if (!officialDisabled) throw error
+      }
     }
 
     if (cfg.defaultSelection?.kind === 'provider') {
@@ -1144,12 +1311,17 @@ export class AgentProviderManager {
         cfg.defaultSelection.model?.trim() ||
         binding?.mainModel?.trim() ||
         ''
-      return launchFor(cfg.defaultSelection.providerId, model)
+      try {
+        const launch = await launchFor(cfg.defaultSelection.providerId, model)
+        if (launch) return launch
+      } catch (error) {
+        if (!officialDisabled) throw error
+      }
     }
 
     if (
-      params.missingOfficialSignIn &&
-      cfg.defaultSelection?.kind !== 'official' &&
+      (officialDisabled ||
+        (params.missingOfficialSignIn && cfg.defaultSelection?.kind !== 'official')) &&
       cfg.bindings.length > 0
     ) {
       for (const binding of cfg.bindings) {
@@ -1162,6 +1334,10 @@ export class AgentProviderManager {
           // Skip unconfigured or broken bindings when probing fallback providers.
         }
       }
+    }
+
+    if (officialDisabled) {
+      throw noProviderError()
     }
 
     return undefined

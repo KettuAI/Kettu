@@ -103,7 +103,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { hasUsableBoundProvider, useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import {
   agentName,
   agentsOn,
@@ -702,34 +702,64 @@ function DraftComposer({
   } | null>(null)
   const draftProvider =
     draftProviderState?.key === providerScopeKey ? draftProviderState.value : undefined
+  const agentOfficialDisabled = Boolean(
+    agentId &&
+    supportsModelProviders(harnessOf(agentId)) &&
+    agentProviderConfig.officialDisabled === true,
+  )
+  const agentHasUsableProvider = Boolean(
+    agentId && hasUsableBoundProvider(agentId, agentProviderConfig, hostProviders),
+  )
   const defaultProviderView = useMemo<SessionProviderView | null>(() => {
     if (!agentId) return null
     const harnessId = harnessOf(agentId)
     if (!supportsModelProviders(harnessId)) return null
-    const def = agentProviderConfig.defaultSelection
-    if (!def || def.kind !== 'provider') return null
-    const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
-    const provider = hostProviders.find((p) => p.id === def.providerId)
-    if (!binding || !provider) return null
-    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
-    if (!protocol) return null
-    const chosenModel =
-      def.model?.trim() ||
-      binding.mainModel?.trim() ||
-      provider.models.find((m) => m.enabled)?.id ||
-      provider.models[0]?.id ||
-      ''
-    if (!chosenModel) return null
-    return {
-      providerId: provider.id,
-      protocol,
-      model: chosenModel,
+    const pickProvider = (
+      providerId: string,
+      preferredModel?: string | null,
+    ): SessionProviderView | null => {
+      const binding = agentProviderConfig.bindings.find((b) => b.providerId === providerId)
+      const provider = hostProviders.find((p) => p.id === providerId)
+      if (!binding || !provider) return null
+      const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+      if (!protocol) return null
+      const available = provider.models.filter((m) => !m.missingUpstream)
+      const chosenModel =
+        preferredModel?.trim() ||
+        binding.mainModel?.trim() ||
+        available.find((m) => m.enabled)?.id ||
+        available[0]?.id ||
+        provider.models[0]?.id ||
+        ''
+      if (!chosenModel) return null
+      return {
+        providerId: provider.id,
+        protocol,
+        model: chosenModel,
+      }
     }
+    const def = agentProviderConfig.defaultSelection
+    if (def?.kind === 'provider') {
+      const resolved = pickProvider(def.providerId, def.model)
+      if (resolved) return resolved
+    }
+    if (agentProviderConfig.officialDisabled === true) {
+      for (const binding of agentProviderConfig.bindings) {
+        const resolved = pickProvider(binding.providerId)
+        if (resolved) return resolved
+      }
+    }
+    return null
   }, [agentId, agentProviderConfig, hostProviders])
-  // 用于界面高亮展示的当前来源；提交给后端时，未手选且无默认第三方服务商须传 undefined 而非 null。
-  const displayProvider = draftProvider !== undefined ? draftProvider : defaultProviderView
+  // Display the active source; pass undefined (not null) to backend unless user explicitly chose official.
+  const effectiveDraftProvider =
+    agentOfficialDisabled && draftProvider === null ? undefined : draftProvider
+  const displayProvider =
+    effectiveDraftProvider !== undefined ? effectiveDraftProvider : defaultProviderView
   const providerArg: SessionProviderView | null | undefined =
-    draftProvider !== undefined ? draftProvider : (defaultProviderView ?? undefined)
+    effectiveDraftProvider !== undefined
+      ? effectiveDraftProvider
+      : (defaultProviderView ?? undefined)
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
   useEffect(() => {
@@ -791,12 +821,18 @@ function DraftComposer({
     }
   }, [agentId, model, effort])
   // A used-up window of another model does not hold the picked one back.
-  const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
+  const tightest =
+    !displayProvider && !agentOfficialDisabled && limits
+      ? tightestLimit(limitsForModel(limits, model), now)
+      : null
   const reached = tightest?.state === 'reached' ? tightest : null
   // An agent that must sign in first opens no session until it has, which is known once this
   // computer's agents are read after launch.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
-  const signIn = !!status && agentNeed(status) === 'sign-in'
+  const signIn =
+    !!status &&
+    agentNeed(status) === 'sign-in' &&
+    !(agentOfficialDisabled && agentHasUsableProvider)
   const parentId = parent?.id ?? null
   // The commands the session will list once it starts, as its agent reported them to the session
   // the first message will use.

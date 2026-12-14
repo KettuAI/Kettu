@@ -14356,17 +14356,19 @@ export class SessionManager {
       decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
       cleanOptions[modelId] = decoded.modelId
     }
+    const cfg = this.deps.agentProviders?.getConfig(agentId)
+    const officialDisabled = cfg?.officialDisabled === true
     if (explicit !== undefined) {
       return {
         provider: explicit ? { ...explicit } : null,
-        explicitOfficial: explicit === null && this.shouldIsolateOfficial(agentId),
+        explicitOfficial:
+          explicit === null && !officialDisabled && this.shouldIsolateOfficial(agentId),
         options: cleanOptions,
       }
     }
     if (decodedFromOption) {
       return { provider: decodedFromOption, explicitOfficial: false, options: cleanOptions }
     }
-    const cfg = this.deps.agentProviders?.getConfig(agentId)
     const def = cfg?.defaultSelection
     if (def?.kind === 'provider') {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
@@ -14374,6 +14376,24 @@ export class SessionManager {
       if (binding || model) {
         return {
           provider: { providerId: def.providerId, model },
+          explicitOfficial: false,
+          options: cleanOptions,
+        }
+      }
+    }
+    if (officialDisabled && cfg && cfg.bindings.length > 0) {
+      // Never fall back to the official account when officialDisabled is set, even if signed in.
+      const picked =
+        this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
+        (() => {
+          const binding = cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
+          return binding
+            ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
+            : null
+        })()
+      if (picked) {
+        return {
+          provider: picked,
           explicitOfficial: false,
           options: cleanOptions,
         }
@@ -14405,7 +14425,10 @@ export class SessionManager {
     return {
       provider: null,
       explicitOfficial:
-        def?.kind === 'official' && hasKettuTerminalWrite && this.shouldIsolateOfficial(agentId),
+        !officialDisabled &&
+        def?.kind === 'official' &&
+        hasKettuTerminalWrite &&
+        this.shouldIsolateOfficial(agentId),
       options: cleanOptions,
     }
   }
@@ -20552,15 +20575,39 @@ export class SessionManager {
       return
     }
     if (changes.model) {
-      const resolved = resolveStartOption(live.thread.session.config, 'model', changes.model)
-      if (
-        resolved &&
-        isValueOf(resolved.option, resolved.value) &&
-        resolved.option.value !== resolved.value
-      ) {
-        await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
-          remember: false,
-        })
+      const decoded = decodeProviderModelChoice(changes.model)
+      if (decoded) {
+        const current = live.record.provider
+        if (current?.providerId !== decoded.providerId || current?.model !== decoded.modelId) {
+          await this.setProvider(
+            sessionId,
+            { providerId: decoded.providerId, model: decoded.modelId },
+            true,
+          )
+        }
+      } else {
+        if (live.record.provider) {
+          await this.setProvider(sessionId, null, true)
+          const updated = this.live.get(sessionId)
+          if (updated) {
+            updated.record.model = changes.model
+            this.save(updated)
+          }
+        }
+        const latest = this.live.get(sessionId)
+        if (!latest || !latest.connection || latest.thread.session.status !== 'ready') {
+          return
+        }
+        const resolved = resolveStartOption(latest.thread.session.config, 'model', changes.model)
+        if (
+          resolved &&
+          isValueOf(resolved.option, resolved.value) &&
+          resolved.option.value !== resolved.value
+        ) {
+          await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+            remember: false,
+          })
+        }
       }
     }
     if (changes.effort) {

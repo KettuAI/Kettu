@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  agentProvidersFile,
   agentsFile,
   agentUpdatesFile,
   corruptName,
@@ -2396,6 +2397,66 @@ describe('the host files', () => {
       await reloaded.flush()
       const raw = await projectsFile(dir, log).load()
       expect(raw.projects[0]?.worktree).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('persists officialDisabled in agent-providers.json only when true and keeps older configs compatible', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-agent-providers-storage-'))
+    const log = () => {}
+    try {
+      const store = agentProvidersFile(dir, log)
+      store.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          'claude-code': {
+            bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+            defaultSelection: {
+              kind: 'provider',
+              providerId: 'deepseek',
+              model: 'deepseek-chat',
+            },
+            officialDisabled: true,
+          },
+          codex: {
+            bindings: [],
+            officialDisabled: false,
+          },
+        },
+      })
+      await store.flush()
+
+      const reloaded = await agentProvidersFile(dir, log).load()
+      expect(reloaded.agents['claude-code']).toEqual({
+        bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          model: 'deepseek-chat',
+        },
+        officialDisabled: true,
+      })
+      expect(reloaded.agents.codex).toEqual({ bindings: [] })
+      expect('officialDisabled' in (reloaded.agents.codex ?? {})).toBe(false)
+
+      // Older files without officialDisabled parse cleanly without setting the field.
+      const legacyPath = path.join(dir, 'state', 'agent-providers.json')
+      await writeFile(
+        legacyPath,
+        JSON.stringify({
+          version: 1,
+          legacyMigrated: true,
+          agents: {
+            gemini: { bindings: [{ providerId: 'my-gemini' }] },
+          },
+        }),
+        'utf8',
+      )
+      const legacyLoaded = await agentProvidersFile(dir, log).load()
+      expect(legacyLoaded.agents.gemini).toEqual({ bindings: [{ providerId: 'my-gemini' }] })
+      expect(legacyLoaded.agents.gemini?.officialDisabled).toBeUndefined()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

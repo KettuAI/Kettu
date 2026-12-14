@@ -1072,4 +1072,246 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     )
     expect(manager.inspectCodexManagedProvider('codex')).toBeNull()
   })
+
+  it('toggles officialDisabled, auto-selects usable provider default, and preserves flag across binding mutations', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { anthropic: 'https://a.example.com/anthropic' },
+      models: [
+        {
+          id: 'model-missing',
+          name: 'Missing',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          missingUpstream: true,
+          source: 'synced',
+        },
+        {
+          id: 'model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { anthropic: 'https://b.example.com/anthropic' },
+      models: [
+        {
+          id: 'model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providers = new Map<string, ModelProvider>([
+      [providerA.id, providerA],
+      [providerB.id, providerB],
+    ])
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [
+          { providerId: providerA.id },
+          { providerId: providerB.id, mainModel: 'model-b' },
+        ],
+        defaultSelection: { kind: 'official', model: 'claude-sonnet-4-6' },
+      },
+    }
+    const changes: AgentProvidersConfig[] = []
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...providers.values()],
+        getProvider: async (id) => providers.get(id) ?? null,
+        getProviderSync: (id) => providers.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onChange: (_id, cfg) => changes.push(cfg),
+    })
+
+    // Turning official off switches official defaultSelection to the first usable bound provider.
+    const disabledCfg = await manager.setOfficialDisabled('claude-code', true)
+    expect(disabledCfg.officialDisabled).toBe(true)
+    expect(disabledCfg.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'prov-a',
+      model: 'model-a',
+    })
+    expect(changes).toHaveLength(1)
+
+    // Updating a binding keeps officialDisabled intact.
+    const updated = await manager.updateBinding('claude-code', {
+      providerId: 'prov-a',
+      fastModel: 'model-a',
+    })
+    expect(updated.officialDisabled).toBe(true)
+
+    // Disconnecting the current default provider shifts defaultSelection to provider B without re-enabling official.
+    const afterDisconnectA = await manager.disconnectProvider('claude-code', 'prov-a')
+    expect(afterDisconnectA.officialDisabled).toBe(true)
+    expect(afterDisconnectA.defaultSelection).toEqual({
+      kind: 'provider',
+      providerId: 'prov-b',
+      model: 'model-b',
+    })
+
+    // Removing the last provider clears defaultSelection while keeping officialDisabled=true.
+    providers.delete('prov-b')
+    await manager.handleProviderRemoved('prov-b')
+    const afterLastRemoved = manager.getConfig('claude-code')
+    expect(afterLastRemoved.officialDisabled).toBe(true)
+    expect(afterLastRemoved.bindings).toEqual([])
+    expect(afterLastRemoved.defaultSelection).toBeUndefined()
+
+    // Re-enabling official clears officialDisabled cleanly.
+    const reenabled = await manager.setOfficialDisabled('claude-code', false)
+    expect(reenabled.officialDisabled).toBeUndefined()
+  })
+
+  it('prepareLightTaskLaunch never falls back to official when officialDisabled is true', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'model-a',
+          name: 'Model A',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'model-b',
+          name: 'Model B',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [
+          { providerId: 'prov-a', mainModel: 'model-a' },
+          { providerId: 'prov-b', mainModel: 'model-b' },
+        ],
+        officialDisabled: true,
+      },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [providerA, providerB],
+        getProvider: async (id) =>
+          id === 'prov-a' ? providerA : id === 'prov-b' ? providerB : null,
+        getProviderSync: (id) => (id === 'prov-a' ? providerA : id === 'prov-b' ? providerB : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // 1. Pinned encoded provider choice routes directly to provider B even when signed in officially.
+    const pinnedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: {
+        small: false,
+        model: encodeProviderModelChoice('prov-b', 'model-b'),
+        pinned: true,
+      },
+      missingOfficialSignIn: false,
+    })
+    expect(pinnedLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_prov-b',
+      model: 'model-b',
+    })
+
+    // 2. Unpinned light task with official sign-in still routes to first bound provider, never undefined.
+    const unpinnedLaunch = await manager.prepareLightTaskLaunch({
+      agentId: 'codex',
+      model: { small: true, model: null },
+      missingOfficialSignIn: false,
+    })
+    expect(unpinnedLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_prov-a',
+      model: 'model-a',
+    })
+
+    // 3. When officialDisabled is true and no usable binding exists, throws instead of falling back.
+    persisted.codex = { bindings: [], officialDisabled: true }
+    await expect(
+      manager.prepareLightTaskLaunch({
+        agentId: 'codex',
+        model: { small: true, model: null },
+        missingOfficialSignIn: false,
+      }),
+    ).rejects.toThrow(/Official source is disabled/)
+  })
 })

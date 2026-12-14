@@ -3,10 +3,19 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { HostEvent } from '@shared/agent-host'
-import type { AgentDefaultProviderChoice, AgentProvidersConfig } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import {
+  hasUsableBoundProvider,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+  type AgentDefaultProviderChoice,
+  type AgentProviderBinding,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, HarnessId } from '@shared/thread'
 import { hostAt } from '@renderer/lib/host'
 import { openProviderSettings, openSettings } from './view'
 
@@ -102,6 +111,45 @@ export function useRecentMenuModels(
   return useAgentProvidersStore((state) =>
     agentId ? (state.recentByScope[recentScopeKey(hostId, agentId)] ?? EMPTY_RECENT) : EMPTY_RECENT,
   )
+}
+
+export { hasUsableBoundProvider }
+
+export interface UsableBoundProvider {
+  provider: ModelProvider
+  binding: AgentProviderBinding
+  protocol: ProviderProtocol
+}
+
+/** Lists an agent's bound providers whose resolved route is usable (direct or converted). */
+export function usableBoundProvidersFor(
+  agent: AgentId | HarnessId,
+  config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
+  providers: readonly ModelProvider[],
+): UsableBoundProvider[] {
+  const harnessId = harnessOf(agent)
+  if (!supportsModelProviders(harnessId) || !config || config.bindings.length === 0) return []
+  const byId = new Map(providers.map((provider) => [provider.id, provider]))
+  const out: UsableBoundProvider[] = []
+  for (const binding of config.bindings) {
+    const provider = byId.get(binding.providerId)
+    if (!provider) continue
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+    if (!protocol) continue
+    out.push({ provider, binding, protocol })
+  }
+  return out
+}
+
+/** Toggles whether an agent's official/native source is disabled and updates local store state. */
+export async function setAgentOfficialDisabled(
+  hostId: string | null,
+  agentId: AgentId,
+  disabled: boolean,
+): Promise<AgentProvidersConfig> {
+  const next = await hostAt(hostId, 'agentProviders.setOfficialDisabled', { agentId, disabled })
+  setAgentProviderConfig(hostId, agentId, next)
+  return next
 }
 
 /** Remembers the last picked provider/official model per agent so new sessions reuse it. */

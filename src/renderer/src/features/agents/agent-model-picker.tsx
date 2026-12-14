@@ -38,11 +38,13 @@ import {
   encodeProviderModelChoice,
   formatContextTokens,
   formatProviderBalance,
+  hasUsableBoundProvider,
   isProviderUnreachable,
   providerEffortOptionId,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
+  type AgentProvidersConfig,
   type ProviderSwitchMode,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
@@ -146,7 +148,8 @@ import {
   recordRecentMenuModel,
   refreshHostProviderModels,
   rememberAgentModelSelection,
-  useAgentProviderConfig,
+  usableBoundProvidersFor,
+  useHostModelProviders,
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
 import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
@@ -514,10 +517,23 @@ export function AgentModelPicker({
   const firstRead = useAgentOptionsStore((s) =>
     shownId ? s.firstReads[agentKey(hostId, shownId)] : undefined,
   )
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const shownProviderConfig: AgentProvidersConfig = shownId
+    ? (hostProviderConfigs[shownId] ?? { bindings: [] })
+    : { bindings: [] }
+  const shownHarnessId = shownId ? harnessOf(shownId) : null
+  const providerCapable = Boolean(
+    !isRolesView && shownHarnessId && supportsModelProviders(shownHarnessId),
+  )
+  const shownOfficialDisabled = Boolean(
+    providerCapable && shownProviderConfig.officialDisabled === true,
+  )
+
   const shownNeed = shownStatus ? agentNeed(shownStatus) : null
   const signInRequired = shownNeed === 'sign-in'
   const syncKey =
     shownId &&
+    !shownOfficialDisabled &&
     ((hostId !== null && !cacheRead) ||
       (isOpen &&
         !signInRequired &&
@@ -545,6 +561,12 @@ export function AgentModelPicker({
     if (!isOpen) return
     for (const status of agents) {
       if (status.state !== 'ready' || !status.capabilities.reports) continue
+      if (
+        supportsModelProviders(status.harnessId) &&
+        hostProviderConfigs[status.id]?.officialDisabled === true
+      ) {
+        continue
+      }
       refreshLimits(status.id, hostId).catch((error: unknown) =>
         console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
       )
@@ -562,17 +584,25 @@ export function AgentModelPicker({
   const tags = useMemo(
     () =>
       new Map(
-        agents.map((status) => [
-          status.id,
-          agentTag(status, {
-            now,
-            view: limitView,
-            limits: newestLimits(readings, status),
-            model: startModels.get(status.id),
-          }),
-        ]),
+        agents.map((status) => {
+          const cfg = hostProviderConfigs[status.id]
+          const officialDisabled =
+            supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
+          const hasBoundProvider = hasUsableBoundProvider(status.harnessId, cfg, hostProviders)
+          return [
+            status.id,
+            agentTag(status, {
+              now,
+              view: limitView,
+              limits: newestLimits(readings, status),
+              model: startModels.get(status.id),
+              officialDisabled,
+              hasBoundProvider,
+            }),
+          ]
+        }),
       ),
-    [agents, now, limitView, readings, startModels],
+    [agents, now, limitView, readings, startModels, hostProviderConfigs, hostProviders],
   )
   const shownTag = shownId ? (tags.get(shownId) ?? null) : null
 
@@ -585,9 +615,70 @@ export function AgentModelPicker({
 
   const activeStatus = activeAgentId ? agents.find((a) => a.id === activeAgentId) : undefined
   const activeDot = useAgentDot(activeAgentId ?? 'claude-code', hostId)
-  const { providers: hostProviders } = useAgentProviderConfig(hostId, activeAgentId)
-  const activeProviderRecord = activeProvider
-    ? hostProviders.find((p) => p.id === activeProvider.providerId)
+  const activeHarnessId = activeAgentId ? harnessOf(activeAgentId) : null
+  const botChoiceModel = botChoice?.model ?? null
+  const botDecodedProvider =
+    isBotMode && botChoiceModel ? decodeProviderModelChoice(botChoiceModel) : null
+  const effectiveActiveProvider = useMemo<SessionProviderView | null>(() => {
+    if (!isBotMode) return activeProvider
+    if (botDecodedProvider) {
+      const provider = hostProviders.find((p) => p.id === botDecodedProvider.providerId)
+      const protocol =
+        activeHarnessId && provider
+          ? routeUpstreamProtocol(resolveProviderRoute(activeHarnessId, provider))
+          : null
+      return {
+        providerId: botDecodedProvider.providerId,
+        model: botDecodedProvider.modelId,
+        ...(protocol ? { protocol } : {}),
+      }
+    }
+    if (botChoiceModel || !activeAgentId || !activeHarnessId) return null
+    const activeConfig = hostProviderConfigs[activeAgentId]
+    if (!activeConfig || activeConfig.bindings.length === 0) return null
+    const pickForBinding = (
+      binding: (typeof activeConfig.bindings)[number],
+      preferredModel?: string | null,
+    ): SessionProviderView | null => {
+      const provider = hostProviders.find((p) => p.id === binding.providerId)
+      if (!provider) return null
+      const route = resolveProviderRoute(activeHarnessId, provider, binding)
+      if (route.kind === 'unavailable') return null
+      const model =
+        preferredModel?.trim() ||
+        binding.mainModel?.trim() ||
+        provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
+        provider.models[0]?.id ||
+        ''
+      if (!model) return null
+      const protocol = routeUpstreamProtocol(route)
+      return { providerId: provider.id, model, ...(protocol ? { protocol } : {}) }
+    }
+    const def = activeConfig.defaultSelection
+    if (def?.kind === 'provider') {
+      const binding = activeConfig.bindings.find((b) => b.providerId === def.providerId)
+      const picked = binding ? pickForBinding(binding, def.model) : null
+      if (picked) return picked
+    }
+    if (activeConfig.officialDisabled) {
+      for (const binding of activeConfig.bindings) {
+        const picked = pickForBinding(binding)
+        if (picked) return picked
+      }
+    }
+    return null
+  }, [
+    isBotMode,
+    activeProvider,
+    botDecodedProvider,
+    botChoiceModel,
+    activeAgentId,
+    activeHarnessId,
+    hostProviderConfigs,
+    hostProviders,
+  ])
+  const activeProviderRecord = effectiveActiveProvider
+    ? hostProviders.find((p) => p.id === effectiveActiveProvider.providerId)
     : undefined
 
   const currentConfig: readonly ConfigOption[] = useMemo(() => {
@@ -596,7 +687,6 @@ export function AgentModelPicker({
     return ownOptions?.config ?? []
   }, [isBotMode, config, ownOptions?.config])
 
-  const activeHarnessId = activeAgentId ? harnessOf(activeAgentId) : null
   const activeProviderEffortId = activeHarnessId ? providerEffortOptionId(activeHarnessId) : null
   const ownPickedEffort =
     activeProviderEffortId && typeof ownStoredPicks?.[activeProviderEffortId] === 'string'
@@ -610,7 +700,7 @@ export function AgentModelPicker({
         ? rawCurrentEffortOpt
         : resolveProviderEffortOption({
             harnessId: activeHarnessId,
-            providerView: activeProvider,
+            providerView: effectiveActiveProvider,
             providerRecord: activeProviderRecord,
             knownLevels: ownOptions?.levels,
             fallbackOption: rawCurrentEffortOpt,
@@ -620,7 +710,7 @@ export function AgentModelPicker({
       isBotMode,
       rawCurrentEffortOpt,
       activeHarnessId,
-      activeProvider,
+      effectiveActiveProvider,
       activeProviderRecord,
       ownOptions?.levels,
       ownPickedEffort,
@@ -639,7 +729,8 @@ export function AgentModelPicker({
   const curSwitchPicks = useSwitchPicks(currentOptionHandler)
 
   // Bot-mode trigger calculations.
-  const botOwnModel = isBotMode ? resolveSavedModel(ownOptions, botChoice.model) : undefined
+  const botOwnModel =
+    isBotMode && !botDecodedProvider ? resolveSavedModel(ownOptions, botChoice.model) : undefined
   const botOwnLists = useMemo(
     () =>
       isBotMode
@@ -647,10 +738,32 @@ export function AgentModelPicker({
         : null,
     [isBotMode, ownOptions, botOwnModel],
   )
-  const botOwnLevels = isBotMode ? botPickerLevelsOn(ownOptions, botOwnModel) : undefined
+  const botChoiceEffort = botChoice?.effort ?? undefined
+  const botOwnLevels = useMemo(() => {
+    if (!isBotMode) return undefined
+    if (effectiveActiveProvider) {
+      return resolveProviderEffortOption({
+        harnessId: activeHarnessId,
+        providerView: effectiveActiveProvider,
+        providerRecord: activeProviderRecord,
+        knownLevels: ownOptions?.levels,
+        fallbackOption: undefined,
+        pickedValue: botChoiceEffort,
+      })
+    }
+    return botPickerLevelsOn(ownOptions, botOwnModel)
+  }, [
+    isBotMode,
+    effectiveActiveProvider,
+    activeHarnessId,
+    activeProviderRecord,
+    ownOptions,
+    botChoiceEffort,
+    botOwnModel,
+  ])
   const botOwnDial =
     isBotMode && botOwnLevels
-      ? dialStops(botOwnLevels, botChoice.effort ?? (botOwnLevels.value as string | undefined))
+      ? dialStops(botOwnLevels, botChoiceEffort ?? (botOwnLevels.value as string | undefined))
       : null
 
   // Standard (New session / Session) trigger calculations.
@@ -668,17 +781,25 @@ export function AgentModelPicker({
 
   const triggerModelName = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
-    if (activeProvider) {
-      const entry = activeProviderRecord?.models.find((m) => m.id === activeProvider.model)
-      return resolveProviderModelName(activeProvider.model, entry?.name, currentLists?.all)
+    if (effectiveActiveProvider) {
+      const entry = activeProviderRecord?.models.find((m) => m.id === effectiveActiveProvider.model)
+      return resolveProviderModelName(
+        effectiveActiveProvider.model,
+        entry?.name,
+        isBotMode ? botOwnLists?.all : currentLists?.all,
+      )
     }
     if (isBotMode && botOwnLists) {
+      if (hostProviderConfigs[activeAgentId]?.officialDisabled && !botChoice.model) {
+        return activeStatus?.name ?? nameOf(activeAgentId)
+      }
       return resolveTriggerModelName(
         botOwnLists.chosen,
         botOwnLists.all,
         botChoice.model,
         activeStatus?.name,
         activeAgentId,
+        hostProviders,
       )
     }
     return currentLists?.chosen?.name ?? activeStatus?.name ?? nameOf(activeAgentId)
@@ -763,7 +884,7 @@ export function AgentModelPicker({
   const activeRole = hasRoles ? (roles?.find((r) => r.ref === activeRoleRef) ?? null) : null
 
   // Blur-in animation for the trigger glyph only when the active agent/provider changes after mount.
-  const glyphIdentity = `${activeAgentId ?? ''}:${activeProvider?.providerId ?? ''}`
+  const glyphIdentity = `${activeAgentId ?? ''}:${effectiveActiveProvider?.providerId ?? ''}`
   const prevGlyphIdentityRef = useRef(glyphIdentity)
   const [glyphAnimGen, setGlyphAnimGen] = useState(0)
   useEffect(() => {
@@ -775,7 +896,7 @@ export function AgentModelPicker({
 
   const triggerMorphKey = [
     activeAgentId ?? '',
-    activeProvider?.providerId ?? '',
+    effectiveActiveProvider?.providerId ?? '',
     triggerModelName,
     triggerEffortLabel ?? '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
@@ -786,14 +907,7 @@ export function AgentModelPicker({
 
   // ---------- Viewed card state (models, providers, effort, selects, toggles, non-ready cards) ----------
 
-  const { providers: shownProviders, config: shownProviderConfig } = useAgentProviderConfig(
-    hostId,
-    shownId,
-  )
-  const shownHarnessId = shownId ? harnessOf(shownId) : null
-  const providerCapable = Boolean(
-    !isBotMode && !isRolesView && shownHarnessId && supportsModelProviders(shownHarnessId),
-  )
+  const shownProviders = hostProviders
 
   const shownConfig: readonly ConfigOption[] = useMemo(() => {
     if (isRolesView || !shownId) return []
@@ -832,6 +946,7 @@ export function AgentModelPicker({
   const reading = Boolean(
     !isRolesView &&
     shownId &&
+    !shownOfficialDisabled &&
     !signInRequired &&
     shownNeed !== 'update' &&
     shownNeed !== 'blocked' &&
@@ -907,7 +1022,9 @@ export function AgentModelPicker({
     return items
   }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
 
-  const shownActiveProvider: SessionProviderView | null = viewingCurrent ? activeProvider : null
+  const shownActiveProvider: SessionProviderView | null = viewingCurrent
+    ? effectiveActiveProvider
+    : null
   const shownActiveProviderId = shownActiveProvider?.providerId ?? null
 
   const refreshProviderIdsKey = useMemo(() => {
@@ -920,24 +1037,35 @@ export function AgentModelPicker({
     if (!isOpen || !refreshProviderIdsKey) return
     void refreshHostProviderModels(hostId, refreshProviderIdsKey.split(','))
   }, [isOpen, hostId, refreshProviderIdsKey])
-  const shownBaseProvider: SessionProviderView | null = viewingCurrent
-    ? sessionProvider !== undefined
-      ? sessionProvider
-      : activeProvider
-    : shownId === originalAgentId
-      ? (sessionProvider ?? null)
-      : null
+  const shownBaseProvider: SessionProviderView | null = isBotMode
+    ? shownActiveProvider
+    : viewingCurrent
+      ? sessionProvider !== undefined
+        ? sessionProvider
+        : activeProvider
+      : shownId === originalAgentId
+        ? (sessionProvider ?? null)
+        : null
 
   const useGroupedMenu =
     providerCapable &&
-    (boundProviders.length > 0 || shownActiveProvider !== null || shownBaseProvider !== null)
+    (shownOfficialDisabled ||
+      boundProviders.length > 0 ||
+      shownActiveProvider !== null ||
+      shownBaseProvider !== null)
 
   const shownActiveProviderRecord = shownActiveProvider
     ? providerById.get(shownActiveProvider.providerId)
     : undefined
   const shownProviderEffortId = shownHarnessId ? providerEffortOptionId(shownHarnessId) : null
   const shownPickedEffort = (() => {
-    if (!shownId || !shownProviderEffortId) return undefined
+    if (!shownId) return undefined
+    if (isBotMode) {
+      return viewingCurrent
+        ? (botChoice.effort ?? undefined)
+        : (viewBotEffort[shownId] ?? undefined)
+    }
+    if (!shownProviderEffortId) return undefined
     const over = viewOverrides[shownId]?.[shownProviderEffortId]
     if (typeof over === 'string') return over
     const stored = shownStoredPicks?.[shownProviderEffortId]
@@ -951,11 +1079,17 @@ export function AgentModelPicker({
     if (shownActiveProvider) {
       return { view: shownActiveProvider, record: shownActiveProviderRecord }
     }
-    if (!viewingCurrent && !rawShownEffortOpt && boundProviders.length > 0) {
+    if (
+      (!viewingCurrent || shownOfficialDisabled) &&
+      (!rawShownEffortOpt || shownOfficialDisabled) &&
+      boundProviders.length > 0
+    ) {
       const first = boundProviders[0]!
+      const available = first.provider.models.filter((m) => !m.missingUpstream)
       const modelId =
         first.mainModel ||
-        first.provider.models.find((m) => m.enabled)?.id ||
+        available.find((m) => m.enabled)?.id ||
+        available[0]?.id ||
         first.provider.models[0]?.id ||
         ''
       if (modelId) {
@@ -970,34 +1104,47 @@ export function AgentModelPicker({
     shownActiveProvider,
     shownActiveProviderRecord,
     viewingCurrent,
+    shownOfficialDisabled,
     rawShownEffortOpt,
     boundProviders,
   ])
-  const shownEffortOpt = useMemo(
-    () =>
-      isBotMode
-        ? rawShownEffortOpt
-        : viewingCurrent
-          ? currentEffortOpt
-          : resolveProviderEffortOption({
-              harnessId: shownHarnessId,
-              providerView: shownPreviewProvider?.view ?? null,
-              providerRecord: shownPreviewProvider?.record,
-              knownLevels: shownOptions?.levels,
-              fallbackOption: rawShownEffortOpt,
-              pickedValue: shownPickedEffort,
-            }),
-    [
-      isBotMode,
-      rawShownEffortOpt,
-      viewingCurrent,
-      currentEffortOpt,
-      shownHarnessId,
-      shownPreviewProvider,
-      shownOptions?.levels,
-      shownPickedEffort,
-    ],
-  )
+  const shownEffortOpt = useMemo(() => {
+    if (isBotMode) {
+      if (viewingCurrent && effectiveActiveProvider) return botOwnLevels
+      if (shownPreviewProvider) {
+        return resolveProviderEffortOption({
+          harnessId: shownHarnessId,
+          providerView: shownPreviewProvider.view,
+          providerRecord: shownPreviewProvider.record,
+          knownLevels: shownOptions?.levels,
+          fallbackOption: shownOfficialDisabled ? undefined : rawShownEffortOpt,
+          pickedValue: shownPickedEffort,
+        })
+      }
+      return shownOfficialDisabled ? undefined : rawShownEffortOpt
+    }
+    if (viewingCurrent) return currentEffortOpt
+    return resolveProviderEffortOption({
+      harnessId: shownHarnessId,
+      providerView: shownPreviewProvider?.view ?? null,
+      providerRecord: shownPreviewProvider?.record,
+      knownLevels: shownOptions?.levels,
+      fallbackOption: shownOfficialDisabled ? undefined : rawShownEffortOpt,
+      pickedValue: shownPickedEffort,
+    })
+  }, [
+    isBotMode,
+    viewingCurrent,
+    effectiveActiveProvider,
+    botOwnLevels,
+    shownPreviewProvider,
+    shownHarnessId,
+    shownOptions?.levels,
+    shownOfficialDisabled,
+    rawShownEffortOpt,
+    shownPickedEffort,
+    currentEffortOpt,
+  ])
   const shownBaseProviderRecord = shownBaseProvider
     ? providerById.get(shownBaseProvider.providerId)
     : undefined
@@ -1059,14 +1206,28 @@ export function AgentModelPicker({
     const allRows: PickerModel[] = []
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
-    const turnsApply = viewingCurrent && hasTurns
+    const turnsApply = !isBotMode && viewingCurrent && hasTurns
     // Exclude Kettu-managed `kettu_*` providers (including stale persisted option caches) from
     // the native/official group so they never duplicate the Kettu Model Providers section below.
     const officialAll = [...basePicker.models, ...basePicker.more].filter(
       (m) => !m.id.startsWith('kettu_'),
     )
+    // When official source is disabled, hide all official models except the active model of an
+    // existing official session that already has turns, so historical sessions stay identifiable.
+    const keepLegacyOfficialCurrent =
+      shownOfficialDisabled &&
+      viewingCurrent &&
+      !isBotMode &&
+      !shownActiveProvider &&
+      shownBaseProvider === null &&
+      hasTurns
+    const officialRows = shownOfficialDisabled
+      ? keepLegacyOfficialCurrent && activeMenuSelectionId
+        ? officialAll.filter((m) => m.id === activeMenuSelectionId)
+        : []
+      : officialAll
 
-    if (officialAll.length > 0) {
+    if (officialRows.length > 0) {
       const officialGroup = t('providers.officialGroup')
       const officialRow = shownStatus ? agentPickerRow(shownStatus) : null
       const officialSource: RowSource = {
@@ -1081,7 +1242,7 @@ export function AgentModelPicker({
         next: { kind: 'official' },
         currentHasReasoning: currentReasoning,
       })
-      for (const m of officialAll) {
+      for (const m of officialRows) {
         const caption =
           officialMode.kind === 'handoff'
             ? t('providers.handoffToOfficialCaption', {
@@ -1312,8 +1473,10 @@ export function AgentModelPicker({
     return { direct, more, sources, order: allRows.map((r) => r.id), hasFavorites: false }
   }, [
     useGroupedMenu,
+    isBotMode,
     shownHarnessId,
     shownId,
+    shownOfficialDisabled,
     basePicker.models,
     basePicker.more,
     shownLists.all,
@@ -1326,6 +1489,7 @@ export function AgentModelPicker({
     boundProviders,
     shownActiveProvider,
     shownActiveProviderRecord,
+    shownBaseProvider,
     activeMenuSelectionId,
     recentMenuModels,
     shownOptions?.pinned,
@@ -1514,7 +1678,8 @@ export function AgentModelPicker({
   }
 
   const hasBoundProviders = useGroupedMenu && boundProviders.length > 0
-  const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders
+  const noModelSources = Boolean(providerCapable && shownOfficialDisabled && !hasBoundProviders)
+  const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders && !shownOfficialDisabled
 
   const cardBody: ReactNode = (() => {
     if (isRolesView || !shownStatus || !shownId) return undefined
@@ -1638,6 +1803,32 @@ export function AgentModelPicker({
         </div>
       )
     }
+    if (noModelSources && groupedModels.length === 0 && groupedMore.length === 0) {
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">
+            {t('agentPicker.noModelSourcesTitle', { agent: shownStatus.name })}
+          </div>
+          <div className="kettu-agent-picker__state-desc">
+            {t('agentPicker.noModelSourcesDesc')}
+          </div>
+          {hostId === null && (
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                openAgentSettings(shownStatus.id)
+              }}
+            >
+              <Glyph icon={Settings02Icon} size={14} />
+              <span>{t('agentPicker.openAgentSettings')}</span>
+            </button>
+          )}
+        </div>
+      )
+    }
     if (
       !reading &&
       !useGroupedMenu &&
@@ -1693,6 +1884,26 @@ export function AgentModelPicker({
     if (!shownId) return
     if (isBotMode) {
       const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
+      const decoded = decodeProviderModelChoice(pickedId)
+      if (decoded && shownHarnessId) {
+        const provider =
+          boundProviders.find((item) => item.provider.id === decoded.providerId)?.provider ??
+          providerById.get(decoded.providerId)
+        const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
+        const effortOpt = buildProviderEffortOption(shownHarnessId, modelMeta, wanted)
+        let nextEffort: string | null = null
+        if (wanted && effortOpt && isSelect(effortOpt)) {
+          const stop = dialStops(effortOpt, wanted).stops.find((s) => s.value === wanted)
+          if (stop && !stop.isDefault) nextEffort = wanted
+        }
+        recordRecentMenuModel(hostId, shownId, pickedId)
+        onBotChange?.({
+          agentId: shownId,
+          model: encodeProviderModelChoice(decoded.providerId, decoded.modelId),
+          effort: nextEffort,
+        })
+        return
+      }
       onBotChange?.(
         resolvePickedModelChoice(shownId, pickedId, basePicker.byValue, shownOptions, wanted),
       )
@@ -1881,9 +2092,9 @@ export function AgentModelPicker({
                     </AgentDotWrap>
                   </span>
                 </span>
-                {activeProvider && (
+                {effectiveActiveProvider && (
                   <span className="kmp-prov">
-                    {activeProviderRecord?.name ?? activeProvider.providerId}
+                    {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
                   </span>
                 )}
                 <span className="ui-mdpc__name" title={triggerModelName}>
@@ -1959,6 +2170,8 @@ export function AgentModelPicker({
               activeRoleTitle={activeRole?.title ?? null}
               tags={tags}
               hostId={hostId}
+              hostProviders={hostProviders}
+              hostProviderConfigs={hostProviderConfigs}
               onView={handleViewSlot}
               onFocusList={() => setFocusListToken((n) => n + 1)}
               onManage={() => {
@@ -1976,6 +2189,7 @@ export function AgentModelPicker({
               source={row ? rowSources.get(row.id) : undefined}
               aboutRow={pointing}
               hasProvider={hasBoundProviders}
+              officialDisabled={shownOfficialDisabled}
             />
           )}
           busy={busyText}
@@ -2124,6 +2338,7 @@ function UnifiedHead({
   source,
   aboutRow,
   hasProvider = false,
+  officialDisabled = false,
 }: {
   isRoles: boolean
   status: AgentStatus | undefined
@@ -2132,6 +2347,7 @@ function UnifiedHead({
   source?: RowSource | undefined
   aboutRow: boolean
   hasProvider?: boolean
+  officialDisabled?: boolean
 }) {
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -2147,13 +2363,15 @@ function UnifiedHead({
 
   const row = agentPickerRow(status)
   const need = agentNeed(status)
-  const isSignedOut = need === 'sign-in' && !hasProvider
-  const subText = isSignedOut
-    ? usesModelProviders(status)
-      ? tSession('newSession.picker.tag.addProvider')
-      : tSession('newSession.picker.notSignedIn')
-    : row.tier
-  const whoText = isSignedOut ? null : row.account
+  const isSignedOut = need === 'sign-in' && !hasProvider && !officialDisabled
+  const subText = officialDisabled
+    ? null
+    : isSignedOut
+      ? usesModelProviders(status)
+        ? tSession('newSession.picker.tag.addProvider')
+        : tSession('newSession.picker.notSignedIn')
+      : row.tier
+  const whoText = isSignedOut || officialDisabled ? null : row.account
   const headTagText =
     tag && !isSignedOut && !(hasProvider && need === 'sign-in') ? (tag.compact ?? tag.text) : null
 
@@ -2265,6 +2483,8 @@ function UnifiedRail({
   activeRoleTitle,
   tags,
   hostId,
+  hostProviders,
+  hostProviderConfigs,
   onView,
   onFocusList,
   onManage,
@@ -2280,6 +2500,8 @@ function UnifiedRail({
   activeRoleTitle: string | null
   tags: ReadonlyMap<AgentId, AgentTag | null>
   hostId: string | null
+  hostProviders: readonly ModelProvider[]
+  hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
   onView: (slot: RailSlot) => void
   onFocusList: () => void
   onManage: () => void
@@ -2508,13 +2730,21 @@ function UnifiedRail({
     const row = agentPickerRow(status)
     const need = agentNeed(status)
     const tag = tags.get(status.id) ?? null
-    const signedOut = need === 'sign-in'
-    const l2 = signedOut
-      ? usesModelProviders(status)
-        ? tSession('newSession.picker.noProvider')
-        : tSession('newSession.picker.notSignedIn')
-      : [row.tier, row.account].filter(Boolean).join(' · ') || undefined
-    const l3 = !signedOut && tag ? (tag.title ?? tag.text) : undefined
+    const cfg = hostProviderConfigs[status.id]
+    const officialDisabled =
+      supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
+    const usable = usableBoundProvidersFor(status.harnessId, cfg, hostProviders)
+    const signedOut = need === 'sign-in' && usable.length === 0 && !officialDisabled
+    const l2 = officialDisabled
+      ? usable.length > 0
+        ? usable.map((u) => u.provider.name).join(' · ')
+        : (tag?.title ?? tag?.text)
+      : signedOut
+        ? usesModelProviders(status)
+          ? tSession('newSession.picker.noProvider')
+          : tSession('newSession.picker.notSignedIn')
+        : [row.tier, row.account].filter(Boolean).join(' · ') || undefined
+    const l3 = !signedOut && !officialDisabled && tag ? (tag.title ?? tag.text) : undefined
     return {
       key: `agent:${status.id}`,
       l1: status.name,

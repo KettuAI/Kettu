@@ -2750,6 +2750,7 @@ export class AgentHost {
       },
       envKeyIsSet: (agentId, variable) =>
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
+      isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3671,6 +3672,7 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
         this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
+      isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
@@ -4589,6 +4591,7 @@ export class AgentHost {
             providerId: item.providerId,
             model: item.defaultModel,
           },
+          ...(prev.officialDisabled === true ? { officialDisabled: true } : {}),
         }
       }
       this.agents.clearLegacyApiKeyFlag(item.agentId)
@@ -10874,7 +10877,10 @@ export class AgentHost {
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
-      'providers.remove': ({ providerId }) => this.providers.remove(providerId),
+      'providers.remove': async ({ providerId }) => {
+        await this.providers.remove(providerId)
+        await this.agentProviders.handleProviderRemoved(providerId)
+      },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
       'providers.syncModels': ({ providerId }) => this.providers.syncModels(providerId),
@@ -10907,6 +10913,8 @@ export class AgentHost {
         this.agentProviders.disconnectProvider(agentId, providerId),
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
+      'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>
+        this.agentProviders.setOfficialDisabled(agentId, disabled),
       'agentProviders.discover': ({ agentId }) => this.agentProviders.discoverForAgent(agentId),
       'agentProviders.import': async (params) => {
         const result = await this.agentProviders.importDiscoveredProvider(params)

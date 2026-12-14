@@ -1,5 +1,10 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import type { AgentId } from '@shared/thread'
 import {
   canRunWorkflowSteps,
@@ -9,7 +14,9 @@ import {
   type Workflow,
   type WorkflowSettings,
 } from '@shared/workflow'
+import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentsOn, menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostWorkflows } from '@renderer/stores/workflows'
@@ -54,6 +61,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
   const { order, byId } = useAgentsStore(useShallow((s) => agentsOn(s, hostId)))
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const customModels = scope.useSettingsStore(
     (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
   )
@@ -72,15 +80,50 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const apiKey = agent.account?.kind === 'api_key' || agent.apiKey?.set === true
       const perm = allowedMap.get(agent.id) ?? { allowed: !apiKey, byDefault: !apiKey }
       const entry = options[agent.id]
+      const providerConfig = hostProviderConfigs[agent.id]
+      const officialDisabled =
+        supportsModelProviders(agent.harnessId) && providerConfig?.officialDisabled === true
       const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
-      const discovered: CandidateModelEntry[] = (modelOpt?.choices ?? []).map((choice) => ({
-        value: choice.value,
-        name: choice.name || choice.value,
-        custom: false,
-      }))
+      const discovered: CandidateModelEntry[] = officialDisabled
+        ? []
+        : (modelOpt?.choices ?? [])
+            .filter((choice) => !choice.value.startsWith('kettu_'))
+            .map((choice) => ({
+              value: choice.value,
+              name: choice.name || choice.value,
+              custom: false,
+            }))
+      const providerEntries: CandidateModelEntry[] = []
+      for (const { provider, binding } of usableBoundProvidersFor(
+        agent.harnessId,
+        providerConfig,
+        hostProviders,
+      )) {
+        const available = provider.models.filter((m) => !m.missingUpstream)
+        const enabled = available.filter((m) => m.enabled)
+        const candidates = enabled.length > 0 ? enabled : available
+        const list =
+          candidates.length > 0
+            ? candidates
+            : binding.mainModel?.trim()
+              ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
+              : []
+        for (const m of list) {
+          providerEntries.push({
+            value: encodeProviderModelChoice(provider.id, m.id),
+            name: `${provider.name} · ${resolveProviderModelName(m.id, m.name)}`,
+            custom: false,
+          })
+        }
+      }
       const saved = (customModels[agent.id] ?? [])
         .map((id) => id.trim())
-        .filter((id) => id.length > 0 && !discovered.some((m) => m.value === id))
+        .filter(
+          (id) =>
+            id.length > 0 &&
+            !discovered.some((m) => m.value === id) &&
+            !providerEntries.some((m) => m.value === id),
+        )
       const customEntries: CandidateModelEntry[] = [...new Set(saved)].map((value) => ({
         value,
         name: value,
@@ -93,11 +136,21 @@ export function useAutoPoolCatalog(hostId: string | null): {
         byDefault: perm.byDefault,
         disabled: agent.disabled === true,
         removed: false,
-        reading: firstReads[agentKey(hostId, agent.id)]?.reading === true,
-        models: [...customEntries, ...discovered],
+        reading: !officialDisabled && firstReads[agentKey(hostId, agent.id)]?.reading === true,
+        models: [...customEntries, ...discovered, ...providerEntries],
       }
     })
-  }, [settings, order, byId, options, firstReads, hostId, customModels])
+  }, [
+    settings,
+    order,
+    byId,
+    options,
+    firstReads,
+    hostId,
+    customModels,
+    hostProviders,
+    hostProviderConfigs,
+  ])
 
   const statusOf = useMemo(() => {
     const byAgent = new Map(catalog.map((item) => [item.agentId, item]))
@@ -111,7 +164,9 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const entry = options[candidate.agentId]
       const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
       const hasKnownCatalog =
-        (modelOpt?.choices?.length ?? 0) > 0 || (customModels[candidate.agentId]?.length ?? 0) > 0
+        item.models.length > 0 ||
+        (modelOpt?.choices?.length ?? 0) > 0 ||
+        (customModels[candidate.agentId]?.length ?? 0) > 0
       if (hasKnownCatalog && !item.models.some((m) => m.value === candidate.model)) {
         return 'model_missing'
       }
@@ -126,8 +181,19 @@ export function useAutoPoolCatalog(hostId: string | null): {
         map.set(`${item.agentId}\0${m.value}`, m.name)
       }
     }
-    return (agentId: AgentId, model: string) => map.get(`${agentId}\0${model}`) ?? model
-  }, [catalog])
+    return (agentId: AgentId, model: string) => {
+      const known = map.get(`${agentId}\0${model}`)
+      if (known) return known
+      const decoded = decodeProviderModelChoice(model)
+      if (decoded) {
+        const provider = hostProviders.find((p) => p.id === decoded.providerId)
+        const entry = provider?.models.find((m) => m.id === decoded.modelId)
+        const display = resolveProviderModelName(decoded.modelId, entry?.name)
+        return provider ? `${provider.name} · ${display}` : display
+      }
+      return model
+    }
+  }, [catalog, hostProviders])
 
   return { catalog, settings, statusOf, modelLabel }
 }

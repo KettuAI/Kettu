@@ -198,6 +198,7 @@ import {
   permissionModeRank,
   type ModeRank,
 } from '@shared/permission-modes'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
@@ -737,6 +738,8 @@ export interface BotManagerDeps {
   agentOptions?(agentId: AgentId): AgentOptions | null
   /** 触发无人值守配额保护前按需刷新本地 Agent 最新套餐额度，避免官方提前重置后仍被旧缓存误拦。 */
   refreshAgentLimits?(agentId: AgentId): Promise<void>
+  /** True when the agent's official/native source is disabled so plan quota checks do not block it. */
+  isOfficialDisabled?(agentId: AgentId): boolean
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
@@ -10115,6 +10118,9 @@ export class BotManager {
     parent: BotRequest | undefined,
   ): Promise<void> {
     if (this.isOwnerTriggeredDispatch(bot, source, fromMain, parent)) return
+    if ((model && decodeProviderModelChoice(model)) || this.deps.isOfficialDisabled?.(agentId)) {
+      return
+    }
     const check = (): string | null => {
       const localAgent = this.deps.agents().find((a) => a.id === agentId)
       const modelOption = this.deps

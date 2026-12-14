@@ -618,6 +618,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   /** The environment the agent's own process starts with, from the one it would have. */
   launchEnv?(agentId: AgentId, env: Env): Env
   envKeyIsSet?(agentId: AgentId, variable: string): boolean
+  /** True when the agent's official/native source is disabled so background plan limit polls skip it. */
+  isOfficialDisabled?(agentId: AgentId): boolean
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
@@ -3595,6 +3597,7 @@ export class AgentManager {
         if (!hasActive && !idleAntigravityDue) continue
         if (
           slot.signIn === 'required' ||
+          this.deps.isOfficialDisabled?.(slot.id) === true ||
           throughGateway(slot) ||
           claudeWithoutSubscription(slot) ||
           codexWithoutChatGptAuth(slot) ||
@@ -5922,6 +5925,7 @@ export class AgentManager {
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
     if (!this.has(agentId) || this.isDisabled(agentId)) return
+    if (!options?.force && this.deps.isOfficialDisabled?.(agentId) === true) return
     const slot = this.slot(agentId)
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, options?.force === true)
     if (slot.def.id === 'deepseek') return this.refreshBalance(slot, options?.force === true)
