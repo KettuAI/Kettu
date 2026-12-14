@@ -23,6 +23,7 @@ import {
   ContextMenu,
   ContextMenuCheckboxItem,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuRadioGroup,
@@ -356,20 +357,22 @@ export function EffortControl({
     <ContextMenu>
       <ContextMenuTrigger render={body} />
       <ContextMenuContent data-kettu-keep-picker-open="">
-        <ContextMenuLabel>{tSettings('appearance.effortStyle.name')}</ContextMenuLabel>
-        <ContextMenuRadioGroup
-          value={style}
-          onValueChange={(next) => {
-            const picked = normalizeEffortStyle(next)
-            if (picked && picked !== style) appearanceMenu.onStyleChange(picked)
-          }}
-        >
-          {EFFORT_STYLES.map((id) => (
-            <ContextMenuRadioItem key={id} value={id}>
-              {tSettings(`appearance.effortStyle.options.${id}`)}
-            </ContextMenuRadioItem>
-          ))}
-        </ContextMenuRadioGroup>
+        <ContextMenuGroup>
+          <ContextMenuLabel>{tSettings('appearance.effortStyle.name')}</ContextMenuLabel>
+          <ContextMenuRadioGroup
+            value={style}
+            onValueChange={(next) => {
+              const picked = normalizeEffortStyle(next)
+              if (picked && picked !== style) appearanceMenu.onStyleChange(picked)
+            }}
+          >
+            {EFFORT_STYLES.map((id) => (
+              <ContextMenuRadioItem key={id} value={id}>
+                {tSettings(`appearance.effortStyle.options.${id}`)}
+              </ContextMenuRadioItem>
+            ))}
+          </ContextMenuRadioGroup>
+        </ContextMenuGroup>
         <ContextMenuSeparator />
         <ContextMenuCheckboxItem
           checked={appearanceMenu.effortGlow}
