@@ -330,3 +330,39 @@ export function resolveHiddenPermission(
     response: { outcome: { outcome: 'cancelled' } },
   }
 }
+
+/**
+ * Returns a concise, safe identifier for a denied tool call in a hidden session without leaking
+ * file paths, command lines, or raw tool arguments.
+ */
+export function describeHiddenDeniedTool(
+  toolCall: HiddenPermissionToolCall | null | undefined,
+  fallback?: string | null,
+): string | null {
+  const name = toolCall ? toolName(toolCall) : null
+  if (name) return name
+  const kind =
+    typeof toolCall?.kind === 'string' && toolCall.kind.trim() !== '' ? toolCall.kind.trim() : null
+  if (kind) return kind
+  const alt = typeof fallback === 'string' && fallback.trim() !== '' ? fallback.trim() : null
+  return alt
+}
+
+/**
+ * Builds a one-shot plain-text recovery prompt for hidden ACP sessions whose harness aborts the
+ * active turn with an empty `end_turn` right after receiving `reject_once`.
+ */
+export function hiddenPermissionRecoveryPrompt(deniedTools: readonly string[]): string {
+  const unique = [...new Set(deniedTools.map((name) => name.trim()).filter((name) => name !== ''))]
+  const subject =
+    unique.length > 0
+      ? `Your previous tool request (${unique.join(', ')}) was`
+      : 'Your previous tool request was'
+  return (
+    `${subject} denied because this hidden side conversation is read-only and cannot run shell ` +
+    'commands, call MCP/external tools, or modify state. Do not call any tools on this turn. ' +
+    'Reply directly in plain text to the side question using only the conversation history and ' +
+    'your own knowledge; if answering requires running commands, fetching external resources, ' +
+    'or making changes, briefly state that limitation and suggest asking in the main conversation.'
+  )
+}

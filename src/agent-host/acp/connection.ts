@@ -83,6 +83,7 @@ import {
   type MarkerSuggestStatus,
 } from '../next-message-marker'
 import { planRevision } from '../plan-revision'
+import { base64Size, fileBaseName } from '../replayed-content'
 import {
   addEntry,
   addTokenTotals,
@@ -295,7 +296,11 @@ import {
   withModelChoiceValue,
 } from './hermes-config'
 import { forkPointMeta, forksAtMessage } from './fork-point'
-import { resolveHiddenPermission } from './hidden-permission'
+import {
+  describeHiddenDeniedTool,
+  hiddenPermissionRecoveryPrompt,
+  resolveHiddenPermission,
+} from './hidden-permission'
 import {
   DELETE_AGAIN_MS,
   hiddenRemoval,
@@ -769,7 +774,7 @@ function matchesAgyServerRestartUpdate(update: SessionUpdate): boolean {
 }
 
 /** Kettu's prompt blocks as ACP content blocks. */
-function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
+function contentBlocks(prompt: readonly PromptBlock[], agy = false): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
     switch (block.type) {
       case 'text':
@@ -796,20 +801,34 @@ function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
           ...(block.size !== undefined ? { size: block.size } : {}),
         }
       case 'resource':
+        if ('text' in block.resource) {
+          return {
+            type: 'resource',
+            resource: {
+              uri: block.resource.uri,
+              mimeType: block.resource.mimeType,
+              text: block.resource.text,
+            },
+          }
+        }
+        // Downgrade binary blob resources (e.g. PDF/video) to resource links for agy so
+        // OpenAI-wire-protocol models do not reject inline data and poison the session history.
+        if (agy && block.resource.uri !== '') {
+          return {
+            type: 'resource_link',
+            uri: block.resource.uri,
+            name: fileBaseName(block.resource.uri),
+            ...(block.resource.mimeType ? { mimeType: block.resource.mimeType } : {}),
+            size: base64Size(block.resource.blob),
+          }
+        }
         return {
           type: 'resource',
-          resource:
-            'text' in block.resource
-              ? {
-                  uri: block.resource.uri,
-                  mimeType: block.resource.mimeType,
-                  text: block.resource.text,
-                }
-              : {
-                  uri: block.resource.uri,
-                  mimeType: block.resource.mimeType,
-                  blob: block.resource.blob,
-                },
+          resource: {
+            uri: block.resource.uri,
+            mimeType: block.resource.mimeType,
+            blob: block.resource.blob,
+          },
         }
     }
   })
@@ -835,13 +854,20 @@ export function mcpServers(servers: readonly McpServer[] | undefined): AcpMcpSer
   })
 }
 
+interface HiddenCollector {
+  onUpdate: (update: SessionUpdate) => void
+  hadDenial: boolean
+  deniedTools: Set<string>
+  cancelled: boolean
+}
+
 export class AcpConnection implements AgentConnection {
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
   private readonly unregistered = new Set<string>()
   /** Sessions Kettu runs a report in, which no thread shows. */
-  private readonly collectors = new Map<string, (update: SessionUpdate) => void>()
+  private readonly collectors = new Map<string, HiddenCollector>()
   /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
   private readonly hiddenCwds = new Map<string, string>()
   /** OpenCode's subagent sessions, to the session each runs under. */
@@ -1019,7 +1045,8 @@ export class AcpConnection implements AgentConnection {
         if (!target) {
           // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
           // 安全只读工具放行，写/执行/危险/未知工具返回 reject_once 而非 cancelled，避免整轮中止。
-          if (this.collectors.has(ctx.params.sessionId)) {
+          const collector = this.collectors.get(ctx.params.sessionId)
+          if (collector) {
             const asked = this.agy ? unwrapAgyMcpTool(ctx.params.toolCall) : ctx.params.toolCall
             const userAskRules = this.agy
               ? await this.agyUserAskRules.read(this.hooks.home)
@@ -1031,6 +1058,11 @@ export class AcpConnection implements AgentConnection {
               homeDir: this.hooks.home,
               userAskRules,
             })
+            if (resolved.decision !== 'allow_once') {
+              collector.hadDenial = true
+              const deniedName = describeHiddenDeniedTool(asked)
+              if (deniedName) collector.deniedTools.add(deniedName)
+            }
             if (resolved.decision === 'cancelled') {
               hooks.log(
                 'warn',
@@ -2274,7 +2306,7 @@ export class AcpConnection implements AgentConnection {
     }
     const collector = this.collectors.get(sessionId)
     if (collector) {
-      collector(update)
+      collector.onUpdate(update)
       return
     }
     if (this.unregistered.has(sessionId)) {
@@ -2584,15 +2616,13 @@ export class AcpConnection implements AgentConnection {
         mcpSse: caps.mcpCapabilities?.sse === true,
         // Every ACP agent takes stdio servers; the others it declares.
         mcpStdio: true,
+        // Do not advertise embeddedMedia for agy: OpenAI-wire-protocol models reject inline binary
+        // resource blobs (such as application/pdf) and poison the session history; resource links
+        // let agy read attached files on demand without breaking those backends.
         prompt: {
           image: caps.promptCapabilities?.image === true,
           audio: caps.promptCapabilities?.audio === true,
           embeddedContext: caps.promptCapabilities?.embeddedContext === true,
-          ...(this.agy &&
-          caps.promptCapabilities?.audio === true &&
-          caps.promptCapabilities?.embeddedContext === true
-            ? { embeddedMedia: true }
-            : {}),
         },
       },
       authMethods: (init.authMethods ?? []).map(authMethod),
@@ -3784,7 +3814,7 @@ export class AcpConnection implements AgentConnection {
     return this.call(() =>
       this.connection.agent.request(methods.agent.session.prompt, {
         sessionId,
-        prompt: contentBlocks(prompt),
+        prompt: contentBlocks(prompt, this.agy),
       }),
     )
   }
@@ -4128,19 +4158,53 @@ export class AcpConnection implements AgentConnection {
     const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
     this.pending.delete(sessionId)
-    this.collectors.set(sessionId, (update) => {
-      if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
-      const id = update.messageId ?? null
-      const last = messages.at(-1)
-      if (last && (id === null || last.id === id)) last.text += update.content.text
-      else messages.push({ id, text: update.content.text })
-    })
-    let result: PromptResult
+    const collector: HiddenCollector = {
+      onUpdate: (update) => {
+        if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
+        const id = update.messageId ?? null
+        const last = messages.at(-1)
+        if (last && (id === null || last.id === id)) last.text += update.content.text
+        else messages.push({ id, text: update.content.text })
+      },
+      hadDenial: false,
+      deniedTools: new Set(),
+      cancelled: false,
+    }
+    this.collectors.set(sessionId, collector)
+    let totalTokens: TokenTotals | null = null
+    let totalModels: ModelTokens[] = []
     try {
-      result = await this.prompt(
+      let result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
+      if (result.tokens) totalTokens = addTokenTotals(totalTokens, result.tokens)
+      if (result.models.length > 0) totalModels = addModels(totalModels, result.models)
+      // Some ACP harnesses (e.g. agy acp) abort the active turn and return an empty end_turn when
+      // a hidden permission request receives reject_once. Retry once with a plain-text instruction
+      // so the model can still answer without tools.
+      if (
+        collector.hadDenial &&
+        !collector.cancelled &&
+        !this.isClosed &&
+        result.stopReason === 'end_turn' &&
+        messages.every((message) => message.text.trim() === '')
+      ) {
+        const denied = [...collector.deniedTools]
+        collector.hadDenial = false
+        collector.deniedTools.clear()
+        messages.length = 0
+        this.hooks.log(
+          'info',
+          `Hidden session ${sessionId} ended with no text after denying tool permission` +
+            `${denied.length > 0 ? ` (${denied.join(', ')})` : ''}; retrying without tools`,
+        )
+        result = await this.prompt(sessionId, [
+          { type: 'text', text: hiddenPermissionRecoveryPrompt(denied) },
+        ])
+        if (result.tokens) totalTokens = addTokenTotals(totalTokens, result.tokens)
+        if (result.models.length > 0) totalModels = addModels(totalModels, result.models)
+      }
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
@@ -4148,9 +4212,9 @@ export class AcpConnection implements AgentConnection {
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     return {
       texts: messages.map((message) => message.text),
-      tokens: result.tokens,
-      model: result.models[0]?.model ?? null,
-      models: result.models,
+      tokens: totalTokens,
+      model: totalModels[0]?.model ?? null,
+      models: totalModels,
       durationMs,
       coldStartMs: null,
     }
@@ -4192,7 +4256,7 @@ export class AcpConnection implements AgentConnection {
     const response = await this.call(() =>
       this.connection.agent.request<{ outcome?: unknown }>('_session/steering', {
         sessionId,
-        prompt: contentBlocks(prompt),
+        prompt: contentBlocks(prompt, this.agy),
         _meta: { steering: { idleBehavior: 'promptRequired' } },
       }),
     )
@@ -4305,6 +4369,8 @@ export class AcpConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    const collector = this.collectors.get(sessionId)
+    if (collector) collector.cancelled = true
     const trace: AcpCancelTrace = {
       startedAt: performance.now(),
       notifiedAt: null,

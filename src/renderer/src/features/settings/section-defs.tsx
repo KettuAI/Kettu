@@ -2033,7 +2033,7 @@ export function useSharingSection(): SectionDef {
 /** What the user allowed the artifacts' pages on the host, read again whenever it changes. */
 function useConsents() {
   const { request } = useHostScope()
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [rows, setRows] = useState<ArtifactConsentRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)

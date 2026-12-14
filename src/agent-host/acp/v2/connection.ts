@@ -57,6 +57,7 @@ import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
+import { base64Size, fileBaseName } from '../../replayed-content'
 import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
@@ -83,6 +84,7 @@ import {
   acpDeclaresForkAtMessage,
   isAgyForkUnsupportedError,
 } from '../agy-fork'
+import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
   DEFAULT_AGY_APP_DATA_DIR,
@@ -99,7 +101,11 @@ import {
   type CursorBooleanSelectEncoding,
 } from '../cursor-config'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
-import { resolveHiddenPermission } from '../hidden-permission'
+import {
+  describeHiddenDeniedTool,
+  hiddenPermissionRecoveryPrompt,
+  resolveHiddenPermission,
+} from '../hidden-permission'
 import {
   DELETE_AGAIN_MS,
   hiddenRemoval,
@@ -223,7 +229,7 @@ function v2Transport(transport: AcpTransport | AgentTransport): { stream: Stream
 }
 
 /** Converts Kettu prompt blocks into ACP v2 content blocks. */
-function v2ContentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
+function v2ContentBlocks(prompt: readonly PromptBlock[], agy = false): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
     switch (block.type) {
       case 'text':
@@ -250,20 +256,34 @@ function v2ContentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
           ...(block.size !== undefined ? { size: block.size } : {}),
         }
       case 'resource':
+        if ('text' in block.resource) {
+          return {
+            type: 'resource',
+            resource: {
+              uri: block.resource.uri,
+              mimeType: block.resource.mimeType,
+              text: block.resource.text,
+            },
+          }
+        }
+        // Downgrade binary blob resources (e.g. PDF/video) to resource links for agy so
+        // OpenAI-wire-protocol models do not reject inline data and poison the session history.
+        if (agy && block.resource.uri !== '') {
+          return {
+            type: 'resource_link',
+            uri: block.resource.uri,
+            name: fileBaseName(block.resource.uri),
+            ...(block.resource.mimeType ? { mimeType: block.resource.mimeType } : {}),
+            size: base64Size(block.resource.blob),
+          }
+        }
         return {
           type: 'resource',
-          resource:
-            'text' in block.resource
-              ? {
-                  uri: block.resource.uri,
-                  mimeType: block.resource.mimeType,
-                  text: block.resource.text,
-                }
-              : {
-                  uri: block.resource.uri,
-                  mimeType: block.resource.mimeType,
-                  blob: block.resource.blob,
-                },
+          resource: {
+            uri: block.resource.uri,
+            mimeType: block.resource.mimeType,
+            blob: block.resource.blob,
+          },
         }
     }
   })
@@ -338,12 +358,19 @@ function v2ElapsedMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
 }
 
+interface V2HiddenCollector {
+  onUpdate: (update: SessionUpdate) => void
+  hadDenial: boolean
+  deniedTools: Set<string>
+  cancelled: boolean
+}
+
 export class AcpV2Connection implements AgentConnection {
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
   private readonly unregistered = new Set<string>()
-  private readonly collectors = new Map<string, (update: SessionUpdate) => void>()
+  private readonly collectors = new Map<string, V2HiddenCollector>()
   /** 隐藏会话（侧聊/摘要等）打开或 fork 时的工作目录，用于只读权限敏感路径判定。 */
   private readonly hiddenCwds = new Map<string, string>()
   private readonly agyUserAskRules = new AgyUserAskRules()
@@ -413,7 +440,8 @@ export class AcpV2Connection implements AgentConnection {
         if (!target) {
           // 隐藏收集会话（侧聊 fork/hidden、后台标题/摘要等）不在 targets 中，按只读策略静默裁决：
           // 安全只读工具放行，写/执行/危险/未知工具返回 reject_once 而非 cancelled，避免整轮中止。
-          if (this.collectors.has(ctx.params.sessionId)) {
+          const collector = this.collectors.get(ctx.params.sessionId)
+          if (collector) {
             const subject = ctx.params.subject
             const toolCall =
               subject && RequestPermissionSubject.isToolCall(subject) ? subject.toolCall : null
@@ -427,6 +455,17 @@ export class AcpV2Connection implements AgentConnection {
               homeDir: this.hooks.home,
               userAskRules,
             })
+            if (resolved.decision !== 'allow_once') {
+              collector.hadDenial = true
+              const subjectFallback =
+                subject &&
+                !RequestPermissionSubject.isToolCall(subject) &&
+                typeof subject.type === 'string'
+                  ? subject.type
+                  : null
+              const deniedName = describeHiddenDeniedTool(toolCall, subjectFallback)
+              if (deniedName) collector.deniedTools.add(deniedName)
+            }
             if (resolved.decision === 'cancelled') {
               hooks.log(
                 'warn',
@@ -681,7 +720,7 @@ export class AcpV2Connection implements AgentConnection {
 
     const collector = this.collectors.get(sessionId)
     if (collector) {
-      collector(update)
+      collector.onUpdate(update)
       return
     }
 
@@ -1678,7 +1717,7 @@ export class AcpV2Connection implements AgentConnection {
       const response = await this.call(() =>
         this.connection.agent.request(methods.agent.session.prompt, {
           sessionId,
-          prompt: v2ContentBlocks(prompt),
+          prompt: v2ContentBlocks(prompt, this.agy),
           idempotencyKey: randomUUID(),
         }),
       )
@@ -1726,28 +1765,63 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
-    this.collectors.set(sessionId, (update) => {
-      if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
-        if (!byId.has(update.messageId)) {
-          order.push(update.messageId)
-          byId.set(update.messageId, update.content.text)
-        } else {
-          byId.set(update.messageId, byId.get(update.messageId)! + update.content.text)
+    const collector: V2HiddenCollector = {
+      onUpdate: (update) => {
+        if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
+          if (!byId.has(update.messageId)) {
+            order.push(update.messageId)
+            byId.set(update.messageId, update.content.text)
+          } else {
+            byId.set(update.messageId, byId.get(update.messageId)! + update.content.text)
+          }
+        } else if (SessionUpdate.isAgentMessage(update) && update.content !== undefined) {
+          const content = (update.content ?? [])
+            .map((block) => (ContentBlock.isText(block) ? block.text : ''))
+            .join('')
+          if (!byId.has(update.messageId)) order.push(update.messageId)
+          byId.set(update.messageId, content)
         }
-      } else if (SessionUpdate.isAgentMessage(update) && update.content !== undefined) {
-        const content = (update.content ?? [])
-          .map((block) => (ContentBlock.isText(block) ? block.text : ''))
-          .join('')
-        if (!byId.has(update.messageId)) order.push(update.messageId)
-        byId.set(update.messageId, content)
-      }
-    })
-    let result: PromptResult
+      },
+      hadDenial: false,
+      deniedTools: new Set(),
+      cancelled: false,
+    }
+    this.collectors.set(sessionId, collector)
+    let totalTokens: TokenTotals | null = null
+    let totalModels: ModelTokens[] = []
     try {
-      result = await this.prompt(
+      let result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
+      if (result.tokens) totalTokens = addTokenTotals(totalTokens, result.tokens)
+      if (result.models.length > 0) totalModels = addModels(totalModels, result.models)
+      // Some ACP harnesses abort the active turn and return an empty end_turn when a hidden
+      // permission request receives reject_once. Retry once with a plain-text instruction so the
+      // model can still answer without tools.
+      if (
+        collector.hadDenial &&
+        !collector.cancelled &&
+        !this.isClosed &&
+        result.stopReason === 'end_turn' &&
+        order.every((id) => (byId.get(id) ?? '').trim() === '')
+      ) {
+        const denied = [...collector.deniedTools]
+        collector.hadDenial = false
+        collector.deniedTools.clear()
+        order.length = 0
+        byId.clear()
+        this.hooks.log(
+          'info',
+          `Hidden session ${sessionId} ended with no text after denying tool permission` +
+            `${denied.length > 0 ? ` (${denied.join(', ')})` : ''}; retrying without tools`,
+        )
+        result = await this.prompt(sessionId, [
+          { type: 'text', text: hiddenPermissionRecoveryPrompt(denied) },
+        ])
+        if (result.tokens) totalTokens = addTokenTotals(totalTokens, result.tokens)
+        if (result.models.length > 0) totalModels = addModels(totalModels, result.models)
+      }
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
@@ -1755,9 +1829,9 @@ export class AcpV2Connection implements AgentConnection {
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     return {
       texts: order.map((id) => byId.get(id) ?? ''),
-      tokens: result.tokens,
-      model: result.models[0]?.model ?? null,
-      models: result.models,
+      tokens: totalTokens,
+      model: totalModels[0]?.model ?? null,
+      models: totalModels,
       durationMs,
       coldStartMs: null,
     }
@@ -1774,7 +1848,7 @@ export class AcpV2Connection implements AgentConnection {
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.prompt, {
         sessionId,
-        prompt: v2ContentBlocks(prompt),
+        prompt: v2ContentBlocks(prompt, this.agy),
         idempotencyKey: randomUUID(),
       }),
     )
@@ -1809,6 +1883,8 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    const collector = this.collectors.get(sessionId)
+    if (collector) collector.cancelled = true
     const trace: AcpV2CancelTrace = {
       startedAt: performance.now(),
       notifiedAt: null,
