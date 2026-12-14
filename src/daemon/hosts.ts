@@ -2198,6 +2198,12 @@ export class Hosts {
       case 'remote-host:open-device-port':
         if (Number.isSafeInteger(message.requestId)) void this.openDevices(message.requestId)
         break
+      case 'remote-host:open-remote-desktop-port':
+      case 'remote-host:open-remote-desktop-lane-port':
+        if (Number.isSafeInteger(message.requestId)) {
+          this.remote.post({ type: 'remote-host:port', requestId: message.requestId })
+        }
+        break
       case 'remote-host:open-host-port':
         // Node.js 下 remote-host 直接连入 hostPortSocket，忽略 Electron transfer 协议请求。
         break

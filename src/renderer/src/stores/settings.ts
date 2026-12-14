@@ -7,7 +7,7 @@ import {
 } from '@shared/settings'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { themeNoMotion } from '@renderer/lib/theme-no-motion'
+import { invalidateThemeNoMotion, themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
 import { useSettingsStore, type SettingsStore } from './settings-store'
@@ -67,6 +67,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   applyCodeSize(root, codeSize)
   applyConversationWidth(root, conversationWidth)
   root.dataset.reduceMotion = reduceMotion
+  invalidateThemeNoMotion()
   root.style.setProperty('--zoom', String(zoom))
   applyUserFonts(root, fonts)
 }

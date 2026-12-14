@@ -1442,6 +1442,22 @@ export type RemoteHostToMain =
   // A port to the device host for a device's mobile devices; answered by remote-host:port in the
   // desktop app and by remote-host:device-socket under Node.js.
   | { type: 'remote-host:open-device-port'; requestId: number; device: PortDevice }
+  // A port to the Remote Desktop host service in main; answered by remote-host:port.
+  | {
+      type: 'remote-host:open-remote-desktop-port'
+      requestId: number
+      device: PortDevice
+      via?: 'direct' | 'relay'
+    }
+  // A binary Data Lane bridge port (`rd/control` or `rd/video`) to main; answered by remote-host:port.
+  | {
+      type: 'remote-host:open-remote-desktop-lane-port'
+      requestId: number
+      device: PortDevice
+      via: 'direct' | 'relay'
+      channel: string
+      meta?: Record<string, unknown>
+    }
   | { type: 'remote-host:pairing'; codeId: number; pairing: PairingState }
   // A device of the account asks to be added, or that request ended.
   | { type: 'remote-host:discovery'; event: DiscoveryRequestEvent }

@@ -5077,44 +5077,48 @@ describe('notifications.islandStyle setting', () => {
 })
 
 describe('appearance effort picker settings', () => {
-  it('defaults to morph with glow off and trigger bars on, validates styles, and persists', async () => {
+  it('defaults to morph with glow off, validates styles, persists, and ignores legacy trigger bars', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().appearance.effortStyle).toBe('morph')
     expect(store.get().appearance.effortGlow).toBe(false)
-    expect(store.get().appearance.effortTriggerBars).toBe(true)
 
     for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
       expect(validateSettingsPatch({ appearance: { effortStyle } })).toEqual({
         appearance: { effortStyle },
       })
     }
-    expect(
-      validateSettingsPatch({
-        appearance: { effortGlow: true, effortTriggerBars: false },
-      }),
-    ).toEqual({
-      appearance: { effortGlow: true, effortTriggerBars: false },
+    expect(validateSettingsPatch({ appearance: { effortGlow: true } })).toEqual({
+      appearance: { effortGlow: true },
     })
 
     expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
     expect(() => validateSettingsPatch({ appearance: { effortGlow: 'yes' as never } })).toThrow()
-    expect(() => validateSettingsPatch({ appearance: { effortTriggerBars: 1 as never } })).toThrow()
 
     store.update({
       appearance: {
         effortStyle: 'vernier',
         effortGlow: true,
-        effortTriggerBars: false,
       },
     })
     await store.flush()
     expect(store.get().appearance.effortStyle).toBe('vernier')
     expect(store.get().appearance.effortGlow).toBe(true)
-    expect(store.get().appearance.effortTriggerBars).toBe(false)
 
     const reloaded = (await SettingsStore.load(dir)).get().appearance
     expect(reloaded.effortStyle).toBe('vernier')
     expect(reloaded.effortGlow).toBe(true)
-    expect(reloaded.effortTriggerBars).toBe(false)
+
+    const legacy = parseSettingsFile({
+      version: 1,
+      appearance: {
+        effortStyle: 'harmonic',
+        effortGlow: true,
+        effortTriggerBars: true,
+      },
+    })
+    expect(legacy.problems).toEqual([])
+    expect(legacy.settings.appearance.effortStyle).toBe('harmonic')
+    expect(legacy.settings.appearance.effortGlow).toBe(true)
+    expect(Object.hasOwn(legacy.settings.appearance, 'effortTriggerBars')).toBe(false)
   })
 })

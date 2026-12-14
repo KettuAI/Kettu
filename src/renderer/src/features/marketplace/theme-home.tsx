@@ -24,6 +24,7 @@ import { bundledThemesInfo } from 'shiki/themes'
 import { validateThemeCss, type ThemeAssetKind } from '@shared/theme-css'
 import { readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
+import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
 import {
   computeDarkenOverlayFixes,
   countLegacyThemeTweaks,
@@ -245,8 +246,6 @@ function ThemeHomeInner({
     seq: number
     tweak: ThemeTweak
   } | null>(null)
-  const draftTweak =
-    localDraft && localDraft.baseKey === storedTweakKey ? localDraft.tweak : storedTweak
 
   const [draftCss, setDraftCss] = useState('')
   const [cssLoaded, setCssLoaded] = useState(false)
@@ -259,78 +258,78 @@ function ThemeHomeInner({
   const [updating, setUpdating] = useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
+  const draftTweak =
+    localDraft && (saving || localDraft.baseKey === storedTweakKey) ? localDraft.tweak : storedTweak
 
-  // Single-flight coalesced save queue so rapid slider drags never flood IPC or replay old frames.
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingRef = useRef<PendingSave | null>(null)
-  const inFlightRef = useRef(false)
+  // Single-flight coalesced save queue so rapid slider/picker drags keep their debounce window,
+  // never flood IPC, and never replay intermediate frames.
+  const saveQueueRef = useRef<CoalescedSaveQueue<PendingSave> | null>(null)
   const seqRef = useRef(0)
+  const resetSeqRef = useRef(0)
   const mountedRef = useRef(true)
-
-  const runQueue = useCallback(async (): Promise<boolean> => {
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
-    if (inFlightRef.current) return true
-    if (!pendingRef.current) return true
-
-    inFlightRef.current = true
-    if (mountedRef.current) setSaving(true)
-    let allOk = true
-
-    try {
-      while (pendingRef.current) {
-        const next = pendingRef.current
-        pendingRef.current = null
-        try {
-          const result = await window.kettu.themes.setTweak(next.id, {
-            tweak: pruneEmptyThemeTweak(next.tweak),
-            ...(next.cssText !== undefined ? { cssText: next.cssText } : {}),
-          })
-          if (!result.ok) {
-            allOk = false
-            if (mountedRef.current) setSaveError(reason(result.error))
-            continue
-          }
-          if (mountedRef.current) setSaveError(null)
-          const savedTweak = result.state.tweaks?.[next.id]?.tweak ?? emptyThemeTweak()
-          const savedKey = JSON.stringify(savedTweak)
-          if (mountedRef.current) {
-            setLocalDraft((prev) => {
-              if (!prev) return null
-              if (prev.seq <= next.seq && pendingRef.current === null) return null
-              return { ...prev, baseKey: savedKey }
-            })
-          }
-          receiveThemes(result.state, { forceCssResync: next.cssText !== undefined })
-        } catch (error) {
-          allOk = false
-          if (mountedRef.current) setSaveError(errorMessage(error))
-        }
-      }
-    } finally {
-      inFlightRef.current = false
-      if (mountedRef.current) setSaving(false)
-    }
-
-    return allOk
+  const reasonRef = useRef(reason)
+  useEffect(() => {
+    reasonRef.current = reason
   }, [reason])
 
-  const flushRef = useRef(runQueue)
-  useEffect(() => {
-    flushRef.current = runQueue
-  }, [runQueue])
+  const getSaveQueue = useCallback(() => {
+    if (saveQueueRef.current === null) {
+      saveQueueRef.current = new CoalescedSaveQueue<PendingSave>({
+        merge: (previous, next) => ({
+          ...next,
+          ...(next.cssText === undefined &&
+          previous.id === next.id &&
+          previous.cssText !== undefined
+            ? { cssText: previous.cssText }
+            : {}),
+        }),
+        onSavingChange: (active) => {
+          if (mountedRef.current) setSaving(active)
+        },
+        save: async (next) => {
+          try {
+            const result = await window.kettu.themes.setTweak(next.id, {
+              tweak: pruneEmptyThemeTweak(next.tweak),
+              ...(next.cssText !== undefined ? { cssText: next.cssText } : {}),
+            })
+            if (next.seq <= resetSeqRef.current) return true
+            if (!result.ok) {
+              if (mountedRef.current) setSaveError(reasonRef.current(result.error))
+              return false
+            }
+            if (mountedRef.current) setSaveError(null)
+            const savedTweak = result.state.tweaks?.[next.id]?.tweak ?? emptyThemeTweak()
+            const savedKey = JSON.stringify(savedTweak)
+            if (mountedRef.current) {
+              setLocalDraft((prev) => {
+                if (!prev) return null
+                if (prev.seq <= next.seq && !saveQueueRef.current?.hasPending()) return null
+                return { ...prev, baseKey: savedKey }
+              })
+            }
+            receiveThemes(result.state, { forceCssResync: next.cssText !== undefined })
+            return true
+          } catch (error) {
+            if (next.seq > resetSeqRef.current && mountedRef.current) {
+              setSaveError(errorMessage(error))
+            }
+            return false
+          }
+        },
+      })
+    }
+    return saveQueueRef.current
+  }, [])
+
+  const runQueue = useCallback((): Promise<boolean> => {
+    return saveQueueRef.current ? saveQueueRef.current.flush() : Promise.resolve(true)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
-      void flushRef.current()
+      void saveQueueRef.current?.flush()
     }
   }, [])
 
@@ -359,34 +358,22 @@ function ThemeHomeInner({
 
   const commitTweak = useCallback(
     (updater: (next: ThemeTweak) => void, immediate = false) => {
-      const base = pendingRef.current?.id === id ? pendingRef.current.tweak : draftTweak
+      const queue = getSaveQueue()
+      const latest = queue.latest()
+      const base = latest?.id === id ? latest.tweak : draftTweak
       const next = cloneTweak(base)
       updater(next)
       const pruned = pruneEmptyThemeTweak(next)
       const seq = ++seqRef.current
       setLocalDraft({ baseKey: storedTweakKey, seq, tweak: pruned })
-      pendingRef.current = {
-        id,
-        tweak: pruned,
-        seq,
-        ...(pendingRef.current?.id === id && pendingRef.current.cssText !== undefined
-          ? { cssText: pendingRef.current.cssText }
-          : {}),
-      }
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
+      const payload: PendingSave = { id, tweak: pruned, seq }
       if (immediate) {
-        void runQueue()
+        void queue.flush(payload)
       } else {
-        saveTimerRef.current = setTimeout(() => {
-          saveTimerRef.current = null
-          void runQueue()
-        }, 160)
+        queue.schedule(payload, 160)
       }
     },
-    [draftTweak, id, runQueue, storedTweakKey],
+    [draftTweak, getSaveQueue, id, storedTweakKey],
   )
 
   const availableAssetsMap = useMemo(() => {
@@ -414,31 +401,26 @@ function ThemeHomeInner({
         const checked = validateThemeCss(nextCss, availableAssetsMap, { file: 'theme.css' })
         if (!checked.ok) return
       }
+      const queue = getSaveQueue()
+      const latest = queue.latest()
       const seq = ++seqRef.current
-      pendingRef.current = {
+      const payload: PendingSave = {
         id,
-        tweak: pendingRef.current?.id === id ? pendingRef.current.tweak : draftTweak,
+        tweak: latest?.id === id ? latest.tweak : draftTweak,
         cssText: nextCss,
         seq,
       }
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
       if (immediate) {
-        void runQueue().then((ok) => {
+        void queue.flush(payload).then((ok) => {
           if (ok && nextCss.trim().length > 0) {
             toast(t('marketplace:themes.home.css.appliedToast'), undefined, { tone: 'success' })
           }
         })
       } else {
-        saveTimerRef.current = setTimeout(() => {
-          saveTimerRef.current = null
-          void runQueue()
-        }, 350)
+        queue.schedule(payload, 350)
       }
     },
-    [availableAssetsMap, draftTweak, id, runQueue, t],
+    [availableAssetsMap, draftTweak, getSaveQueue, id, t],
   )
 
   const effectiveTheme = useMemo(
@@ -541,11 +523,8 @@ function ThemeHomeInner({
 
   const handleResetAll = async () => {
     if (clearing) return
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
-    pendingRef.current = null
+    resetSeqRef.current = ++seqRef.current
+    saveQueueRef.current?.cancel()
     setClearing(true)
     setSaveError(null)
     try {

@@ -18,6 +18,7 @@ import {
   BotTools,
   CREATE_BOT,
   DELETE_BOT,
+  GET_BOT,
   HANDOFF_TO_BOT,
   isBotToolAllowedForRole,
   LIST_BOTS,
@@ -1688,5 +1689,232 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
     expect(h.asks[1]?.action).toBe('create')
     h.resolveCard({ decision: 'decline' })
     await pendingCreateStrict
+  })
+})
+
+describe('get_bot read-only inspection and list_bots model/effort summary (#5527)', () => {
+  function makeInspectHarness(overrides: Partial<BotToolsDeps>) {
+    const base = createHarness()
+    const deps: BotToolsDeps = { ...base.deps, ...overrides }
+    return { tools: new BotTools(deps), caller: base.caller }
+  }
+
+  it('registers get_bot only for top-level user and bot_main roles, never bot_work or derived sessions', () => {
+    const userNames = botToolsForRole({ origin: 'user', isDerived: false }).map((t) => t.name)
+    const botMainNames = botToolsForRole({ origin: 'bot_main', isDerived: false }).map(
+      (t) => t.name,
+    )
+    const botWorkNames = botToolsForRole({ origin: 'bot_work', isDerived: false }).map(
+      (t) => t.name,
+    )
+    const derivedNames = botToolsForRole({ origin: 'user', isDerived: true }).map((t) => t.name)
+    const routineNames = botToolsForRole({ origin: 'routine', isDerived: false }).map((t) => t.name)
+
+    expect(userNames).toContain(GET_BOT)
+    expect(botMainNames).toContain(GET_BOT)
+    expect(botWorkNames).not.toContain(GET_BOT)
+    expect(derivedNames).not.toContain(GET_BOT)
+    expect(routineNames).not.toContain(GET_BOT)
+    expect(isBotToolAllowedForRole(GET_BOT, { origin: 'user', isDerived: false })).toBe(true)
+    expect(isBotToolAllowedForRole(GET_BOT, { origin: 'bot_main', isDerived: false })).toBe(true)
+    expect(isBotToolAllowedForRole(GET_BOT, { origin: 'bot_work', isDerived: false })).toBe(false)
+    expect(isBotToolAllowedForRole(GET_BOT, { origin: 'subagent', isDerived: false })).toBe(false)
+  })
+
+  it('shows non-empty model and effort in list_bots while keeping default summary clean', async () => {
+    const configured = makeBotView({
+      id: 'bot-a',
+      name: 'Alpha',
+      handle: 'alpha',
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      effort: 'high',
+    })
+    const minimal = makeBotView({
+      id: 'bot-b',
+      name: 'Beta',
+      handle: 'beta',
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+    const { tools, caller } = makeInspectHarness({
+      list: async () => ({ bots: [configured, minimal], requests: [], channels: [] }),
+    })
+
+    const res = await tools.call(caller, LIST_BOTS, {})
+    expect(res.isError).toBeUndefined()
+    const text = resultText(res)
+    expect(text).toContain(
+      '- Alpha (@alpha, id=bot-a, agent=codex, model=gpt-5.4, effort=high, grants=0, status=idle, active=0, needsYou=0, pendingHost=0)',
+    )
+    expect(text).toContain(
+      '- Beta (@beta, id=bot-b, agent=claude-code, grants=0, status=idle, active=0, needsYou=0, pendingHost=0)',
+    )
+    expect(text).not.toContain('Beta (@beta, id=bot-b, agent=claude-code, model=')
+  })
+
+  it('returns allowlisted Bot config and ROLE.md by id or @handle, supports includeRole=false, and strips sensitive fields', async () => {
+    const richBot = makeBotView({
+      id: 'bot-ops-1',
+      name: 'Ops Coordinator',
+      handle: 'ops',
+      description: 'Coordinates deployments',
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      effort: 'xhigh',
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/app',
+          name: 'app',
+          level: 'commands',
+        },
+        {
+          kind: 'ssh',
+          serverId: 'srv-prod',
+          name: 'prod-1',
+          level: 'read',
+        },
+      ],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 25,
+        timeLimitMinutes: 30,
+        maxUnattendedRounds: 5,
+      },
+      showWorkInProjects: true,
+      roleMarkdown: '# Ops\nFollow runbook.',
+      status: 'running',
+      activeCount: 2,
+      needsYouCount: 1,
+      pendingHostCount: 1,
+      todayCount: 4,
+      mainSessionId: 'secret-main-session-id',
+      ownerPermissionMode: 'full-access',
+      webhookBaseUrl: 'https://relay.example/webhooks/secret-token',
+      webhooks: [
+        {
+          id: 'wh-1',
+          name: 'Deploy hook',
+          enabled: true,
+          authMode: 'token',
+          token: 'super-secret-webhook-token',
+          createdAt: 1,
+        } as never,
+      ],
+      channels: {
+        'plugin:telegram:bot': {
+          enabled: true,
+          replyMode: 'auto',
+          secret: 'super-secret-channel-cred',
+        } as never,
+      },
+      webhookDeliveries: [{ id: 'del-1' } as never],
+      channelReplies: [{ id: 'rep-1' } as never],
+      handoffs: [{ id: 'ho-1' } as never],
+      memoryCount: 42,
+    })
+
+    const { tools, caller } = makeInspectHarness({
+      get: async (id) => {
+        if (id === richBot.id) return richBot
+        throw new Error(`Bot ${id} not found`)
+      },
+      findByHandle: async (handle) => (handle === richBot.handle ? richBot : null),
+    })
+
+    // Lookup by @handle with default includeRole=true.
+    const full = await tools.call(caller, GET_BOT, { bot: '@ops' })
+    expect(full.isError).toBeUndefined()
+    const payload = (full.structuredContent as { bot: Record<string, unknown> }).bot
+    expect(payload).toEqual({
+      id: 'bot-ops-1',
+      handle: 'ops',
+      name: 'Ops Coordinator',
+      description: 'Coordinates deployments',
+      agent: 'codex',
+      model: 'gpt-5.4',
+      effort: 'xhigh',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/app',
+          name: 'app',
+          level: 'commands',
+        },
+        {
+          kind: 'ssh',
+          serverId: 'srv-prod',
+          name: 'prod-1',
+          level: 'read',
+        },
+      ],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 25,
+        timeLimitMinutes: 30,
+      },
+      showWorkInProjects: true,
+      status: 'running',
+      activeCount: 2,
+      needsYouCount: 1,
+      pendingHostCount: 1,
+      todayCount: 4,
+      roleMarkdown: '# Ops\nFollow runbook.',
+    })
+
+    // Ensure no chats, memory, webhooks, channel credentials, or internal fields leak in JSON or text.
+    const serialized = JSON.stringify(full)
+    expect(serialized).not.toContain('super-secret-webhook-token')
+    expect(serialized).not.toContain('super-secret-channel-cred')
+    expect(serialized).not.toContain('secret-main-session-id')
+    expect(serialized).not.toContain('webhookBaseUrl')
+    expect(serialized).not.toContain('webhookDeliveries')
+    expect(serialized).not.toContain('channelReplies')
+    expect(serialized).not.toContain('ownerPermissionMode')
+    expect(serialized).not.toContain('memoryCount')
+    expect(resultText(full)).toContain('Follow runbook.')
+
+    // Lookup by id with includeRole=false omits roleMarkdown.
+    const brief = await tools.call(caller, GET_BOT, { bot: 'bot-ops-1', includeRole: false })
+    expect(brief.isError).toBeUndefined()
+    const briefBot = (brief.structuredContent as { bot: Record<string, unknown> }).bot
+    expect('roleMarkdown' in briefBot).toBe(false)
+    expect(resultText(brief)).not.toContain('Follow runbook.')
+
+    // Invalid argument types and unknown fields are rejected.
+    const badInclude = await tools.call(caller, GET_BOT, { bot: '@ops', includeRole: 'no' })
+    expect(badInclude.isError).toBe(true)
+    expect(resultText(badInclude)).toContain('includeRole must be a boolean')
+
+    const unknownArg = await tools.call(caller, GET_BOT, { bot: '@ops', extra: true })
+    expect(unknownArg.isError).toBe(true)
+    expect(resultText(unknownArg)).toContain('Unknown argument(s) for get_bot: extra')
+  })
+
+  it('enforces canSeeBot visibility gate so private Bots read as not found to unauthorized sessions', async () => {
+    const privateBot = makeBotView({ id: 'bot-secret', handle: 'secret', name: 'Private Bot' })
+    const { tools, caller } = makeInspectHarness({
+      get: async (id) => {
+        if (id === privateBot.id) return privateBot
+        throw new Error(`Bot ${id} not found`)
+      },
+      findByHandle: async (handle) => (handle === privateBot.handle ? privateBot : null),
+      canSeeBot: (sessionId, botId) => sessionId === 'authorized-sess' && botId === privateBot.id,
+    })
+
+    const denied = await tools.call(caller, GET_BOT, { bot: '@secret' })
+    expect(denied.isError).toBe(true)
+    expect(resultText(denied)).toContain('not found')
+
+    const allowed = await tools.call({ ...caller, sessionId: 'authorized-sess' }, GET_BOT, {
+      bot: '@secret',
+    })
+    expect(allowed.isError).toBeUndefined()
+    expect((allowed.structuredContent as { bot: { id: string } }).bot.id).toBe('bot-secret')
   })
 })

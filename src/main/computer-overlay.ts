@@ -19,12 +19,12 @@ import {
 import {
   COMPUTER_OVERLAY_CHANNELS as CHANNELS,
   isComputerOverlayAction,
-  type ComputerOverlayAction,
   type ComputerOverlayPart,
   type ComputerOverlayState,
 } from '@shared/computer-overlay'
 import { defaultStopShortcut, type ComputerFrame, type ComputerHold } from '@shared/computer-use'
 import type { Locale } from '@shared/locale'
+import type { RemoteDesktopIndicatorState } from '@shared/remote-desktop'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
 import { createLogger } from './log'
@@ -47,7 +47,9 @@ const MAX_LABEL = { width: 960, height: 120 }
 const ICONS_KEPT = 64
 
 export interface ComputerOverlayDeps {
-  control(sessionId: string, action: ComputerOverlayAction): void
+  control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): void
+  /** Handles actions from the top-of-screen Remote Desktop indicator pill and emergency shortcut. */
+  remoteDesktopControl?(action: 'rd-read-only' | 'rd-disconnect'): void
   frame(): Promise<ComputerFrame | null>
   appIcon(path: string): Promise<string | null>
   /** The settings and themes the pages look as the window does with. */
@@ -79,6 +81,7 @@ export function fillsScreen(bounds: Rectangle, area: Rectangle): boolean {
 
 export class ComputerOverlay {
   private hold: ComputerHold | null = null
+  private remoteDesktop: RemoteDesktopIndicatorState | null = null
   private frame: ComputerFrame | null = null
   private label: Page | null = null
   private light: Page | null = null
@@ -90,6 +93,7 @@ export class ComputerOverlay {
   private icons = new Map<string, string>()
   private iconLoads = new Set<string>()
   private shortcut: string | null = null
+  private extraShortcut: string | null = null
   private syncing: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly deps: ComputerOverlayDeps) {
@@ -119,7 +123,17 @@ export class ComputerOverlay {
     const before = this.hold
     this.hold = hold
     if (!hold) {
-      this.end()
+      if (!this.remoteDesktop) {
+        this.end()
+        return
+      }
+      this.frame = null
+      this.frameRead = false
+      this.followMisses = 0
+      this.stopFollowing()
+      this.hide(this.light)
+      this.syncShortcut()
+      this.sync()
       return
     }
     if (before?.window?.id !== hold.window?.id || before?.window?.pid !== hold.window?.pid) {
@@ -152,6 +166,17 @@ export class ComputerOverlay {
     this.sync()
   }
 
+  /** Updates the non-dismissible top-of-screen indicator pill for active Remote Desktop viewers. */
+  setRemoteDesktop(indicator: RemoteDesktopIndicatorState | null): void {
+    this.remoteDesktop = indicator
+    if (!indicator && !this.hold) {
+      this.end()
+      return
+    }
+    this.syncShortcut()
+    this.sync()
+  }
+
   /** The settings or the themes changed: the shortcut and the pages' look follow them. */
   settingsChanged(): void {
     this.syncShortcut()
@@ -177,11 +202,12 @@ export class ComputerOverlay {
     }, 0)
   }
 
-  /** Shows what Kettu in the background shows, and hides it all while Kettu is in front. */
+  /** Shows what Kettu in the background shows, and keeps Remote Desktop's indicator always visible. */
   private sync(): void {
     const hold = this.hold
-    const away = hold !== null && !appFocused()
-    if (!away) {
+    const showRemoteDesktop = this.remoteDesktop !== null
+    const showHold = hold !== null && !appFocused()
+    if (!showRemoteDesktop && !showHold) {
       this.hide(this.label)
       this.hide(this.light)
       this.stopFollowing()
@@ -189,9 +215,13 @@ export class ComputerOverlay {
     }
     this.label ??= this.create('label')
     this.placeLabel()
-    if (hold.window) this.startFollowing()
-    else this.stopFollowing()
-    this.placeLight()
+    if (showHold && hold.window) {
+      this.startFollowing()
+      this.placeLight()
+    } else {
+      this.stopFollowing()
+      this.hide(this.light)
+    }
     this.send()
   }
 
@@ -202,6 +232,7 @@ export class ComputerOverlay {
   /** Everything goes with the hold: the windows, the following and the shortcut. */
   private end(): void {
     this.hold = null
+    this.remoteDesktop = null
     this.frame = null
     this.frameRead = false
     this.followMisses = 0
@@ -301,16 +332,21 @@ export class ComputerOverlay {
     }
   }
 
-  /** The label at the top centre of the screen the real window is on. */
+  /** The label at the top centre of the primary display (Remote Desktop) or the real window's display. */
   private placeLabel(): void {
     const page = this.label
     const size = this.labelSize
     if (!page || !page.loaded || !size || page.window.isDestroyed()) return
     try {
-      const bounds = this.frame ? toDip(this.frame.bounds) : null
-      const display = bounds
-        ? screen.getDisplayMatching(bounds)
-        : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      let display: Electron.Display
+      if (this.remoteDesktop) {
+        display = screen.getPrimaryDisplay()
+      } else {
+        const bounds = this.frame ? toDip(this.frame.bounds) : null
+        display = bounds
+          ? screen.getDisplayMatching(bounds)
+          : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      }
       const area = display.workArea
       page.window.setBounds({
         x: Math.round(area.x + (area.width - size.width) / 2),
@@ -325,6 +361,18 @@ export class ComputerOverlay {
   }
 
   private state(part: ComputerOverlayPart): ComputerOverlayState | null {
+    if (part === 'label' && this.remoteDesktop) {
+      return {
+        agentId: '',
+        agentName: '',
+        app: null,
+        appIcon: null,
+        control: this.remoteDesktop.mode === 'control' ? 'agent' : 'you',
+        act: null,
+        frame: null,
+        remoteDesktop: this.remoteDesktop,
+      }
+    }
     const hold = this.hold
     if (!hold) return null
     let frame: ComputerOverlayState['frame'] = null
@@ -438,8 +486,13 @@ export class ComputerOverlay {
 
   private onAction(event: IpcMainEvent, action: unknown): void {
     const page = this.sender(event)
+    if (page?.part !== 'label' || !isComputerOverlayAction(action)) return
+    if (action === 'rd-read-only' || action === 'rd-disconnect') {
+      if (this.remoteDesktop) this.deps.remoteDesktopControl?.(action)
+      return
+    }
     const hold = this.hold
-    if (page?.part !== 'label' || !hold || !isComputerOverlayAction(action)) return
+    if (!hold) return
     this.deps.control(hold.sessionId, action)
   }
 
@@ -451,26 +504,53 @@ export class ComputerOverlay {
       width: Math.ceil(Math.min(Math.max(width, 1), MAX_LABEL.width)),
       height: Math.ceil(Math.min(Math.max(height, 1), MAX_LABEL.height)),
     }
-    if (this.hold && !appFocused()) this.placeLabel()
+    if (this.remoteDesktop || (this.hold && !appFocused())) this.placeLabel()
   }
 
-  /** The stop shortcut, registered while a session holds the computer and only then. */
+  /** The stop shortcut, registered while a session holds the computer or a Remote Desktop viewer is connected. */
   private syncShortcut(): void {
     const shortcut = this.deps.settings().computerUse.stopShortcut
-    const wanted = this.hold ? stopAccelerator(shortcut, process.platform) : null
-    if (wanted === this.shortcut) return
-    if (this.shortcut) globalShortcut.unregister(this.shortcut)
-    this.shortcut = null
-    if (!wanted) return
-    try {
-      if (globalShortcut.register(wanted, () => this.stopFromShortcut())) this.shortcut = wanted
-      else log.warn(`Another app has the stop shortcut ${wanted}`)
-    } catch (error) {
-      log.warn(`Could not register the stop shortcut ${wanted}: ${String(error)}`)
+    const active = Boolean(this.hold || this.remoteDesktop)
+    const wanted = active ? stopAccelerator(shortcut, process.platform) : null
+    const secondary =
+      this.remoteDesktop && wanted !== 'CommandOrControl+Alt+Shift+.'
+        ? 'CommandOrControl+Alt+Shift+.'
+        : null
+
+    if (wanted !== this.shortcut) {
+      if (this.shortcut) globalShortcut.unregister(this.shortcut)
+      this.shortcut = null
+      if (wanted) {
+        try {
+          if (globalShortcut.register(wanted, () => this.stopFromShortcut())) this.shortcut = wanted
+          else log.warn(`Another app has the stop shortcut ${wanted}`)
+        } catch (error) {
+          log.warn(`Could not register the stop shortcut ${wanted}: ${String(error)}`)
+        }
+      }
+    }
+
+    if (secondary !== this.extraShortcut) {
+      if (this.extraShortcut) globalShortcut.unregister(this.extraShortcut)
+      this.extraShortcut = null
+      if (secondary) {
+        try {
+          if (globalShortcut.register(secondary, () => this.stopFromShortcut())) {
+            this.extraShortcut = secondary
+          }
+        } catch (error) {
+          log.debug(
+            `Could not register secondary emergency shortcut ${secondary}: ${String(error)}`,
+          )
+        }
+      }
     }
   }
 
   private stopFromShortcut(): void {
+    if (this.remoteDesktop) {
+      this.deps.remoteDesktopControl?.('rd-disconnect')
+    }
     const hold = this.hold
     if (hold) this.deps.control(hold.sessionId, 'stop')
   }

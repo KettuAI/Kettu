@@ -6,8 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { McpServer } from '../connection'
-import { GUIDE_TOOL } from '../guide/guide'
-import { MEMORY_TOOL_NAMES } from '../memory/tools'
+import { ENTRY_MEMORY_TOOLS, REMEMBER_TOOL } from '../memory/tools'
 import { PLAN_TOOL } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 
@@ -31,10 +30,20 @@ export const NAVIGATE_READY_STATUS = 'kettu.navigate-tree-ready'
 export const NAVIGATE_STATUS = 'kettu.navigate-tree'
 /** Set for a session where Kettu's extension gates every tool call via Kettu's permission rules. */
 export const PERMISSION_GATE_VARIABLE = 'KETTU_PERMISSION_GATE'
+/** Set alongside `KETTU_PERMISSION_GATE` when Kettu's 5-tier permission modes and Plan mode are enabled. */
+export const PERMISSION_MODES_VARIABLE = 'KETTU_PERMISSION_MODES'
+/** Set alongside `KETTU_PERMISSION_GATE` when Kettu enforces an outer managed-session scope. */
+export const PERMISSION_ENFORCED_VARIABLE = 'KETTU_PERMISSION_ENFORCED'
 /** Per-process nonce authenticating permission gate requests from Kettu's extension. */
 export const PERMISSION_NONCE_VARIABLE = 'KETTU_PERMISSION_NONCE'
 /** JSON list of exact tool names auto-allowed by the gate when invoked at top level. */
 export const PERMISSION_AUTO_ALLOW_VARIABLE = 'KETTU_PERMISSION_AUTO_ALLOW'
+/**
+ * Public, read-only global symbol key exposing Kettu's active permission gate state inside Pi's
+ * extension runtime (`Object.freeze({ active: true, enforced: boolean, modes: boolean })`).
+ * User guardrail extensions can inspect `globalThis[Symbol.for('kettu.permissionGate')]` and defer.
+ */
+export const PERMISSION_GATE_SYMBOL_KEY = 'kettu.permissionGate'
 /** Optional Kettu-authoritative project trust decision (`yes` | `no`) for Pi 1.8+. */
 export const PROJECT_TRUST_VARIABLE = 'KETTU_PROJECT_TRUST'
 /** Internal confirm dialog title reserved for Kettu's tool permission gate. */
@@ -81,19 +90,20 @@ export function piAutoAllowTools(servers: readonly McpServer[]): string[] {
 }
 
 /**
- * Kettu's tools that pi declares to the model from the start, as it does its built-in ones: the
- * plan, memory, the guide and making and reading artifacts. The rest of Kettu's service is found
- * through pi's tool search, so a session's requests do not carry every tool's schema.
+ * Fallback direct tools for Kettu's MCP server when the caller does not pass a per-session
+ * `directTools` list: only the upfront entry tools (plan, memory entries, and `create_artifact`).
+ * Non-entry artifact tools, `read_kettu_guide`, and `list_memories` stay deferred behind Pi's
+ * `tool_search` so first-turn context stays lean.
  */
 export const DIRECT_TOOLS: readonly string[] = [
   PLAN_TOOL,
-  ...MEMORY_TOOL_NAMES,
-  GUIDE_TOOL,
+  REMEMBER_TOOL,
+  ...ENTRY_MEMORY_TOOLS,
   'create_artifact',
-  'update_artifact',
-  'read_artifact',
-  'list_artifacts',
 ]
+
+/** Tools marked alwaysLoad for other harnesses that Pi intentionally keeps deferred. */
+const PI_DEFERRED_ALWAYS_LOAD: ReadonlySet<string> = new Set(['browser_navigate'])
 
 /** An MCP server as the extension registers it: pi's name for it and its `mcpServers` entry. */
 export interface PiServer {
@@ -135,15 +145,21 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
       continue
     }
     const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]))
+    const directTools =
+      server.name === SERVICE_NAME
+        ? (server.directTools ?? DIRECT_TOOLS).filter(
+            (tool) => tool !== '' && !PI_DEFERRED_ALWAYS_LOAD.has(tool),
+          )
+        : null
     list.push({
       name,
       config: {
         url: server.url,
         ...(server.headers.length > 0 ? { headers } : {}),
-        ...(server.name === SERVICE_NAME
+        ...(directTools !== null
           ? {
               exposure: 'deferred',
-              toolExposure: Object.fromEntries(DIRECT_TOOLS.map((tool) => [tool, 'direct'])),
+              toolExposure: Object.fromEntries(directTools.map((tool) => [tool, 'direct'])),
             }
           : {}),
       },
@@ -162,6 +178,7 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
  */
 export const PI_EXTENSION_SOURCE = `// Written by Kettu: gives Pi's Kettu sessions Kettu's MCP servers and reports their model scope.
 const HELD = Symbol.for('kettu.session')
+const GATE_STATE = Symbol.for(${JSON.stringify(PERMISSION_GATE_SYMBOL_KEY)})
 
 function parse(text) {
   try {
@@ -252,6 +269,8 @@ export default function kettu(pi) {
     treeNav: env.${NAVIGATE_VARIABLE} === '1',
     treeNavSent: false,
     permissionGate: env.${PERMISSION_GATE_VARIABLE} === '1',
+    permissionModes: env.${PERMISSION_MODES_VARIABLE} === '1',
+    permissionEnforced: env.${PERMISSION_ENFORCED_VARIABLE} === '1',
     permissionNonce: typeof env.${PERMISSION_NONCE_VARIABLE} === 'string' ? env.${PERMISSION_NONCE_VARIABLE} : '',
     autoAllow: new Set(
       parse(env.${PERMISSION_AUTO_ALLOW_VARIABLE}).filter((name) => typeof name === 'string'),
@@ -268,9 +287,18 @@ export default function kettu(pi) {
   delete env.${SCOPE_VARIABLE}
   delete env.${NAVIGATE_VARIABLE}
   delete env.${PERMISSION_GATE_VARIABLE}
+  delete env.${PERMISSION_MODES_VARIABLE}
+  delete env.${PERMISSION_ENFORCED_VARIABLE}
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
   delete env.${PROJECT_TRUST_VARIABLE}
+  if (held.permissionGate) {
+    globalThis[GATE_STATE] = Object.freeze({
+      active: true,
+      enforced: held.permissionEnforced,
+      modes: held.permissionModes,
+    })
+  }
   if (typeof pi.on === 'function') {
     pi.on('before_provider_request', (event) => sanitizeProviderPayload(event?.payload))
   }
@@ -296,7 +324,7 @@ export default function kettu(pi) {
       }
     }
   }
-  if (held.permissionGate && typeof pi.registerTool === 'function') {
+  if (held.permissionGate && held.permissionModes && typeof pi.registerTool === 'function') {
     try {
       pi.registerTool({
         name: ${JSON.stringify(EXIT_PLAN_TOOL)},
@@ -409,7 +437,7 @@ export default function kettu(pi) {
       console.error('Kettu could not register exit_plan_mode: ' + error)
     }
   }
-  if (held.permissionGate && typeof pi.on === 'function') {
+  if (held.permissionGate && held.permissionModes && typeof pi.on === 'function') {
     pi.on('before_agent_start', async (event, ctx) => {
       let isPlan = false
       if (held.permissionNonce && ctx?.hasUI && typeof ctx?.ui?.confirm === 'function') {
@@ -439,6 +467,8 @@ export default function kettu(pi) {
       const base = typeof event?.systemPrompt === 'string' ? event.systemPrompt : ''
       return { systemPrompt: base ? base + '\\n\\n' + guidance : guidance }
     })
+  }
+  if (held.permissionGate && typeof pi.on === 'function') {
     pi.on('tool_call', async (event, ctx) => {
       const toolName = typeof event?.toolName === 'string' ? event.toolName : ''
       const parentToolCallId =
@@ -448,7 +478,8 @@ export default function kettu(pi) {
       if (
         !parentToolCallId &&
         toolName !== '' &&
-        (toolName === ${JSON.stringify(EXIT_PLAN_TOOL)} || held.autoAllow.has(toolName))
+        ((held.permissionModes && toolName === ${JSON.stringify(EXIT_PLAN_TOOL)}) ||
+          held.autoAllow.has(toolName))
       ) {
         return undefined
       }

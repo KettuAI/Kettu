@@ -186,6 +186,15 @@ export interface RemoteHostDeps {
   openTerminalPort(device: PortDevice): MessagePortMain | null
   /** A port to the device host for a device's mobile devices, or null while it cannot run. */
   openDevicePort?(device: PortDevice): MessagePortMain | null
+  /** A port to the Remote Desktop host service in main, or null where unsupported. */
+  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): MessagePortMain | null
+  /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop`. */
+  openRemoteDesktopLanePort?(params: {
+    device: PortDevice
+    via: 'direct' | 'relay'
+    channel: string
+    meta?: Record<string, unknown>
+  }): MessagePortMain | null
   /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
   admin?(deviceId: unknown, method: unknown, params: unknown): Promise<AdminAnswer>
   /** 以当前登录账号为未登录的 daemon 代签发独立凭证。 */
@@ -1706,6 +1715,40 @@ export class RemoteHost {
           return
         }
         const port = this.deps.openDevicePort?.(device) ?? null
+        const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }
+        if (!host.post(answer, port ? [port] : [])) port?.close()
+        break
+      }
+      case 'remote-host:open-remote-desktop-port': {
+        const device = parsePortDevice(message.device)
+        if (!Number.isSafeInteger(message.requestId) || !device) {
+          log.warn('Ignored a remote desktop port request that names no device')
+          return
+        }
+        const via = message.via === 'direct' ? 'direct' : 'relay'
+        const port = this.deps.openRemoteDesktopPort?.(device, via) ?? null
+        const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }
+        if (!host.post(answer, port ? [port] : [])) port?.close()
+        break
+      }
+      case 'remote-host:open-remote-desktop-lane-port': {
+        const device = parsePortDevice(message.device)
+        if (
+          !Number.isSafeInteger(message.requestId) ||
+          !device ||
+          typeof message.channel !== 'string'
+        ) {
+          log.warn('Ignored a malformed remote desktop lane port request')
+          return
+        }
+        const via = message.via === 'direct' ? 'direct' : 'relay'
+        const port =
+          this.deps.openRemoteDesktopLanePort?.({
+            device,
+            via,
+            channel: message.channel,
+            ...(message.meta !== undefined ? { meta: message.meta } : {}),
+          }) ?? null
         const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }
         if (!host.post(answer, port ? [port] : [])) port?.close()
         break

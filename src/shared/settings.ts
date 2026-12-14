@@ -1,5 +1,11 @@
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  REMOTE_DESKTOP_QUALITIES,
+  type RemoteDesktopQuality,
+  type RemoteDesktopSettings,
+} from './remote-desktop'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -81,6 +87,12 @@ export {
   resolveTrayIconStyle,
   TRAY_ICON_STYLES,
   type TrayIconStyle,
+}
+export {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  REMOTE_DESKTOP_QUALITIES,
+  type RemoteDesktopQuality,
+  type RemoteDesktopSettings,
 }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
@@ -280,7 +292,6 @@ export interface SettingsFile {
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
     effortGlow: boolean // ambient depth glow at the bottom of the model picker card
-    effortTriggerBars: boolean // stepped micro bars next to effort on the trigger button
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
@@ -439,6 +450,8 @@ export interface SettingsFile {
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
+  // Local host settings for optional remote desktop access (enabling is restricted to the local host).
+  remoteDesktop: RemoteDesktopSettings
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
@@ -954,7 +967,6 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
     effortGlow: false,
-    effortTriggerBars: true,
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',
@@ -1044,6 +1056,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
+  remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   shortcuts: { overrides: {}, toggleWindow: '' },
   cloud: { enabled: true },
   onboarding: { done: false, step: 'welcome' },
@@ -1143,6 +1156,7 @@ export interface SettingsPatch {
   privacy?: Partial<SettingsFile['privacy']>
   diagnostics?: Partial<SettingsFile['diagnostics']>
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
+  remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>

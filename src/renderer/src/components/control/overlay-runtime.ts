@@ -17,6 +17,7 @@ import {
   type ThemeVariant,
 } from '@shared/themes'
 import { showColorMode } from '@renderer/lib/color-mode'
+import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
 import { applyThemeStyle, syncWindowTranslucencyAttr } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
 
@@ -98,6 +99,7 @@ function applyOverlayAppearance(appearance: OverlayAppearance, fade = false): vo
   root.dataset.codeSize = codeSize
   root.dataset.conversationWidth = conversationWidth
   root.dataset.reduceMotion = reduceMotion
+  invalidateThemeNoMotion()
   root.style.setProperty('--zoom', String(zoom))
   applyUserFonts(root, fonts)
 }

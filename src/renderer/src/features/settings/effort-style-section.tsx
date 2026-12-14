@@ -17,11 +17,7 @@ import {
   type EffortStyle,
 } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
-import {
-  EffortAmbientGlow,
-  EffortControl,
-  EffortTriggerBars,
-} from '@renderer/features/agents/effort-control'
+import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank, type EffortItem } from '@renderer/features/agents/effort-rank'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -174,7 +170,6 @@ export function EffortStyleSection() {
   const scope = useHostScope()
   const storedStyle = scope.useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = scope.useSettingsStore((s) => s.settings.appearance.effortGlow)
-  const effortTriggerBars = scope.useSettingsStore((s) => s.settings.appearance.effortTriggerBars)
   const [apply, applyError] = useApply()
 
   const activeStyle: EffortStyle =
@@ -279,10 +274,7 @@ export function EffortStyleSection() {
                   <Glyph icon={FlashIcon} size={11} />
                 </span>
               )}
-              <span className="k-ef-set__trigger-effort k-ef-trig-detail">
-                {effortTriggerBars && (
-                  <EffortTriggerBars total={previewLevels.length} activeIndex={previewIdx} />
-                )}
+              <span className="k-ef-set__trigger-effort">
                 <span>{activeLevelLabel}</span>
               </span>
               <span className="k-ef-set__trigger-chev">
@@ -347,23 +339,6 @@ export function EffortStyleSection() {
               label={t('appearance.effortGlow.name')}
               checked={effortGlow}
               onChange={(checked) => apply({ appearance: { effortGlow: checked } })}
-            />
-          </RowLine>
-        </RowShell>
-
-        <RowShell id="effort-trigger-bars">
-          <RowLine
-            text={
-              <RowText
-                name={t('appearance.effortTriggerBars.name')}
-                description={t('appearance.effortTriggerBars.description')}
-              />
-            }
-          >
-            <SettingSwitch
-              label={t('appearance.effortTriggerBars.name')}
-              checked={effortTriggerBars}
-              onChange={(checked) => apply({ appearance: { effortTriggerBars: checked } })}
             />
           </RowLine>
         </RowShell>

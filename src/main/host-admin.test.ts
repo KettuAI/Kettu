@@ -418,6 +418,7 @@ describe('host-admin-remote', () => {
       updates?: AdminUpdates | null
       avatars?: { load: (url: string) => Promise<string | null> } | null
       storage?: AdminStorage | null
+      remoteDesktopSupported?: boolean
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -549,6 +550,7 @@ describe('host-admin-remote', () => {
       png: null,
       remotePair: options.remotePair,
       allowWebRemoteAdmin: options.allowWebRemoteAdmin,
+      remoteDesktopSupported: options.remoteDesktopSupported,
       send: (event, deviceId) => {
         events.push({ event, deviceId })
       },
@@ -1124,6 +1126,42 @@ describe('host-admin-remote', () => {
       })
       expect('result' in reset).toBe(true)
       expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
+    })
+
+    it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {})
+
+      // Remote attempt to turn remoteDesktop.enabled from false -> true must fail with forbidden.
+      const denied = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { enabled: true } },
+      })
+      expect(denied).toMatchObject({ error: { code: 'forbidden' } })
+      expect(settings.get().remoteDesktop.enabled).toBe(false)
+
+      // Quality update without enabling is allowed.
+      const qualityOk = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { defaultQuality: 'crisp' } },
+      })
+      expect('result' in qualityOk).toBe(true)
+      expect(settings.get().remoteDesktop.defaultQuality).toBe('crisp')
+
+      // Local desktop enables it, then a remote device may turn it back off.
+      settings.update({ remoteDesktop: { enabled: true } })
+      const disableOk = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { enabled: false } },
+      })
+      expect('result' in disableOk).toBe(true)
+      expect(settings.get().remoteDesktop.enabled).toBe(false)
+
+      // Headless daemon omits remoteDesktop and rejects remote writes to it.
+      const headless = createAdmin(settings, {}, { remoteDesktopSupported: false })
+      const got = await headless.admin.answer(CALLER_ID, 'settings.get', undefined)
+      expect((got as { result: HostSettingsPart }).result.remoteDesktop).toBeUndefined()
+      const rejected = await headless.admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { defaultQuality: 'smooth' } },
+      })
+      expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
     })
 
     it('validates and delegates avatars.load through HostAdmin', async () => {

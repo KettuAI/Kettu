@@ -4,6 +4,8 @@
 
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
+import { PortRequestError } from '../port-rpc'
+import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -120,6 +122,7 @@ export const HOST_SETTING_KEYS = {
   updates: 'all',
   diagnostics: 'all',
   computerUse: 'all',
+  remoteDesktop: 'all',
   usage: ['fromComputer'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -259,6 +262,8 @@ export interface HostSettingsPart {
    * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
   computerUse?: SettingsFile['computerUse']
+  /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
+  remoteDesktop?: SettingsFile['remoteDesktop']
 }
 
 type Keys = 'all' | readonly string[]
@@ -422,6 +427,50 @@ function computerUseOf(
   }
 }
 
+/** The host's remote desktop section as a client keeps it, from a host of any version. */
+function remoteDesktopOf(
+  part: HostSettingsPart['remoteDesktop'] | undefined,
+): SettingsFile['remoteDesktop'] {
+  if (!part || typeof part !== 'object') {
+    return structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+  }
+  return {
+    enabled:
+      typeof part.enabled === 'boolean' ? part.enabled : DEFAULT_REMOTE_DESKTOP_SETTINGS.enabled,
+    defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
+      ? part.defaultQuality
+      : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    autoLockOnDisconnect:
+      typeof part.autoLockOnDisconnect === 'boolean'
+        ? part.autoLockOnDisconnect
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.autoLockOnDisconnect,
+    smartModifierMap:
+      typeof part.smartModifierMap === 'boolean'
+        ? part.smartModifierMap
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.smartModifierMap,
+  }
+}
+
+/**
+ * Security guard for remote `settings.update` patches: a paired remote device may disable
+ * remote desktop or tune its quality, but may never transition `remoteDesktop.enabled` from
+ * `false` to `true`. Only the local desktop host itself can enable remote desktop access.
+ */
+export function assertRemoteSettingsPatchAllowed(
+  current: SettingsFile,
+  patch: Record<string, unknown>,
+): void {
+  const rd = patch.remoteDesktop
+  if (typeof rd !== 'object' || rd === null || Array.isArray(rd)) return
+  const enabled = (rd as Record<string, unknown>).enabled
+  if (enabled === true && !current.remoteDesktop.enabled) {
+    throw new PortRequestError({
+      code: 'forbidden',
+      message: 'Remote desktop can only be enabled locally on the host computer',
+    })
+  }
+}
+
 /** The host's diagnostics section as a client keeps it, from a host of any version. */
 function diagnosticsOf(
   part: HostSettingsPart['diagnostics'] | undefined,
@@ -455,6 +504,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     }
     if (section === 'computerUse') {
       next.computerUse = computerUseOf(value as HostSettingsPart['computerUse'] | undefined)
+      continue
+    }
+    if (section === 'remoteDesktop') {
+      next.remoteDesktop = remoteDesktopOf(value as HostSettingsPart['remoteDesktop'] | undefined)
       continue
     }
     if (keys === 'all') {
@@ -698,6 +751,8 @@ export interface HostInfo extends AppInfo {
    * it.
    */
   computerUse?: boolean
+  /** Whether this host supports optional Remote Desktop streaming (`remoteDesktop.*`); false on headless daemons. */
+  remoteDesktop?: boolean
   /**
    * Reaching the host's diagnostics (`diagnostics.verboseUntil` in settings, `diagnostics.status`,
    * `diagnostics.clearVerbose`, `diagnostics.startRecording`, `diagnostics.stopRecording`,

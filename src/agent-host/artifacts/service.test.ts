@@ -140,6 +140,7 @@ describe('the servers a session attaches with', () => {
       'switch_mcp_servers',
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
+      'get_bot',
       'request_bot_target_access',
       'register_project',
       'report_delivery',
@@ -501,6 +502,45 @@ describe('the memory tools of a session whose memory starts empty', () => {
     const again = await upFront(service)
     expect(again.loaded).toEqual(first.loaded)
     for (const name of ENTRY_TOOLS) expect(again.loaded).not.toContain(name)
+  })
+
+  it('exposes matching directToolsForSession for deferred hosts and keeps it stable across the grant (#5390)', async () => {
+    let empty = true
+    const service = await withMemory(async () => empty)
+    service.servers('pi-s1', '/repo', 'all', false, true, true)
+    const firstDirect = await service.directToolsForSession('pi-s1')
+    expect(firstDirect).toEqual(expect.arrayContaining(['set_plan', 'create_artifact', 'remember']))
+    for (const name of [
+      ...ENTRY_TOOLS,
+      'list_memories',
+      'read_kettu_guide',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+    ]) {
+      expect(firstDirect).not.toContain(name)
+    }
+
+    // Memory becoming non-empty mid-session does not flip the grant's directTools list.
+    empty = false
+    expect(await service.directToolsForSession('pi-s1')).toEqual(firstDirect)
+
+    // A fresh session with non-empty memory includes ENTRY_MEMORY_TOOLS in directTools.
+    service.servers('pi-s2', '/repo', 'all', false, true, true)
+    const nonEmptyDirect = await service.directToolsForSession('pi-s2')
+    expect(nonEmptyDirect).toEqual(
+      expect.arrayContaining(['set_plan', 'create_artifact', 'remember', ...ENTRY_TOOLS]),
+    )
+
+    // Bot sessions keep ENTRY_MEMORY_TOOLS preloaded even when listsNothing returns true.
+    const botService = await withMemory(async () => true, { origin: 'bot_work' })
+    botService.servers('pi-bot', '/repo', 'all', false, true, true)
+    expect(await botService.directToolsForSession('pi-bot')).toEqual(
+      expect.arrayContaining(['remember', ...ENTRY_TOOLS]),
+    )
+
+    // Unknown session returns undefined so deferred hosts can safely fall back.
+    expect(await service.directToolsForSession('missing-session')).toBeUndefined()
   })
 })
 
@@ -1439,6 +1479,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('mark_session_read')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
+    expect(userTop.listed).toContain('get_bot')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
     expect(userTop.listed).not.toContain('report_delivery')
@@ -1459,6 +1500,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('answer_work_request')
     expect(botMain.listed).toContain('escalate_work_request')
     expect(botMain.listed).toContain('list_bots')
+    expect(botMain.listed).toContain('get_bot')
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
@@ -1478,6 +1520,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('get_bot')
     expect(child.listed).not.toContain('answer_work_request')
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')

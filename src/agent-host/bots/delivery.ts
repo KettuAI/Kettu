@@ -7,6 +7,7 @@ import {
   BOT_DELIVERY_MAX_CHECKS,
   BOT_DELIVERY_RULE_CHARS,
   BOT_DELIVERY_SUMMARY_CHARS,
+  botDeliveryMerged,
   botDeliveryStuck,
   isBotDeliveryStepKind,
   orderedSteps,
@@ -123,7 +124,8 @@ export function deliveryFromReport(
   // Steps reported before keep their state unless the session reports them again.
   const known = new Map((previous?.steps ?? []).map((step) => [step.kind, step]))
   for (const step of report.steps) known.set(step.kind, step)
-  const ruled = report.rule !== null || choice === 'push_pr' || choice === 'merge'
+  const mergedReported = known.get('merge')?.state === 'done'
+  const ruled = report.rule !== null || choice === 'push_pr' || choice === 'merge' || mergedReported
   const steps = ruled && !empty ? withCleanup(orderedSteps([...known.values()]), cleanedAt) : []
   return {
     summary: report.summary,
@@ -144,16 +146,37 @@ export function deliveryFromReport(
 }
 
 /**
+ * Marks a delivery's change as merged without claiming its worktree has been removed yet
+ * (e.g. when merged locally or via cherry-pick while another session still holds the worktree).
+ */
+export function deliveryMerged(delivery: BotDelivery): BotDelivery {
+  const existing = delivery.steps.find((step) => step.kind === 'merge')
+  const mergeStep: BotDeliveryStep = existing
+    ? { ...existing, state: 'done' }
+    : { kind: 'merge', state: 'done', ...(delivery.base ? { into: delivery.base } : {}) }
+  const steps = withCleanup(
+    orderedSteps([...delivery.steps.filter((step) => step.kind !== 'merge'), mergeStep]),
+    delivery.cleanedAt,
+  )
+  const next: BotDelivery = { ...delivery, steps }
+  delete next.stoppedAt
+  return next
+}
+
+/**
  * The delivery once its worktree is gone: removed by Kettu after `merged`, or already gone, in
  * which case nothing says it was merged.
  */
 export function deliveryCleaned(delivery: BotDelivery, now: number, merged: boolean): BotDelivery {
-  const steps = delivery.steps.map((step) =>
+  const base = merged ? deliveryMerged(delivery) : delivery
+  const steps = base.steps.map((step) =>
     (merged && step.kind === 'merge') || step.kind === 'cleanup'
       ? { ...step, state: 'done' as const }
       : step,
   )
-  return { ...delivery, steps, cleanedAt: now }
+  const next: BotDelivery = { ...base, steps, cleanedAt: now }
+  delete next.stoppedAt
+  return next
 }
 
 /**
@@ -213,6 +236,12 @@ export function deliveryNextText(delivery: BotDelivery): string {
       'Recorded. The worktree holds no change, so there is nothing to deliver: push nothing, ' +
       'open no pull request and merge nothing. End your turn with a short note; Kettu removes ' +
       'the worktree.'
+    )
+  }
+  if (botDeliveryMerged(delivery)) {
+    return (
+      'Recorded. The change is merged; Kettu removes the worktree itself. End your turn with a ' +
+      'short note.'
     )
   }
   if (delivery.rule === null && delivery.choice === undefined) {

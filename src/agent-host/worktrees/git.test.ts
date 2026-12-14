@@ -178,6 +178,25 @@ describe('createWorktreeGit', () => {
     expect(git(project, 'branch', '--list', record.branch)).toBe('')
   })
 
+  it('detects a cherry-picked branch as merged even after main modifies overlapping lines (#5613)', async () => {
+    const record = await create('cherry-picked one')
+    await commit(record.path, 'a.txt', 'from-branch\n')
+    const branchCommit = git(record.path, 'rev-parse', 'HEAD').trim()
+    expect((await worktrees.inspect(project, record)).merged).toBe(false)
+
+    // Cherry-pick onto main, then advance main with an overlapping edit so merge-tree conflicts.
+    git(project, 'cherry-pick', branchCommit)
+    await commit(project, 'a.txt', 'from-branch-then-main\n')
+
+    const mergedState = await worktrees.inspect(project, record)
+    expect(mergedState.merged).toBe(true)
+
+    // A branch with an additional un-cherry-picked commit must still be reported unmerged.
+    await commit(record.path, 'extra.txt', 'not-picked\n')
+    const unmergedState = await worktrees.inspect(project, record)
+    expect(unmergedState.merged).toBe(false)
+  })
+
   it('handles a folder deleted outside Kettu and a branch that is gone', async () => {
     const record: WorktreeRecord = await create('gone one')
     await rm(record.path, { recursive: true, force: true })

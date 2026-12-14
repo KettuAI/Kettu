@@ -198,6 +198,7 @@ export function botDeliveryStuck(
  */
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
   if (!delivery) return false
+  if (botDeliveryMerged(delivery)) return false
   const noRule =
     delivery.empty !== true &&
     delivery.rule === null &&
