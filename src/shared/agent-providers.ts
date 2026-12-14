@@ -654,6 +654,40 @@ export function providerModelEffortLevels(
   }
 }
 
+/** A `select` config option with an explicit list of choices. */
+export type SelectConfigOption = ConfigOption & {
+  type: 'select'
+  choices: NonNullable<ConfigOption['choices']>
+}
+
+const NON_TUNABLE_EFFORT_VALUES: ReadonlySet<string> = new Set(['', 'none', 'off', 'default'])
+
+/**
+ * Whether a list of reasoning effort values includes at least one tunable tier beyond placeholder
+ * or disabled entries (`none`, `off`, `default`).
+ */
+export function hasUsableEffortLevels(levels: readonly string[] | null | undefined): boolean {
+  if (!levels || levels.length === 0) return false
+  return levels.some((level) => !NON_TUNABLE_EFFORT_VALUES.has(level.trim().toLowerCase()))
+}
+
+/**
+ * Whether a cached or reported `thought_level` option exposes at least one tunable effort choice
+ * beyond placeholder/disabled values (`none`, `off`, `default`). Prevents a cached single-choice
+ * `none` entry in `agent-options.json` from blocking fallback effort synthesis for custom provider
+ * models.
+ */
+export function hasUsableEffortChoices(
+  option: ConfigOption | null | undefined,
+): option is SelectConfigOption {
+  if (!option || option.type !== 'select' || !option.choices || option.choices.length === 0) {
+    return false
+  }
+  return option.choices.some(
+    (choice) => !NON_TUNABLE_EFFORT_VALUES.has(choice.value.trim().toLowerCase()),
+  )
+}
+
 /**
  * Builds a `thought_level` `ConfigOption` for a third-party provider model on `harnessId`,
  * carrying `currentValue` when supported (or lowering to the nearest supported tier).
@@ -680,6 +714,281 @@ export function buildProviderEffortOption(
       name: harnessId === 'pi' ? `Thinking: ${level}` : capitalizeEffort(level),
     })),
   }
+}
+
+export interface ResolveProviderEffortParams {
+  harnessId: HarnessId | null
+  providerView: SessionProviderView | null
+  providerRecord: Pick<ModelProvider, 'models'> | undefined
+  knownLevels: Readonly<Record<string, ConfigOption>> | undefined
+  fallbackOption: SelectConfigOption | undefined
+  pickedValue: string | undefined
+}
+
+/**
+ * Resolves the effective `thought_level` select option for a model:
+ * - Official/built-in models (`providerView === null`) return `fallbackOption` untouched.
+ * - Custom provider models with `reasoning: false` return `undefined`.
+ * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels.
+ * - Otherwise reuses cached `knownLevels[model]` only when it exposes usable tunable levels
+ *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
+ *   `buildProviderEffortOption`.
+ */
+export function resolveProviderEffortOption({
+  harnessId,
+  providerView,
+  providerRecord,
+  knownLevels,
+  fallbackOption,
+  pickedValue,
+}: ResolveProviderEffortParams): SelectConfigOption | undefined {
+  if (!harnessId || !providerView) return fallbackOption
+  const modelMeta = providerRecord?.models.find((m) => m.id === providerView.model) ?? null
+  if (modelMeta?.reasoning === false) return undefined
+  const fallbackValue =
+    hasUsableEffortChoices(fallbackOption) && fallbackOption.value !== undefined
+      ? String(fallbackOption.value)
+      : undefined
+  const effectivePicked = pickedValue ?? fallbackValue
+  if (!modelMeta?.reasoningLevels?.length) {
+    const known = knownLevels?.[providerView.model]
+    if (hasUsableEffortChoices(known)) {
+      const levels = known.choices.map((c) => c.value)
+      const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
+      return {
+        ...known,
+        value: carried ?? String(known.value),
+      }
+    }
+  }
+  const built = buildProviderEffortOption(harnessId, modelMeta, effectivePicked)
+  return built && built.type === 'select' && built.choices
+    ? (built as SelectConfigOption)
+    : undefined
+}
+
+export interface ResolvePickerEffortParams extends ResolveProviderEffortParams {
+  isBotMode: boolean
+  officialDisabled?: boolean
+}
+
+/**
+ * Resolves the `thought_level` option shown by `AgentModelPicker` in both Bot mode (`isBotMode:
+ * true`) and standard session/new-session mode so both share custom provider effort synthesis
+ * without leaking stale official defaults into Bot mode or hiding official/non-reasoning rules.
+ */
+export function resolvePickerEffortOption({
+  isBotMode,
+  harnessId,
+  providerView,
+  providerRecord,
+  knownLevels,
+  fallbackOption,
+  pickedValue,
+  officialDisabled = false,
+}: ResolvePickerEffortParams): SelectConfigOption | undefined {
+  const effectiveFallback =
+    officialDisabled || (isBotMode && providerView !== null) ? undefined : fallbackOption
+  return resolveProviderEffortOption({
+    harnessId,
+    providerView,
+    providerRecord,
+    knownLevels,
+    fallbackOption: effectiveFallback,
+    pickedValue,
+  })
+}
+
+/**
+ * Resolves the effort value to persist when picking a custom provider model in Bot mode,
+ * preserving or carrying down `wantedEffort` across the model's resolved effort choices and
+ * clearing it when the target model does not support reasoning effort.
+ */
+export function resolveBotPickedProviderEffort({
+  harnessId,
+  providerView,
+  providerRecord,
+  knownLevels,
+  wantedEffort,
+}: {
+  harnessId: HarnessId | null
+  providerView: SessionProviderView
+  providerRecord: Pick<ModelProvider, 'models'> | undefined
+  knownLevels: Readonly<Record<string, ConfigOption>> | undefined
+  wantedEffort: string | null | undefined
+}): string | null {
+  if (!wantedEffort) return null
+  const effortOpt = resolveProviderEffortOption({
+    harnessId,
+    providerView,
+    providerRecord,
+    knownLevels,
+    fallbackOption: undefined,
+    pickedValue: wantedEffort,
+  })
+  if (!effortOpt) return null
+  const carried = carriedEffort(
+    effortOpt.choices.map((c) => c.value),
+    wantedEffort,
+  )
+  if (!carried) return null
+  const chosen = effortOpt.choices.find((c) => c.value === carried)
+  if (!chosen || /^default$/i.test(chosen.value) || /^default\b/i.test(chosen.name)) return null
+  return chosen.value
+}
+
+type ProviderRouteCandidate = Pick<ModelProvider, 'id' | 'endpoints' | 'models'> & {
+  status?: Pick<ProviderStatus, 'protocols'> | null
+}
+
+function pickBindingProviderView(
+  harnessId: HarnessId,
+  binding: AgentProviderBinding,
+  providers: readonly ProviderRouteCandidate[],
+  preferredModel?: string | null,
+): SessionProviderView | null {
+  const provider = providers.find((p) => p.id === binding.providerId)
+  if (!provider) return null
+  const route = resolveProviderRoute(harnessId, provider, binding)
+  const protocol = routeUpstreamProtocol(route)
+  if (!protocol) return null
+  const available = provider.models.filter((m) => !m.missingUpstream)
+  const model =
+    preferredModel?.trim() ||
+    binding.mainModel?.trim() ||
+    available.find((m) => m.enabled)?.id ||
+    available[0]?.id ||
+    provider.models[0]?.id ||
+    ''
+  if (!model) return null
+  return { providerId: provider.id, protocol, model }
+}
+
+/**
+ * Resolves an agent's default third-party provider target when no explicit model override is set,
+ * matching host start resolution: explicit provider default, then first usable bound provider when
+ * official login is disabled or absent (`missingNativeSignIn` with no explicit `defaultSelection`).
+ */
+export function resolveAgentDefaultProviderView({
+  harnessId,
+  providerConfig,
+  providers,
+  missingNativeSignIn = false,
+}: {
+  harnessId: HarnessId | null
+  providerConfig: AgentProvidersConfig | null | undefined
+  providers: readonly ProviderRouteCandidate[]
+  missingNativeSignIn?: boolean
+}): SessionProviderView | null {
+  if (!harnessId || !supportsModelProviders(harnessId)) return null
+  if (!providerConfig || providerConfig.bindings.length === 0) return null
+  const def = providerConfig.defaultSelection
+  if (def?.kind === 'provider') {
+    const binding = providerConfig.bindings.find((b) => b.providerId === def.providerId)
+    const picked = binding
+      ? pickBindingProviderView(harnessId, binding, providers, def.model)
+      : null
+    if (picked) return picked
+  }
+  if (providerConfig.officialDisabled === true) {
+    for (const binding of providerConfig.bindings) {
+      const picked = pickBindingProviderView(harnessId, binding, providers)
+      if (picked) return picked
+    }
+  }
+  if (!def && missingNativeSignIn) {
+    const ordered = [
+      ...providerConfig.bindings.filter((b) => Boolean(b.mainModel?.trim())),
+      ...providerConfig.bindings.filter((b) => !b.mainModel?.trim()),
+    ]
+    for (const binding of ordered) {
+      const picked = pickBindingProviderView(harnessId, binding, providers)
+      if (picked) return picked
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves the active third-party provider view for a Bot choice:
+ * - Encoded `kettu-provider:<id>/<model>` choices decode directly.
+ * - Bare model ids resolve to a bound provider only when official models are disabled, or when
+ *   the bare id is absent from loaded official choices (or native sign-in is missing) and matched
+ *   by a usable bound provider.
+ * - Null/empty model choices inherit the agent's default provider via `resolveAgentDefaultProviderView`.
+ */
+export function resolveBotActiveProvider({
+  harnessId,
+  botModel,
+  providerConfig,
+  providers,
+  officialModelValues,
+  missingNativeSignIn = false,
+}: {
+  harnessId: HarnessId | null
+  botModel: string | null | undefined
+  providerConfig: AgentProvidersConfig | null | undefined
+  providers: readonly ProviderRouteCandidate[]
+  officialModelValues?: readonly string[]
+  missingNativeSignIn?: boolean
+}): SessionProviderView | null {
+  if (!harnessId || !supportsModelProviders(harnessId)) return null
+  const trimmed = botModel?.trim() || ''
+  if (!trimmed) {
+    return resolveAgentDefaultProviderView({
+      harnessId,
+      providerConfig,
+      providers,
+      missingNativeSignIn,
+    })
+  }
+  const decoded = decodeProviderModelChoice(trimmed)
+  if (decoded) {
+    const provider = providers.find((p) => p.id === decoded.providerId)
+    const binding = providerConfig?.bindings.find((b) => b.providerId === decoded.providerId)
+    const protocol = provider
+      ? routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+      : null
+    return {
+      providerId: decoded.providerId,
+      model: decoded.modelId,
+      ...(protocol ? { protocol } : {}),
+    }
+  }
+  if (!providerConfig || providerConfig.bindings.length === 0) return null
+  const officialDisabled = providerConfig.officialDisabled === true
+  const officialSet = new Set(
+    (officialModelValues ?? []).filter((value) => !value.startsWith('kettu_')),
+  )
+  const isKnownOfficial = officialSet.has(trimmed)
+  if (!officialDisabled && (isKnownOfficial || (officialSet.size === 0 && !missingNativeSignIn))) {
+    return null
+  }
+  const defProviderId =
+    providerConfig.defaultSelection?.kind === 'provider'
+      ? providerConfig.defaultSelection.providerId
+      : null
+  const orderedBindings = defProviderId
+    ? [
+        ...providerConfig.bindings.filter((b) => b.providerId === defProviderId),
+        ...providerConfig.bindings.filter((b) => b.providerId !== defProviderId),
+      ]
+    : providerConfig.bindings
+  for (const binding of orderedBindings) {
+    const provider = providers.find((p) => p.id === binding.providerId)
+    if (!provider || !provider.models.some((m) => m.id === trimmed)) continue
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+    if (protocol) return { providerId: provider.id, protocol, model: trimmed }
+  }
+  if (officialDisabled || missingNativeSignIn) {
+    for (const binding of orderedBindings) {
+      const provider = providers.find((p) => p.id === binding.providerId)
+      if (!provider) continue
+      const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+      if (protocol) return { providerId: provider.id, protocol, model: trimmed }
+    }
+  }
+  return null
 }
 
 export interface AgentProvidersApi {

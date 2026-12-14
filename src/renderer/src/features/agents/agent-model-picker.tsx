@@ -30,18 +30,21 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, KettuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import { carriedEffort } from '@shared/effort'
 import {
-  buildProviderEffortOption,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   formatContextTokens,
   formatProviderBalance,
   hasUsableBoundProvider,
+  hasUsableEffortChoices,
   isProviderKeyQuota,
   isProviderUnreachable,
   providerEffortOptionId,
+  resolveAgentDefaultProviderView,
+  resolveBotActiveProvider,
+  resolveBotPickedProviderEffort,
+  resolvePickerEffortOption,
   resolveProviderRoute,
   routeUpstreamProtocol,
   supportsModelProviders,
@@ -54,7 +57,6 @@ import {
   booleanConfigValue,
   type AgentId,
   type ConfigOption,
-  type HarnessId,
   type SessionProviderView,
 } from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
@@ -215,6 +217,7 @@ function UltraGradientFloor() {
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLES_SLOT = '__roles__'
 const ROLE_MODEL_PREFIX = 'role:'
+const EMPTY_PROVIDER_CONFIG: AgentProvidersConfig = { bindings: [] }
 
 type RailSlot = AgentId | typeof ROLES_SLOT
 
@@ -322,41 +325,6 @@ function resolveProviderProtocol(
     if (protocol) return protocol
   }
   return 'anthropic'
-}
-
-function resolveProviderEffortOption({
-  harnessId,
-  providerView,
-  providerRecord,
-  knownLevels,
-  fallbackOption,
-  pickedValue,
-}: {
-  harnessId: HarnessId | null
-  providerView: SessionProviderView | null
-  providerRecord: ModelProvider | undefined
-  knownLevels: Readonly<Record<string, ConfigOption>> | undefined
-  fallbackOption: SelectOption | undefined
-  pickedValue: string | undefined
-}): SelectOption | undefined {
-  if (!harnessId || !providerView) return fallbackOption
-  const modelMeta = providerRecord?.models.find((m) => m.id === providerView.model) ?? null
-  if (modelMeta?.reasoning === false) return undefined
-  const effectivePicked =
-    pickedValue ?? (fallbackOption?.value !== undefined ? String(fallbackOption.value) : undefined)
-  if (!modelMeta?.reasoningLevels?.length) {
-    const known = knownLevels?.[providerView.model]
-    if (known && isSelect(known) && known.choices.length > 0) {
-      const levels = known.choices.map((c) => c.value)
-      const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
-      return {
-        ...known,
-        value: carried ?? String(known.value),
-      }
-    }
-  }
-  const built = buildProviderEffortOption(harnessId, modelMeta, effectivePicked)
-  return built && isSelect(built) ? built : undefined
 }
 
 /** Loading placeholder shown while initial agents/options are still being discovered. */
@@ -519,9 +487,8 @@ export function AgentModelPicker({
     shownId ? s.firstReads[agentKey(hostId, shownId)] : undefined,
   )
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
-  const shownProviderConfig: AgentProvidersConfig = shownId
-    ? (hostProviderConfigs[shownId] ?? { bindings: [] })
-    : { bindings: [] }
+  const shownProviderConfig: AgentProvidersConfig =
+    (shownId ? hostProviderConfigs[shownId] : undefined) ?? EMPTY_PROVIDER_CONFIG
   const shownHarnessId = shownId ? harnessOf(shownId) : null
   const providerCapable = Boolean(
     !isRolesView && shownHarnessId && supportsModelProviders(shownHarnessId),
@@ -617,66 +584,36 @@ export function AgentModelPicker({
   const activeStatus = activeAgentId ? agents.find((a) => a.id === activeAgentId) : undefined
   const activeDot = useAgentDot(activeAgentId ?? 'claude-code', hostId)
   const activeHarnessId = activeAgentId ? harnessOf(activeAgentId) : null
+  const activeProviderConfig = activeAgentId ? hostProviderConfigs[activeAgentId] : undefined
+  const activeOfficialDisabled = Boolean(
+    activeHarnessId &&
+    supportsModelProviders(activeHarnessId) &&
+    activeProviderConfig?.officialDisabled === true,
+  )
+  const activeMissingNativeSignIn = Boolean(
+    activeStatus && (activeStatus.signIn === 'required' || activeStatus.account?.kind === 'none'),
+  )
   const botChoiceModel = botChoice?.model ?? null
-  const botDecodedProvider =
-    isBotMode && botChoiceModel ? decodeProviderModelChoice(botChoiceModel) : null
+  const ownModelChoices = ownOptions?.config?.find(isModelOption)?.choices
   const effectiveActiveProvider = useMemo<SessionProviderView | null>(() => {
     if (!isBotMode) return activeProvider
-    if (botDecodedProvider) {
-      const provider = hostProviders.find((p) => p.id === botDecodedProvider.providerId)
-      const protocol =
-        activeHarnessId && provider
-          ? routeUpstreamProtocol(resolveProviderRoute(activeHarnessId, provider))
-          : null
-      return {
-        providerId: botDecodedProvider.providerId,
-        model: botDecodedProvider.modelId,
-        ...(protocol ? { protocol } : {}),
-      }
-    }
-    if (botChoiceModel || !activeAgentId || !activeHarnessId) return null
-    const activeConfig = hostProviderConfigs[activeAgentId]
-    if (!activeConfig || activeConfig.bindings.length === 0) return null
-    const pickForBinding = (
-      binding: (typeof activeConfig.bindings)[number],
-      preferredModel?: string | null,
-    ): SessionProviderView | null => {
-      const provider = hostProviders.find((p) => p.id === binding.providerId)
-      if (!provider) return null
-      const route = resolveProviderRoute(activeHarnessId, provider, binding)
-      if (route.kind === 'unavailable') return null
-      const model =
-        preferredModel?.trim() ||
-        binding.mainModel?.trim() ||
-        provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-        provider.models[0]?.id ||
-        ''
-      if (!model) return null
-      const protocol = routeUpstreamProtocol(route)
-      return { providerId: provider.id, model, ...(protocol ? { protocol } : {}) }
-    }
-    const def = activeConfig.defaultSelection
-    if (def?.kind === 'provider') {
-      const binding = activeConfig.bindings.find((b) => b.providerId === def.providerId)
-      const picked = binding ? pickForBinding(binding, def.model) : null
-      if (picked) return picked
-    }
-    if (activeConfig.officialDisabled) {
-      for (const binding of activeConfig.bindings) {
-        const picked = pickForBinding(binding)
-        if (picked) return picked
-      }
-    }
-    return null
+    return resolveBotActiveProvider({
+      harnessId: activeHarnessId,
+      botModel: botChoiceModel,
+      providerConfig: activeProviderConfig,
+      providers: hostProviders,
+      officialModelValues: ownModelChoices?.map((choice) => choice.value),
+      missingNativeSignIn: activeMissingNativeSignIn,
+    })
   }, [
     isBotMode,
     activeProvider,
-    botDecodedProvider,
-    botChoiceModel,
-    activeAgentId,
     activeHarnessId,
-    hostProviderConfigs,
+    botChoiceModel,
+    activeProviderConfig,
     hostProviders,
+    ownModelChoices,
+    activeMissingNativeSignIn,
   ])
   const activeProviderRecord = effectiveActiveProvider
     ? hostProviders.find((p) => p.id === effectiveActiveProvider.providerId)
@@ -688,33 +625,45 @@ export function AgentModelPicker({
     return ownOptions?.config ?? []
   }, [isBotMode, config, ownOptions?.config])
 
+  // Bot-mode trigger calculations.
+  const botOwnModel =
+    isBotMode && !effectiveActiveProvider
+      ? resolveSavedModel(ownOptions, botChoice.model)
+      : undefined
+  const botChoiceEffort = botChoice?.effort ?? undefined
   const activeProviderEffortId = activeHarnessId ? providerEffortOptionId(activeHarnessId) : null
   const ownPickedEffort =
     activeProviderEffortId && typeof ownStoredPicks?.[activeProviderEffortId] === 'string'
       ? (ownStoredPicks[activeProviderEffortId] as string)
       : undefined
   const currentModelOpt = currentConfig.find(isModelOption)
-  const rawCurrentEffortOpt = currentConfig.find(isEffortOption)
+  const rawCurrentEffortOpt = isBotMode
+    ? botPickerLevelsOn(ownOptions, botOwnModel)
+    : currentConfig.find(isEffortOption)
   const currentEffortOpt = useMemo(
     () =>
-      isBotMode
-        ? rawCurrentEffortOpt
-        : resolveProviderEffortOption({
-            harnessId: activeHarnessId,
-            providerView: effectiveActiveProvider,
-            providerRecord: activeProviderRecord,
-            knownLevels: ownOptions?.levels,
-            fallbackOption: rawCurrentEffortOpt,
-            pickedValue: ownPickedEffort,
-          }),
+      resolvePickerEffortOption({
+        isBotMode,
+        harnessId: activeHarnessId,
+        providerView: effectiveActiveProvider,
+        providerRecord: activeProviderRecord,
+        knownLevels: ownOptions?.levels,
+        fallbackOption: rawCurrentEffortOpt,
+        pickedValue: isBotMode ? botChoiceEffort : ownPickedEffort,
+        officialDisabled:
+          activeOfficialDisabled && !effectiveActiveProvider && (isBotMode || !hasTurns),
+      }),
     [
       isBotMode,
-      rawCurrentEffortOpt,
       activeHarnessId,
       effectiveActiveProvider,
       activeProviderRecord,
       ownOptions?.levels,
+      rawCurrentEffortOpt,
+      botChoiceEffort,
       ownPickedEffort,
+      activeOfficialDisabled,
+      hasTurns,
     ],
   )
   const currentSelectOpts = currentConfig.filter(isModelConfigSelect)
@@ -729,9 +678,6 @@ export function AgentModelPicker({
   const curSelectPicks = useSelectPicks(currentOptionHandler)
   const curSwitchPicks = useSwitchPicks(currentOptionHandler)
 
-  // Bot-mode trigger calculations.
-  const botOwnModel =
-    isBotMode && !botDecodedProvider ? resolveSavedModel(ownOptions, botChoice.model) : undefined
   const botOwnLists = useMemo(
     () =>
       isBotMode
@@ -739,32 +685,12 @@ export function AgentModelPicker({
         : null,
     [isBotMode, ownOptions, botOwnModel],
   )
-  const botChoiceEffort = botChoice?.effort ?? undefined
-  const botOwnLevels = useMemo(() => {
-    if (!isBotMode) return undefined
-    if (effectiveActiveProvider) {
-      return resolveProviderEffortOption({
-        harnessId: activeHarnessId,
-        providerView: effectiveActiveProvider,
-        providerRecord: activeProviderRecord,
-        knownLevels: ownOptions?.levels,
-        fallbackOption: undefined,
-        pickedValue: botChoiceEffort,
-      })
-    }
-    return botPickerLevelsOn(ownOptions, botOwnModel)
-  }, [
-    isBotMode,
-    effectiveActiveProvider,
-    activeHarnessId,
-    activeProviderRecord,
-    ownOptions,
-    botChoiceEffort,
-    botOwnModel,
-  ])
   const botOwnDial =
-    isBotMode && botOwnLevels
-      ? dialStops(botOwnLevels, botChoiceEffort ?? (botOwnLevels.value as string | undefined))
+    isBotMode && currentEffortOpt
+      ? dialStops(
+          currentEffortOpt,
+          botChoiceEffort ?? (currentEffortOpt.value as string | undefined),
+        )
       : null
 
   // Standard (New session / Session) trigger calculations.
@@ -1073,6 +999,9 @@ export function AgentModelPicker({
     if (typeof stored === 'string') return stored
     return undefined
   })()
+  const shownMissingNativeSignIn = Boolean(
+    shownStatus && (shownStatus.signIn === 'required' || shownStatus.account?.kind === 'none'),
+  )
   const shownPreviewProvider = useMemo<{
     view: SessionProviderView
     record: ModelProvider | undefined
@@ -1080,10 +1009,24 @@ export function AgentModelPicker({
     if (shownActiveProvider) {
       return { view: shownActiveProvider, record: shownActiveProviderRecord }
     }
+    if (!shownHarnessId || boundProviders.length === 0) return null
+    const defaultPreview = !viewingCurrent
+      ? resolveAgentDefaultProviderView({
+          harnessId: shownHarnessId,
+          providerConfig: shownProviderConfig,
+          providers: shownProviders,
+          missingNativeSignIn: shownMissingNativeSignIn,
+        })
+      : null
+    if (defaultPreview) {
+      return {
+        view: defaultPreview,
+        record: providerById.get(defaultPreview.providerId),
+      }
+    }
     if (
       (!viewingCurrent || shownOfficialDisabled) &&
-      (!rawShownEffortOpt || shownOfficialDisabled) &&
-      boundProviders.length > 0
+      (!hasUsableEffortChoices(rawShownEffortOpt) || shownOfficialDisabled)
     ) {
       const first = boundProviders[0]!
       const available = first.provider.models.filter((m) => !m.missingUpstream)
@@ -1104,47 +1047,38 @@ export function AgentModelPicker({
   }, [
     shownActiveProvider,
     shownActiveProviderRecord,
+    shownHarnessId,
+    boundProviders,
     viewingCurrent,
+    shownProviderConfig,
+    shownProviders,
+    shownMissingNativeSignIn,
+    providerById,
     shownOfficialDisabled,
     rawShownEffortOpt,
-    boundProviders,
   ])
   const shownEffortOpt = useMemo(() => {
-    if (isBotMode) {
-      if (viewingCurrent && effectiveActiveProvider) return botOwnLevels
-      if (shownPreviewProvider) {
-        return resolveProviderEffortOption({
-          harnessId: shownHarnessId,
-          providerView: shownPreviewProvider.view,
-          providerRecord: shownPreviewProvider.record,
-          knownLevels: shownOptions?.levels,
-          fallbackOption: shownOfficialDisabled ? undefined : rawShownEffortOpt,
-          pickedValue: shownPickedEffort,
-        })
-      }
-      return shownOfficialDisabled ? undefined : rawShownEffortOpt
-    }
     if (viewingCurrent) return currentEffortOpt
-    return resolveProviderEffortOption({
+    return resolvePickerEffortOption({
+      isBotMode,
       harnessId: shownHarnessId,
       providerView: shownPreviewProvider?.view ?? null,
       providerRecord: shownPreviewProvider?.record,
       knownLevels: shownOptions?.levels,
-      fallbackOption: shownOfficialDisabled ? undefined : rawShownEffortOpt,
+      fallbackOption: rawShownEffortOpt,
       pickedValue: shownPickedEffort,
+      officialDisabled: shownOfficialDisabled,
     })
   }, [
-    isBotMode,
     viewingCurrent,
-    effectiveActiveProvider,
-    botOwnLevels,
-    shownPreviewProvider,
+    currentEffortOpt,
+    isBotMode,
     shownHarnessId,
+    shownPreviewProvider,
     shownOptions?.levels,
-    shownOfficialDisabled,
     rawShownEffortOpt,
     shownPickedEffort,
-    currentEffortOpt,
+    shownOfficialDisabled,
   ])
   const shownBaseProviderRecord = shownBaseProvider
     ? providerById.get(shownBaseProvider.providerId)
@@ -1552,10 +1486,7 @@ export function AgentModelPicker({
     !reading &&
     shownId &&
     !shownEffortOpt &&
-    ((shownActiveProvider &&
-      (shownHarnessId === 'codex' ||
-        shownHarnessId === 'claude-code' ||
-        shownHarnessId === 'pi')) ||
+    ((shownPreviewProvider && shownHarnessId && providerEffortOptionId(shownHarnessId) !== null) ||
       (shownModelOpt &&
         shownModelOpt.choices.length > 0 &&
         (harnessOf(shownId) === 'claude-code' ||
@@ -1892,16 +1823,19 @@ export function AgentModelPicker({
       const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
       const decoded = decodeProviderModelChoice(pickedId)
       if (decoded && shownHarnessId) {
-        const provider =
-          boundProviders.find((item) => item.provider.id === decoded.providerId)?.provider ??
-          providerById.get(decoded.providerId)
-        const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
-        const effortOpt = buildProviderEffortOption(shownHarnessId, modelMeta, wanted)
-        let nextEffort: string | null = null
-        if (wanted && effortOpt && isSelect(effortOpt)) {
-          const stop = dialStops(effortOpt, wanted).stops.find((s) => s.value === wanted)
-          if (stop && !stop.isDefault) nextEffort = wanted
-        }
+        const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
+        const provider = bound?.provider ?? providerById.get(decoded.providerId)
+        const nextEffort = resolveBotPickedProviderEffort({
+          harnessId: shownHarnessId,
+          providerView: {
+            providerId: decoded.providerId,
+            model: decoded.modelId,
+            ...(bound?.protocol ? { protocol: bound.protocol } : {}),
+          },
+          providerRecord: provider,
+          knownLevels: shownOptions?.levels,
+          wantedEffort: wanted,
+        })
         recordRecentMenuModel(hostId, shownId, pickedId)
         onBotChange?.({
           agentId: shownId,
