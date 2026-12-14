@@ -11,7 +11,7 @@ import {
   iconDefinitions,
   light,
 } from 'material-icon-theme/dist/material-icons.json'
-import { indexManifest } from './file-icons'
+import { CUSTOM_FILE_ICON_EXTENSIONS, indexManifest } from './file-icons'
 
 const files = import.meta.glob<string>(
   '../../../../../node_modules/material-icon-theme/icons/*.svg',
@@ -34,11 +34,7 @@ const customById = new Map(
   ]),
 )
 
-/** Built-in file-extension icon overrides for types not mapped with dedicated icons upstream. */
-export const CUSTOM_FILE_ICON_EXTENSIONS: Readonly<Record<string, string>> = {
-  ets: 'ets',
-  'd.ets': 'ets-def',
-}
+export { CUSTOM_FILE_ICON_EXTENSIONS }
 
 export const manifest = indexManifest({
   file,

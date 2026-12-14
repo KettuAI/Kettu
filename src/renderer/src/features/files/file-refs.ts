@@ -24,6 +24,9 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 /** The project of the thread being shown, for telling which references in it name its files. */
 export const ProjectPathContext = createContext<string | null>(null)
 
+/** Ambient project path for file-type icon disambiguation inside file-browsing panels. */
+export const FileIconProjectContext = createContext<string | null>(null)
+
 /** All active workspace folders of the shown session (primary first, followed by added folders). */
 export const WorkspaceFoldersContext = createContext<readonly string[] | null>(null)
 

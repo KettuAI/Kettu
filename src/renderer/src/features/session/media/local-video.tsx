@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { LinkSquare02Icon, PlayIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -9,9 +9,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { VIDEO_BOX } from './boxes'
-import { playedUrl, type PlayedMedia } from './carried'
+import type { PlayedMedia } from './carried'
 import { playerFailure } from './failure'
 import { FRAME, FrameCaption, FrameRing, MEDIA_MAX_WIDTH } from './frame'
+import { createStableVideoSource, reconcileStableVideoSource } from './local-video-source'
 import { playOneAtATime } from './playback'
 
 /** The tallest a clip shows in the thread; the viewer shows it larger. */
@@ -27,7 +28,7 @@ const RATES = [1, 1.5, 2] as const
  * The frame opens the viewer, which takes over the player's moment; without `onOpen` it opens
  * none. `onFailed` hears an error or a clip with no picture.
  */
-export function LocalVideo({
+export const LocalVideo = memo(function LocalVideo({
   media,
   name,
   viewerKey,
@@ -44,7 +45,8 @@ export function LocalVideo({
   const projectPath = useContext(ProjectPathContext)
   const frame = useRef<HTMLSpanElement>(null)
   const video = useRef<HTMLVideoElement>(null)
-  const src = useMemo(() => playedUrl(media), [media])
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [source, setSource] = useState(() => createStableVideoSource(media))
   const [ratio, setRatio] = useState<{ width: number; height: number } | null>(null)
   const [seconds, setSeconds] = useState<number | null>(null)
   const [time, setTime] = useState(0)
@@ -53,36 +55,55 @@ export function LocalVideo({
   const [error, setError] = useState<string | null>(null)
   useEffect(playOneAtATime, [])
 
-  const box = ratio
-    ? {
-        width: `min(100%, ${MEDIA_MAX_WIDTH}px, ${(MAX_HEIGHT * ratio.width) / ratio.height}px)`,
-        aspectRatio: `${ratio.width} / ${ratio.height}`,
-      }
-    : { ...VIDEO_BOX, maxWidth: MEDIA_MAX_WIDTH }
+  const nextSource = reconcileStableVideoSource(source, media, failedSrc)
+  if (nextSource !== source) {
+    setFailedSrc(null)
+    setSource(nextSource)
+    setRatio(null)
+    setSeconds(null)
+    setTime(0)
+    setStarted(false)
+    setError(null)
+  }
+  const activeMedia = nextSource.media
+  const src = nextSource.src
+
+  const box = useMemo(
+    () =>
+      ratio
+        ? {
+            width: `min(100%, ${MEDIA_MAX_WIDTH}px, ${(MAX_HEIGHT * ratio.width) / ratio.height}px)`,
+            aspectRatio: `${ratio.width} / ${ratio.height}`,
+          }
+        : { ...VIDEO_BOX, maxWidth: MEDIA_MAX_WIDTH },
+    [ratio],
+  )
   const length = seconds !== null && Number.isFinite(seconds) ? seconds : null
   // Another host's file has no app of this computer's to open it, nor carried bytes a file.
   const external =
-    media.kind === 'file' &&
+    activeMedia.kind === 'file' &&
     !isWeb &&
     (projectPath === null || hostOfPath(projectPath) === null) &&
-    media.grant.url
-  const size = formatBytes(media.kind === 'file' ? media.grant.size : media.size)
+    activeMedia.grant.url
+  const size = formatBytes(activeMedia.kind === 'file' ? activeMedia.grant.size : activeMedia.size)
 
-  const play = () => {
+  const play = useCallback(() => {
     const player = video.current
     if (!player) return
     player.muted = true
     void player.play().catch(() => {})
-  }
-  const nextRate = () => {
-    const next = RATES[(RATES.indexOf(rate as (typeof RATES)[number]) + 1) % RATES.length]!
-    if (video.current) video.current.playbackRate = next
-    setRate(next)
-  }
-  const openExternal = (url: string) => {
+  }, [])
+  const nextRate = useCallback(() => {
+    setRate((current) => {
+      const next = RATES[(RATES.indexOf(current as (typeof RATES)[number]) + 1) % RATES.length]!
+      if (video.current) video.current.playbackRate = next
+      return next
+    })
+  }, [])
+  const openExternal = useCallback((url: string) => {
     setError(null)
     window.kettu.media.openExternal(url).catch((e: unknown) => setError(errorMessage(e)))
-  }
+  }, [])
 
   return (
     <span className="block w-full">
@@ -105,16 +126,24 @@ export function LocalVideo({
           onTimeUpdate={(event) => !started && setTime(event.currentTarget.currentTime)}
           onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
           onLoadedMetadata={(event) => {
-            const { videoWidth, videoHeight } = event.currentTarget
+            const { videoWidth, videoHeight, duration: mediaDuration } = event.currentTarget
             // Chromium loads some formats, such as ProRes, with sound and a picture of 0 x 0.
             if (videoWidth === 0 || videoHeight === 0) {
+              setFailedSrc(src)
               onFailed(null)
               return
             }
-            setRatio({ width: videoWidth, height: videoHeight })
-            setSeconds(event.currentTarget.duration)
+            setRatio((prev) =>
+              prev && prev.width === videoWidth && prev.height === videoHeight
+                ? prev
+                : { width: videoWidth, height: videoHeight },
+            )
+            setSeconds((prev) => (prev === mediaDuration ? prev : mediaDuration))
           }}
-          onError={(event) => onFailed(playerFailure(event.currentTarget))}
+          onError={(event) => {
+            setFailedSrc(src)
+            onFailed(playerFailure(event.currentTarget))
+          }}
           className="block size-full object-contain"
         />
         {!started && (
@@ -177,10 +206,10 @@ export function LocalVideo({
         )}
         <FrameRing />
       </span>
-      <FrameCaption title={media.kind === 'file' ? media.path : name}>
+      <FrameCaption title={activeMedia.kind === 'file' ? activeMedia.path : name}>
         {[name, length !== null && duration(length * 1000), size].filter(Boolean).join(' · ')}
       </FrameCaption>
       {error && <span className="mt-0.5 block truncate text-meta text-danger">{error}</span>}
     </span>
   )
-}
+})
