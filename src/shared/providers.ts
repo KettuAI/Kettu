@@ -99,11 +99,18 @@ export interface ProviderBalancePart {
   currency: string
 }
 
+export type ProviderBalanceScope = 'account' | 'key'
+
 export interface ProviderBalance {
   total: number | null
   currency: string
   /** True when the upstream reports unlimited quota for this API key. */
   unlimited?: boolean
+  /**
+   * Whether the reading reflects the upstream account balance (`account`) or the API key's
+   * quota limit (`key`, e.g. New-API / One-API token quota or Sub2API key usage).
+   */
+  scope?: ProviderBalanceScope
   parts?: readonly ProviderBalancePart[]
   fetchedAt: number
   error: string | null

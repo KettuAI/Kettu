@@ -13,7 +13,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { resolveConvertedProtocolProbe } from '@shared/agent-providers'
+import { isProviderKeyQuota, resolveConvertedProtocolProbe } from '@shared/agent-providers'
 import {
   PROVIDER_PROTOCOLS,
   providerProtocols,
@@ -693,60 +693,93 @@ function ProviderDetailBody({
             )
           })}
 
-          {/* Row 5: Balance (or "doesn't offer balance API" + console link for non-local providers) */}
-          {!provider.isLocal && (
-            <div className="kmp-row">
-              <span className="kmp-row__l">{t('providers.detail.balance.group')}</span>
-              <span className="kmp-row__r">
-                {hasBalanceApi ? (
-                  <>
-                    {balance?.error ? (
-                      <span className="kmp-meta kmp-warn">{balance.error}</span>
-                    ) : balance?.unlimited ? (
-                      <span className="kmp-num">{t('providers.detail.balance.unlimited')}</span>
-                    ) : balance && balance.total !== null ? (
-                      <span className="kmp-num">
-                        {formatCurrencyAmount(balance.total, balance.currency)}
-                      </span>
-                    ) : (
-                      <span className="kmp-faint">—</span>
+          {/* Row 5: Balance or API key quota (or "doesn't offer balance API" + console link for non-local providers) */}
+          {!provider.isLocal &&
+            (() => {
+              const isKeyQuota = hasBalanceApi && isProviderKeyQuota(balance, provider.balanceSpec)
+              return (
+                <div className="kmp-row">
+                  <span className="kmp-row__l">
+                    {t(
+                      isKeyQuota
+                        ? 'providers.detail.balance.keyQuotaGroup'
+                        : 'providers.detail.balance.group',
                     )}
-                    <IconAction
-                      label={t('providers.detail.balance.refresh')}
-                      icon={RefreshIcon}
-                      busy={balanceRefresh.phase === 'turning'}
-                      onClick={runBalanceRefresh}
-                    />
-                  </>
-                ) : dashboardUrl ? (
-                  <>
-                    <span className="kmp-meta">
-                      {t('providers.detail.balance.noBalanceApi', { name: provider.name })}
-                    </span>
-                    <button
-                      type="button"
-                      className="kmp-link"
-                      onClick={() => openExternalUrl(dashboardUrl)}
-                    >
-                      {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
-                      <Icon icon={ArrowUpRight01Icon} size={12} />
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <span className="kmp-meta">{t('providers.detail.balance.notConfigured')}</span>
-                    <button
-                      type="button"
-                      className="kmp-link"
-                      onClick={() => setEndpointsDialogOpen(true)}
-                    >
-                      {t('providers.detail.balance.configure')}
-                    </button>
-                  </>
-                )}
-              </span>
-            </div>
-          )}
+                  </span>
+                  <span className="kmp-row__r">
+                    {hasBalanceApi ? (
+                      <>
+                        {balance?.error ? (
+                          <span className="kmp-meta kmp-warn">{balance.error}</span>
+                        ) : balance?.unlimited ? (
+                          <>
+                            <span className="kmp-num">
+                              {t('providers.detail.balance.keyUnlimitedShort')}
+                            </span>
+                            <span className="kmp-meta">
+                              {t('providers.detail.balance.keyUnlimitedHint')}
+                            </span>
+                            {dashboardUrl && (
+                              <button
+                                type="button"
+                                className="kmp-link"
+                                onClick={() => openExternalUrl(dashboardUrl)}
+                              >
+                                {t('providers.detail.balance.viewAccountBalance')}
+                                <Icon icon={ArrowUpRight01Icon} size={12} />
+                              </button>
+                            )}
+                          </>
+                        ) : balance && balance.total !== null ? (
+                          <span className="kmp-num">
+                            {formatCurrencyAmount(balance.total, balance.currency)}
+                          </span>
+                        ) : (
+                          <span className="kmp-faint">—</span>
+                        )}
+                        <IconAction
+                          label={t(
+                            isKeyQuota
+                              ? 'providers.detail.balance.refreshKeyQuota'
+                              : 'providers.detail.balance.refresh',
+                          )}
+                          icon={RefreshIcon}
+                          busy={balanceRefresh.phase === 'turning'}
+                          onClick={runBalanceRefresh}
+                        />
+                      </>
+                    ) : dashboardUrl ? (
+                      <>
+                        <span className="kmp-meta">
+                          {t('providers.detail.balance.noBalanceApi', { name: provider.name })}
+                        </span>
+                        <button
+                          type="button"
+                          className="kmp-link"
+                          onClick={() => openExternalUrl(dashboardUrl)}
+                        >
+                          {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
+                          <Icon icon={ArrowUpRight01Icon} size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="kmp-meta">
+                          {t('providers.detail.balance.notConfigured')}
+                        </span>
+                        <button
+                          type="button"
+                          className="kmp-link"
+                          onClick={() => setEndpointsDialogOpen(true)}
+                        >
+                          {t('providers.detail.balance.configure')}
+                        </button>
+                      </>
+                    )}
+                  </span>
+                </div>
+              )
+            })()}
         </div>
       </section>
 

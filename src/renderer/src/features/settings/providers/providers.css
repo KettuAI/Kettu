@@ -39,6 +39,7 @@
   font-variant-numeric: tabular-nums;
   font-size: var(--ui-size);
   color: var(--shell-ink);
+  white-space: nowrap;
 }
 .kmp-num.kmp-muted {
   color: var(--shell-muted);
@@ -119,7 +120,7 @@
 .kmp-tr {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 104px 72px 88px 14px;
+  grid-template-columns: minmax(0, 1fr) 104px 72px 100px 14px;
   align-items: center;
   column-gap: var(--space-3);
   height: 40px;
@@ -170,6 +171,9 @@
 }
 .kmp-chev {
   color: var(--shell-faint);
+}
+.kmp-row__r .kmp-num {
+  flex: none;
 }
 .kmp-tr .ui-buttonc {
   height: 24px;

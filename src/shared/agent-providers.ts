@@ -10,6 +10,7 @@ import {
   type DiscoveredConfigProvider,
   type ModelProvider,
   type ProviderBalance,
+  type ProviderBalanceSpec,
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderProtocol,
@@ -454,6 +455,21 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   EUR: '€',
   GBP: '£',
   JPY: '¥',
+}
+
+/**
+ * Whether a provider's balance entry reflects an API key's quota limit rather than the
+ * upstream account balance. Falls back to `unlimited` and gateway reader ids for cached entries
+ * persisted before `scope` was recorded.
+ */
+export function isProviderKeyQuota(
+  balance: ProviderBalance | null | undefined,
+  balanceSpec?: ProviderBalanceSpec | null,
+): boolean {
+  if (balance?.scope === 'key') return true
+  if (balance?.scope === 'account') return false
+  if (balance?.unlimited) return true
+  return balanceSpec?.reader === 'new-api' || balanceSpec?.reader === 'sub2api'
 }
 
 /** Format a provider balance in its own currency without exchange conversion. */
