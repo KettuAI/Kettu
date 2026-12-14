@@ -7,6 +7,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import {
   isProviderUnreachable,
+  providerEffortOptionId,
+  resolveProviderEffortOption,
   resolveProviderRoute,
   routeUpstreamProtocol,
   type PendingProviderSwitch,
@@ -644,7 +646,41 @@ export function Composer({
   const config = pendingConfig ?? (mustSwitch ? [] : session.config)
   const mode = config.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
+  const rawEffort = config.find(
+    (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+  )
+  const activeEffortAgentId = pending?.agentId ?? (mustSwitch ? null : session.agentId)
+  const activeEffortProvider = pending ? (pending.provider ?? null) : effectiveProvider
+  const activeEffortOptions = useAgentOptionsStore((s) =>
+    activeEffortAgentId ? optionsOn(s, hostId)[activeEffortAgentId] : undefined,
+  )
+  const effort = useMemo<SelectOption | undefined>(() => {
+    if (!activeEffortAgentId) return rawEffort
+    const harnessId = harnessOf(activeEffortAgentId)
+    const providerRecord = activeEffortProvider
+      ? hostProviders.find((p) => p.id === activeEffortProvider.providerId)
+      : undefined
+    const effortOptId = providerEffortOptionId(harnessId)
+    const pendingPicked =
+      pending && effortOptId && typeof pending.values[effortOptId] === 'string'
+        ? (pending.values[effortOptId] as string)
+        : undefined
+    return resolveProviderEffortOption({
+      harnessId,
+      providerView: activeEffortProvider,
+      providerRecord,
+      knownLevels: activeEffortOptions?.levels,
+      fallbackOption: rawEffort,
+      pickedValue: pendingPicked,
+    })
+  }, [
+    activeEffortAgentId,
+    activeEffortProvider,
+    hostProviders,
+    activeEffortOptions?.levels,
+    rawEffort,
+    pending,
+  ])
   const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
   const limitModel =
     model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel))
@@ -661,7 +697,7 @@ export function Composer({
   })
   const others = config.filter(
     (o): o is SelectOption =>
-      isSelect(o) && o !== mode && o !== model && o !== effort && o.category !== 'model_config',
+      isSelect(o) && o !== mode && o !== model && o !== rawEffort && o.category !== 'model_config',
   )
   const leftOthers = others.filter((o) => o.category === 'other')
   const rightOthers = others.filter((o) => o.category !== 'other')
@@ -1462,13 +1498,13 @@ export function Composer({
       if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
     }
-    const option = config.find((o) => o.category === category && o.type === 'select')
+    const option = effort
     if (!option?.choices?.length) return false
     const reported =
       option.pending?.value ?? (option.value === undefined ? undefined : String(option.value))
     const asked = stepped.current[option.id]
     const current = asked && asked.from === reported ? asked.to : reported
-    const levels = dialStops(option as SelectOption, current)
+    const levels = dialStops(option, current)
     const next = nextChoice(levels.stops, levels.shown)
     if (next === undefined || next === current) return true
     stepped.current[option.id] = { from: reported, to: next }

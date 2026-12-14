@@ -15,10 +15,10 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import {
-  buildProviderEffortOption,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   providerEffortOptionId,
+  resolveProviderEffortOption,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
@@ -465,18 +465,25 @@ export function AgentMenu({
       const decodedFinal = finalModelVal ? decodeProviderModelChoice(finalModelVal) : null
       if (decodedFinal) {
         const provider = providerById.get(decodedFinal.providerId)
-        const modelMeta = provider?.models.find((m) => m.id === decodedFinal.modelId) ?? null
         const effortOptId = providerEffortOptionId(status.harnessId)
-        const existingEffort = enriched.find((o) => o.category === 'thought_level')
+        const existingEffort = enriched.find(
+          (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+        )
         const pickedEffort =
           (effortOptId && typeof own?.[effortOptId] === 'string'
             ? (own[effortOptId] as string)
             : undefined) ??
           (existingEffort && typeof own?.[existingEffort.id] === 'string'
             ? (own[existingEffort.id] as string)
-            : undefined) ??
-          (typeof existingEffort?.value === 'string' ? existingEffort.value : undefined)
-        const providerEffort = buildProviderEffortOption(status.harnessId, modelMeta, pickedEffort)
+            : undefined)
+        const providerEffort = resolveProviderEffortOption({
+          harnessId: status.harnessId,
+          providerView: { providerId: decodedFinal.providerId, model: decodedFinal.modelId },
+          providerRecord: provider,
+          knownLevels: entries[status.id]?.levels,
+          fallbackOption: existingEffort,
+          pickedValue: pickedEffort,
+        })
         enriched = enriched.filter((o) => o.category !== 'thought_level')
         if (providerEffort) {
           const modelIndex = enriched.findIndex((o) => o.category === 'model')

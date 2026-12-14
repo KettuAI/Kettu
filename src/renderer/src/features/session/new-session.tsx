@@ -23,10 +23,9 @@ import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
-  buildProviderEffortOption,
   providerEffortOptionId,
-  resolveProviderRoute,
-  routeUpstreamProtocol,
+  resolveAgentDefaultProviderView,
+  resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import {
@@ -710,47 +709,19 @@ function DraftComposer({
   const agentHasUsableProvider = Boolean(
     agentId && hasUsableBoundProvider(agentId, agentProviderConfig, hostProviders),
   )
-  const defaultProviderView = useMemo<SessionProviderView | null>(() => {
-    if (!agentId) return null
-    const harnessId = harnessOf(agentId)
-    if (!supportsModelProviders(harnessId)) return null
-    const pickProvider = (
-      providerId: string,
-      preferredModel?: string | null,
-    ): SessionProviderView | null => {
-      const binding = agentProviderConfig.bindings.find((b) => b.providerId === providerId)
-      const provider = hostProviders.find((p) => p.id === providerId)
-      if (!binding || !provider) return null
-      const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
-      if (!protocol) return null
-      const available = provider.models.filter((m) => !m.missingUpstream)
-      const chosenModel =
-        preferredModel?.trim() ||
-        binding.mainModel?.trim() ||
-        available.find((m) => m.enabled)?.id ||
-        available[0]?.id ||
-        provider.models[0]?.id ||
-        ''
-      if (!chosenModel) return null
-      return {
-        providerId: provider.id,
-        protocol,
-        model: chosenModel,
-      }
-    }
-    const def = agentProviderConfig.defaultSelection
-    if (def?.kind === 'provider') {
-      const resolved = pickProvider(def.providerId, def.model)
-      if (resolved) return resolved
-    }
-    if (agentProviderConfig.officialDisabled === true) {
-      for (const binding of agentProviderConfig.bindings) {
-        const resolved = pickProvider(binding.providerId)
-        if (resolved) return resolved
-      }
-    }
-    return null
-  }, [agentId, agentProviderConfig, hostProviders])
+  const agentMissingNativeSignIn = Boolean(
+    status && (status.signIn === 'required' || status.account?.kind === 'none'),
+  )
+  const defaultProviderView = useMemo<SessionProviderView | null>(
+    () =>
+      resolveAgentDefaultProviderView({
+        harnessId: agentId ? harnessOf(agentId) : null,
+        providerConfig: agentProviderConfig,
+        providers: hostProviders,
+        missingNativeSignIn: agentMissingNativeSignIn,
+      }),
+    [agentId, agentProviderConfig, hostProviders, agentMissingNativeSignIn],
+  )
   // Display the active source; pass undefined (not null) to backend unless user explicitly chose official.
   const effectiveDraftProvider =
     agentOfficialDisabled && draftProvider === null ? undefined : draftProvider
@@ -780,30 +751,23 @@ function DraftComposer({
     : undefined
   const effort = useMemo<SelectOption | undefined>(() => {
     if (!agentId) return undefined
-    if (!displayProvider) return rawEffort
     const harnessId = harnessOf(agentId)
-    const providerRecord = hostProviders.find((p) => p.id === displayProvider.providerId)
-    const modelMeta = providerRecord?.models.find((m) => m.id === displayProvider.model) ?? null
-    if (modelMeta?.reasoning === false) return undefined
+    const providerRecord = displayProvider
+      ? hostProviders.find((p) => p.id === displayProvider.providerId)
+      : undefined
     const effortOptId = providerEffortOptionId(harnessId)
     const picked =
       effortOptId && typeof activePicks?.[effortOptId] === 'string'
         ? (activePicks[effortOptId] as string)
-        : rawEffort?.value !== undefined
-          ? String(rawEffort.value)
-          : undefined
-    if (!modelMeta?.reasoningLevels?.length) {
-      const known = cachedEntry?.levels?.[displayProvider.model]
-      if (known && isSelect(known) && known.choices.length > 0) {
-        return {
-          ...known,
-          value:
-            picked && known.choices.some((c) => c.value === picked) ? picked : String(known.value),
-        }
-      }
-    }
-    const built = buildProviderEffortOption(harnessId, modelMeta, picked)
-    return built && isSelect(built) ? built : undefined
+        : undefined
+    return resolveProviderEffortOption({
+      harnessId,
+      providerView: displayProvider,
+      providerRecord,
+      knownLevels: cachedEntry?.levels,
+      fallbackOption: rawEffort,
+      pickedValue: picked,
+    })
   }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
