@@ -110,6 +110,7 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
@@ -680,6 +681,8 @@ export interface IpcInvokeContract {
   'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
   'ssh-vault:export-audit': { args: []; result: string }
   'ssh-vault:open-config': { args: [serverId?: string]; result: void }
+  'ssh-vault:choose-key-file': { args: [defaultPath?: string]; result: string | null }
+  'ssh-vault:inspect-key-file': { args: [filePath: string]; result: SshKeyFileInspection }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
@@ -1374,6 +1377,8 @@ export interface KettuApi {
     queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
     exportAudit(): Promise<string>
     openConfig(serverId?: string): Promise<void>
+    chooseKeyFile(defaultPath?: string): Promise<string | null>
+    inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
     onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
   }
   /** Remote access: devices paired with this computer, and pairing more. */

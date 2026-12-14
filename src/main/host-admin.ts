@@ -123,6 +123,7 @@ import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
 import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
+import { inspectLocalSshKeyFile } from './ssh-key-file'
 import type { SshVault } from './ssh-vault'
 import {
   checkThemeText,
@@ -1531,6 +1532,12 @@ export class HostAdmin {
       case 'sshVault.exportAudit': {
         if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         return this.deps.sshAudit.exportJsonl()
+      }
+      case 'sshVault.inspectKeyFile': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { filePath } = fields(params)
+        if (typeof filePath !== 'string') throw invalid('filePath must be a string')
+        return inspectLocalSshKeyFile(filePath)
       }
       case 'avatars.load': {
         const { url } = fields(params)

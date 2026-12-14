@@ -13,10 +13,7 @@ import type control from './locales/en/control.json'
 import type devices from './locales/en/devices.json'
 import type files from './locales/en/files.json'
 import type git from './locales/en/git.json'
-import type host from './locales/en/host.json'
 import type hosts from './locales/en/hosts.json'
-import type island from './locales/en/island.json'
-import type main from './locales/en/main.json'
 import type marketplace from './locales/en/marketplace.json'
 import type onboarding from './locales/en/onboarding.json'
 import type pluginViews from './locales/en/plugin-views.json'
@@ -29,6 +26,7 @@ import type settings from './locales/en/settings.json'
 import type requests from './locales/en/requests.json'
 import type shell from './locales/en/shell.json'
 import type sidebar from './locales/en/sidebar.json'
+import type ssh from './locales/en/ssh.json'
 import type star from './locales/en/star.json'
 import type tasks from './locales/en/tasks.json'
 import type terminal from './locales/en/terminal.json'
@@ -55,10 +53,7 @@ declare module 'i18next' {
       devices: typeof devices
       files: typeof files
       git: typeof git
-      host: typeof host
       hosts: typeof hosts
-      island: typeof island
-      main: typeof main
       marketplace: typeof marketplace
       onboarding: typeof onboarding
       'plugin-views': typeof pluginViews
@@ -71,6 +66,7 @@ declare module 'i18next' {
       requests: typeof requests
       shell: typeof shell
       sidebar: typeof sidebar
+      ssh: typeof ssh
       star: typeof star
       tasks: typeof tasks
       terminal: typeof terminal

@@ -552,6 +552,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       queryAudit: (query) => admin('sshVault.queryAudit', { query }),
       exportAudit: () => admin('sshVault.exportAudit'),
       openConfig: () => Promise.resolve(),
+      chooseKeyFile: () => Promise.resolve(null),
+      inspectKeyFile: (filePath) => admin('sshVault.inspectKeyFile', { filePath }),
       onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
     remote: {

@@ -143,6 +143,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
 import type {
@@ -1391,6 +1392,27 @@ export function registerIpcHandlers({
     const target = sshVault.configFileFor(serverId)
     const err = await shell.openPath(target)
     if (err) shell.showItemInFolder(target)
+  })
+  handle('ssh-vault:choose-key-file', 1, async ({ window }, currentPath) => {
+    if (currentPath !== undefined && typeof currentPath !== 'string') {
+      throw new TypeError('defaultPath must be a string')
+    }
+    const defaultPath = await resolveSshKeyDialogDefaultPath(currentPath)
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseSshKey'),
+      defaultPath,
+      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  handle('ssh-vault:inspect-key-file', 1, (_, filePath) => {
+    if (typeof filePath !== 'string') {
+      throw new TypeError('filePath must be a string')
+    }
+    return inspectLocalSshKeyFile(filePath)
   })
 
   handle('remote:status', 0, () => remoteStatus())

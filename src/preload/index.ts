@@ -499,6 +499,8 @@ const api: KettuApi = {
     queryAudit: (query) => invoke('ssh-vault:query-audit', query),
     exportAudit: () => invoke('ssh-vault:export-audit'),
     openConfig: (serverId) => invoke('ssh-vault:open-config', serverId),
+    chooseKeyFile: (defaultPath) => invoke('ssh-vault:choose-key-file', defaultPath),
+    inspectKeyFile: (filePath) => invoke('ssh-vault:inspect-key-file', filePath),
     onChanged: onSshVaultChanged,
   },
   settings: {

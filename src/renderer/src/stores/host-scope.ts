@@ -831,6 +831,8 @@ function createScope(hostId: string): OtherScope {
         queryAudit: (query) => admin('sshVault.queryAudit', { query }),
         exportAudit: () => admin('sshVault.exportAudit'),
         openConfig: () => Promise.resolve(),
+        chooseKeyFile: () => Promise.resolve(null),
+        inspectKeyFile: (filePath) => admin('sshVault.inspectKeyFile', { filePath }),
         onChanged: (listener) => listen('sshVault.changed', (event) => listener(event.snapshot)),
       },
     },

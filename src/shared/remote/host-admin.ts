@@ -40,6 +40,7 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
   SshTrustHostKeyEntry,
   SshVaultSnapshot,
@@ -1096,6 +1097,7 @@ export interface HostAdminContract {
   }
   'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
   'sshVault.exportAudit': { params: undefined; result: string }
+  'sshVault.inspectKeyFile': { params: { filePath: string }; result: SshKeyFileInspection }
   /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
   'avatars.load': { params: { url: string }; result: string | null }
   /** Remote management of port forwards and file inbox for paired owner devices. */
@@ -1218,6 +1220,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.importServers': true,
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
+  'sshVault.inspectKeyFile': true,
   'avatars.load': true,
   'forwards.status': true,
   'forwards.disconnectAll': true,
