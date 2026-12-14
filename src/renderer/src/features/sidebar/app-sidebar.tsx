@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -32,6 +40,7 @@ import {
 import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isGloballyPinned, isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
+import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
@@ -223,6 +232,13 @@ export function SidebarList() {
   const expandedParents = useViewStore((s) => s.expandedParents)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
+  const prevHostFilterRef = useRef(hostFilter)
+  useLayoutEffect(() => {
+    const previous = prevHostFilterRef.current
+    prevHostFilterRef.current = hostFilter
+    const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
+    resetSidebarScrollForHostFilter(previous, hostFilter, scroller)
+  }, [hostFilter])
   const hostOrder = useViewStore((s) => s.hostOrder)
   // With other hosts, the list groups by host; with none, it is as it always was.
   const hosts = useMemo(

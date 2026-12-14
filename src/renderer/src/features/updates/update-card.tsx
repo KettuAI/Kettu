@@ -26,7 +26,7 @@ import { WaveFill } from '@renderer/components/wave-fill'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
+import { dismissUpdatedNotice, setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
 import { openHarnessSettings } from '@renderer/stores/view'
 import type { HarnessFailure } from './agent-updates'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
@@ -349,7 +349,7 @@ function closeItems(items: readonly UpdateItem[]): void {
       skipHarnessUpdates([item.offer.agentId])
       pending = true
     } else if (item.notice.kind === 'updated') {
-      useUpdatesStore.setState({ updatedDismissed: true })
+      dismissUpdatedNotice()
     } else {
       void window.kettu.updates.dismiss()
       pending = true

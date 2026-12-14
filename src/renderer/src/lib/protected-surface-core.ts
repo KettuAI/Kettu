@@ -863,3 +863,34 @@ export function resolveToastAnchorLayout({
     width: area.width,
   }
 }
+
+// Base UI focus-managed overlays rendered inside an ElevatedInlineSurface's own shadow root
+// (Popover, Menu, Select, Combobox, Dialog) mark `#root` with `data-base-ui-inert`.
+// Tooltips and hover cards do not invoke FloatingFocusManager and are excluded.
+export const OWN_BASE_UI_OVERLAY_SELECTOR =
+  '[data-overlay-layer]:not([hidden]):not([data-slot="tooltip-content"]):not([data-slot="hover-card-content"])'
+
+export interface PlaceholderSuppressionSignals {
+  /** False when the flow placeholder is detached from the document. */
+  connected: boolean
+  /** True when an ancestor carries native `inert`, `[data-closed]`, or `aria-hidden="true"`. */
+  hardSuppressed: boolean
+  /** True when an ancestor carries Base UI's `[data-base-ui-inert]` marker. */
+  baseUiInert: boolean
+  /** True when this surface's own top-layer shadow root hosts an active focus-managed overlay. */
+  hasOwnOverlay: boolean
+}
+
+/**
+ * Decides whether an ElevatedInlineSurface should suppress (hide) its Top Layer.
+ * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, or modal
+ * `aria-hidden="true"`) always hide the surface. Base UI's `data-base-ui-inert` alone is ignored
+ * while this surface itself hosts an open overlay in its own shadow root, preventing a card from
+ * hiding itself and its own Popover when Base UI marks `#root` inert.
+ */
+export function shouldSuppressElevatedPlaceholder(signals: PlaceholderSuppressionSignals): boolean {
+  if (!signals.connected) return true
+  if (signals.hardSuppressed) return true
+  if (signals.baseUiInert) return !signals.hasOwnOverlay
+  return false
+}

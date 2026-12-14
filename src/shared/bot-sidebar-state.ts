@@ -204,3 +204,43 @@ export function shouldShowBotsSectionRunningBadge(params: {
 }): boolean {
   return !params.open && Number.isFinite(params.runningCount) && params.runningCount > 0
 }
+
+export type BotPanelHeaderStatus =
+  'offline' | 'paused' | 'working_on' | 'replying' | 'waiting' | 'idle'
+
+/**
+ * Resolves the Bot right-panel header status, distinguishing background work sessions
+ * (`workingTotal > 0`) from main/side chat replies (`workingTotal === 0 && status === 'running'`).
+ */
+export function resolveBotPanelStatus(params: {
+  offline: boolean
+  paused: boolean
+  status: BotStatus
+  workingTotal: number
+  totalWaiting: number
+}): BotPanelHeaderStatus {
+  if (params.offline) return 'offline'
+  if (params.paused) return 'paused'
+  if (params.workingTotal > 0) return 'working_on'
+  if (params.status === 'running') return 'replying'
+  if (params.totalWaiting > 0) return 'waiting'
+  return 'idle'
+}
+
+export type BotTasksEmptyState = 'none' | 'replying' | 'idle'
+
+/**
+ * Resolves the Tasks-tab empty card state so an active main/side chat reply (`status === 'running'`)
+ * never renders the contradictory idle checkmark ("Nothing waiting or running").
+ */
+export function resolveBotTasksEmptyState(params: {
+  isIdle: boolean
+  notDoneCount: number
+  offline: boolean
+  paused: boolean
+  status: BotStatus
+}): BotTasksEmptyState {
+  if (!params.isIdle || params.notDoneCount !== 0) return 'none'
+  if (!params.offline && !params.paused && params.status === 'running') return 'replying'
+  return 'idle'
+}

@@ -4,9 +4,11 @@ import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
   normalizeReleaseVersion,
+  shouldDismissUpdatedNoticeOnReleaseNotesClose,
   type ReleaseHighlightLang,
   type ReleaseHighlightTheme,
   type ReleaseNotes,
+  type ReleaseNotesContext,
   type ReleaseNotesRange,
   type UpdateStatus,
 } from '@shared/updates'
@@ -21,8 +23,7 @@ export interface HarnessBatchEntry {
   ended: 'updated' | 'failed' | null
 }
 
-/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
-export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+export type { ReleaseNotesContext }
 
 export interface ReleaseNotesTarget {
   version: string
@@ -101,9 +102,29 @@ export function openReleaseNotes(target: ReleaseNotesTarget): void {
   useUpdatesStore.setState({ releaseNotesTarget: target })
 }
 
-/** Closes the in-app release notes modal while preserving underlying context. */
+/** Marks the current version's post-update sidebar notice as read so it stays hidden. */
+export function dismissUpdatedNotice(): void {
+  const { status, updatedDismissed } = useUpdatesStore.getState()
+  if (status?.current) {
+    writeJson(UPDATED_NOTICE_KEY, status.current)
+  }
+  if (!updatedDismissed) {
+    useUpdatesStore.setState({ updatedDismissed: true })
+  }
+}
+
+/** Closes the in-app release notes modal and marks the post-update notice read when opened from it. */
 export function closeReleaseNotes(): void {
-  useUpdatesStore.setState({ releaseNotesTarget: null })
+  const { releaseNotesTarget, status } = useUpdatesStore.getState()
+  const shouldDismiss = shouldDismissUpdatedNoticeOnReleaseNotesClose(releaseNotesTarget, status)
+  if (shouldDismiss && status?.current) {
+    writeJson(UPDATED_NOTICE_KEY, status.current)
+  }
+  useUpdatesStore.setState(
+    shouldDismiss
+      ? { releaseNotesTarget: null, updatedDismissed: true }
+      : { releaseNotesTarget: null },
+  )
 }
 
 // Renderer-side memory cache so revisiting a release renders synchronously without flicker.

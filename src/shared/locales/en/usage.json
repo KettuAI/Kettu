@@ -306,7 +306,7 @@
     "andMore_other": "and {{count}} more",
     "expandAll": "Show all {{count}}",
     "collapseTop": "Show top {{count}}",
-    "drillDown": "Drill down",
+    "drillDown": "Filter",
     "drillClear": "Clear",
     "filtered": "Filtered",
     "drillAction": "Filter usage by {{name}}",
