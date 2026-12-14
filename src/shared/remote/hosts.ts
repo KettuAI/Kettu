@@ -178,6 +178,7 @@ export type HostConnection =
    * `terminal` while its owner allows devices the terminal.
    */
   | { state: 'online'; address: DirectAddress; terminal?: true; features?: string[] }
+  | { state: 'online'; peer: true; terminal?: true; features?: string[] }
   | {
       state: 'online'
       relay: string
@@ -731,7 +732,7 @@ function parseConnectionFeatures(value: unknown): string[] | undefined {
 
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
-  const { state, address, relay, region, regionNames, own, reason, terminal, features } =
+  const { state, address, peer, relay, region, regionNames, own, reason, terminal, features } =
     value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
@@ -745,6 +746,7 @@ function parseConnection(value: unknown): HostConnection | null {
       ...(terminal === true ? { terminal: true as const } : {}),
       ...(parsedFeatures ? { features: parsedFeatures } : {}),
     }
+    if (peer === true) return { state, peer: true, ...extra }
     if (typeof relay === 'string') {
       if (relayOrigin(relay) !== relay) return null
       if (own === true) return { state, relay, own: true, ...extra }

@@ -94,6 +94,7 @@ export function routeText(
     if (configured.kind === 'kettu') return t('hosts.via.relay')
     return t('hosts.via.noRelay')
   }
+  if ('peer' in connection) return t('hosts.via.p2p')
   if (!('relay' in connection)) return directAt(t, connection.address)
   if (connection.own) return t('hosts.via.ownRelayAt', { host: relayHostName(connection.relay) })
   const region = localizedRegionName(connection.region, connection.regionNames, currentLocale())
@@ -108,6 +109,7 @@ export function routeName(
   if (host.ssh) return t('hosts.via.ssh')
   const { connection } = host
   if (connection.state !== 'online') return t('hosts.via.direct')
+  if ('peer' in connection) return t('hosts.via.p2p')
   if ('relay' in connection) return t(connection.own ? 'hosts.via.ownRelay' : 'hosts.via.relay')
   return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
 }
@@ -130,6 +132,9 @@ export function hostRouteBadge(
   const { connection } = host
   if (connection.state !== 'online') return null
   if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
+  if ('peer' in connection) {
+    return { label: t('hosts.via.p2p'), tone: 'success', rtt: null }
+  }
   if (!('relay' in connection)) {
     return {
       label: isLocalHost(connection.address.host)

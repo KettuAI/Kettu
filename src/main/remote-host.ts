@@ -21,6 +21,7 @@ import type {
   OwnRelayInit,
 } from '@shared/host-control'
 import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ClientForwardTunnel, RemoteTransferItem } from '@shared/remote/transfers'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/remote/user-forwards'
@@ -187,11 +188,14 @@ export interface RemoteHostDeps {
   /** A port to the device host for a device's mobile devices, or null while it cannot run. */
   openDevicePort?(device: PortDevice): MessagePortMain | null
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
-  openRemoteDesktopPort?(device: PortDevice, via: 'direct' | 'relay'): MessagePortMain | null
+  openRemoteDesktopPort?(
+    device: PortDevice,
+    via: 'direct' | 'p2p' | 'relay',
+  ): MessagePortMain | null
   /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop`. */
   openRemoteDesktopLanePort?(params: {
     device: PortDevice
-    via: 'direct' | 'relay'
+    via: 'direct' | 'p2p' | 'relay'
     channel: string
     meta?: Record<string, unknown>
   }): MessagePortMain | null
@@ -1003,6 +1007,33 @@ export class RemoteHost {
     }
   }
 
+  /** Hands off a direct MessagePort between a renderer window and `remote-host` for binary Remote Desktop. */
+  openRemoteDesktopViewer(
+    webContents: WebContents,
+    sessionId: number,
+    hostId: string,
+    params?: RemoteDesktopBinaryViewerOpenParams,
+  ): void {
+    if (webContents.isDestroyed()) return
+    const { port1, port2 } = new MessageChannelMain()
+    if (
+      this.host?.state !== 'ready' ||
+      !this.host.post(
+        { type: 'remote-host:open-rd-viewer', hostId, ...(params ? { params } : {}) },
+        [port1],
+      )
+    ) {
+      port1.close()
+      port2.postMessage({
+        type: 'error',
+        error: { code: 'unavailable', message: 'Remote host service is not running' },
+      })
+      port2.close()
+      return
+    }
+    webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
+  }
+
   private handOffWindowEvents(
     host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
     windowId: number,
@@ -1725,7 +1756,7 @@ export class RemoteHost {
           log.warn('Ignored a remote desktop port request that names no device')
           return
         }
-        const via = message.via === 'direct' ? 'direct' : 'relay'
+        const via = message.via === 'direct' ? 'direct' : message.via === 'p2p' ? 'p2p' : 'relay'
         const port = this.deps.openRemoteDesktopPort?.(device, via) ?? null
         const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }
         if (!host.post(answer, port ? [port] : [])) port?.close()
@@ -1741,7 +1772,7 @@ export class RemoteHost {
           log.warn('Ignored a malformed remote desktop lane port request')
           return
         }
-        const via = message.via === 'direct' ? 'direct' : 'relay'
+        const via = message.via === 'direct' ? 'direct' : message.via === 'p2p' ? 'p2p' : 'relay'
         const port =
           this.deps.openRemoteDesktopLanePort?.({
             device,

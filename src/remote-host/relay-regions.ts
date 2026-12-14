@@ -7,6 +7,7 @@
 // only with a relay token, which is all such a region ever gets.
 
 import path from 'node:path'
+import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
   RELAY_PROTOCOL,
@@ -931,8 +932,9 @@ export class RemoteRegions {
   }
 
   /** A peer to peer attempt ended, for the day's report. */
-  punched(opened: boolean): void {
-    this.stats.punched(opened)
+  punched(opened: boolean, reason?: P2pFailureReason): void {
+    if (!this.running || !this.options.relayOn()) return
+    this.stats.punched(opened, reason)
   }
 
   // The report.

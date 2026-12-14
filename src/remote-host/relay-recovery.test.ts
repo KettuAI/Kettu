@@ -102,7 +102,7 @@ async function setup(options?: { directAddr?: DirectAddress }) {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       changed: () => {},
       log,
@@ -419,7 +419,7 @@ describe('recovering an already-paired host via a new pairing link', () => {
         fetchInfo: t.relays.fetchInfo,
         accepted: (socket) =>
           void webSocketTransport(socket, true).then((transport) =>
-            freshServer.accept(transport, 'relay'),
+            freshServer.accept(transport, 'official-relay'),
           ),
         changed: () => {},
         log,

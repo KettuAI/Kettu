@@ -99,7 +99,7 @@ describe('P0 connection and relay fixes', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       changed: () => {},
       log,
@@ -210,7 +210,7 @@ describe('P0 connection and relay fixes', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       changed: () => {},
       log,
@@ -327,7 +327,7 @@ describe('P0 connection and relay fixes', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       profile: () =>
         discovery.on ? hostProfile(hostKey.publicKey, server.options.host.name, 'darwin') : null,
@@ -463,7 +463,7 @@ describe('P0 connection and relay fixes', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       profile: () =>
         discovery.on ? hostProfile(hostKey.publicKey, server.options.host.name, 'darwin') : null,

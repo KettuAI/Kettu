@@ -1967,6 +1967,22 @@ export function registerIpcHandlers({
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
   on('remote-desktop:connect', (event) => connectRemoteDesktop(event.sender))
+  on('remote-desktop:open-viewer', (event, sessionId, hostId, params) => {
+    if (
+      !Number.isSafeInteger(sessionId) ||
+      typeof hostId !== 'string' ||
+      hostId.trim().length === 0 ||
+      hostId.length > 128
+    ) {
+      return
+    }
+    remoteHost.openRemoteDesktopViewer(
+      event.sender,
+      sessionId as number,
+      hostId,
+      params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
+    )
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

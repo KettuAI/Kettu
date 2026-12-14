@@ -15,6 +15,7 @@ import { deviceName, type BrowserDevice } from '../device-name'
 import type { HostLink, LinkRoute } from '@shared/remote/link'
 import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
 import { readPairingLink } from '../pairing-controller'
+import { browserPeers } from '../peers'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
@@ -512,6 +513,9 @@ async function showApp(
       account: accountId,
       settings: base.settings,
       address: null,
+      peers: browserPeers(() => relays.stun()),
+      punched: (opened, reason) => relays.punched(opened, reason),
+      officialRelayOnly: true,
       storage: localStore(),
       forget: async (link) => {
         link.stop()

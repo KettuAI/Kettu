@@ -33,8 +33,8 @@ const forbiddenLocalOnly = (method: string): PortError => ({
   message: `Method "${method}" is only allowed locally on the host computer`,
 })
 
-const mainRelayRestricted = (): PortError =>
-  portError('restricted', 'remoteDesktop.mainRelayRestricted')
+const officialRelayRestricted = (): PortError =>
+  portError('restricted', 'remoteDesktop.officialRelayRestricted')
 
 function isRemoteDesktopFrameEvent(data: unknown): boolean {
   if (typeof data !== 'object' || data === null) return false
@@ -75,11 +75,13 @@ export function forRemoteDesktopChannel(data: unknown): unknown {
 
 export interface DeviceRemoteDesktopOptions {
   device: PortDevice
-  /** Current network path of the paired device's session (`direct` or `relay`). */
-  via(): 'direct' | 'relay'
-  /** True when the paired device's active connection runs over the official primary fallback relay. */
+  /** Current network path of the paired device's session (`direct`, `p2p`, or `relay`). */
+  via(): 'direct' | 'p2p' | 'relay'
+  /** True when the paired device's active connection runs over any official relay (primary or regional). */
+  viaOfficialRelay?: () => boolean
+  /** Legacy alias for `viaOfficialRelay`; kept for callers that only report the primary relay. */
   viaMainRelay?: () => boolean
-  open(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  open(device: PortDevice, via: 'direct' | 'p2p' | 'relay'): Promise<PortChannel | null>
   send(value: unknown): void
   log: LogFn
 }
@@ -93,14 +95,18 @@ export class DeviceRemoteDesktop {
 
   constructor(private readonly options: DeviceRemoteDesktopOptions) {}
 
+  private isOfficialRelay(): boolean {
+    return this.options.viaOfficialRelay?.() === true || this.options.viaMainRelay?.() === true
+  }
+
   request(request: Request): void {
     if (this.state === 'ended') return
     if (isRemoteDesktopLocalMethod(request.method)) {
       this.refuse(request.id, forbiddenLocalOnly(request.method))
       return
     }
-    if (request.method === 'remoteDesktop.open' && this.options.viaMainRelay?.() === true) {
-      this.refuse(request.id, mainRelayRestricted())
+    if (request.method === 'remoteDesktop.open' && this.isOfficialRelay()) {
+      this.refuse(request.id, officialRelayRestricted())
       return
     }
     if (this.queued.length + this.waiting.size >= MAX_WAITING) {
@@ -117,12 +123,17 @@ export class DeviceRemoteDesktop {
 
   /**
    * Stops any active or opening Remote Desktop session immediately when the paired device
-   * falls back onto the official primary fallback relay.
+   * moves onto any official relay (primary or regional).
    */
-  movedToMainRelay(): void {
+  movedToOfficialRelay(): void {
     if (this.state === 'open' || this.state === 'opening') {
-      this.close(mainRelayRestricted())
+      this.close(officialRelayRestricted())
     }
+  }
+
+  /** Legacy alias for `movedToOfficialRelay()`. */
+  movedToMainRelay(): void {
+    this.movedToOfficialRelay()
   }
 
   close(error: PortError | null): void {
@@ -157,7 +168,7 @@ export class DeviceRemoteDesktop {
       if ((type === 'response' || type === 'error') && typeof id === 'number') {
         this.waiting.delete(id)
       }
-      if (this.options.viaMainRelay?.() === true && isRemoteDesktopFrameEvent(data)) {
+      if (this.isOfficialRelay() && isRemoteDesktopFrameEvent(data)) {
         return
       }
       this.options.send(forRemoteDesktopChannel(data))
@@ -199,7 +210,7 @@ export class DeviceRemoteDesktop {
 
 export type OpenRemoteDesktopLanePort = (params: {
   device: PortDevice
-  via: 'direct' | 'relay'
+  via: 'direct' | 'p2p' | 'relay'
   channel: string
   meta?: Record<string, unknown>
 }) => Promise<PortChannel<RemoteDesktopLanePortMessage> | null>
@@ -214,13 +225,13 @@ export function bridgeRemoteDesktopDataLane(
   log: LogFn,
 ): () => void {
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
-    if (request.viaMainRelay === true) {
-      request.reject(mainRelayRestricted())
+    if (request.viaOfficialRelay === true || request.viaMainRelay === true) {
+      request.reject(officialRelayRestricted())
       return
     }
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
-      via: request.via,
+      via: request.acceptVia === 'p2p' ? 'p2p' : request.via,
       channel,
       ...(request.meta !== undefined ? { meta: request.meta } : {}),
     }).catch(() => null)
@@ -234,6 +245,16 @@ export function bridgeRemoteDesktopDataLane(
       let settled = false
       let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
       const pendingFromMain: Uint8Array[] = []
+      let lastReportedBucket = 0
+      const reportBackpressure = (): void => {
+        if (!request.bufferedBytes) return
+        const bufferedBytes = request.bufferedBytes()
+        const bucket = bufferedBytes === 0 ? 0 : Math.floor(bufferedBytes / 65_536) + 1
+        if (bucket !== lastReportedBucket) {
+          lastReportedBucket = bucket
+          port.send({ type: 'lane.backpressure', bufferedBytes })
+        }
+      }
 
       const done = (): void => {
         if (settled) return
@@ -275,7 +296,11 @@ export function bridgeRemoteDesktopDataLane(
 
         if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
           if (stream) {
-            void stream.write(msg.data).catch(() => {})
+            reportBackpressure()
+            void stream
+              .write(msg.data)
+              .then(() => reportBackpressure())
+              .catch(() => {})
           } else {
             pendingFromMain.push(msg.data)
           }

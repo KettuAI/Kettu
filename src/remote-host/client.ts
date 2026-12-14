@@ -16,7 +16,7 @@ import { PortRequestError } from '@shared/port-rpc'
 import { Acknowledger } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
-import { addressKey } from '@shared/remote/address'
+import { addressKey, isLocalHost } from '@shared/remote/address'
 import { deviceId, normalizeDeviceName, isDeviceModel } from '@shared/remote/device'
 import { startDeviceChannel, type DeviceChannel } from '@shared/remote/device-channel'
 import {
@@ -78,6 +78,19 @@ import {
   type SshRoute,
 } from '@shared/remote/hosts'
 import type { KeyPair } from '@shared/remote/noise'
+import {
+  isP2pMessage,
+  P2P_DATA_FEATURE,
+  P2P_DATA_LABEL,
+  P2P_FEATURE,
+  P2pBackoff,
+  P2pPunchError,
+  parseP2p,
+  PeerOffer,
+  type P2pFailureReason,
+  type PeerSystem,
+} from '@shared/remote/p2p'
+import type { Transport } from '@shared/remote/transport'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
@@ -143,10 +156,15 @@ import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
 import {
   ClientDataLanePool,
+  resolveDataLaneRelayPolicy,
+  stricterRelayPolicy,
   type ClientDataLane,
+  type DataLaneRelayPolicy,
+  type DataLaneRouteKind,
   type DialDataLaneOptions,
   type DialedDataLane,
   type OpenDataStreamOptions,
+  type OpenedDataStream,
 } from './data-lane'
 import {
   dial,
@@ -388,6 +406,10 @@ export interface HostClientOptions {
   connect?: Connect
   /** The relay; absent, hosts are reached directly alone. */
   relay?: RelayClient
+  /** WebRTC peer-to-peer backend for direct NAT traversal; null/absent disables P2P. */
+  peers?(): PeerSystem | null
+  /** Reports anonymous aggregate P2P punch outcomes for the daily relay report. */
+  punched?(opened: boolean, reason?: P2pFailureReason): void
   /** Initial client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
   relayPreference?: RelayPreference | string
   /** How long a try has to finish a handshake. */
@@ -760,6 +782,12 @@ class HostLink {
   private daemonAttachFailures = 0
   private daemonAttachNextAt = 0
   private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
+  /** Active P2P offers awaiting answers/candidates on this Control Lane session, keyed by offer id. */
+  private readonly p2pOffers = new Map<string, PeerOffer>()
+  /** Reusable established RTCPeerConnection for dual-channel (`kettu` / `kettu-data`) sharing. */
+  private activePeer: PeerOffer | null = null
+  /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
+  private readonly p2pBackoff: P2pBackoff
 
   constructor(
     private readonly client: HostClient,
@@ -785,6 +813,7 @@ class HostLink {
       waitingChanged: (waiting) => this.session?.setWaiting(waiting),
       log: client.options.log,
     })
+    this.p2pBackoff = new P2pBackoff(undefined, undefined, client.options.now ?? Date.now)
   }
 
   private get host(): KnownHost | null {
@@ -855,6 +884,7 @@ class HostLink {
    * one that is are compared again, its connection pinged so one that went is noticed soon.
    */
   wake(): void {
+    this.p2pBackoff.reset()
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
     session.pingNow()
@@ -1788,6 +1818,11 @@ class HostLink {
     }
     const value = message.value
     if (typeof value !== 'object' || value === null) return
+    if (isP2pMessage(value)) {
+      const signal = parseP2p(value)
+      if (signal) this.p2pOffers.get(signal.id)?.signal(signal)
+      return
+    }
     const { type, allowed } = value as { type?: unknown; allowed?: unknown }
     // The host moves to another relay: reached through that one from now on.
     if (type === 'relay') {
@@ -1931,9 +1966,135 @@ class HostLink {
     this.schedule(this.client.retryDelay(1))
   }
 
+  /** Returns live capability & route metadata for this host's Control Lane session. */
+  routeInfo(): {
+    online: boolean
+    supportsDataLane: boolean
+    supportsP2p: boolean
+    onOfficialRelay: boolean
+  } {
+    const session = this.session
+    const features = session?.welcome?.features ?? []
+    const onOfficialRelay =
+      session?.open === true &&
+      'relay' in session.via &&
+      !(session.via.own !== undefined
+        ? session.via.own
+        : this.client.ownRelayUrl(session.via.relay))
+    return {
+      online: session?.open === true,
+      supportsDataLane: features.includes(DATA_LANE_FEATURE),
+      supportsP2p: features.includes(P2P_DATA_FEATURE) || features.includes(P2P_FEATURE),
+      onOfficialRelay,
+    }
+  }
+
+  /**
+   * Opens a WebRTC `kettu-data` DataChannel transport to this host using encrypted signaling over
+   * the active Control Lane session. Reuses an established `RTCPeerConnection` when available
+   * (single-PC dual-channel) and enforces client backoff unless `bypassBackoff` is set.
+   */
+  async openP2pDataTransport(
+    signal: AbortSignal,
+    options?: { bypassBackoff?: boolean },
+  ): Promise<{ transport: Transport; retryAfterMs?: number }> {
+    const session = this.session
+    if (this.closed || !session?.open || !session.welcome) {
+      throw new P2pPunchError('closed', 'Host Control Lane session is offline')
+    }
+    const features = session.welcome.features
+    if (!features.includes(P2P_DATA_FEATURE) && !features.includes(P2P_FEATURE)) {
+      throw new P2pPunchError('unsupported', 'Host does not support WebRTC P2P')
+    }
+    const system = this.client.options.peers?.() ?? null
+    if (!system) {
+      throw new P2pPunchError('unsupported', 'Local WebRTC backend is unavailable')
+    }
+    if (signal.aborted) {
+      const error = new Error('P2P dial aborted')
+      error.name = 'AbortError'
+      throw error
+    }
+
+    // Single RTCPeerConnection dual-channel fast path: reuse open PC with 0 extra ICE!
+    if (this.activePeer?.isReusable) {
+      try {
+        const transport = await this.activePeer.openChannel(P2P_DATA_LABEL)
+        if (signal.aborted) {
+          transport.close()
+          const error = new Error('P2P dial aborted')
+          error.name = 'AbortError'
+          throw error
+        }
+        this.p2pBackoff.recordSuccess()
+        this.client.options.punched?.(true)
+        return { transport }
+      } catch {
+        this.activePeer = null
+      }
+    }
+
+    if (options?.bypassBackoff) {
+      this.p2pBackoff.reset()
+    } else if (!this.p2pBackoff.canAttempt()) {
+      const waitMs = this.p2pBackoff.retryAfterMs()
+      const err = new P2pPunchError('rate_limited', `P2P punch cooling down (${waitMs}ms)`)
+      throw Object.assign(err, { retryAfterMs: waitMs })
+    }
+
+    const offer = new PeerOffer({
+      system,
+      label: P2P_DATA_LABEL,
+      send: (message) => {
+        if (this.session === session && session.open) {
+          session.send(message)
+        }
+      },
+    })
+    this.p2pOffers.set(offer.id, offer)
+    const onAbort = (): void => {
+      offer.close()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      const transport = await offer.opened
+      if (signal.aborted) {
+        transport.close()
+        const error = new Error('P2P dial aborted')
+        error.name = 'AbortError'
+        throw error
+      }
+      this.activePeer = offer
+      this.p2pBackoff.recordSuccess()
+      this.client.options.punched?.(true)
+      return { transport }
+    } catch (error) {
+      if (signal.aborted) {
+        const abortErr = new Error('P2P dial aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+      const reason: P2pFailureReason = error instanceof P2pPunchError ? error.reason : 'ice_failed'
+      this.p2pBackoff.recordFailure(reason)
+      this.client.options.punched?.(false, reason)
+      throw error instanceof P2pPunchError ? error : new P2pPunchError(reason)
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      this.p2pOffers.delete(offer.id)
+    }
+  }
+
+  private closeP2pOffers(): void {
+    for (const offer of [...this.p2pOffers.values()]) offer.close()
+    this.p2pOffers.clear()
+    this.activePeer = null
+  }
+
   /** The host's session is gone, or no longer to be resumed: main's port for it closes. */
   private lose(): void {
     this.closeAsides()
+    this.closeP2pOffers()
     this.sessions++
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
@@ -1984,6 +2145,7 @@ class HostLink {
       ...(terminal ? { terminal: true as const } : {}),
       ...(features && features.length > 0 ? { features: [...features] } : {}),
     }
+    if ('peer' in via) return { state: 'online', peer: true, ...allowed }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
     const own = via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay)
     if (own) {
@@ -2022,6 +2184,7 @@ function relayViaOf(joined: { relay: string; own?: boolean }): Via {
 }
 
 function viaOf(connection: Extract<HostConnection, { state: 'online' }>): Via {
+  if ('peer' in connection) return { peer: true }
   return 'relay' in connection ? { relay: connection.relay } : { address: connection.address }
 }
 
@@ -4473,11 +4636,47 @@ export class HostClient {
     meta?: Record<string, unknown>,
     options?: OpenDataStreamOptions,
   ): Promise<MuxStream> {
-    const disallowMainRelay = options?.disallowMainRelay ?? disallowsMainOfficialRelay(target)
+    const targetPolicy = dataLaneRelayPolicy(target)
+    const optionPolicy = resolveDataLaneRelayPolicy(options)
+    const relayPolicy = stricterRelayPolicy(targetPolicy, optionPolicy)
     return this.dataLanes.openDataStream(hostId, target, meta, {
       ...options,
-      disallowMainRelay,
+      relayPolicy,
     })
+  }
+
+  /** Opens a Data Lane logical stream and returns both the stream and its active lane metadata. */
+  openDataStreamWithLane(
+    hostId: string,
+    target: LaneTarget,
+    meta?: Record<string, unknown>,
+    options?: OpenDataStreamOptions,
+  ): Promise<OpenedDataStream> {
+    const targetPolicy = dataLaneRelayPolicy(target)
+    const optionPolicy = resolveDataLaneRelayPolicy(options)
+    const relayPolicy = stricterRelayPolicy(targetPolicy, optionPolicy)
+    return this.dataLanes.openDataStreamWithLane(hostId, target, meta, {
+      ...options,
+      relayPolicy,
+    })
+  }
+
+  /** Returns live Control Lane route & feature metadata for a known host. */
+  hostRouteInfo(hostId: string): {
+    online: boolean
+    supportsDataLane: boolean
+    supportsP2p: boolean
+    onOfficialRelay: boolean
+  } {
+    const link = this.links.get(hostId)
+    return (
+      link?.routeInfo() ?? {
+        online: false,
+        supportsDataLane: false,
+        supportsP2p: false,
+        onOfficialRelay: false,
+      }
+    )
   }
 
   /** 返回指定主机当前活跃的客户端数据面连接（未建立或已排空时返回 null）。 */
@@ -4552,18 +4751,23 @@ export class HostClient {
     relay: HostRelay | undefined,
     hostId: string,
     drained: RegionDrained,
-    options?: { allowMainRelay?: boolean },
-  ): RelayRoute | RelayProblem | 'main_relay_restricted' | null {
+    options?: { relayPolicy?: DataLaneRelayPolicy },
+  ): RelayRoute | RelayProblem | 'main_relay_restricted' | 'official_relay_restricted' | null {
     const client = this.options.relay
     if (!relay || !client) return null
-    const allowMainRelay = options?.allowMainRelay ?? true
+    const relayPolicy = options?.relayPolicy ?? 'any'
+    const allowOfficialRelay = relayPolicy !== 'no-official'
+    const allowMainRelay = relayPolicy === 'any'
     const own = this.ownRelayFor(relay, hostId, client.main)
     const token = client.token()
     const hasOfficial = relay.urls.some((url) => trustedRelay(url, client.main))
     const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null; bulk: boolean }[] = []
     let excludedMainRelay = false
+    let excludedOfficialRelay = false
 
-    if (token && hasOfficial) {
+    if (hasOfficial && !allowOfficialRelay) {
+      excludedOfficialRelay = true
+    } else if (token && hasOfficial) {
       const seen = new Set<string>()
       const addOfficial = (region: {
         url: string
@@ -4612,6 +4816,7 @@ export class HostClient {
       ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
       : null
     if (!ownEndpoint && officialEndpoints.length === 0) {
+      if (excludedOfficialRelay) return 'official_relay_restricted'
       if (!token && hasOfficial) return 'signed_out'
       if (!allowMainRelay && excludedMainRelay) return 'main_relay_restricted'
       return null
@@ -4698,21 +4903,177 @@ export class HostClient {
       for (const listener of [...drainListeners]) listener()
     }
 
-    const allowMainRelay = dialOptions?.allowMainRelay ?? true
+    const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const hello: Hello = { ...this.hello(), role: 'data' }
     const route = host.ssh ?? null
     const forward = route ? new SshForward(this.ssh, route) : null
     const rawRelay = route
       ? null
-      : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { allowMainRelay })
+      : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
     const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    const link = this.links.get(hostId) ?? null
+    const linkInfo = link?.routeInfo() ?? null
+    const canTryP2p =
+      !route &&
+      relayPolicy === 'no-official' &&
+      link !== null &&
+      linkInfo !== null &&
+      linkInfo.online &&
+      linkInfo.supportsP2p &&
+      (this.options.peers?.() ?? null) !== null
+
+    const finishLane = async (channel: DeviceChannel, via: Via): Promise<DialedDataLane> => {
+      const viaOfficialRelay = 'relay' in via && !via.own
+      const viaMainRelay = viaOfficialRelay && this.isMainOfficialRelay(via.relay)
+      if (relayPolicy === 'no-official' && viaOfficialRelay) {
+        channel.close()
+        throw new PortRequestError({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: { officialRelayRestricted: true, p2pReason: 'unsupported' },
+        })
+      }
+      if (relayPolicy === 'no-main' && viaMainRelay) {
+        channel.close()
+        throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
+      }
+
+      let welcome: Welcome
+      try {
+        welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, signal)
+      } catch (error) {
+        channel.close()
+        throw error
+      }
+
+      if (!welcome.features.includes(DATA_LANE_FEATURE)) {
+        channel.close()
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: `Host ${hostId} does not support data lanes`,
+        })
+      }
+
+      const rateLimited =
+        viaOfficialRelay && 'relay' in via && !this.isBulkOfficialRelay(via.relay, hostId)
+      const routeKind: DataLaneRouteKind = route
+        ? 'ssh'
+        : 'peer' in via
+          ? 'p2p'
+          : 'relay' in via
+            ? via.own
+              ? 'own-relay'
+              : viaMainRelay
+                ? 'main-relay'
+                : 'official-relay'
+            : isLocalHost(via.address.host)
+              ? 'lan-direct'
+              : 'direct'
+
+      return {
+        channel,
+        via,
+        viaOfficialRelay,
+        viaMainRelay,
+        routeKind,
+        welcome,
+        rateLimited,
+        alreadyDrained,
+        onDrained: (listener) => {
+          drainListeners.add(listener)
+          return () => {
+            drainListeners.delete(listener)
+          }
+        },
+      }
+    }
+
+    const tryP2pDataLane = async (): Promise<DialedDataLane> => {
+      if (!link || !canTryP2p) {
+        throw new PortRequestError({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: {
+            officialRelayRestricted: true,
+            p2pReason: linkInfo?.online ? 'unsupported' : 'closed',
+          },
+        })
+      }
+      let transport: Transport
+      try {
+        ;({ transport } = await link.openP2pDataTransport(signal, {
+          bypassBackoff: dialOptions?.bypassP2pBackoff,
+        }))
+      } catch (error) {
+        if (signal.aborted) {
+          const abortErr = new Error('Data lane dial aborted')
+          abortErr.name = 'AbortError'
+          throw abortErr
+        }
+        const p2pReason: P2pFailureReason =
+          error instanceof P2pPunchError ? error.reason : 'ice_failed'
+        const retryAfterMs = (error as { retryAfterMs?: number } | null)?.retryAfterMs
+        throw new PortRequestError({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: {
+            officialRelayRestricted: true,
+            p2pReason,
+            ...(typeof retryAfterMs === 'number' && retryAfterMs > 0 ? { retryAfterMs } : {}),
+          },
+        })
+      }
+
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onAbort = (): void => transport.close()
+      signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        timer = setTimeout(() => transport.close(), this.timeoutMs)
+        const { opened } = await startDeviceChannel({
+          transport,
+          hostKey,
+          key: this.options.key,
+          hello: null,
+        })
+        const channel = await opened
+        clearTimeout(timer)
+        timer = undefined
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) {
+          channel.close()
+          const abortErr = new Error('Data lane dial aborted')
+          abortErr.name = 'AbortError'
+          throw abortErr
+        }
+        channel.send(hello).catch(() => channel.close())
+        return await finishLane(channel, { peer: true })
+      } catch (error) {
+        if (timer) clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        transport.close()
+        if (error instanceof PortRequestError || (error as Error)?.name === 'AbortError') {
+          throw error
+        }
+        throw new PortRequestError({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: { officialRelayRestricted: true, p2pReason: 'ice_failed' },
+        })
+      }
+    }
 
     if (addresses.length === 0 && rawRelay === 'main_relay_restricted') {
       throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
     }
+    if (addresses.length === 0 && rawRelay === 'official_relay_restricted') {
+      return tryP2pDataLane()
+    }
 
     let connectFn: Connect = forward?.connect ?? this.connect
     let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
+
+    const directTimeoutMs =
+      !route && !relayFn && canTryP2p && linkInfo?.onOfficialRelay
+        ? Math.min(this.timeoutMs, 1_500)
+        : route
+          ? this.sshTimeoutMs
+          : this.timeoutMs
 
     // 当同时存在直连地址与中继时，给直连一段优先窗口：局域网直连直接胜出且不触碰中继；
     // 若全部直连迅速失败则 0ms 立即启动中继，若直连无响应则在优先窗口后并发竞速。
@@ -4749,7 +5110,7 @@ export class HostClient {
       start: (transport) =>
         startDeviceChannel({ transport, hostKey, key: this.options.key, hello: null }),
       hello,
-      timeoutMs: route ? this.sshTimeoutMs : this.timeoutMs,
+      timeoutMs: directTimeoutMs,
       signal,
     })
 
@@ -4765,6 +5126,12 @@ export class HostClient {
       })
     }
     if (result.kind !== 'open') {
+      if (
+        relayPolicy === 'no-official' &&
+        (canTryP2p || rawRelay === 'official_relay_restricted')
+      ) {
+        return tryP2pDataLane()
+      }
       if (rawRelay === 'main_relay_restricted') {
         throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
       }
@@ -4777,48 +5144,7 @@ export class HostClient {
       })
     }
 
-    const viaMainRelay =
-      'relay' in result.via && !result.via.own && this.isMainOfficialRelay(result.via.relay)
-    if (!allowMainRelay && viaMainRelay) {
-      result.channel.close()
-      throw new PortRequestError(portError('restricted', 'remoteDesktop.mainRelayRestricted'))
-    }
-
-    let welcome: Welcome
-    try {
-      welcome = await waitDataLaneWelcome(result.channel, WELCOME_TIMEOUT_MS, signal)
-    } catch (error) {
-      result.channel.close()
-      throw error
-    }
-
-    if (!welcome.features.includes(DATA_LANE_FEATURE)) {
-      result.channel.close()
-      throw new PortRequestError({
-        code: 'unavailable',
-        message: `Host ${hostId} does not support data lanes`,
-      })
-    }
-
-    const rateLimited =
-      'relay' in result.via &&
-      !result.via.own &&
-      !this.isBulkOfficialRelay(result.via.relay, hostId)
-
-    return {
-      channel: result.channel,
-      via: result.via,
-      viaMainRelay,
-      welcome,
-      rateLimited,
-      alreadyDrained,
-      onDrained: (listener) => {
-        drainListeners.add(listener)
-        return () => {
-          drainListeners.delete(listener)
-        }
-      },
-    }
+    return finishLane(result.channel, result.via)
   }
 
   /** A pairing's welcomed session becomes its host's connection. */
@@ -5009,9 +5335,20 @@ function waitDataLaneWelcome(
 }
 
 /**
+ * Returns the relay restriction policy for a Data Lane target.
+ * `sh.kettu.remote-desktop` is hard-banned from all official relays (`'no-official'`).
+ */
+export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
+  if (target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID) {
+    return 'no-official'
+  }
+  return 'any'
+}
+
+/**
  * Returns true when a Data Lane target must never traverse the official primary fallback relay
  * (continuous video streaming targets such as `sh.kettu.remote-desktop`).
  */
 export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
-  return target.kind === 'plugin' && target.pluginId === REMOTE_DESKTOP_PLUGIN_ID
+  return dataLaneRelayPolicy(target) !== 'any'
 }
