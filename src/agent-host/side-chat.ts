@@ -82,11 +82,12 @@ export const SIDE_INSTRUCTIONS = [
     'interrupted, or an approval it shows as aborted, may be running on or waiting, whatever an ' +
     'interruption marker says. Never run again a command or tool call that the history shows, ' +
     'finished or interrupted: the session is running or waiting on it, and its result will not ' +
-    'come from you. Run a command only to read something new, and answer from the history when ' +
-    'it already says.',
-  'Answer it directly and briefly. Do not modify files, git state or any other state, do not ' +
-    'start or message subagents or sessions, and do not call Kettu tools. If answering needs more ' +
-    'than reading, say so and suggest asking in the main conversation.',
+    'come from you. Answer from the history when it already says; use only read-only file, ' +
+    'search, or web-search tools when you need to look something up.',
+  'Answer it directly and briefly. Do not run shell commands, call MCP or Kettu tools, modify ' +
+    'files, git state or any other state, or start or message subagents or sessions. If ' +
+    'answering requires running commands, calling external or MCP tools, or making changes, ' +
+    'reply in plain text explaining that limitation and suggest asking in the main conversation.',
 ].join('\n')
 
 /** The whole prompt of a fork of the session: what it is for, then the turn. */

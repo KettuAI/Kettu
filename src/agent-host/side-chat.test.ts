@@ -4,6 +4,7 @@ import type { PromptBlock, PromptImageBlock } from './connection'
 import type { HiddenRuntime } from './reports'
 import {
   NATIVE_SIDE_BOUNDARY,
+  SIDE_INSTRUCTIONS,
   SIDE_QUEUE_MAX,
   SideChatQueue,
   SideChatQueueFullError,
@@ -13,6 +14,7 @@ import {
   effortOf,
   entryQuestionText,
   fastOf,
+  forkPrompt,
   nativeSidePrompt,
   sideHistory,
   sideOverridesDiffer,
@@ -828,5 +830,15 @@ describe('side-chat model, effort and fast overrides', () => {
     expect(parsed?.entries[1]?.model).toBeUndefined()
     expect(parsed?.entries[1]?.effort).toBeUndefined()
     expect(parsed?.entries[1]?.fast).toBeUndefined()
+  })
+
+  it('aligns SIDE_INSTRUCTIONS with read-only hidden permissions and forbids shell/MCP execution (#5722)', () => {
+    expect(SIDE_INSTRUCTIONS).not.toContain('Run a command only')
+    expect(SIDE_INSTRUCTIONS).toContain('Do not run shell commands')
+    expect(SIDE_INSTRUCTIONS).toContain('MCP')
+    expect(SIDE_INSTRUCTIONS).toContain('main conversation')
+    const built = forkPrompt({ question: 'Check https://example.com/issue/1', history: [] })
+    expect(built).toContain(SIDE_INSTRUCTIONS)
+    expect(built).toContain('Check https://example.com/issue/1')
   })
 })
