@@ -16,6 +16,9 @@ import {
 } from "react";
 import { nextModelPickerFillState, type ModelPickerFillState } from "@shared/model-picker-fill";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
+import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
@@ -835,6 +838,17 @@ export function ModelPicker({
 
   // Near the edge of the screen the menu slides in just enough to stay whole
   const popRef = useRef<HTMLDivElement>(null);
+  const protectedContainer = useProtectedContainer();
+  const ownerModalId = useHostModalLayerId();
+  const useTopLayer = protectedContainer === null;
+  const [layerId] = useState(() => nextTopLayerId("model-picker"));
+  const topLayerActiveRef = useRef(false);
+  const [anchorPos, setAnchorPos] = useState<{
+    top: string;
+    bottom: string;
+    left: string;
+    right: string;
+  } | null>(null);
   const openMinHeightRef = useRef(0);
   const baselineHeightRef = useRef(0);
   const [shift, setShift] = useState(0);
@@ -855,6 +869,37 @@ export function ModelPicker({
     return () => window.clearTimeout(timer);
   }, [glowId]);
   const [flySide, setFlySide] = useState<"right" | "left">("right");
+
+  // Kettu: promote into the controlled host Top Layer while open (and through its close
+  // transition) so the menu cleanly covers inline protected approval cards with zero idle exposure.
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!useTopLayer || !pop) return;
+    if (isOpen) {
+      topLayerActiveRef.current = true;
+      activateTopLayer({ id: layerId, element: pop, tier: "popover", ownerId: ownerModalId });
+      return;
+    }
+    if (!topLayerActiveRef.current) return;
+    const timer = window.setTimeout(
+      () => {
+        topLayerActiveRef.current = false;
+        deactivateTopLayer(layerId);
+        setAnchorPos(null);
+      },
+      reduced() ? 0 : 240,
+    );
+    return () => window.clearTimeout(timer);
+  }, [useTopLayer, isOpen, layerId, ownerModalId]);
+  useEffect(
+    () => () => {
+      if (topLayerActiveRef.current) {
+        topLayerActiveRef.current = false;
+        deactivateTopLayer(layerId);
+      }
+    },
+    [layerId],
+  );
 
   // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
   const hasRail = Boolean(rail);
@@ -951,11 +996,39 @@ export function ModelPicker({
       setShift(next);
       // The More models card (260px) goes right of the menu when it fits, else left; its row's chevron points there
       setFlySide(flySideFor(left + next, left + next + width, start, end, 260));
+      if (useTopLayer) {
+        const vw = document.documentElement.clientWidth || window.innerWidth;
+        const vh = document.documentElement.clientHeight || window.innerHeight;
+        const nextPos = {
+          top: placed === "bottom" ? `${trigger.bottom + 6}px` : "auto",
+          bottom: placed === "top" ? `${vh - trigger.top + 6}px` : "auto",
+          left: align === "start" ? `${trigger.left}px` : "auto",
+          right: align === "end" ? `${vw - trigger.right}px` : "auto",
+        };
+        setAnchorPos((prev) =>
+          prev &&
+          prev.top === nextPos.top &&
+          prev.bottom === nextPos.bottom &&
+          prev.left === nextPos.left &&
+          prev.right === nextPos.right
+            ? prev
+            : nextPos,
+        );
+      }
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && popRef.current?.contains(target)) return;
+      measure();
     };
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [isOpen, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
+    if (useTopLayer) window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
 
   // Kettu: glide the trigger to its new width when a pick changes what it shows
   const lastTriggerWidthRef = useRef(0);
@@ -1508,12 +1581,18 @@ export function ModelPicker({
       <div
         id={`${uid}-menu`}
         ref={popRef}
+        popover={useTopLayer ? "manual" : undefined}
+        data-kettu-top-layer={useTopLayer ? "popover" : undefined}
         className="ui-mdpc__pop"
         data-overlay-layer={isOpen ? "" : undefined}
         data-tight={room ? "" : undefined}
         style={
-          shift || lift || room
-            ? ({ ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}), ...(room ? { "--ui-mdpc-room": `${room}px` } : {}) } as CSSProperties)
+          (useTopLayer && anchorPos) || shift || lift || room
+            ? ({
+                ...(useTopLayer && anchorPos ? anchorPos : {}),
+                ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}),
+                ...(room ? { "--ui-mdpc-room": `${room}px` } : {}),
+              } as CSSProperties)
             : undefined
         }
         role="dialog"
@@ -2011,6 +2090,8 @@ const css = /* css */ `
 .ui-mdpc[data-side="top"] .ui-mdpc__pop { top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; transform: translateY(4px) scale(0.96); }
 .ui-mdpc[data-side="top"][data-align="end"] .ui-mdpc__pop { transform-origin: bottom right; }
 .ui-mdpc[data-open] .ui-mdpc__pop { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease, transform 320ms var(--ui-mdpc-ease), visibility 0s; }
+:where(.ui-mdpc__pop[popover]) { inset: auto; margin: 0; padding: 0; border: 0; overflow: visible; color: inherit; max-width: none; }
+.ui-mdpc__pop[popover]:popover-open { position: fixed; }
 
 .ui-mdpc__card { padding: 4px; }
 .ui-mdpc__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 28px; padding: 4px 8px 0; font-size: 10px; font-weight: 500; line-height: 16px; letter-spacing: 0.5px; text-transform: uppercase; color: var(--ui-mdpc-muted); }

@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { cn } from 'cn'
 import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -26,14 +27,16 @@ function ContextMenu({
   )
 }
 
-function ContextMenuPortal({ container, ...props }: ContextMenuPrimitive.Portal.Props) {
+function ContextMenuPortal({ container, children, ...props }: ContextMenuPrimitive.Portal.Props) {
   const protectedContainer = useProtectedContainer()
   return (
     <ContextMenuPrimitive.Portal
       data-slot="context-menu-portal"
       container={container ?? protectedContainer ?? undefined}
       {...props}
-    />
+    >
+      {container === undefined ? <HostPopoverTopLayer>{children}</HostPopoverTopLayer> : children}
+    </ContextMenuPrimitive.Portal>
   )
 }
 
@@ -60,27 +63,29 @@ function ContextMenuContent({
   const protectedContainer = useProtectedContainer()
   return (
     <ContextMenuPrimitive.Portal container={protectedContainer ?? undefined}>
-      <ContextMenuPrimitive.Positioner
-        className="isolate z-(--layer-menu) outline-none app-region-no-drag"
-        align={align}
-        alignOffset={alignOffset}
-        side={side}
-        sideOffset={sideOffset}
-      >
-        <ContextMenuPrimitive.Popup
-          data-slot="context-menu-content"
-          data-kettu-slot="popover"
-          data-overlay-layer=""
-          className={cn(
-            'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-            className,
-          )}
-          {...props}
+      <HostPopoverTopLayer>
+        <ContextMenuPrimitive.Positioner
+          className="isolate z-(--layer-menu) outline-none app-region-no-drag"
+          align={align}
+          alignOffset={alignOffset}
+          side={side}
+          sideOffset={sideOffset}
         >
-          <GlideHighlight />
-          {children}
-        </ContextMenuPrimitive.Popup>
-      </ContextMenuPrimitive.Positioner>
+          <ContextMenuPrimitive.Popup
+            data-slot="context-menu-content"
+            data-kettu-slot="popover"
+            data-overlay-layer=""
+            className={cn(
+              'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              className,
+            )}
+            {...props}
+          >
+            <GlideHighlight />
+            {children}
+          </ContextMenuPrimitive.Popup>
+        </ContextMenuPrimitive.Positioner>
+      </HostPopoverTopLayer>
     </ContextMenuPrimitive.Portal>
   )
 }

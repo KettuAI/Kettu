@@ -73,6 +73,9 @@ import { useBackLayer } from "@renderer/stores/back-layers";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
+import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
+import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
 /*
  * App Shell – the frame every affectUI screen sits in, in a single file.
@@ -1547,8 +1550,23 @@ export function Popover({
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const protectedContainer = useProtectedContainer();
+  const ownerModalId = useHostModalLayerId();
+  const useTopLayer = protectedContainer === null;
+  const [layerId] = useState(() => nextTopLayerId("as-popover"));
   const [place, setPlace] = useState({ side, align });
   useBackLayer(open, onClose);
+
+  // Promote into the controlled host Top Layer while open so popovers stack cleanly above
+  // inline protected surfaces and inside modals stay above their owning dialog.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!useTopLayer || !open || !el) return;
+    activateTopLayer({ id: layerId, element: el, tier: "popover", ownerId: ownerModalId });
+    return () => {
+      deactivateTopLayer(layerId);
+    };
+  }, [useTopLayer, open, layerId, ownerModalId]);
 
   // Mark enclosing virtualized thread items while a popover is open so paint containment lifts
   // without relying on a per-item `:has(.ui-as-popover)` selector across heavy thread subtrees.
@@ -1682,7 +1700,16 @@ export function Popover({
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div ref={ref} data-overlay-layer="" className={["ui-as-popover", className].filter(Boolean).join(" ")} data-align={place.align} data-side={place.side} role="dialog">
+    <div
+      ref={ref}
+      popover={useTopLayer ? "manual" : undefined}
+      data-kettu-top-layer={useTopLayer ? "popover" : undefined}
+      data-overlay-layer=""
+      className={["ui-as-popover", className].filter(Boolean).join(" ")}
+      data-align={place.align}
+      data-side={place.side}
+      role="dialog"
+    >
       {children}
     </div>
   );
@@ -3720,6 +3747,8 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-popover[data-side="top"] { top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; animation-name: ui-as-popover-up; }
 .ui-as-popover[data-side="top"][data-align="end"] { transform-origin: bottom right; }
 .ui-as-popover[data-side="right"] { top: auto; bottom: 0; left: calc(100% + 12px); transform-origin: bottom left; }
+:where(.ui-as-popover[popover]) { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; max-width: none; }
+.ui-as-popover[popover]:popover-open { position: fixed; }
 .ui-as-popover[data-overflow]:not(:has(> .ui-as-menu__list, .ui-pmc)) { overflow-y: auto; overscroll-behavior: contain; }
 /* ProfileMenu scrolls its own card when constrained so its flyout side submenu (.ui-pmc__side) stays unclipped */
 .ui-as-popover[data-overflow] .ui-pmc__card { max-height: var(--as-popover-max-h); overflow-y: auto; overscroll-behavior: contain; }

@@ -114,12 +114,29 @@ export function resolvePopoverClipAncestors(el: HTMLElement): HTMLElement[] {
   return ancestors
 }
 
+function isTopLayerPopover(el: HTMLElement): boolean {
+  if (!el.hasAttribute('popover')) return false
+  try {
+    return typeof el.matches === 'function' && el.matches(':popover-open')
+  } catch {
+    return false
+  }
+}
+
+function viewportRect(): PopoverRect {
+  const width = document.documentElement.clientWidth || window.innerWidth
+  const height = document.documentElement.clientHeight || window.innerHeight
+  return { top: 0, right: width, bottom: height, left: 0 }
+}
+
 /**
  * Computes the intersection of the viewport and every box-generating ancestor that clips or bounds
  * `el`. Ancestors with `display: contents` generate no box and are skipped so an `overflow` style
- * on them never collapses the clip box to 0×0.
+ * on them never collapses the clip box to 0×0. Open top-layer popovers escape ancestor overflow
+ * clipping and are bounded only by the viewport.
  */
 export function resolvePopoverClipBox(el: HTMLElement): PopoverRect {
+  if (isTopLayerPopover(el)) return viewportRect()
   let box: PopoverRect = { top: 0, right: window.innerWidth, bottom: window.innerHeight, left: 0 }
   for (let node = el.parentElement; node; node = node.parentElement) {
     if (node === document.body || node === document.documentElement) continue
@@ -392,10 +409,15 @@ export function applyPopoverLayout(
   el.style.removeProperty('--as-popover-max-h')
   el.removeAttribute('data-overflow')
 
-  const box = resolvePopoverClipBox(el)
+  const topLayer = isTopLayerPopover(el)
+  const box = topLayer ? viewportRect() : resolvePopoverClipBox(el)
   const anchorRect = anchor.getBoundingClientRect()
-  const scaleX = anchor.offsetWidth > 0 ? anchorRect.width / anchor.offsetWidth : 1
-  const scaleY = anchor.offsetHeight > 0 ? anchorRect.height / anchor.offsetHeight : 1
+  const scaleX = topLayer ? 1 : anchor.offsetWidth > 0 ? anchorRect.width / anchor.offsetWidth : 1
+  const scaleY = topLayer
+    ? 1
+    : anchor.offsetHeight > 0
+      ? anchorRect.height / anchor.offsetHeight
+      : 1
   const elRect = el.getBoundingClientRect()
   const contentWidth = el.offsetWidth || (scaleX > 0 ? elRect.width / scaleX : elRect.width)
   const contentHeight = el.offsetHeight || (scaleY > 0 ? elRect.height / scaleY : elRect.height)
@@ -424,6 +446,30 @@ export function applyPopoverLayout(
     el.style.setProperty('--as-popover-max-h', `${layout.maxHeight}px`)
   }
   el.toggleAttribute('data-overflow', layout.overflow)
+
+  if (topLayer) {
+    if (layout.side === 'right') {
+      el.style.top = 'auto'
+      el.style.bottom = `${box.bottom - anchorRect.bottom}px`
+      el.style.left = `${anchorRect.right + POPOVER_RIGHT_GAP}px`
+      el.style.right = 'auto'
+    } else {
+      if (layout.side === 'top') {
+        el.style.top = 'auto'
+        el.style.bottom = `${box.bottom - anchorRect.top + POPOVER_GAP}px`
+      } else {
+        el.style.top = `${anchorRect.bottom + POPOVER_GAP}px`
+        el.style.bottom = 'auto'
+      }
+      if (layout.align === 'end') {
+        el.style.left = 'auto'
+        el.style.right = `${box.right - anchorRect.right}px`
+      } else {
+        el.style.left = `${anchorRect.left}px`
+        el.style.right = 'auto'
+      }
+    }
+  }
 
   // Classic scrollbars can slightly widen a constrained menu; re-check horizontal offset after clamping.
   let dx = layout.dx

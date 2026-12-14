@@ -430,6 +430,106 @@ export function isValidSshPort(port: number): boolean {
   return Number.isSafeInteger(port) && port >= 1 && port <= MAX_SSH_PORT_NUMBER
 }
 
+export type SshManualServerField = 'alias' | 'host' | 'username' | 'port' | 'jump'
+
+export type SshManualServerValidationError =
+  | { field: 'alias'; code: SshAliasError | 'duplicate' }
+  | { field: 'host'; code: 'invalidHost' }
+  | { field: 'username'; code: 'invalidUsername' }
+  | { field: 'port'; code: 'invalidPort' }
+  | { field: 'jump'; code: 'invalidJump'; message: string }
+
+export interface SshManualServerDraft {
+  alias: string
+  host: string
+  username: string
+  port: string
+  jumpServerId?: string | null
+}
+
+export type SshManualServerValidationResult =
+  | {
+      ok: true
+      alias: string
+      host: string
+      username: string
+      port: number
+      jumpServerId: string | null
+    }
+  | {
+      ok: false
+      error: SshManualServerValidationError
+    }
+
+const DIGITS_ONLY_RE = /^\d+$/
+const ELECTRON_IPC_ERROR_PREFIX_RE =
+  /^Error invoking remote method ['"][^'"]+['"]:\s*(?:[A-Za-z]*Error:\s*)?/
+
+/**
+ * Validates manually entered SSH server fields before invoking IPC so dialog forms can display
+ * field-specific inline errors rather than failing opaquely after submission.
+ */
+export function validateManualSshServerInput(
+  draft: SshManualServerDraft,
+  existingServers: readonly ManagedSshServer[],
+  options?: { editingServerId?: string },
+): SshManualServerValidationResult {
+  const alias = draft.alias.trim()
+  const aliasError = validateSshAlias(alias)
+  if (aliasError) {
+    return { ok: false, error: { field: 'alias', code: aliasError } }
+  }
+
+  const editingServerId = options?.editingServerId
+  const lowerAlias = alias.toLowerCase()
+  const duplicate = existingServers.some(
+    (s) => !s.deletedAt && s.id !== editingServerId && s.alias.toLowerCase() === lowerAlias,
+  )
+  if (duplicate) {
+    return { ok: false, error: { field: 'alias', code: 'duplicate' } }
+  }
+
+  const host = draft.host.trim()
+  if (!isValidSshHost(host)) {
+    return { ok: false, error: { field: 'host', code: 'invalidHost' } }
+  }
+
+  const username = draft.username.trim()
+  if (!isValidSshUsername(username)) {
+    return { ok: false, error: { field: 'username', code: 'invalidUsername' } }
+  }
+
+  const rawPort = draft.port.trim()
+  let port = 22
+  if (rawPort.length > 0) {
+    if (!DIGITS_ONLY_RE.test(rawPort)) {
+      return { ok: false, error: { field: 'port', code: 'invalidPort' } }
+    }
+    const parsedPort = Number(rawPort)
+    if (!isValidSshPort(parsedPort)) {
+      return { ok: false, error: { field: 'port', code: 'invalidPort' } }
+    }
+    port = parsedPort
+  }
+
+  const jumpServerId = draft.jumpServerId?.trim() || null
+  if (jumpServerId) {
+    const jumpError = validateJumpChain(existingServers, editingServerId, jumpServerId)
+    if (jumpError) {
+      return { ok: false, error: { field: 'jump', code: 'invalidJump', message: jumpError } }
+    }
+  }
+
+  return { ok: true, alias, host, username, port, jumpServerId }
+}
+
+/** Formats an IPC or validation failure into a clean user-facing error message inside SSH dialogs. */
+export function formatSshDialogError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const cleaned = raw.replace(ELECTRON_IPC_ERROR_PREFIX_RE, '').trim()
+  return cleaned || raw.trim()
+}
+
 /** 允许转发的远端回环主机白名单，严格防止通过 SSH 端口转发穿透远端内网其他主机。 */
 export type SshForwardRemoteHost = '127.0.0.1' | '::1' | 'localhost'
 

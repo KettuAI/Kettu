@@ -34,6 +34,7 @@ interface MirrorEntry {
 
 const mirrors = new Set<MirrorEntry>()
 const registeredSurfaces = new Set<RegisteredProtectedSurface>()
+const overlayShadowRoots = new Set<ShadowRoot>()
 const overlayListeners = new Set<() => void>()
 
 let headObserver: MutationObserver | null = null
@@ -425,11 +426,26 @@ export function queryProtectedEntryControl(
   return null
 }
 
+// Tracks non-trust overlay shadow roots (such as Toaster) so browser overlay cover checks pierce them.
+export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
+  overlayShadowRoots.add(shadowRoot)
+  notifyOverlayListeners()
+  return () => {
+    overlayShadowRoots.delete(shadowRoot)
+    notifyOverlayListeners()
+  }
+}
+
 export function queryProtectedOverlayLayers(selector: string): Element[] {
   const result: Element[] = []
   for (const surface of registeredSurfaces) {
     if (surface.mode !== 'overlay') continue
     for (const el of surface.shadowRoot.querySelectorAll(selector)) {
+      result.push(el)
+    }
+  }
+  for (const shadowRoot of overlayShadowRoots) {
+    for (const el of shadowRoot.querySelectorAll(selector)) {
       result.push(el)
     }
   }

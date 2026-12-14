@@ -12,6 +12,7 @@ import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useToastFloor } from '@renderer/components/ui/toast'
+import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
@@ -121,8 +122,15 @@ export function ComposerTray(props: TrayProps) {
       ?.querySelector<HTMLElement>('[data-tray-collapse]')
       ?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null
-      if (target && (root.current?.contains(target) || target.closest('.kettu-toasts'))) return
+      const origin = eventOriginTarget(event)
+      const target = origin instanceof Element ? origin : (event.target as Element | null)
+      if (
+        target &&
+        (root.current?.contains(target) ||
+          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]'))
+      ) {
+        return
+      }
       // A click elsewhere leaves the focus where it lands.
       setOpen(null)
       setRestHeight(null)

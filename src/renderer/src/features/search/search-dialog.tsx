@@ -42,7 +42,7 @@ import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog } from '@renderer/components/ui/dialog'
+import { Dialog, DialogPortal } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
@@ -101,7 +101,7 @@ export function SearchDialog() {
   const open = useViewStore((s) => s.searchOpen)
   return (
     <Dialog open={open} onOpenChange={showSearch}>
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogPrimitive.Backdrop className="kettu-search-scrim app-region-no-drag" />
         <DialogPrimitive.Popup
           data-overlay-layer=""
@@ -111,7 +111,7 @@ export function SearchDialog() {
           <DialogPrimitive.Title className="sr-only">{t('nav.search')}</DialogPrimitive.Title>
           {open && <SearchPalette />}
         </DialogPrimitive.Popup>
-      </DialogPrimitive.Portal>
+      </DialogPortal>
     </Dialog>
   )
 }
