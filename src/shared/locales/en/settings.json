@@ -623,6 +623,13 @@
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
+    "sidebarPins": {
+      "name": "Pinned items across computers",
+      "description": "When viewing all computers, keep pinned projects and sessions under each computer or collect them into one Pinned group at the top.",
+      "keywords": "sidebar pinned global host computer group top placement multi-host",
+      "byHost": "By computer",
+      "global": "Global top"
+    },
     "sidebarPages": {
       "overview": "Overview",
       "artifacts": "Artifacts",

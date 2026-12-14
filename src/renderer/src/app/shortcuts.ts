@@ -870,6 +870,7 @@ function stepSession(delta: -1 | 1): void {
       ...view,
       hosts: sidebarHosts(),
       away: awayHosts(),
+      globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
       shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     },
     byId,

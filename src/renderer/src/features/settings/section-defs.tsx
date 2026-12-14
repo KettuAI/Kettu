@@ -203,6 +203,7 @@ import {
   ShellPicker,
   SidebarAutoFollow,
   SidebarHover,
+  SidebarPins,
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
   WebNotificationsNote,
@@ -748,6 +749,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => (
           <CloseSidePanelWithLastTab label={t('appearance.closeSidePanelWithLastTab.name')} />
         ),
+      },
+      {
+        id: 'sidebar-pins',
+        setting: 'appearance.sidebar-pins',
+        group: sidebar,
+        render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
       ...sidebarOrder.map((page) => ({

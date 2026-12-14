@@ -401,6 +401,16 @@ describe('computeSessionRevealPlan', () => {
     expect(singleHostGlobalPlan.ok && singleHostGlobalPlan.expandCollapsedKeys).toEqual([
       SIDEBAR_PINNED_GROUP,
     ])
+    const multiHostTopPinnedPlan = computeSessionRevealPlan({
+      sessionId: 'gp1-child',
+      sessionsById: scratchSessions,
+      projects: [pinnedProject],
+      hosts: [null, REMOTE_HOST_ID],
+      globalPins: true,
+    })
+    expect(multiHostTopPinnedPlan.ok && multiHostTopPinnedPlan.expandCollapsedKeys).toEqual([
+      SIDEBAR_PINNED_GROUP,
+    ])
 
     const pinnedProjSession = makeSession({ id: 'pp1', projectPath: '/workspace/pinned-proj' })
     const pinnedProjPlan = computeSessionRevealPlan({
@@ -412,6 +422,18 @@ describe('computeSessionRevealPlan', () => {
     })
     expect(pinnedProjPlan.ok && pinnedProjPlan.expandCollapsedKeys).toEqual([
       hostGroupKey(null),
+      '/workspace/pinned-proj',
+    ])
+    const pinnedProjGlobalPlan = computeSessionRevealPlan({
+      sessionId: 'pp1',
+      sessionsById: { pp1: pinnedProjSession },
+      projects: [pinnedProject],
+      projectGroups: { '': [{ id: 'grp-ignored-while-pinned', name: 'G', order: 0 }] },
+      hosts: [null, REMOTE_HOST_ID],
+      globalPins: true,
+    })
+    expect(pinnedProjGlobalPlan.ok && pinnedProjGlobalPlan.expandCollapsedKeys).toEqual([
+      SIDEBAR_PINNED_GROUP,
       '/workspace/pinned-proj',
     ])
 

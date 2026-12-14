@@ -619,7 +619,12 @@
   },
   "pinned": {
     "label": "已置顶",
-    "sortLabel": "已置顶排序方式"
+    "sortLabel": "已置顶排序方式",
+    "placementLabel": "多电脑置顶位置",
+    "placement": {
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    }
   },
   "sort": {
     "pin": "置顶顺序",

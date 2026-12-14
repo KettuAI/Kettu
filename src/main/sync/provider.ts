@@ -135,6 +135,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
   'appearance.closeSidePanelWithLastTab',
+  'appearance.sidebarPins',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',

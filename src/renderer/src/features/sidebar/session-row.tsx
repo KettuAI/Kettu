@@ -56,6 +56,7 @@ import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
@@ -396,6 +397,7 @@ export const SessionRow = memo(function SessionRow({
           ...view,
           hosts: sidebarHosts(),
           away: awayHosts(),
+          globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
           shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
         },
         useSessionsStore.getState().byId,

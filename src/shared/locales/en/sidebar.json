@@ -674,7 +674,12 @@
   },
   "pinned": {
     "label": "Pinned",
-    "sortLabel": "Sort pinned items"
+    "sortLabel": "Sort pinned items",
+    "placementLabel": "Pinned items",
+    "placement": {
+      "byHost": "By computer",
+      "global": "Global top"
+    }
   },
   "sort": {
     "pin": "Pin order",

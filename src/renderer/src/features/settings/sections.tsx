@@ -35,12 +35,14 @@ import {
   normalizeNewSessionWorkspace,
   normalizeSessionTitleConstraints,
   RUNNING_SENDS,
+  SIDEBAR_PINS_MODES,
   THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
   stepZoom,
   type CustomProxyUrlIssue,
   type LightModel,
   type SettingsFile,
+  type SidebarPinsMode,
   type ThinkingTranslationModel,
   type ZoomStep,
 } from '@shared/settings'
@@ -1365,6 +1367,27 @@ export function CloseSidePanelWithLastTab({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(v) => apply({ appearance: { closeSidePanelWithLastTab: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarPins({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.sidebarPins
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<SidebarPinsMode>
+        label={label}
+        size="md"
+        value={value}
+        options={SIDEBAR_PINS_MODES.map((mode) => ({
+          value: mode,
+          label: t(`appearance.sidebarPins.${mode}`),
+        }))}
+        onChange={(next) => apply({ appearance: { sidebarPins: next } })}
       />
     </>
   )

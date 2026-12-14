@@ -529,6 +529,34 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
         view: { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
       }),
     ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
+
+    // With globalPins enabled in multi-host view, pins collect into the top-level Pinned group
+    // above host sections: folding a host keeps its pins visible, while folding Pinned hides them.
+    expect(
+      runOrder({
+        ...sources,
+        view: {
+          main: { kind: 'launch' },
+          hosts: [null, REMOTE_HOST_ID],
+          globalPins: true,
+          collapsedProjects: { [hostGroupKey(REMOTE_HOST_ID)]: true },
+          expandedParents: {},
+        },
+      }),
+    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
+
+    expect(
+      runOrder({
+        ...sources,
+        view: {
+          main: { kind: 'launch' },
+          hosts: [null, REMOTE_HOST_ID],
+          globalPins: true,
+          collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true },
+          expandedParents: {},
+        },
+      }),
+    ).toEqual(['local-run', 'remote-run'])
   })
 
   it('flattens expanded sub-sessions and workflow tasks in open projects and deduplicates Needs you', () => {
