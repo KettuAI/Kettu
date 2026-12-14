@@ -2464,6 +2464,33 @@ export function openRemoteDesktop(hostId: string | null, hostName?: string): voi
   }))
 }
 
+/**
+ * Exits the built-in Remote Desktop viewer when it is currently showing `hostId`, returning to the
+ * previous view in history or falling back to the waiting session layout when history cannot leave.
+ */
+export function closeRemoteDesktop(hostId: string | null, canShow: CanShow): void {
+  const current = useViewStore.getState()
+  if (current.main.kind !== 'remote-desktop' || current.main.hostId !== hostId) return
+  goBack(canShow)
+  const after = useViewStore.getState()
+  if (after.main.kind === 'remote-desktop' && after.main.hostId === hostId) {
+    useViewStore.setState((s) => {
+      const focused = focusedPane(s.layout).view
+      if (canShow(focused)) {
+        return {
+          ...withLayout(s, s.layout, true),
+          settings: { ...s.settings, open: false },
+        }
+      }
+      const nextLayout = showViewInLayout(s.layout, newSessionView(s, s.projectPath, null, false))
+      return {
+        ...withLayout(s, nextLayout, true),
+        settings: { ...s.settings, open: false },
+      }
+    })
+  }
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>

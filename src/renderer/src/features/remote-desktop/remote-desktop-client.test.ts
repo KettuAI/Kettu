@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactElement, ReactNode } from 'react'
 import type { RemoteDesktopEvent, RemoteDesktopHostStatus } from '@shared/remote-desktop'
 
 interface EffectSlot {
@@ -101,6 +102,61 @@ function mountHook<T>(renderFn: () => T) {
   }
 }
 
+type MockMainView =
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
+
+let mockMainView: MockMainView = { kind: 'session', sessionId: 'session-1' }
+const viewStoreListeners = new Set<() => void>()
+const openRemoteDesktopMock = vi.fn<(hostId: string | null, hostName?: string) => void>()
+const closeRemoteDesktopMock = vi.fn<(hostId: string | null, canShow: unknown) => void>()
+const canShowMock = vi.fn<() => boolean>(() => true)
+
+function setMockMainView(next: MockMainView): void {
+  mockMainView = next
+  for (const listener of [...viewStoreListeners]) listener()
+}
+
+function DropdownMenuItemStub(props: {
+  disabled?: boolean
+  onClick?: () => void
+  children?: ReactNode
+}): null {
+  void props
+  return null
+}
+
+function HugeiconsIconStub(props: Record<string, unknown>): null {
+  void props
+  return null
+}
+
+function useMockSyncExternalStore<T>(
+  subscribe: (onStoreChange: () => void) => () => void,
+  getSnapshot: () => T,
+): T {
+  const inst = activeInstance!
+  const idx = inst.cursor++
+  const snapshot = getSnapshot()
+  const prev = inst.stores[idx]
+  if (!prev || prev.subscribe !== subscribe) {
+    prev?.unsubscribe?.()
+    const slot: ExternalStoreSlot = { subscribe, snapshot }
+    slot.unsubscribe = subscribe(() => {
+      if (!inst.mounted) return
+      const nextSnapshot = getSnapshot()
+      if (!Object.is(slot.snapshot, nextSnapshot)) {
+        slot.snapshot = nextSnapshot
+        runRender(inst)
+      }
+    })
+    inst.stores[idx] = slot
+  } else {
+    prev.snapshot = snapshot
+  }
+  return snapshot
+}
+
 vi.mock('react', () => ({
   useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]): T => {
     const inst = activeInstance!
@@ -123,28 +179,55 @@ vi.mock('react', () => ({
   useSyncExternalStore: <T>(
     subscribe: (onStoreChange: () => void) => () => void,
     getSnapshot: () => T,
-  ): T => {
-    const inst = activeInstance!
-    const idx = inst.cursor++
-    const snapshot = getSnapshot()
-    const prev = inst.stores[idx]
-    if (!prev || prev.subscribe !== subscribe) {
-      prev?.unsubscribe?.()
-      const slot: ExternalStoreSlot = { subscribe, snapshot }
-      slot.unsubscribe = subscribe(() => {
-        if (!inst.mounted) return
-        const nextSnapshot = getSnapshot()
-        if (!Object.is(slot.snapshot, nextSnapshot)) {
-          slot.snapshot = nextSnapshot
-          runRender(inst)
+  ): T => useMockSyncExternalStore(subscribe, getSnapshot),
+}))
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
+}))
+
+vi.mock('@hugeicons/react', () => ({
+  HugeiconsIcon: HugeiconsIconStub,
+}))
+
+vi.mock('@renderer/app/history', () => ({
+  canShow: canShowMock,
+}))
+
+vi.mock('@renderer/components/affect/app-shell', () => ({
+  Icon: () => null,
+}))
+
+vi.mock('@renderer/components/ui/dropdown-menu', () => ({
+  DropdownMenuItem: DropdownMenuItemStub,
+}))
+
+vi.mock('@renderer/features/settings/controls', () => ({
+  SetButton: () => null,
+}))
+
+vi.mock('@renderer/features/settings/rows', () => ({
+  RowFrame: () => null,
+  RowText: () => null,
+}))
+
+vi.mock('@renderer/stores/view', () => ({
+  openRemoteDesktop: (hostId: string | null, hostName?: string) =>
+    openRemoteDesktopMock(hostId, hostName),
+  closeRemoteDesktop: (hostId: string | null, canShow: unknown) =>
+    closeRemoteDesktopMock(hostId, canShow),
+  useViewStore: <T>(selector: (state: { main: MockMainView }) => T): T =>
+    useMockSyncExternalStore(
+      (listener) => {
+        viewStoreListeners.add(listener)
+        return () => {
+          viewStoreListeners.delete(listener)
         }
-      })
-      inst.stores[idx] = slot
-    } else {
-      prev.snapshot = snapshot
-    }
-    return snapshot
-  },
+      },
+      () => selector({ main: mockMainView }),
+    ),
 }))
 
 interface Deferred<T> {
@@ -435,5 +518,198 @@ describe('remote-desktop-client status cache, prefetch, and live sync', () => {
     expect(afterClear.current.status).toBeNull()
     expect(afterClear.current.loading).toBe(true)
     afterClear.unmount()
+  })
+})
+
+describe('RemoteDesktopMenuItem open/close state and MenuGlyph structure', () => {
+  type RequestFn = (...args: unknown[]) => Promise<RemoteDesktopHostStatus>
+  let hostRequestMock: ReturnType<typeof vi.fn<RequestFn>>
+  let clientModule: typeof import('./remote-desktop-client')
+  let entryModule: typeof import('./remote-desktop-entry')
+  let glyphModule: typeof import('@renderer/features/shell/glyph')
+
+  beforeEach(async () => {
+    hostRequestMock = vi.fn<RequestFn>()
+    mockMainView = { kind: 'session', sessionId: 'session-1' }
+    viewStoreListeners.clear()
+    openRemoteDesktopMock.mockReset()
+    closeRemoteDesktopMock.mockReset()
+
+    vi.stubGlobal('window', {
+      kettu: {
+        remoteDesktop: {
+          request: vi.fn(),
+          onEvent: () => () => {},
+        },
+        hosts: {
+          request: (...args: unknown[]) => hostRequestMock(...args),
+          onSession: () => () => {},
+        },
+      },
+    })
+
+    clientModule = await import('./remote-desktop-client')
+    entryModule = await import('./remote-desktop-entry')
+    glyphModule = await import('@renderer/features/shell/glyph')
+    clientModule.clearRemoteDesktopHostStatusCache()
+  })
+
+  afterEach(() => {
+    clientModule.clearRemoteDesktopHostStatusCache()
+    viewStoreListeners.clear()
+    vi.unstubAllGlobals()
+  })
+
+  function unwrapMenuItem(element: ReactElement | null) {
+    expect(element).not.toBeNull()
+    const wrapperProps = element!.props as {
+      role?: string
+      title?: string
+      children: ReactElement<{
+        disabled?: boolean
+        onClick?: () => void
+        children: [
+          ReactElement,
+          ReactElement<{ children: [ReactElement, ReactElement | false | undefined] }>,
+        ]
+      }>
+    }
+    expect(element!.type).toBe('div')
+    expect(wrapperProps.role).toBe('none')
+    const item = wrapperProps.children
+    expect(item.type).toBe(DropdownMenuItemStub)
+    const [iconEl, textColEl] = item.props.children
+    const [titleSpan, reasonSpan] = textColEl.props.children
+    return {
+      wrapperTitle: wrapperProps.title,
+      disabled: item.props.disabled,
+      onClick: item.props.onClick,
+      iconEl,
+      label: (titleSpan.props as { children: string }).children,
+      reason: reasonSpan ? (reasonSpan.props as { children: string }).children : null,
+    }
+  }
+
+  it('renders a direct MenuGlyph (text-icon, 15px, no mr-1.5 wrapper) and toggles open/close actions by view state', async () => {
+    hostRequestMock.mockResolvedValue(makeStatus())
+    clientModule.prefetchRemoteDesktopHostStatus('host-a')
+    await flushMicrotasks()
+
+    const hook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-a',
+        hostName: 'Work Mac',
+        online: true,
+      }),
+    )
+
+    // Initially closed: renders Open Remote Desktop with a direct MenuGlyph child.
+    const closedView = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(closedView.disabled).toBe(false)
+    expect(closedView.wrapperTitle).toBeUndefined()
+    expect(closedView.label).toBe('entry.open')
+    expect(closedView.reason).toBeNull()
+    expect(closedView.iconEl.type).toBe(glyphModule.MenuGlyph)
+    const iconProp = (closedView.iconEl.props as { icon: unknown }).icon
+    expect(iconProp).toBeDefined()
+
+    // Verify MenuGlyph resolves directly to HugeiconsIcon with size 15 and `text-icon` color.
+    const glyphEl = glyphModule.MenuGlyph(
+      closedView.iconEl.props as Parameters<typeof glyphModule.MenuGlyph>[0],
+    )
+    expect(glyphEl.type).toBe(glyphModule.Glyph)
+    const svgEl = glyphModule.Glyph(glyphEl.props as Parameters<typeof glyphModule.Glyph>[0])
+    expect(svgEl.type).toBe(HugeiconsIconStub)
+    expect(svgEl.props).toMatchObject({
+      icon: iconProp,
+      size: 15,
+      className: 'text-icon',
+      color: 'currentColor',
+      strokeWidth: 1.9,
+    })
+
+    closedView.onClick?.()
+    expect(openRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(openRemoteDesktopMock).toHaveBeenCalledWith('host-a', 'Work Mac')
+    expect(closeRemoteDesktopMock).not.toHaveBeenCalled()
+
+    // Opening a DIFFERENT host leaves host-a in the openable state.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-b', hostName: 'Lab PC' })
+    const otherHostOpen = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(otherHostOpen.label).toBe('entry.open')
+    expect(otherHostOpen.disabled).toBe(false)
+
+    // Opening host-a switches label to Close remote desktop and invokes closeRemoteDesktop on click.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-a', hostName: 'Work Mac' })
+    const openView = unwrapMenuItem(hook.current as ReactElement | null)
+    expect(openView.disabled).toBe(false)
+    expect(openView.wrapperTitle).toBeUndefined()
+    expect(openView.label).toBe('entry.close')
+    expect(openView.reason).toBeNull()
+    expect(openView.iconEl.type).toBe(glyphModule.MenuGlyph)
+
+    openView.onClick?.()
+    expect(closeRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(closeRemoteDesktopMock).toHaveBeenCalledWith('host-a', canShowMock)
+    expect(openRemoteDesktopMock).toHaveBeenCalledTimes(1)
+
+    hook.unmount()
+  })
+
+  it('keeps Close remote desktop visible and actionable even if the open host goes offline, while still hiding/disabling closed hosts', async () => {
+    hostRequestMock.mockResolvedValueOnce(makeStatus({ enabled: false }))
+    clientModule.prefetchRemoteDesktopHostStatus('host-disabled')
+    await flushMicrotasks()
+
+    const disabledHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-disabled',
+        hostName: 'Office PC',
+        online: true,
+      }),
+    )
+    const disabledView = unwrapMenuItem(disabledHook.current as ReactElement | null)
+    expect(disabledView.disabled).toBe(true)
+    expect(disabledView.wrapperTitle).toBe('entry.enableLocalHint')
+    expect(disabledView.label).toBe('entry.open')
+    expect(disabledView.reason).toBe('entry.enableLocalHint')
+    expect(disabledView.iconEl.type).toBe(glyphModule.MenuGlyph)
+    disabledView.onClick?.()
+    expect(openRemoteDesktopMock).not.toHaveBeenCalled()
+    expect(closeRemoteDesktopMock).not.toHaveBeenCalled()
+    disabledHook.unmount()
+
+    // Unsupported closed host hides completely.
+    hostRequestMock.mockResolvedValueOnce(makeStatus({ supported: false }))
+    clientModule.prefetchRemoteDesktopHostStatus('host-headless')
+    await flushMicrotasks()
+    const unsupportedHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-headless',
+        hostName: 'Linux Box',
+        online: true,
+      }),
+    )
+    expect(unsupportedHook.current).toBeNull()
+    unsupportedHook.unmount()
+
+    // Open host that dropped offline remains visible, enabled, and closeable.
+    setMockMainView({ kind: 'remote-desktop', hostId: 'host-dropped', hostName: 'Studio Mac' })
+    const offlineOpenHook = mountHook(() =>
+      entryModule.RemoteDesktopMenuItem({
+        hostId: 'host-dropped',
+        hostName: 'Studio Mac',
+        online: false,
+      }),
+    )
+    const offlineOpenView = unwrapMenuItem(offlineOpenHook.current as ReactElement | null)
+    expect(offlineOpenView.disabled).toBe(false)
+    expect(offlineOpenView.wrapperTitle).toBeUndefined()
+    expect(offlineOpenView.label).toBe('entry.close')
+    expect(offlineOpenView.reason).toBeNull()
+    offlineOpenView.onClick?.()
+    expect(closeRemoteDesktopMock).toHaveBeenCalledTimes(1)
+    expect(closeRemoteDesktopMock).toHaveBeenCalledWith('host-dropped', canShowMock)
+    offlineOpenHook.unmount()
   })
 })
