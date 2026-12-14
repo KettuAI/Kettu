@@ -512,8 +512,26 @@ const CODEX_EFFORT_LEVELS: readonly string[] = [
 const CODEX_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const CLAUDE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
-const PI_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
-const PI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'xhigh']
+const PI_EFFORT_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const PI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high']
+const OPENCODE_EFFORT_LEVELS: readonly string[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const OPENCODE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
@@ -577,11 +595,18 @@ export function providerModelEffortLevels(
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, PI_EFFORT_LEVELS, {
           none: 'off',
-          max: 'xhigh',
         })
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...PI_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'opencode': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, OPENCODE_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...OPENCODE_DEFAULT_EFFORT_LEVELS]
       return []
     }
     default:

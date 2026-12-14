@@ -2877,6 +2877,114 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
 
     await connection.closeSession(opened.sessionId)
   })
+
+  it('refreshes thinking levels after switching to a custom provider model and preserves configured max effort end-to-end', async () => {
+    const piModels = [
+      { provider: 'example', id: 'small-model', name: 'Small' },
+      {
+        provider: 'kettu_relay',
+        id: 'DeepSeek-V4-Pro',
+        name: 'DeepSeek V4 Pro',
+        contextWindow: 128_000,
+      },
+      {
+        provider: 'kettu_relay',
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: 64_000,
+      },
+    ]
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = piModels
+        pi.state = { ...pi.state, thinkingLevel: 'medium' }
+        pi.handlers.get_available_thinking_levels = () =>
+          (pi.state.model as { id?: string } | undefined)?.id === 'DeepSeek-V4-Pro'
+            ? { levels: ['low', 'high', 'max'] }
+            : { levels: ['off', 'minimal', 'low', 'medium', 'high'] }
+        pi.handlers.set_model = (command) => {
+          const found = piModels.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found, thinkingLevel: 'high' }
+          return found
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd, {
+      providerLaunch: {
+        env: {},
+        effortLevels: ['low', 'high', 'max'],
+        piProvider: {
+          providerKey: 'kettu_relay',
+          name: 'Relay',
+          baseUrl: 'https://relay.example.com/v1',
+          apiKey: 'sk-relay',
+          api: 'openai-completions',
+          model: 'DeepSeek-V4-Pro',
+          models: [
+            {
+              id: 'DeepSeek-V4-Pro',
+              name: 'DeepSeek V4 Pro',
+              reasoning: true,
+              thinkingLevelMap: { off: null, minimal: null, medium: null, max: 'max' },
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 32_000,
+            },
+          ],
+        },
+      },
+    })
+
+    // Initial config reflects the refreshed custom model levels (`low`, `high`, `max`), never `xhigh`.
+    const initialEffort = opened.config.find((opt) => opt.id === 'thought_level')
+    expect(initialEffort?.value).toBe('high')
+    expect(initialEffort?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    // Selecting `max` sends `level: 'max'` directly to Pi RPC and preserves `max` in session config.
+    const updated = await connection.setConfigOption(opened.sessionId, 'thought_level', 'max')
+    expect(spawned[0]!.sent('set_thinking_level')).toEqual([
+      expect.objectContaining({ type: 'set_thinking_level', level: 'max' }),
+    ])
+    const updatedEffort = updated.find((opt) => opt.id === 'thought_level')
+    expect(updatedEffort?.value).toBe('max')
+    expect(updatedEffort?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    await connection.closeSession(opened.sessionId)
+
+    // Non-reasoning custom provider model (`effortLevels: []`) omits the `thought_level` option.
+    const plain = await connection.newSession(cwd, {
+      providerLaunch: {
+        env: {},
+        effortLevels: [],
+        piProvider: {
+          providerKey: 'kettu_relay',
+          name: 'Relay',
+          baseUrl: 'https://relay.example.com/v1',
+          apiKey: 'sk-relay',
+          api: 'openai-completions',
+          model: 'plain-chat',
+          models: [
+            {
+              id: 'plain-chat',
+              name: 'Plain Chat',
+              reasoning: false,
+              input: ['text', 'image'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 64_000,
+              maxTokens: 16_000,
+            },
+          ],
+        },
+      },
+    })
+    expect(plain.config.find((opt) => opt.id === 'thought_level')).toBeUndefined()
+    await connection.closeSession(plain.sessionId)
+  })
 })
 
 describe('Pi managed-session gate decoupling when permissionModes is disabled (#5110)', () => {

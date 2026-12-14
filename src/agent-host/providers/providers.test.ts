@@ -1611,6 +1611,11 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       if (url.endsWith('/models')) {
         return new Response(JSON.stringify({ data: [{ id: 'gpt-5.2' }] }), { status: 200 })
       }
+      if (url.endsWith('/chat/completions')) {
+        return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+          status: 400,
+        })
+      }
       if (url === 'https://relay.example.com/v1/usage') {
         return new Response(JSON.stringify({ remaining: 12.5, unit: 'USD' }), { status: 200 })
       }
@@ -1712,6 +1717,11 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
           status: 200,
         })
       }
+      if (url.endsWith('/chat/completions')) {
+        return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+          status: 400,
+        })
+      }
       if (url === 'https://auto-sub2.example.com/v1/usage') {
         return new Response(JSON.stringify({ remaining: 31.25, unit: 'USD' }), { status: 200 })
       }
@@ -1755,5 +1765,203 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(retested.detectedBalanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balance?.total).toBe(31.25)
+  })
+
+  it('does not mark inference ok when /v1/models succeeds but all inference probes fail or time out', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: `/v1/models` returns 200, while every inference POST times out.
+    const timeoutLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://slow.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        const err = new Error('The operation was aborted due to timeout')
+        err.name = 'TimeoutError'
+        throw err
+      },
+    })
+    await timeoutLib.load()
+
+    const timeoutRes = await timeoutLib.test({
+      baseUrl: 'https://slow.example.com',
+      apiKey: 'sk-slow-key',
+      authKind: 'bearer',
+    })
+    expect(timeoutRes.outcome).toBe('unreachable')
+    expect(timeoutRes.errorKind).toBe('timeout')
+    expect(timeoutRes.httpStatus).toBeNull()
+    expect(timeoutRes.detectedEndpoints).toEqual({})
+    expect(timeoutRes.models.map((m) => m.id)).toEqual(['gpt-5.4'])
+    expect(timeoutRes.protocols?.anthropic?.status).toBe('error')
+    expect(timeoutRes.protocols?.chat?.status).toBe('error')
+    expect(timeoutRes.protocols?.chat?.httpStatus).toBeNull()
+    expect(timeoutRes.protocols?.chat?.errorKind).toBe('timeout')
+    expect(timeoutRes.protocols?.responses?.status).toBe('error')
+
+    // Case 2: `/v1/models` returns 200, while every inference POST returns 502/404.
+    const failingLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://broken.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://broken.example.com/v1/chat/completions') {
+          return new Response('bad gateway', { status: 502 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await failingLib.load()
+
+    const failingRes = await failingLib.test({
+      baseUrl: 'https://broken.example.com',
+      apiKey: 'sk-broken-key',
+      authKind: 'bearer',
+    })
+    expect(failingRes.outcome).toBe('error')
+    expect(failingRes.httpStatus).toBe(502)
+    expect(failingRes.detectedEndpoints).toEqual({})
+    expect(failingRes.models.map((m) => m.id)).toEqual(['gpt-5.4'])
+    expect(failingRes.protocols?.chat?.status).toBe('error')
+    expect(failingRes.protocols?.chat?.httpStatus).toBe(502)
+    expect(failingRes.protocols?.chat?.error).toContain('bad gateway')
+    expect(failingRes.protocols?.anthropic?.status).toBe('unsupported')
+    expect(failingRes.protocols?.responses?.status).toBe('unsupported')
+
+    // Case 3: `/v1/models` returns 200, all inference endpoints return 404 -> error (not ok or no_models_endpoint).
+    const modelsOnlyLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://models-only.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await modelsOnlyLib.load()
+
+    const modelsOnlyRes = await modelsOnlyLib.test({
+      baseUrl: 'https://models-only.example.com',
+      apiKey: 'sk-models-only',
+      authKind: 'bearer',
+    })
+    expect(modelsOnlyRes.outcome).toBe('error')
+    expect(modelsOnlyRes.errorKind).toBe('invalid_address')
+    expect(modelsOnlyRes.detectedEndpoints).toEqual({})
+    expect(modelsOnlyRes.protocols?.chat?.status).toBe('unsupported')
+    expect(modelsOnlyRes.protocols?.chat?.httpStatus).toBe(404)
+  })
+
+  it('classifies Chinese/localized unsupported-endpoint HTTP 400 responses as unsupported instead of ok', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Chat returns Chinese disabled-endpoint 400 while Responses succeeds.
+    const responsesOnlyLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://responses-only.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://responses-only.example.com/v1/chat/completions') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                message: '本站已停用 /v1/chat/completions 接口，请改用 /v1/responses',
+              },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url === 'https://responses-only.example.com/v1/responses') {
+          return new Response(JSON.stringify({ error: { message: '缺少必需参数 input' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await responsesOnlyLib.load()
+
+    const responsesOnlyRes = await responsesOnlyLib.test({
+      baseUrl: 'https://responses-only.example.com',
+      apiKey: 'sk-responses-only',
+      authKind: 'bearer',
+    })
+    expect(responsesOnlyRes.outcome).toBe('ok')
+    expect(responsesOnlyRes.protocols?.chat?.status).toBe('unsupported')
+    expect(responsesOnlyRes.protocols?.chat?.httpStatus).toBe(400)
+    expect(responsesOnlyRes.protocols?.chat?.error).toContain('已停用')
+    expect(responsesOnlyRes.protocols?.responses?.status).toBe('ok')
+    expect(responsesOnlyRes.detectedEndpoints).toEqual({
+      responses: 'https://responses-only.example.com/v1',
+    })
+
+    // Case 2: Chat returns Chinese disabled-endpoint 400 while Responses returns 403 ->
+    // must NOT falsely detect or save Chat as ok.
+    const blockedLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://blocked-responses.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://blocked-responses.example.com/v1/chat/completions') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                message: '本站已停用 /v1/chat/completions 接口，请改用 /v1/responses',
+              },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url === 'https://blocked-responses.example.com/v1/responses') {
+          return new Response(JSON.stringify({ error: { message: 'client rejected' } }), {
+            status: 403,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await blockedLib.load()
+
+    const blockedRes = await blockedLib.test({
+      baseUrl: 'https://blocked-responses.example.com',
+      apiKey: 'sk-blocked',
+      authKind: 'bearer',
+    })
+    expect(blockedRes.outcome).toBe('auth_error')
+    expect(blockedRes.errorKind).toBe('auth_forbidden')
+    expect(blockedRes.protocols?.chat?.status).toBe('unsupported')
+    expect(blockedRes.protocols?.responses?.status).toBe('error')
+    expect(blockedRes.protocols?.responses?.httpStatus).toBe(403)
+    expect(blockedRes.detectedEndpoints).toEqual({})
   })
 })

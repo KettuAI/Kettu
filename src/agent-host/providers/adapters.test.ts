@@ -794,5 +794,180 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(spec.piProvider?.model).toBe('deepseek-reasoner')
     expect(spec.piProvider?.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    expect(spec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+  })
+
+  it('populates OpenCode model variants, reasoning flag, and effortLevels across protocols', () => {
+    const provider = makeProvider({
+      id: 'ollama-cloud',
+      name: 'Ollama Cloud',
+      models: [
+        {
+          id: 'deepseek-v4.1-flash:1017',
+          name: 'DeepSeek V4.1 Flash',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 64_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const chatSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'chat',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/v1',
+      apiKey: 'sk-ollama-key',
+    })
+    expect(chatSpec.effortLevels).toEqual(['low', 'high', 'max'])
+    const chatModels = chatSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(chatModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      name: 'DeepSeek V4.1 Flash',
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['deepseek-reasoner']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        medium: { reasoningEffort: 'medium' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['plain-chat']).toEqual({
+      name: 'Plain Chat',
+      limit: { context: 64_000 },
+    })
+
+    const anthropicSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'anthropic',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/anthropic',
+      apiKey: 'sk-ollama-key',
+    })
+    const anthropicModels = anthropicSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(anthropicModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { thinking: { type: 'enabled', budgetTokens: 4_000 } },
+        high: { thinking: { type: 'enabled', budgetTokens: 16_000 } },
+        max: { thinking: { type: 'enabled', budgetTokens: 31_999 } },
+      },
+    })
+  })
+
+  it('passes configured Pi thinkingLevelMap with max/xhigh opt-in for session launch and terminal models.json', async () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Relay',
+      models: [
+        {
+          id: 'DeepSeek-V4-Pro',
+          name: 'DeepSeek V4 Pro',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-default-reasoning',
+          name: 'DeepSeek Default Reasoning',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      model: 'DeepSeek-V4-Pro',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(spec.effortLevels).toEqual(['low', 'high', 'max'])
+    const proModel = spec.piProvider?.models.find((m) => m.id === 'DeepSeek-V4-Pro')
+    expect(proModel?.reasoning).toBe(true)
+    expect(proModel?.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
+    const defaultReasoning = spec.piProvider?.models.find(
+      (m) => m.id === 'deepseek-default-reasoning',
+    )
+    expect(defaultReasoning?.reasoning).toBe(true)
+    expect(defaultReasoning?.thinkingLevelMap).toBeUndefined()
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-relay',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    const writtenPro = written.providers.kettu_relay.models.find(
+      (m: { id: string }) => m.id === 'DeepSeek-V4-Pro',
+    )
+    expect(writtenPro.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
   })
 })
