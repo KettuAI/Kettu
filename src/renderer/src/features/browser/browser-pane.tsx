@@ -53,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { toast } from '@renderer/components/ui/toast'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -210,6 +211,24 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         .catch(() => {})
     },
     [sessionId, readOnly, agent],
+  )
+
+  const selectExtensionProfile = useCallback(
+    (instanceId: string) => {
+      if (!sessionId || readOnly) return
+      void window.kettu.browser
+        .setSessionExtensionInstance(sessionId, instanceId)
+        .then((updated) => {
+          const store = useBrowserStore.getState()
+          store.receiveExternal(updated)
+          store.setExternalTabOpen(sessionId, true)
+          void window.kettu.browser.hide(sessionId)
+        })
+        .catch(() => {
+          toast(t('external.profileOffline'), undefined, { tone: 'warning' })
+        })
+    },
+    [sessionId, readOnly, t],
   )
 
   const newTab = useCallback(() => {
@@ -672,6 +691,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             agentName={name}
             state={externalState}
             onSwitchEngine={switchEngine}
+            onSelectProfile={selectExtensionProfile}
           />
         ) : state && (url || state.page) ? (
           <>
@@ -681,7 +701,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   engine="builtin"
                   connected={externalState?.connected ?? false}
                   browserName={externalState?.browserName ?? null}
+                  instanceId={externalState?.instanceId ?? null}
                   onSwitch={switchEngine}
+                  onSelectProfile={selectExtensionProfile}
                 />
               )}
               {!readOnly && (
@@ -925,7 +947,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     engine="builtin"
                     connected={externalState?.connected ?? false}
                     browserName={externalState?.browserName ?? null}
+                    instanceId={externalState?.instanceId ?? null}
                     onSwitch={switchEngine}
+                    onSelectProfile={selectExtensionProfile}
                   />
                 </div>
               )}

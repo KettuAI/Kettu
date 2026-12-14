@@ -1960,6 +1960,13 @@ export function registerIpcHandlers({
     }
     return state
   })
+  handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) {
+      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+    }
+    return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
+  })
   handle('browser:external-chrome-tabs', 1, (_, id) =>
     externalBrowser.listUserChromeTabs(sessionId(id)),
   )

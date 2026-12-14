@@ -450,6 +450,16 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
 
     expect(
       resolveExtensionBrowserIdentity({
+        hostBrowserId: 'dia',
+        reportedBrowserName: 'Google Chrome',
+      }),
+    ).toEqual({
+      browserId: 'dia',
+      browserName: 'Dia',
+    })
+
+    expect(
+      resolveExtensionBrowserIdentity({
         hostBrowserId: 'chrome-beta',
         reportedBrowserId: 'chrome',
         reportedBrowserName: 'Google Chrome',
@@ -535,7 +545,10 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
     })
 
     expect(inferExternalBrowserIdFromName('SearchBrowser')).toBeNull()
+    expect(inferExternalBrowserIdFromName('MediaBrowser')).toBeNull()
+    expect(inferExternalBrowserIdFromName('Obsidian')).toBeNull()
     expect(inferExternalBrowserIdFromName('Arc')).toBe('arc')
+    expect(inferExternalBrowserIdFromName('Dia')).toBe('dia')
     expect(inferExternalBrowserIdFromName('Google Chrome Beta')).toBe('chrome-beta')
     expect(inferExternalBrowserIdFromName('Google Chrome')).toBe('chrome')
     expect(isGenericChromeBrowserName('Google Chrome')).toBe(true)
@@ -546,12 +559,13 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
     const installed = [
       detected('chrome', 'Google Chrome', true),
       detected('chrome-beta', 'Google Chrome Beta', true),
+      detected('dia', 'Dia', true),
       detected('vivaldi', 'Vivaldi', true),
       detected('chromium', 'Chromium', true),
       detected('edge', 'Microsoft Edge', false),
     ]
 
-    // 单个或多个 Vivaldi Profile 连接时，均仅隐藏下方 Vivaldi「未连接」行，保留未连接的 Chrome / Beta / Chromium。
+    // 单个或多个 Vivaldi Profile 连接时，均仅隐藏下方 Vivaldi「未连接」行，保留未连接的 Chrome / Beta / Dia / Chromium。
     const remainingAfterVivaldi = filterRemainingInstalledBrowsers(
       installed,
       [
@@ -560,7 +574,28 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
       ],
       true,
     )
-    expect(remainingAfterVivaldi.map((b) => b.id)).toEqual(['chrome', 'chrome-beta', 'chromium'])
+    expect(remainingAfterVivaldi.map((b) => b.id)).toEqual([
+      'chrome',
+      'chrome-beta',
+      'dia',
+      'chromium',
+    ])
+
+    // 多个 Dia Profile 连接时仅隐藏 Dia「未连接」行，不影响其他浏览器。
+    const remainingAfterDia = filterRemainingInstalledBrowsers(
+      installed,
+      [
+        { browserId: 'dia', browserName: 'Dia' },
+        { browserId: 'dia', browserName: 'Dia' },
+      ],
+      true,
+    )
+    expect(remainingAfterDia.map((b) => b.id)).toEqual([
+      'chrome',
+      'chrome-beta',
+      'vivaldi',
+      'chromium',
+    ])
 
     // 未知浏览器（browserId: 'unknown', browserName: 'Chromium'）不会错误去重已安装的 Chromium 或 Chrome。
     const remainingAfterUnknown = filterRemainingInstalledBrowsers(
@@ -571,6 +606,7 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
     expect(remainingAfterUnknown.map((b) => b.id)).toEqual([
       'chrome',
       'chrome-beta',
+      'dia',
       'vivaldi',
       'chromium',
     ])
@@ -592,6 +628,7 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
     expect(remainingAutoconnect.map((b) => b.id)).toEqual([
       'chrome',
       'chrome-beta',
+      'dia',
       'vivaldi',
       'chromium',
     ])

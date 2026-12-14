@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { lstat, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +14,7 @@ import {
 } from './extension-framing'
 import { ExternalBrowserManager } from './external'
 import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
+import { nativeMessagingTargets, registerNativeMessagingHosts } from './native-messaging'
 import type { BrowserViews } from './views'
 
 vi.mock('electron', () => ({
@@ -1216,6 +1217,119 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(external.agentTab('s-ext-reuse')).toBe(existingId)
     expect(ext.tabs.has(existingNumeric)).toBe(true)
     expect(ext.closedTabs).not.toContain(existingNumeric)
+  })
+
+  it('registers the macOS Native Messaging manifest for Dia when Dia User Data exists (#5920)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-dia-nm-'))
+    cleanups.push(() => rm(home, { recursive: true, force: true }))
+    const diaUserData = join(home, 'Library', 'Application Support', 'Dia', 'User Data')
+    await mkdir(diaUserData, { recursive: true })
+    const sourceBin = join(home, 'kettu-browser-host-src')
+    await writeFile(sourceBin, '#!/bin/sh\nexit 0\n', 'utf8')
+
+    const env = {
+      platform: 'darwin' as const,
+      home,
+      localAppData: null,
+      xdgDataHome: null,
+      xdgConfigHome: null,
+    }
+    const diaTarget = nativeMessagingTargets(env).find((t) => t.browserId === 'dia')
+    expect(diaTarget).toEqual({
+      browserId: 'dia',
+      browserName: 'Dia',
+      probeDir: diaUserData,
+      manifestPath: join(diaUserData, 'NativeMessagingHosts', 'sh.kettu.browser.json'),
+    })
+
+    const res = await registerNativeMessagingHosts({ sourceBinaryPath: sourceBin, env })
+    expect(res.error).toBeNull()
+    expect(res.registeredBrowsers).toContain('Dia')
+    const manifest = JSON.parse(await readFile(diaTarget!.manifestPath, 'utf8')) as {
+      name: string
+      path: string
+      type: string
+    }
+    expect(manifest.name).toBe('sh.kettu.browser')
+    expect(manifest.type).toBe('stdio')
+    expect(manifest.path).toBe(res.hostPath)
+  })
+
+  it('switches a session directly between connected extension profiles without altering global default or other sessions (#5920)', async () => {
+    const { external, server } = await setup({ transport: 'tcp' })
+
+    const extA = new MockExtensionClient()
+    const extB = new MockExtensionClient()
+    await extA.connectTcp(server.port!, server.authToken!)
+    await extB.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extA.close())
+    cleanups.push(() => extB.close())
+
+    extA.send({ type: 'hostInfo', hostBrowserId: 'dia' })
+    extA.hello('dia-work', 'Work', { browserName: 'Google Chrome' })
+    extB.send({ type: 'hostInfo', hostBrowserId: 'dia' })
+    extB.hello('dia-personal', 'Personal', { browserName: 'Google Chrome' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(2)
+    })
+
+    // Host browser identity resolves both Dia profiles as Dia (not Google Chrome).
+    const statusBefore = await external.status()
+    expect(
+      statusBefore.extensionInstances.map((i) => ({
+        id: i.instanceId,
+        browserId: i.browserId,
+        browserName: i.browserName,
+        profileName: i.profileName,
+      })),
+    ).toEqual([
+      { id: 'dia-work', browserId: 'dia', browserName: 'Dia', profileName: 'Work' },
+      { id: 'dia-personal', browserId: 'dia', browserName: 'Dia', profileName: 'Personal' },
+    ])
+
+    // s1 opens a page in default profile dia-work; s2 also uses dia-work.
+    await external.load('s1', 'http://localhost:5173/work')
+    await external.load('s2', 'http://localhost:5173/work-s2')
+    const workTabS1 = external.agentTab('s1')
+    expect(workTabS1).toMatch(/^ext:dia-work:/)
+
+    // User switches s1 directly to dia-personal from the side-panel switcher.
+    const switched = external.setSessionExtensionInstance('s1', 'dia-personal')
+    expect(switched.engine).toBe('extension')
+    expect(switched.connected).toBe(true)
+    expect(switched.browserName).toBe('Dia')
+    expect(switched.profileName).toBe('Personal')
+    expect(switched.instanceId).toBe('dia-personal')
+    // Profile A tabs stay isolated while viewing Profile B.
+    expect(switched.tabs).toEqual([])
+    expect(external.agentTab('s1')).toBeNull()
+
+    // Global default and session s2 remain untouched on dia-work.
+    expect(external.getExtensionServer().getDefaultInstanceId()).toBe('dia-work')
+    expect(external.sessionState('s2').instanceId).toBe('dia-work')
+
+    // Subsequent agent selectTarget to the user-chosen profile requires no redundant approval.
+    const alreadyBound = await external.selectTarget('s1', 'dia-personal', {
+      isolated: false,
+      builtinOnline: true,
+    })
+    expect('result' in alreadyBound && alreadyBound.result.value).toMatchObject({
+      switched: false,
+      engine: 'extension',
+    })
+
+    // Switching back to dia-work restores s1's original dia-work tab.
+    const back = external.setSessionExtensionInstance('s1', 'dia-work')
+    expect(back.instanceId).toBe('dia-work')
+    expect(back.tabs.map((t) => t.id)).toEqual([workTabS1])
+    expect(external.agentTab('s1')).toBe(workTabS1)
+
+    // Unknown or offline instance IDs throw instead of silently falling back to the default profile.
+    expect(() => external.setSessionExtensionInstance('s1', 'dia-offline')).toThrow(
+      /not connected/i,
+    )
+    expect(external.sessionState('s1').instanceId).toBe('dia-work')
   })
 })
 

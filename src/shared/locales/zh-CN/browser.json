@@ -222,6 +222,8 @@
     "engineBuiltin": "Kettu 内置",
     "engineExtension": "桌面扩展",
     "engineChrome": "Chrome 直连",
+    "defaultTag": "默认",
+    "profileOffline": "该浏览器 Profile 已断开连接。",
     "switchLabel": "当前会话浏览器",
     "switchToBuiltin": "切回 Kettu 内置浏览器",
     "switchToChrome": "切换至桌面 Chrome",

@@ -222,6 +222,8 @@
     "engineBuiltin": "Kettu built-in",
     "engineExtension": "Browser extension",
     "engineChrome": "Chrome direct",
+    "defaultTag": "Default",
+    "profileOffline": "That browser profile is no longer connected.",
     "switchLabel": "Session browser",
     "switchToBuiltin": "Switch back to Kettu built-in",
     "switchToChrome": "Use desktop Chrome",

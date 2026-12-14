@@ -211,7 +211,8 @@ const CURRENT_BROWSER_TARGET = object(
     },
     browserId: {
       type: ['string', 'null'],
-      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi), or null.',
+      description:
+        'Normalized browser type (e.g. chrome, edge, brave, arc, dia, vivaldi), or null.',
     },
     browserName: {
       type: ['string', 'null'],
@@ -237,7 +238,8 @@ const EXTERNAL_BROWSER_TARGET = object(
     },
     browserId: {
       type: ['string', 'null'],
-      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi, chromium).',
+      description:
+        'Normalized browser type (e.g. chrome, edge, brave, arc, dia, vivaldi, chromium).',
     },
     browserName: { type: 'string', description: 'Browser brand display name.' },
     browserVersion: {
@@ -310,9 +312,9 @@ export const BROWSER_TOOLS: Tool[] = [
     description:
       'Lists this session’s effective browser engine, currently bound target, whether this session ' +
       'is an isolated Bot work session restricted to Kettu’s built-in browser, and all connected ' +
-      'external desktop browser profiles (Chrome, Edge, Brave, Arc, Vivaldi, Chromium via extension ' +
-      'or Chrome direct) with their IDs, profile names, connection mode, extension version, online ' +
-      'status, default external target flag and active tab count.',
+      'external desktop browser profiles (Chrome, Edge, Brave, Arc, Dia, Vivaldi, Chromium via ' +
+      'extension or Chrome direct) with their IDs, profile names, connection mode, extension ' +
+      'version, online status, default external target flag and active tab count.',
     inputSchema: object({}),
     outputSchema: output({
       engine: {
