@@ -192,13 +192,53 @@ export async function listBranchPullRequests(
   return mapped(result, mapBranchPullRequests)
 }
 
+/** Delay before retrying once after a transient `gh` timeout or connection drop. */
+export const REFERENCE_RETRY_DELAY_MS = 1_000
+
+const TRANSIENT_GH_RETRY_ERROR =
+  /timed out|i\/o timeout|tls handshake timeout|context deadline exceeded|client\.timeout|ETIMEDOUT|unexpected EOF|\bEOF\b|connection reset|ECONNRESET|broken pipe|proxyconnect/i
+
+export interface ReferenceQueryOptions {
+  /** Overrides the short backoff before retrying a transient timeout/connection error, for tests. */
+  retryDelayMs?: number
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
+function isRetryableReferenceFailure(result: ExecResult): boolean {
+  if (result.failure === 'timeout') return true
+  if (result.failure !== null || result.code === 0) return false
+  if (classifyReferenceFailure(result) !== 'network') return false
+  const detail = `${result.stderr}\n${result.stdout}\n${result.message}`
+  return TRANSIENT_GH_RETRY_ERROR.test(detail)
+}
+
+async function execReferenceWithRetry(
+  exec: Exec,
+  args: readonly string[],
+  cwd: string,
+  options?: ReferenceQueryOptions,
+): Promise<ExecResult> {
+  const first = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  if (!isRetryableReferenceFailure(first)) return first
+  await delay(options?.retryDelayMs ?? REFERENCE_RETRY_DELAY_MS)
+  return exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+}
+
 /** Details of the pull request at `url`, which the caller has matched against GITHUB_PULL_REQUEST_URL. */
 export async function viewPullRequestByUrl(
   exec: Exec,
   url: string,
   cwd: string,
+  options?: ReferenceQueryOptions,
 ): Promise<GhReferenceOutcome<PullRequest>> {
-  const result = await exec('gh', viewArgs(url), { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const result = await execReferenceWithRetry(exec, viewArgs(url), cwd, options)
   if (result.failure !== null || result.code !== 0) return referenceFailure(result)
   const parsed = mapped(result, mapPullRequest)
   if (!parsed.ok) {
@@ -215,8 +255,9 @@ export async function viewIssueByUrl(
   exec: Exec,
   url: string,
   cwd: string,
+  options?: ReferenceQueryOptions,
 ): Promise<GhReferenceOutcome<Issue | { pullRequestUrl: string }>> {
-  const result = await exec('gh', issueArgs(url), { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const result = await execReferenceWithRetry(exec, issueArgs(url), cwd, options)
   if (result.failure !== null || result.code !== 0) return referenceFailure(result)
   const json = parseJson(result.stdout)
   if (!json.ok) {
@@ -290,9 +331,10 @@ export async function viewPullRequestStackByUrl(
   exec: Exec,
   url: string,
   cwd: string,
+  options?: ReferenceQueryOptions,
 ): Promise<PullRequestStackLookup> {
   const args = stackArgs(url)
-  const result = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  const result = await execReferenceWithRetry(exec, args, cwd, options)
   if (result.failure !== null || result.code !== 0) {
     return { kind: 'unavailable', reason: classifyStackFailure(result) }
   }

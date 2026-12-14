@@ -574,6 +574,68 @@ export function classifyReferenceErrorMessage(text: string): ReferenceErrorKind 
   return 'unreadable'
 }
 
+/** Short cooldown before hovering or re-opening a transient network error card triggers reload. */
+export const REFERENCE_NETWORK_ERROR_RETRY_MS = 5_000
+
+export interface ReferenceCacheStalenessInput {
+  now: number
+  staleMs: number
+  errorCooldownMs?: number
+  inFlight: boolean
+  ghReady: boolean
+  loadedAt: number | undefined
+  failedAt: number | undefined
+  pullRequestState: PullRequestState | undefined
+  issueState: IssueState | undefined
+  stackState: PullRequestStackState | undefined
+  stackUnavailable: StackUnavailableReason | undefined
+  errorKind: ReferenceErrorKind | undefined
+}
+
+/**
+ * Decides whether a cached or failed GitHub reference should be re-read on a fresh check (such as
+ * opening a hover card). Merged/closed entities and permanent errors stay cached, while transient
+ * network failures reload after a short cooldown.
+ */
+export function isReferenceCacheStale(input: ReferenceCacheStalenessInput): boolean {
+  if (input.inFlight) return false
+  if (
+    (input.stackUnavailable === 'gh-missing' || input.stackUnavailable === 'gh-signed-out') &&
+    input.ghReady
+  ) {
+    return true
+  }
+  if ((input.errorKind === 'gh-missing' || input.errorKind === 'gh-signed-out') && input.ghReady) {
+    return true
+  }
+  const cooldown = Math.min(
+    input.staleMs,
+    input.errorCooldownMs ?? REFERENCE_NETWORK_ERROR_RETRY_MS,
+  )
+  if (input.pullRequestState !== undefined) {
+    if (input.pullRequestState !== 'open' && input.pullRequestState !== 'draft') return false
+    if (
+      input.errorKind === 'network' &&
+      input.failedAt !== undefined &&
+      input.now - input.failedAt < cooldown
+    ) {
+      return false
+    }
+    return input.loadedAt === undefined || input.now - input.loadedAt >= input.staleMs
+  }
+  if (input.issueState !== undefined && input.issueState !== 'open') return false
+  if (input.stackState !== undefined && input.stackState !== 'open') return false
+  if (input.errorKind === 'network') {
+    return input.failedAt === undefined || input.now - input.failedAt >= cooldown
+  }
+  if (input.loadedAt === undefined || input.now - input.loadedAt < input.staleMs) return false
+  if (input.stackState !== undefined) return true
+  if (input.stackUnavailable !== undefined) {
+    return input.stackUnavailable === 'timeout' || input.stackUnavailable === 'unavailable'
+  }
+  return input.issueState === 'open'
+}
+
 /** A GitHub repository identified by its owner and repository name. */
 export interface GitHubRepository {
   owner: string

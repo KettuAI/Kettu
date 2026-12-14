@@ -23,10 +23,12 @@ export interface ExecResult {
 export interface ExecOptions {
   cwd?: string
   timeoutMs: number
+  /** Optional wait limit in the pool queue; when set (or for `gh`), kept separate from `timeoutMs`. */
+  queueTimeoutMs?: number
   /** Merged over the base environment. */
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
-  /** 可选取消信号，排队阶段与运行阶段均立即生效。 */
+  /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
 }
 
@@ -62,6 +64,8 @@ export const DEFAULT_EXEC_MAX_CONCURRENCY = 8
 const LOCAL_GIT_POOL_LIMIT = 6
 const NETWORK_GIT_POOL_LIMIT = 2
 const GH_POOL_LIMIT = 3
+/** Multiplies `timeoutMs` for `gh` pool queue waiting so bursts do not expire before running. */
+export const GH_QUEUE_TIMEOUT_MULTIPLIER = 6
 
 const NETWORK_GIT_SUBCOMMANDS = new Set(['fetch', 'pull', 'push', 'ls-remote', 'clone'])
 
@@ -85,12 +89,27 @@ function classifyExecPool(file: string, args: readonly string[]): ExecPoolKind {
   return 'local'
 }
 
+export type ExecFileFn = (
+  file: string,
+  args: readonly string[],
+  options: {
+    cwd: string | undefined
+    env: NodeJS.ProcessEnv
+    maxBuffer: number
+    windowsHide: boolean
+    encoding: 'utf8'
+  },
+  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+) => ChildProcess
+
 export interface CreateExecOptions {
   platform?: NodeJS.Platform
   /** Replaces the Windows lookup, for tests. */
   find?: (name: string, env: NodeJS.ProcessEnv) => Promise<string | null>
   /** Lists and ends processes, for a command that runs out of time. */
   control?: ProcessControl
+  /** Replaces child_process.execFile, for tests. */
+  runFile?: ExecFileFn
   /** 子进程并发信号量上限，默认 8；传 <= 0 时自动回退默认值。 */
   maxConcurrency?: number
 }
@@ -122,6 +141,7 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
+    runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
     maxConcurrency,
   }: CreateExecOptions = {},
 ): ExecRunner {
@@ -267,29 +287,42 @@ export function createExec(
   const exec: Exec = async (file, args, options) => {
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
-    const deadline = Date.now() + options.timeoutMs
+    const startedAt = Date.now()
     const env = { ...getEnv(), ...CHILD_ENV, ...options.env }
     const command = await commandPath(file, env)
     if (command === null) return failed('not-found', `${file} was not found on PATH`)
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
 
-    const pool = pools[classifyExecPool(file, args)]
-    const slot = await acquireSlot(pool, options.timeoutMs, deadline, options.signal)
+    const poolKind = classifyExecPool(file, args)
+    // Separate queue wait from per-command execution timeout for `gh` (or explicit `queueTimeoutMs`)
+    // so queued bursts behind GH_POOL_LIMIT do not consume their execution budget before starting.
+    const separateQueueTimeout = poolKind === 'gh' || options.queueTimeoutMs !== undefined
+    const queueTimeoutMs =
+      options.queueTimeoutMs ??
+      (poolKind === 'gh' ? options.timeoutMs * GH_QUEUE_TIMEOUT_MULTIPLIER : options.timeoutMs)
+    const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
+    const pool = pools[poolKind]
+    const slot = await acquireSlot(pool, queueTimeoutMs, queueDeadline, options.signal)
     if (!slot.granted) return slot.result
 
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
-      const remainingMs = deadline - Date.now()
-      if (remainingMs <= 0) {
-        return failed('timeout', `timed out after ${options.timeoutMs} ms`)
+      let execTimeoutMs: number
+      if (separateQueueTimeout) {
+        execTimeoutMs = options.timeoutMs
+      } else {
+        const remainingMs = queueDeadline - Date.now()
+        if (remainingMs <= 0) {
+          return failed('timeout', `timed out after ${options.timeoutMs} ms`)
+        }
+        // Grant at least half the timeout window after waiting so a newly started child is not killed early.
+        execTimeoutMs = Math.max(
+          remainingMs,
+          Math.min(options.timeoutMs, Math.ceil(options.timeoutMs * 0.5)),
+        )
       }
-      // 拿到槽位后再给予至少一半超时窗口，避免排队耗时过长导致刚启动进程即被误杀。
-      const execTimeoutMs = Math.max(
-        remainingMs,
-        Math.min(options.timeoutMs, Math.ceil(options.timeoutMs * 0.5)),
-      )
 
       return await new Promise<ExecResult>((resolve) => {
         let child: ChildProcess
@@ -305,7 +338,7 @@ export function createExec(
           }
         }
         try {
-          child = execFile(
+          child = runFile(
             command,
             [...args],
             {

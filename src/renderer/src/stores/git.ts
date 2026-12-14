@@ -8,7 +8,9 @@ import {
   classifyReferenceErrorMessage,
   GITHUB_LOGIN,
   gitlabHostKey,
+  isReferenceCacheStale,
   isReferenceErrorKind,
+  REFERENCE_NETWORK_ERROR_RETRY_MS,
   type GitLabRepository,
   type GitOperation,
   type GitStatus,
@@ -494,7 +496,11 @@ export function forgetHostGit(hostId: string): void {
   for (const key of referenceLoads.keys()) {
     if (key.startsWith(prefix)) referenceLoads.delete(key)
   }
+  for (const key of inFlightReferenceLoads) {
+    if (key.startsWith(prefix)) inFlightReferenceLoads.delete(key)
+  }
   loadedAtByHost.delete(gitHostKey(hostId))
+  failedAtByHost.delete(gitHostKey(hostId))
   for (const key of avatarLoads) {
     if (key.startsWith(prefix)) avatarLoads.delete(key)
   }
@@ -951,22 +957,50 @@ const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
 const MAX_CACHED_AVATARS = 200
 const referenceLoads = new Map<string, Promise<unknown>>()
+const inFlightReferenceLoads = new Set<string>()
 const loadedAtByHost = new Map<string, Map<string, number>>()
+const failedAtByHost = new Map<string, Map<string, number>>()
+
+function setTimestamp(
+  byHost: Map<string, Map<string, number>>,
+  hostId: string | null,
+  url: string,
+  at: number,
+): void {
+  const hostKey = gitHostKey(hostId)
+  let timestamps = byHost.get(hostKey)
+  if (!timestamps) {
+    timestamps = new Map()
+    byHost.set(hostKey, timestamps)
+  }
+  timestamps.delete(url)
+  timestamps.set(url, at)
+  while (timestamps.size > MAX_CACHED_REFS) {
+    const oldest = timestamps.keys().next().value
+    if (oldest === undefined || oldest === url) break
+    timestamps.delete(oldest)
+  }
+}
 
 function setLoadedAt(hostId: string | null, url: string, at: number): void {
-  const hostKey = gitHostKey(hostId)
-  let loadedAt = loadedAtByHost.get(hostKey)
-  if (!loadedAt) {
-    loadedAt = new Map()
-    loadedAtByHost.set(hostKey, loadedAt)
-  }
-  loadedAt.delete(url)
-  loadedAt.set(url, at)
-  while (loadedAt.size > MAX_CACHED_REFS) {
-    const oldest = loadedAt.keys().next().value
-    if (oldest === undefined || oldest === url) break
-    loadedAt.delete(oldest)
-  }
+  setTimestamp(loadedAtByHost, hostId, url, at)
+}
+
+function setFailedAt(hostId: string | null, url: string, at: number): void {
+  setTimestamp(failedAtByHost, hostId, url, at)
+}
+
+function clearFailedAt(hostId: string | null, url: string): void {
+  failedAtByHost.get(gitHostKey(hostId))?.delete(url)
+}
+
+function clearReferenceError(hostId: string | null, url: string): void {
+  const h = hostGitOf(useGitStore.getState(), hostId)
+  if (!(url in h.referenceErrors) && !(url in h.referenceErrorKinds)) return
+  updateHostGit(hostId, (current) => ({
+    referenceErrors: without(current.referenceErrors, url),
+    referenceErrorKinds: without(current.referenceErrorKinds, url),
+  }))
 }
 
 function setCapped<T>(
@@ -990,37 +1024,59 @@ function setCapped<T>(
 function receivePullRequest(pr: PullRequest, asked: string, hostId: string | null = null): void {
   const at = Date.now()
   setLoadedAt(hostId, asked, at)
-  if (asked !== pr.url) setLoadedAt(hostId, pr.url, at)
+  clearFailedAt(hostId, asked)
+  if (asked !== pr.url) {
+    setLoadedAt(hostId, pr.url, at)
+    clearFailedAt(hostId, pr.url)
+  }
   updateHostGit(hostId, (h) => ({
     pullRequests: setCapped(h.pullRequests, pr.url, pr, MAX_CACHED_REFS),
     pullRequestAliases:
       asked === pr.url
         ? h.pullRequestAliases
         : setCapped(h.pullRequestAliases, asked, pr.url, MAX_CACHED_REFS),
-    referenceErrors: without(h.referenceErrors, asked),
-    referenceErrorKinds: without(h.referenceErrorKinds, asked),
+    referenceErrors:
+      asked === pr.url
+        ? without(h.referenceErrors, asked)
+        : without(without(h.referenceErrors, asked), pr.url),
+    referenceErrorKinds:
+      asked === pr.url
+        ? without(h.referenceErrorKinds, asked)
+        : without(without(h.referenceErrorKinds, asked), pr.url),
   }))
 }
 
-// One load per (host, URL) at a time; a failure is kept and asked again a minute later, or by a retry.
-function loadOnce(hostId: string | null, url: string, run: () => Promise<void>): Promise<void> {
+// One load per (host, URL) at a time; transient network failures cool down briefly before retry.
+function loadOnce(
+  hostId: string | null,
+  url: string,
+  run: () => Promise<void>,
+  clearErrorOnStart = false,
+): Promise<void> {
   const key = scopedKey(hostId, url)
   let load = referenceLoads.get(key) as Promise<void> | undefined
   if (!load) {
+    if (clearErrorOnStart) clearReferenceError(hostId, url)
+    let failedKind: ReferenceErrorKind | null = null
+    inFlightReferenceLoads.add(key)
     const started: Promise<void> = run()
       .catch((error: unknown) => {
         const message = errorMessage(error)
         const kind = classifyReferenceError(error)
+        failedKind = kind
+        setFailedAt(hostId, url, Date.now())
         updateHostGit(hostId, (h) => ({
           referenceErrors: setCapped(h.referenceErrors, url, message, MAX_CACHED_REFS),
           referenceErrorKinds: setCapped(h.referenceErrorKinds, url, kind, MAX_CACHED_REFS),
         }))
       })
-      .finally(() =>
+      .finally(() => {
+        if (referenceLoads.get(key) === started) inFlightReferenceLoads.delete(key)
+        const cooldown = failedKind === 'network' ? REFERENCE_NETWORK_ERROR_RETRY_MS : RETRY_MS
         setTimeout(() => {
           if (referenceLoads.get(key) === started) referenceLoads.delete(key)
-        }, RETRY_MS),
-      )
+        }, cooldown)
+      })
     load = started
     referenceLoads.set(key, load)
   }
@@ -1032,30 +1088,45 @@ export async function loadPullRequest(
   url: string,
   fresh = false,
   hostId: string | null = null,
+  clearErrorOnStart = false,
 ): Promise<PullRequest | null> {
   const cached = hostGitOf(useGitStore.getState(), hostId).pullRequests[url]
   if (cached && !fresh) return cached
-  await loadOnce(hostId, url, async () =>
-    receivePullRequest(
-      await hostAt(hostId, 'git.pullRequest', fresh ? { url, fresh: true } : { url }),
-      url,
-      hostId,
-    ),
+  await loadOnce(
+    hostId,
+    url,
+    async () =>
+      receivePullRequest(
+        await hostAt(hostId, 'git.pullRequest', fresh ? { url, fresh: true } : { url }),
+        url,
+        hostId,
+      ),
+    clearErrorOnStart,
   )
   return hostGitOf(useGitStore.getState(), hostId).pullRequests[url] ?? null
 }
 
 /** An issue's details; GitHub may answer that the address is a pull request. */
-function loadIssue(url: string, fresh = false, hostId: string | null = null): Promise<void> {
+function loadIssue(
+  url: string,
+  fresh = false,
+  hostId: string | null = null,
+  clearErrorOnStart = false,
+): Promise<void> {
   const h = hostGitOf(useGitStore.getState(), hostId)
   if (!fresh && (h.issues[url] || h.pullRequestAliases[url])) return Promise.resolve()
-  return loadOnce(hostId, url, async () => {
-    receiveReference(
-      url,
-      await hostAt(hostId, 'git.issue', fresh ? { url, fresh: true } : { url }),
-      hostId,
-    )
-  })
+  return loadOnce(
+    hostId,
+    url,
+    async () => {
+      receiveReference(
+        url,
+        await hostAt(hostId, 'git.issue', fresh ? { url, fresh: true } : { url }),
+        hostId,
+      )
+    },
+    clearErrorOnStart,
+  )
 }
 
 /** A pull request stack's details; degrades cleanly rather than surfacing raw host errors. */
@@ -1089,6 +1160,7 @@ export function receiveReference(
   }
   if (found.kind === 'stack') {
     setLoadedAt(hostId, url, Date.now())
+    clearFailedAt(hostId, url)
     updateHostGit(hostId, (h) => ({
       stacks: setCapped(h.stacks, url, found.stack, MAX_CACHED_REFS),
       stackUnavailable: without(h.stackUnavailable, url),
@@ -1099,6 +1171,7 @@ export function receiveReference(
   }
   if (found.kind === 'unavailable') {
     setLoadedAt(hostId, url, Date.now())
+    clearFailedAt(hostId, url)
     updateHostGit(hostId, (h) => {
       // Keep an already-loaded stack visible on transient refresh issues instead of flashing away.
       if (h.stacks[url] && (found.reason === 'timeout' || found.reason === 'unavailable')) {
@@ -1120,6 +1193,7 @@ export function receiveReference(
     return
   }
   setLoadedAt(hostId, url, Date.now())
+  clearFailedAt(hostId, url)
   updateHostGit(hostId, (h) => ({
     issues: setCapped(h.issues, url, found.issue, MAX_CACHED_REFS),
     referenceErrors: without(h.referenceErrors, url),
@@ -1135,16 +1209,19 @@ export function loadReference(
   staleMs = STALE_MS,
 ): void {
   const again = fresh && isStale(hostId, ref.url, staleMs)
-  if (again) forget(hostId, ref.url)
+  if (again) {
+    forget(hostId, ref.url)
+    clearReferenceError(hostId, ref.url)
+  }
   if (ref.kind === 'pull') {
-    void loadPullRequest(ref.url, again, hostId)
+    void loadPullRequest(ref.url, again, hostId, true)
     return
   }
   if (ref.kind === 'stack') {
     void loadStack(ref.url, again, again, hostId)
     return
   }
-  void loadIssue(ref.url, again, hostId)
+  void loadIssue(ref.url, again, hostId, true)
 }
 
 export function retryReference(ref: GitHubReference, hostId: string | null = null): Promise<void> {
@@ -1158,40 +1235,45 @@ export function retryReference(ref: GitHubReference, hostId: string | null = nul
 // Merged and closed pull requests, closed issues, and closed/unreadable stacks do not change enough to read again.
 function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolean {
   const h = hostGitOf(useGitStore.getState(), hostId)
-  const unavailable = h.stackUnavailable[url]
-  if (
-    (unavailable === 'gh-missing' || unavailable === 'gh-signed-out') &&
-    h.tools?.gh.state === 'ready'
-  ) {
-    return true
-  }
-  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const hostKey = gitHostKey(hostId)
+  const hostLoaded = loadedAtByHost.get(hostKey)
   const canonical = h.pullRequestAliases[url] ?? url
   const urlAt = hostLoaded?.get(url)
   const canonicalAt = canonical !== url ? hostLoaded?.get(canonical) : undefined
-  const at =
+  const loadedAt =
     urlAt !== undefined && canonicalAt !== undefined
       ? Math.max(urlAt, canonicalAt)
       : (urlAt ?? canonicalAt)
-  const pr = h.pullRequests[canonical]
-  if (pr) {
-    if (pr.state !== 'open' && pr.state !== 'draft') return false
-    return at === undefined || Date.now() - at >= staleMs
-  }
-  if (at === undefined || Date.now() - at < staleMs) return false
-  const stack = h.stacks[url]
-  if (stack) return stack.state === 'open'
-  if (unavailable) return unavailable === 'timeout' || unavailable === 'unavailable'
-  return h.issues[url]?.state === 'open'
+  return isReferenceCacheStale({
+    now: Date.now(),
+    staleMs,
+    inFlight: inFlightReferenceLoads.has(scopedKey(hostId, url)),
+    ghReady: h.tools?.gh.state === 'ready',
+    loadedAt,
+    failedAt: failedAtByHost.get(hostKey)?.get(url),
+    pullRequestState: h.pullRequests[canonical]?.state,
+    issueState: h.issues[url]?.state,
+    stackState: h.stacks[url]?.state,
+    stackUnavailable: h.stackUnavailable[url],
+    errorKind: h.referenceErrorKinds[url],
+  })
 }
 
 // Lets the next load ask gh again; what is shown stays until the new answer replaces it.
 function forget(hostId: string | null, url: string): void {
-  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const hostKey = gitHostKey(hostId)
+  const hostLoaded = loadedAtByHost.get(hostKey)
+  const hostFailed = failedAtByHost.get(hostKey)
   const canonical = hostGitOf(useGitStore.getState(), hostId).pullRequestAliases[url]
   hostLoaded?.delete(url)
-  if (canonical) hostLoaded?.delete(canonical)
-  referenceLoads.delete(scopedKey(hostId, url))
+  hostFailed?.delete(url)
+  if (canonical) {
+    hostLoaded?.delete(canonical)
+    hostFailed?.delete(canonical)
+  }
+  const key = scopedKey(hostId, url)
+  referenceLoads.delete(key)
+  inFlightReferenceLoads.delete(key)
 }
 
 /** Whether a reference's state is final, so the host need not read it again. */
