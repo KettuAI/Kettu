@@ -350,6 +350,8 @@ export interface ModelChipItem {
   vendorKey: string | null
   vendorName: string | null
   brandKey: string | null
+  /** Brand inferred solely from the model id/family (never `defaultBrandKey`). */
+  modelBrandKey?: string | null
 }
 
 export interface ModelFamilyGroup {
@@ -370,10 +372,34 @@ export interface ModelVendorGroup {
 
 const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   openai: 'OpenAI',
+  codex: 'Codex',
+  'openai-codex': 'Codex',
   anthropic: 'Anthropic',
   claude: 'Anthropic',
+  claudecode: 'Claude Code',
+  'claude-code': 'Claude Code',
   google: 'Google',
   gemini: 'Google',
+  aistudio: 'Google',
+  'ai-studio': 'Google',
+  'google-ai-studio': 'Google',
+  'google-aistudio': 'Google',
+  geminicli: 'Gemini CLI',
+  'gemini-cli': 'Gemini CLI',
+  antigravity: 'Antigravity',
+  copilot: 'GitHub Copilot',
+  'github-copilot': 'GitHub Copilot',
+  githubcopilot: 'GitHub Copilot',
+  cursor: 'Cursor',
+  'cursor-local': 'Cursor',
+  devin: 'Devin',
+  droid: 'Factory',
+  factory: 'Factory',
+  cline: 'Cline',
+  opencode: 'OpenCode',
+  qoder: 'Qoder',
+  zcode: 'ZCode',
+  github: 'GitHub',
   qwen: 'Qwen',
   bailian: 'Qwen',
   grok: 'xAI',
@@ -396,15 +422,32 @@ const VENDOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   hunyuan: 'Tencent',
   tencent: 'Tencent',
   baidu: 'Baidu',
+  qianfan: 'Baidu',
   stepfun: 'StepFun',
   baichuan: 'Baichuan',
   '01-ai': '01.AI',
   yi: '01.AI',
+  mimo: 'Xiaomi',
+  xiaomi: 'Xiaomi',
+  longcat: 'LongCat',
+  sensenova: 'SenseNova',
+  spark: 'Spark',
   cohere: 'Cohere',
   amazon: 'Amazon',
+  bedrock: 'AWS Bedrock',
+  vertex: 'Vertex AI',
+  azure: 'Azure',
   nvidia: 'NVIDIA',
   microsoft: 'Microsoft',
   perplexity: 'Perplexity',
+  magpie: 'Magpie',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  openrouter: 'OpenRouter',
+  siliconflow: 'SiliconFlow',
+  together: 'Together AI',
+  fireworks: 'Fireworks',
+  groq: 'Groq',
 }
 
 function titleSegment(raw: string): string {
@@ -441,18 +484,20 @@ export function parseModelFamilyAndVariant(
   let vendorRaw: string | null = null
   let bareId = fullId
 
-  const slash = fullId.indexOf('/')
-  if (slash > 0 && slash < fullId.length - 1) {
-    // Handle `accounts/fireworks/models/foo` cleanly by taking last segment
-    const parts = fullId.split('/')
-    if (parts.length === 2) {
-      vendorRaw = parts[0]!.toLowerCase()
-      bareId = parts[1]!
-    } else {
-      vendorRaw =
-        parts[parts.length - 2] === 'models' ? parts[1]!.toLowerCase() : parts[0]!.toLowerCase()
-      bareId = parts[parts.length - 1]!
-    }
+  const parts = fullId.split('/').filter(Boolean)
+  if (parts.length === 2) {
+    const head = parts[0]!.toLowerCase()
+    bareId = parts[1]!
+    // Google/Gemini resource prefix (`models/gemini-2.5-pro`, `models/gemma-...`) is not a vendor.
+    vendorRaw = head === 'models' ? brandKeyForModelFamily(bareId) : head
+  } else if (parts.length >= 3) {
+    // Handle `<vendor>/models/<id>` (e.g. `google/models/gemini-2.5-pro`) as well as
+    // `accounts/<vendor>/models/<id>` and `publishers/<vendor>/models/<id>`.
+    vendorRaw =
+      parts[parts.length - 2]!.toLowerCase() === 'models'
+        ? parts[parts.length - 3]!.toLowerCase()
+        : parts[0]!.toLowerCase()
+    bareId = parts[parts.length - 1]!
   }
 
   // Strip AWS Bedrock prefixes like `anthropic.claude-...-v1:0`
@@ -539,11 +584,9 @@ export function parseModelFamilyAndVariant(
     }
   }
 
+  const modelBrandKey = brandKeyForModelFamily(bareId) ?? brandKeyForModelFamily(family)
   const brandKey =
-    brandKeyForModelFamily(bareId) ??
-    brandKeyForModelFamily(family) ??
-    (vendorKey ? resolveBrandKey(vendorKey) : null) ??
-    defaultBrandKey
+    modelBrandKey ?? (vendorKey ? resolveBrandKey(vendorKey) : null) ?? defaultBrandKey
 
   return {
     model,
@@ -552,6 +595,7 @@ export function parseModelFamilyAndVariant(
     vendorKey,
     vendorName,
     brandKey,
+    modelBrandKey,
   }
 }
 
@@ -586,32 +630,48 @@ export function groupModelsByVendor(
   const vendorKeys = new Set(items.map((i) => i.vendorKey).filter((v): v is string => Boolean(v)))
   if (vendorKeys.size < 2) return null
 
+  const canonicalInferredKey = (brand: string): string => {
+    if (brand === 'claude' && vendorKeys.has('anthropic')) return 'anthropic'
+    if (brand === 'qwen' && vendorKeys.has('bailian')) return 'bailian'
+    return brand
+  }
+
   const byVendor = new Map<
     string,
-    { name: string; brandKey: string | null; models: ProviderModel[] }
+    { name: string; brandKey: string | null; modelBrands: Set<string>; models: ProviderModel[] }
   >()
   for (const item of items) {
-    const vKey = item.vendorKey ?? 'other'
-    const vName = item.vendorName ?? 'Other'
+    const inferredKey =
+      item.vendorKey ?? (item.modelBrandKey ? canonicalInferredKey(item.modelBrandKey) : null)
+    const vKey = inferredKey ?? 'other'
+    const vName =
+      item.vendorName ??
+      (inferredKey ? (VENDOR_DISPLAY_NAMES[inferredKey] ?? titleSegment(inferredKey)) : 'Other')
     const existing = byVendor.get(vKey)
     if (existing) {
       existing.models.push(item.model)
+      if (item.modelBrandKey) existing.modelBrands.add(item.modelBrandKey)
     } else {
+      const modelBrands = new Set<string>()
+      if (item.modelBrandKey) modelBrands.add(item.modelBrandKey)
       byVendor.set(vKey, {
         name: vName,
         brandKey: resolveBrandKey(vKey),
+        modelBrands,
         models: [item.model],
       })
     }
   }
 
   const groups: ModelVendorGroup[] = [...byVendor.entries()].map(([key, data]) => {
-    const families = groupModelsIntoFamilies(data.models, data.brandKey)
+    const effectiveBrandKey =
+      data.brandKey ?? (data.modelBrands.size === 1 ? [...data.modelBrands][0]! : null)
+    const families = groupModelsIntoFamilies(data.models, effectiveBrandKey)
     const selectedCount = data.models.filter((m) => m.enabled).length
     return {
       key,
       name: data.name,
-      brandKey: data.brandKey,
+      brandKey: effectiveBrandKey,
       families,
       totalCount: data.models.length,
       selectedCount,
