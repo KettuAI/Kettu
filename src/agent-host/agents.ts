@@ -6174,7 +6174,14 @@ export class AgentManager {
         }
       }
     }
-    if (slot.def.id === 'codex') {
+    if (
+      slot.def.id === 'codex' &&
+      (!slot.runtime ||
+        slot.signIn === 'required' ||
+        slot.account === null ||
+        slot.account.kind === 'none' ||
+        slot.account.kind === 'gateway')
+    ) {
       const configured = await this.syncCodexConfiguredAccount(slot)
       if (configured) {
         slot.limitsReadAt = Date.now()
@@ -9423,7 +9430,13 @@ export class AgentManager {
       return
     }
     await this.detectAll()
-    if (slot.def.id === 'codex') {
+    if (
+      slot.def.id === 'codex' &&
+      (!authStatusRead ||
+        slot.signIn === 'required' ||
+        slot.account === null ||
+        slot.account.kind === 'none')
+    ) {
       const configured = await this.syncCodexConfiguredAccount(slot)
       if (configured) {
         if (slot.runtime) {
