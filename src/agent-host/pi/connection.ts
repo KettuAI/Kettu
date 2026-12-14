@@ -164,6 +164,7 @@ import {
   scanParentFileForSubagentMeta,
   subagentFallbackNoticeOutput,
   subagentModelPatch,
+  subagentTitleRepairPatch,
   type InspectReply,
   type SubagentDiffItem,
 } from './subagents'
@@ -1340,7 +1341,7 @@ export class PiConnection implements AgentConnection {
         offset: 0,
         forkResolved: false,
         skippedParentCount: 0,
-        mapper: new SessionMapper(cwd),
+        mapper: new SessionMapper(cwd, undefined, { ignoreSessionInfo: true }),
         watcher: null,
         debounce: null,
         reading: false,
@@ -1422,6 +1423,8 @@ export class PiConnection implements AgentConnection {
       segments: parsed.segments,
     })
 
+    const cleanTitle = registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId
+
     if (resolved) {
       const stored = await readPiSessionEntries(resolved.realFile).catch(() => null)
       if (stored) {
@@ -1431,9 +1434,10 @@ export class PiConnection implements AgentConnection {
           scanned.parentEntryIds,
           resolved.isFork,
         )
-        const mapper = new SessionMapper(cwd)
+        const mapper = new SessionMapper(cwd, undefined, { ignoreSessionInfo: true })
         let emittedConversation = false
         for (const entry of prepared.entries) {
+          if (entry.type === 'session_info') continue
           const shown = this.deliver(sessionId, (ctx) => mapper.entry(entry, ctx))
           if (shown) emittedConversation = true
         }
@@ -1442,11 +1446,12 @@ export class PiConnection implements AgentConnection {
             subagentFallbackNoticeOutput(
               ctx,
               sessionId,
-              registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId,
+              cleanTitle,
               'Forked from parent session context.',
             ),
           )
         }
+        this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
         const model = prepared.model ?? registryRec?.model ?? scanned.model ?? null
         if (model) {
           this.deliver(sessionId, (ctx) => subagentModelPatch(ctx, model))
@@ -1461,6 +1466,7 @@ export class PiConnection implements AgentConnection {
       const reply = await this.inspectSubagentViaRpc(parent, parsed.asyncId, parsed.childId)
       if (reply) {
         this.deliver(sessionId, (ctx) => mapInspectReplyToOutput(ctx, sessionId, reply).output)
+        this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
         return { config: [], ...this.harness() }
       }
     }
@@ -1470,10 +1476,11 @@ export class PiConnection implements AgentConnection {
       subagentFallbackNoticeOutput(
         ctx,
         sessionId,
-        registryRec?.title ?? scanned.title ?? parsed.childId ?? parsed.asyncId,
+        cleanTitle,
         'Subagent session details are unavailable offline.',
       ),
     )
+    this.deliver(sessionId, (ctx) => subagentTitleRepairPatch(ctx, cleanTitle))
     return { config: [], ...this.harness() }
   }
 
@@ -3105,12 +3112,19 @@ export class PiConnection implements AgentConnection {
         const filtered = filterForkedSubagentEntries(result.entries, parentIds, tail.isFork)
         tail.skippedParentCount += filtered.skippedParentCount
         toEmit = filtered.entries
-        if (toEmit.length > 0 || (!tail.isFork && filtered.skippedParentCount === 0)) {
+        if (
+          toEmit.length > 0 ||
+          result.entries.length > filtered.skippedParentCount ||
+          (!tail.isFork && filtered.skippedParentCount === 0)
+        ) {
           tail.forkResolved = true
         }
+      } else {
+        toEmit = result.entries.filter((entry) => entry.type !== 'session_info')
       }
 
       for (const entry of toEmit) {
+        if (entry.type === 'session_info') continue
         this.deliver(tail.sessionId, (ctx) => tail.mapper.entry(entry, ctx))
       }
       const model = extractModelFromEntries(toEmit)
