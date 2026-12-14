@@ -109,3 +109,83 @@ export function modelHasNoLevels(
 ): boolean {
   return typeof model === 'string' && !!noLevels?.includes(model)
 }
+
+const KNOWN_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  none: 'None',
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Xhigh',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+
+/**
+ * Extracts the confirmed concrete reasoning effort value from a session's agent-reported config
+ * options, or returns `null` when the model does not offer `thought_level` or uses a bare
+ * `'default'` placeholder without a concrete active tier.
+ */
+export function effectiveEffortOf(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'thought_level' && o.type === 'select')
+  if (!option || typeof option.value !== 'string') return null
+  if (option.choices && option.choices.length === 0) return null
+  const value = option.value.trim()
+  if (value === '' || /^default$/i.test(value)) return null
+  return value
+}
+
+/** Formats a confirmed reasoning effort value into a compact display label (e.g. `High`, `Xhigh`, `Max`). */
+export function formatEffortLabel(
+  effort: string | null | undefined,
+  option?: Pick<ConfigOption, 'name' | 'choices'> | null,
+): string | null {
+  if (typeof effort !== 'string') return null
+  const raw = effort.trim()
+  if (raw === '' || /^default$/i.test(raw)) return null
+  const known = KNOWN_EFFORT_LABELS[raw.toLowerCase()]
+  if (known) return known
+  const choiceName = option?.choices?.find((choice) => choice.value === raw)?.name?.trim()
+  if (choiceName) {
+    const heading = option?.name?.trim()
+    const stripped =
+      heading && choiceName.toLowerCase().startsWith(`${heading.toLowerCase()}:`)
+        ? choiceName.slice(heading.length + 1).trim()
+        : choiceName
+    if (stripped !== '') {
+      const strippedKnown = KNOWN_EFFORT_LABELS[stripped.toLowerCase()]
+      return strippedKnown ?? `${stripped[0]!.toUpperCase()}${stripped.slice(1)}`
+    }
+  }
+  return `${raw[0]!.toUpperCase()}${raw.slice(1)}`
+}
+
+/** Whether `config` contains at least one real agent-reported option (not only Kettu synthetic toggles). */
+function hasConfirmedAgentConfig(config: readonly ConfigOption[] | undefined): boolean {
+  if (!config || config.length === 0) return false
+  return config.some(
+    (option) =>
+      option.category === 'model' ||
+      option.category === 'thought_level' ||
+      option.category === 'mode' ||
+      option.category === 'model_config',
+  )
+}
+
+/**
+ * Resolves the compact confirmed reasoning effort label to show on delegate/task cards.
+ * Prefers live confirmed session config when loaded (returning `null` immediately for models
+ * without `thought_level`), otherwise falls back to the target host's confirmed `summaryEffort`.
+ * Never guesses from requested parameters or parent session defaults.
+ */
+export function resolveSessionEffectiveEffortLabel(input: {
+  summaryEffort?: string | null
+  config?: readonly ConfigOption[]
+}): string | null {
+  if (hasConfirmedAgentConfig(input.config)) {
+    const option = input.config!.find((o) => o.category === 'thought_level' && o.type === 'select')
+    return formatEffortLabel(effectiveEffortOf(input.config!), option)
+  }
+  return formatEffortLabel(input.summaryEffort)
+}

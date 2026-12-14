@@ -57,6 +57,7 @@ import {
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
+import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
@@ -79,6 +80,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import {
   closeBotMemoryDoc,
   setBotPanelView,
@@ -97,6 +99,7 @@ import { findProjectForSession, useProjectsStore } from '@renderer/stores/projec
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { BotAvatar } from './bot-avatar'
@@ -2259,6 +2262,20 @@ function TaskDetail({
   const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
   const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
   const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
+  const workSummary = useSessionsStore((s) =>
+    request.sessionId ? s.byId[request.sessionId] : undefined,
+  )
+  const workConfig = useThreadsStore((s) =>
+    request.sessionId ? s.replicas[request.sessionId]?.state?.session.config : undefined,
+  )
+  useEffect(() => {
+    if (!request.sessionId || workSummary || offline) return
+    void hydrateSessionSummary(request.sessionId, request.targetHostId ?? botHome)
+  }, [request.sessionId, workSummary, offline, request.targetHostId, botHome])
+  const effectiveEffort = resolveSessionEffectiveEffortLabel({
+    summaryEffort: workSummary?.effort,
+    config: workConfig,
+  })
 
   let stateTone: DetailTone
   let stateText: string
@@ -2355,7 +2372,7 @@ function TaskDetail({
           ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
           : awaited
             ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : [agent, requestModelLabel].filter(Boolean).join(' · ')
+            : [agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')
   steps.push({
     state: workingState,
     warn: workingWarn,
@@ -2404,9 +2421,6 @@ function TaskDetail({
 
   const isActiveCleanup = !ended || status === 'approval_timeout' || choosing
   const hasUsableSession = Boolean(request.sessionId) && !sessionLost
-  const workSummary = useSessionsStore((s) =>
-    request.sessionId ? s.byId[request.sessionId] : undefined,
-  )
   const workVisibility = useBotWorkVisibility(workSummary)
   const canToggleVisibility = useProjectsStore((s) =>
     Boolean(
@@ -2711,7 +2725,9 @@ function TaskDetail({
               <span className="kbp-fact-row__k">{t('tasks.detail.who')}</span>
               <span className="kbp-fact-row__v">
                 <AgentMark agent={request.agentId} size={13} hostId={targetHostId} />
-                <span>{[agent, requestModelLabel].filter(Boolean).join(' · ')}</span>
+                <span>
+                  {[agent, requestModelLabel, effectiveEffort].filter(Boolean).join(' · ')}
+                </span>
               </span>
             </div>
             {level && (

@@ -29,6 +29,8 @@ import type {
   RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
+import { effectiveEffortOf } from '@shared/effort'
+import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -3739,6 +3741,13 @@ export class SessionManager {
         : {}),
       cache: record.cache ?? null,
       model: record.model ?? null,
+      effort:
+        live &&
+        !isTakeoverCarry(record.carry) &&
+        live.thread.session.config.length > 0 &&
+        !isSyntheticOnlyConfig(live.thread.session.config)
+          ? effectiveEffortOf(live.thread.session.config)
+          : (record.effort ?? null),
       provider: record.provider ? { ...record.provider } : null,
       pinnedAt: record.pinnedAt ?? null,
       ...(record.pinnedAt !== undefined
@@ -12179,6 +12188,36 @@ export class SessionManager {
           : {}),
       }
     }
+    if (!('suggestionSkippedReason' in next) && live.thread.session.suggestionSkippedReason) {
+      const clearForSuggestion = 'suggestion' in next
+      const clearForUsage =
+        live.thread.session.suggestionSkippedReason === 'context_limit' &&
+        'usage' in next &&
+        (!next.usage ||
+          next.usage.pending === true ||
+          next.usage.used < FORK_SUGGESTION_CONTEXT_LIMIT)
+      const clearForPlanMode =
+        'config' in next && Array.isArray(next.config) && planModeOn(next.config)
+      if (clearForSuggestion || clearForUsage || clearForPlanMode) {
+        next = { ...next, suggestionSkippedReason: null }
+      }
+    }
+    let effortChanged = false
+    if (
+      'config' in next &&
+      Array.isArray(next.config) &&
+      !isTakeoverCarry(live.record.carry) &&
+      next.config.length > 0 &&
+      !isSyntheticOnlyConfig(next.config)
+    ) {
+      const nextEffort = effectiveEffortOf(next.config)
+      const prevEffort = live.record.effort ?? null
+      if (nextEffort !== prevEffort) {
+        if (nextEffort !== null) live.record.effort = nextEffort
+        else delete live.record.effort
+        effortChanged = true
+      }
+    }
     this.emit(live, [{ op: 'session.update', changes: next }])
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
       this.refreshRelease(live)
@@ -12186,6 +12225,10 @@ export class SessionManager {
     }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
+    else if (effortChanged && live.saved && !live.replaying) {
+      this.persist(live)
+      this.touch(live.id)
+    }
   }
 
   private scheduleFlush(live: Live): void {
@@ -15507,6 +15550,9 @@ export class SessionManager {
       !isSyntheticOnlyConfig(session.config)
     ) {
       live.record.config = agentValues(session.config)
+      const effort = effectiveEffortOf(session.config)
+      if (effort !== null) live.record.effort = effort
+      else delete live.record.effort
     }
     this.records.set(live.id, live.record)
     this.indexRecordLinks(live.record)
@@ -24900,6 +24946,7 @@ export class SessionManager {
     if (title !== null && record.customTitle === undefined) record.customTitle = title
     delete record.cache
     delete record.model
+    delete record.effort
     delete record.config
     const usage = live.thread.session.usage
     const cached = this.deps.options?.get(agentId)?.config ?? []
@@ -25789,6 +25836,7 @@ export class SessionManager {
       this.update(live, {
         queue: nextQueue,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
         ...(clearedInterrupted ? { interrupted: null } : {}),
       })
       this.persist(live)
@@ -25931,6 +25979,7 @@ export class SessionManager {
         turnStartUsed: knownUsed(live.thread.session.usage),
         updatedAt: now,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       })
       if (live.userTurn) this.settleWaitingDecisionsForPrompt(live, true, { notify: false })
       this.persist(live)
@@ -26182,6 +26231,7 @@ export class SessionManager {
       queue: rest,
       ...(rest.length === 0 ? { queuePaused: false } : {}),
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       ...(fromWaiting
         ? {
             waitingBackground: false,
@@ -28583,6 +28633,7 @@ export class SessionManager {
       turnStartUsed: knownUsed(live.thread.session.usage),
       updatedAt: now,
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
     })
     this.persist(live)
     this.touch(live.id)
@@ -31299,6 +31350,7 @@ export class SessionManager {
       rewound: { turns: live.record.rewound.turns },
       ...(nextUsage ? { usage: nextUsage } : {}),
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       context: undefined,
       error: null,
       updatedAt: this.now(),
@@ -32259,8 +32311,19 @@ export class SessionManager {
     // A fork is a request of its own, which a plan near its limit, a background session, or a
     // long-context session (>= 80k tokens) should skip to avoid disproportionate token spend.
     const contextUsed = live.thread.session.usage?.used ?? 0
-    if (route === 'fork' && !hidden && contextUsed < 80_000 && !this.nearPlanLimit(live)) {
-      void this.suggestByFork(live)
+    if (route === 'fork' && !hidden) {
+      const decision = decideForkSuggestion({
+        contextUsed,
+        nearPlanLimit: this.nearPlanLimit(live),
+      })
+      if (decision === 'run') {
+        if (live.thread.session.suggestionSkippedReason) {
+          this.update(live, { suggestionSkippedReason: null })
+        }
+        void this.suggestByFork(live)
+      } else if (decision === 'context_limit') {
+        this.update(live, { suggestion: null, suggestionSkippedReason: 'context_limit' })
+      }
     }
   }
 
@@ -38047,6 +38110,7 @@ export class SessionManager {
     this.stopSuggesting(live.id)
     this.update(live, {
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       ...(fromWaiting
         ? {
             waitingBackground: false,

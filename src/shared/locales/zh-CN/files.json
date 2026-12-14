@@ -369,6 +369,13 @@
       "important": "重要",
       "warning": "警告",
       "caution": "小心"
+    },
+    "find": {
+      "label": "在文件中查找",
+      "placeholder": "在文件中查找…",
+      "previous": "上一处（Shift+Enter）",
+      "next": "下一处（Enter）",
+      "close": "关闭（Esc）"
     }
   },
   "office": {

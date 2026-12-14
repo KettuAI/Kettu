@@ -38,6 +38,10 @@ import {
   type KnownExpiry,
   type TurnCacheTotals,
 } from '@shared/prompt-cache'
+import {
+  FORK_SUGGESTION_CONTEXT_LIMIT,
+  shouldShowSuggestionContextSkipNote,
+} from '@shared/prompt-suggestions'
 import type { AgentId, SessionUsage } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -1073,6 +1077,8 @@ function ContextPart({
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
+  const sessionView = useSessionView(sessionId)
+  const localPromptSuggestions = useSettingsStore((s) => s.settings.general.promptSuggestions)
   const uid = useId()
   const detailsId = `${uid}-details`
   const [expanded, setExpanded] = useState(false)
@@ -1107,6 +1113,12 @@ function ContextPart({
   const showStaleNote =
     !pending && view.kind === 'rows' && view.stale && Boolean(report?.error || (!live && !idle))
   const showSubagentNote = !pending && Boolean(subagent && view.kind === 'none')
+  const showSuggestionSkippedNote = shouldShowSuggestionContextSkipNote({
+    promptSuggestionsEnabled: sessionHost(sessionId) !== null || localPromptSuggestions,
+    skippedReason: sessionView?.suggestionSkippedReason,
+    contextUsed: usage.used,
+    usagePending: pending,
+  })
   const hasDetails =
     !pending &&
     (hasBreakdownRows ||
@@ -1257,6 +1269,14 @@ function ContextPart({
         </div>
         {pending && <p className="kettu-ctx__note">{t('usage.breakdown.pending')}</p>}
       </div>
+
+      {showSuggestionSkippedNote && (
+        <p className="kettu-ctx__note">
+          {t('usage.context.suggestionSkippedLimit', {
+            limit: tokens(FORK_SUGGESTION_CONTEXT_LIMIT, tokenUnit),
+          })}
+        </p>
+      )}
 
       <Collapsible open={hasDetails && expanded}>
         <CollapsibleContent
