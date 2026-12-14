@@ -204,18 +204,22 @@ import {
   readGlmSignInState,
   writeGlmKey,
 } from './glm/credentials'
+import { hasModelOption } from './agent-options'
 import {
   ZCODE_HTTP_PROXY_VAR,
   ZCODE_NO_PROXY_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
+  fingerprintZCodeProviderConfig,
   inspectZCodeSignIn,
+  resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
   zcodeProviderConfigFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
+import { buildZCodeConfigOptions } from './zcode/connection'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import {
@@ -517,7 +521,11 @@ export interface AgentSessionHooks {
   /** Whether New session knows the agent's config options already. */
   optionsKnown(agentId: AgentId): boolean
   /** Metadata about cached options for `agentId`, used to detect external config edits. */
-  optionsMeta?(agentId: AgentId): { observedAt: number; configFingerprint: string | null } | null
+  optionsMeta?(agentId: AgentId): {
+    observedAt: number
+    configFingerprint: string | null
+    hasModelOption?: boolean
+  } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
@@ -717,6 +725,14 @@ interface GenericOptionsCheck {
   stale: boolean
 }
 
+interface ZCodeConfigCheck {
+  file: string
+  exists: boolean
+  mtimeMs: number
+  fingerprint: string
+  stale: boolean
+}
+
 interface OpenCodeConfigCheck {
   user: OpenCodeConfigSnapshot
   project: OpenCodeConfigSnapshot | null
@@ -894,6 +910,8 @@ class Slot {
   claudeIdleFlush: Promise<void> | null = null
   /** Last observed Hermes `config.yaml` mtime/size fingerprint reflected in cached options. */
   hermesConfigFingerprint: string | null = null
+  /** Last observed ZCode `provider_config.json` stat fingerprint reflected in cached options. */
+  zcodeConfigFingerprint: string | null = null
   /** Last observed binary/version fingerprint reflected in cached options for generic agents. */
   genericOptionsFingerprint: string | null = null
   /** Timestamp of the last failed or empty stale-options probe for this generic agent. */
@@ -1963,6 +1981,7 @@ export class AgentManager {
       } else if (slot.def.id === 'codex' && (!prev || prev.configDir !== added.configDir)) {
         await this.syncCodexConfiguredAccount(slot)
       } else if (slot.def.id === 'zcode' && (!prev || prev.configDir !== added.configDir)) {
+        slot.zcodeConfigFingerprint = null
         await this.readZCodeSignIn(slot)
       }
     }
@@ -6719,6 +6738,77 @@ export class AgentManager {
     return config
   }
 
+  private zcodeConfigContext(slot: Slot): { env: Env; home: string; platform: Platform } {
+    const rawEnv = this.startEnv(slot)
+    const chosen = this.chosenFolder(slot)
+    const base: Env =
+      chosen && slot.def.configVariable ? { ...rawEnv, [slot.def.configVariable]: chosen } : rawEnv
+    const home =
+      (this.deps.platform === 'win32'
+        ? getEnv(base, 'USERPROFILE', this.deps.platform)
+        : getEnv(base, 'HOME', this.deps.platform)
+      )?.trim() ||
+      this.deps.homeDir ||
+      os.homedir()
+    const detection = slot.h.detection
+    const specEnv =
+      slot.launchSpec?.env ?? (detection?.state === 'available' ? detection.spec?.env : undefined)
+    const env = resolveZCodeConfigEnv({
+      env: base,
+      specEnv,
+      home,
+      platform: this.deps.platform,
+    })
+    return { env, home, platform: this.deps.platform }
+  }
+
+  /**
+   * Checks whether ZCode's cached options lag behind `provider_config.json`, including legacy
+   * non-provisional caches that stored only `mode` before `defaultModelSelection` was configured.
+   */
+  private async inspectZCodeConfig(slot: Slot): Promise<ZCodeConfigCheck> {
+    const snapshot = await fingerprintZCodeProviderConfig(this.zcodeConfigContext(slot))
+    if (!this.hooks.optionsKnown(slot.id)) {
+      return { ...snapshot, stale: false }
+    }
+    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
+    const last = slot.zcodeConfigFingerprint ?? meta?.configFingerprint ?? null
+    if (last !== null && last.startsWith('zcode:')) {
+      const stale = snapshot.fingerprint !== last
+      if (!stale && slot.zcodeConfigFingerprint === null) {
+        slot.zcodeConfigFingerprint = snapshot.fingerprint
+      }
+      return { ...snapshot, stale }
+    }
+    if (!meta) {
+      return { ...snapshot, stale: false }
+    }
+    const missingModel = meta.hasModelOption === false
+    const modifiedAfterObserved =
+      snapshot.exists && meta.observedAt > 0 && snapshot.mtimeMs > meta.observedAt
+    if (missingModel || modifiedAfterObserved) {
+      return { ...snapshot, stale: true }
+    }
+    slot.zcodeConfigFingerprint = snapshot.fingerprint
+    this.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
+    return { ...snapshot, stale: false }
+  }
+
+  /**
+   * Populates ZCode's mode and active default model directly from `provider_config.json` without
+   * spawning a CLI process, then persists the file fingerprint so unchanged model-less configs
+   * are not re-probed in a tight loop.
+   */
+  private async readZCodeConfigOptions(slot: Slot): Promise<ConfigOption[]> {
+    const ctx = this.zcodeConfigContext(slot)
+    const snapshot = await fingerprintZCodeProviderConfig(ctx)
+    const config = await buildZCodeConfigOptions(ctx)
+    this.hooks.optionsSeen(slot.id, config, this.deps.reportsDir)
+    slot.zcodeConfigFingerprint = snapshot.fingerprint
+    this.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
+    return config
+  }
+
   /** Cursor's sign-in, account and plan from its CLI's `about`; null when that cannot be read. */
   private async readCursorSignIn(slot: Slot): Promise<CursorSignIn | null> {
     const run = await this.runCursorCli(slot, ['about', '--format', 'json'])
@@ -7940,6 +8030,15 @@ export class AgentManager {
         if (!start && this.hooks.optionsKnown(agentId) && !stale) return null
         return await this.readHermesConfigModels(slot, log)
       }
+      if (slot.def.id === 'zcode') {
+        if (slot.h.detection === null) await this.detectAll()
+        if ((slot.signIn as string) === 'required') return null
+        const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+        if (!hasSpec && !slot.runtime) return null
+        const check = await this.inspectZCodeConfig(slot)
+        if (!start && this.hooks.optionsKnown(agentId) && !check.stale) return null
+        return await this.readZCodeConfigOptions(slot)
+      }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
         if (runtime && genericCheck) {
@@ -7956,7 +8055,7 @@ export class AgentManager {
         this.recordClaudeOptionsObserved(slot, folder, claudeCheck)
       } else if (this.usesGenericOptionsFreshness(slot)) {
         if (config && config.length > 0) {
-          await this.recordGenericOptionsObserved(slot, genericCheck)
+          await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(config))
         } else if (genericCheck?.stale) {
           slot.genericOptionsProbedAt = Date.now()
           slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -8047,6 +8146,24 @@ export class AgentManager {
       await this.readHermesConfigModels(slot, log)
       return
     }
+    if (slot.def.id === 'zcode') {
+      if (slot.h.detection === null) await this.detectAll()
+      await this.afterOpenings(slot)
+      await slot.limitsRun?.catch(() => {})
+      await slot.optionsRun?.catch(() => {})
+      if (slot.signIn === 'required') return
+      const check = await this.inspectZCodeConfig(slot)
+      if (this.hooks.optionsKnown(agentId) && !check.stale) return
+      const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
+      if (!hasSpec && !slot.runtime) {
+        await this.ensureReady(agentId)
+        if ((slot.signIn as string) === 'required') return
+        const afterReady = await this.inspectZCodeConfig(slot)
+        if (this.hooks.optionsKnown(agentId) && !afterReady.stale) return
+      }
+      await this.readZCodeConfigOptions(slot)
+      return
+    }
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
@@ -8123,8 +8240,13 @@ export class AgentManager {
       this.recordCodexOptionsObserved(slot, codexCheck)
     } else if (slot.def.id === 'claude-code' && read.length > 0) {
       this.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
-    } else if (this.usesGenericOptionsFreshness(slot) && read.length > 0) {
-      await this.recordGenericOptionsObserved(slot, genericCheck)
+    } else if (this.usesGenericOptionsFreshness(slot)) {
+      if (read.length > 0) {
+        await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(read))
+      } else if (genericCheck?.stale) {
+        slot.genericOptionsProbedAt = Date.now()
+        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+      }
     }
   }
 
@@ -8187,6 +8309,7 @@ export class AgentManager {
       slot.def.id !== 'codex' &&
       slot.def.id !== 'claude-code' &&
       slot.def.id !== 'hermes' &&
+      slot.def.id !== 'zcode' &&
       slot.def.id !== 'cursor'
     )
   }
@@ -8255,7 +8378,8 @@ export class AgentManager {
           ? fingerprint !== meta.configFingerprint
           : binaryMtimeMs > 0 && meta.observedAt > 0 && binaryMtimeMs > meta.observedAt)
     const ageStale = meta.observedAt > 0 && now - meta.observedAt >= this.timings.optionsStaleMs
-    if (!versionChanged && !ageStale) {
+    const missingModel = meta.hasModelOption === false
+    if (!versionChanged && !ageStale && !missingModel) {
       if (
         fingerprint !== null &&
         slot.genericOptionsFingerprint === null &&
@@ -8286,6 +8410,7 @@ export class AgentManager {
   private async recordGenericOptionsObserved(
     slot: Slot,
     check: GenericOptionsCheck | null,
+    hasModel = true,
   ): Promise<void> {
     if (!this.usesGenericOptionsFreshness(slot)) return
     let fingerprint = check?.fingerprint ?? null
@@ -8323,8 +8448,14 @@ export class AgentManager {
       slot.genericOptionsFingerprint = fingerprint
       this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
     }
-    slot.genericOptionsProbedAt = 0
-    slot.genericOptionsProbedFingerprint = null
+    if (hasModel) {
+      slot.genericOptionsProbedAt = 0
+      slot.genericOptionsProbedFingerprint = null
+    } else {
+      // Throttle retries when a live probe still reports no model option.
+      slot.genericOptionsProbedAt = Date.now()
+      slot.genericOptionsProbedFingerprint = fingerprint
+    }
     slot.genericOptionsUnsupportedFingerprint = null
   }
 
@@ -8346,6 +8477,14 @@ export class AgentManager {
     if (slot.state === 'failed') return false
     if (slot.def.id === 'hermes') {
       return await this.hasStaleHermesConfig(slot)
+    }
+    if (slot.def.id === 'zcode') {
+      if (!slot.runtime) {
+        if (slot.h.detection === null) await this.detectAll()
+        if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return false
+      }
+      const check = await this.inspectZCodeConfig(slot)
+      return check.stale
     }
     if (this.usesGenericOptionsFreshness(slot)) {
       const check = await this.inspectGenericOptions(slot)
@@ -8486,13 +8625,20 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot || slot.def.id === 'cursor') return
     if (this.usesGenericOptionsFreshness(slot)) {
-      await this.recordGenericOptionsObserved(slot, null)
+      const hasModel = this.hooks.optionsMeta?.(slot.id)?.hasModelOption !== false
+      await this.recordGenericOptionsObserved(slot, null, hasModel)
       return
     }
     if (slot.def.id === 'hermes') {
       const fingerprint = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
       slot.hermesConfigFingerprint = fingerprint
       this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+      return
+    }
+    if (slot.def.id === 'zcode') {
+      const snapshot = await fingerprintZCodeProviderConfig(this.zcodeConfigContext(slot))
+      slot.zcodeConfigFingerprint = snapshot.fingerprint
+      this.hooks.optionsFingerprintSeen?.(slot.id, snapshot.fingerprint)
       return
     }
     if (slot.def.id === 'claude-code') {
@@ -8539,8 +8685,25 @@ export class AgentManager {
     this.openCodeWatchers.clear()
     if (this.stopped || !this.openCodeWatchEnabled) return
     for (const slot of this.slots.values()) {
-      if (slot.def.id !== 'opencode' || this.isDisabled(slot.id)) continue
+      if (this.isDisabled(slot.id)) continue
       if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) continue
+      if (slot.def.id === 'zcode') {
+        const ctx = this.zcodeConfigContext(slot)
+        const file = zcodeProviderConfigFile(ctx.env, ctx.home, ctx.platform)
+        const p = ctx.platform === 'win32' ? path.win32 : path.posix
+        const unwatch = watchSettings(
+          [{ dir: p.dirname(file), names: [p.basename(file)] }],
+          () => {
+            if (this.stopped || this.isDisabled(slot.id)) return
+            void this.onZCodeProviderConfigChanged(slot)
+          },
+          OPENCODE_WATCH_DEBOUNCE_MS,
+          (message) => this.deps.diagnostics.log('warn', `${slot.name}: ${message}`),
+        )
+        this.openCodeWatchers.set(slot.id, unwatch)
+        continue
+      }
+      if (slot.def.id !== 'opencode') continue
       const env = this.openCodeEnv(slot)
       const targets = openCodeUserWatchTargets(
         (name) => getEnv(env, name, this.deps.platform),
@@ -8560,6 +8723,16 @@ export class AgentManager {
       )
       this.openCodeWatchers.set(slot.id, unwatch)
     }
+  }
+
+  private async onZCodeProviderConfigChanged(slot: Slot): Promise<void> {
+    if (this.stopped || !this.has(slot.id) || this.isDisabled(slot.id)) return
+    if (slot.signIn === 'required') {
+      await this.readZCodeSignIn(slot).catch(() => {})
+    }
+    if ((slot.signIn as string) === 'required') return
+    if (!slot.runtime && !this.hooks.optionsKnown(slot.id)) return
+    await this.readOptions(slot.id)
   }
 
   private clearOpenCodeRuntimeState(slot: Slot): void {
@@ -9321,6 +9494,9 @@ export class AgentManager {
     if (slot.def.id === 'zcode') {
       await this.detectAll()
       await this.readZCodeSignIn(slot)
+      if (slot.signIn !== 'required' && (await this.hasStaleConfigOptions(agentId))) {
+        void this.readOptions(agentId)
+      }
       return
     }
     const wasRequired = slot.signIn === 'required'
@@ -10479,32 +10655,24 @@ export class AgentManager {
    * 零解密探测 ZCode 的 OAuth/个人配置登录态，并在多账号隔离目录首次登录前排他初始化受管密钥文件。
    */
   private async readZCodeSignIn(slot: Slot): Promise<void> {
-    const rawEnv = this.deps.env.agentEnv(slot.id)
-    const chosen = this.chosenFolder(slot)
-    const env =
-      chosen && slot.def.configVariable ? { ...rawEnv, [slot.def.configVariable]: chosen } : rawEnv
-    const home =
-      (this.deps.platform === 'win32'
-        ? getEnv(env, 'USERPROFILE', this.deps.platform)
-        : getEnv(env, 'HOME', this.deps.platform)
-      )?.trim() || os.homedir()
+    const { env, home, platform } = this.zcodeConfigContext(slot)
     await ensureZCodeIsolatedSecret({
       env,
       home,
-      platform: this.deps.platform,
+      platform,
     }).catch((error: unknown) => {
       this.deps.diagnostics.log(
         'warn',
         `${slot.name}: isolated credential secret setup failed: ${(error as Error).message}`,
       )
     })
-    const credsFile = zcodeCredentialsFile(env, home, this.deps.platform)
+    const credsFile = zcodeCredentialsFile(env, home, platform)
     const kettuDir = path.join(this.deps.adaptersDir, EXTENSIONS_FOLDER, slot.def.id)
-    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, this.deps.platform)
+    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, platform)
     const state = await inspectZCodeSignIn({
       env,
       home,
-      platform: this.deps.platform,
+      platform,
       cacheFile,
     })
     if (state.signedIn && state.account) {

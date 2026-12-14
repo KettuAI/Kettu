@@ -454,6 +454,7 @@ import { CONFIG as PI_CONFIG } from './pi/options'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
 import {
+  hasModelOption,
   isValueOf,
   resolveStartOption,
   startModeIn,
@@ -3217,6 +3218,7 @@ export class SessionManager {
         return {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+          hasModelOption: hasModelOption(entry.config),
         }
       },
       optionsFingerprintSeen: (agentId, fingerprint) => {

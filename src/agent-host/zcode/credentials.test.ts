@@ -6,11 +6,14 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ZCODE_CREDENTIAL_KEYS,
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
+  fingerprintZCodeProviderConfig,
   inspectZCodeSignIn,
   isZCodeIsolatedDir,
   readZCodeModelCatalog,
+  resolveZCodeConfigEnv,
   writeZCodeAccountCache,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
@@ -306,5 +309,56 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
     expect(catalog.defaultModelId).toBe('glm-5.4-custom')
     expect(catalog.models.map((m) => m.id)).toContain('glm-5.4-custom')
     expect(catalog.models.map((m) => m.id)).toContain('GLM-5.4')
+  })
+
+  it('fingerprints provider_config.json changes and isolates specEnv personal config for added instances', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const isolated = path.join(root, 'isolated')
+    await mkdir(home, { recursive: true })
+    await mkdir(isolated, { recursive: true })
+
+    const missing = await fingerprintZCodeProviderConfig({ env: {}, home, platform: 'darwin' })
+    expect(missing.exists).toBe(false)
+    expect(missing.fingerprint).toMatch(/^zcode:missing:/)
+
+    await mkdir(path.dirname(missing.file), { recursive: true })
+    await writeFile(missing.file, '{"schemaVersion":1,"config":{}}', 'utf8')
+    const initial = await fingerprintZCodeProviderConfig({ env: {}, home, platform: 'darwin' })
+    expect(initial.exists).toBe(true)
+    expect(initial.fingerprint).not.toBe(missing.fingerprint)
+
+    await writeFile(
+      missing.file,
+      JSON.stringify({
+        schemaVersion: 1,
+        config: { defaultModelSelection: { providerId: 'magpie', modelId: 'group/glm-5.4' } },
+      }),
+      'utf8',
+    )
+    const updated = await fingerprintZCodeProviderConfig({ env: {}, home, platform: 'darwin' })
+    expect(updated.exists).toBe(true)
+    expect(updated.fingerprint).not.toBe(initial.fingerprint)
+
+    const specEnv = {
+      [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: missing.file,
+    }
+    const defaultEnv = resolveZCodeConfigEnv({
+      env: { HOME: home },
+      specEnv,
+      home,
+      platform: 'darwin',
+    })
+    expect(defaultEnv[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]).toBe(missing.file)
+
+    const isolatedEnv = resolveZCodeConfigEnv({
+      env: { HOME: home, ZCODE_DATA_BASE_DIR: isolated },
+      specEnv,
+      home,
+      platform: 'darwin',
+    })
+    expect(isolatedEnv[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]).toBe(
+      path.join(isolated, '.zcode', 'v2', 'provider_config.json'),
+    )
   })
 })
