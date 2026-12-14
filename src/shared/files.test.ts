@@ -4,8 +4,10 @@ import {
   filePreviewHeaderNoteState,
   folderEntryCount,
   formatExternalSymlinkPreview,
+  initialFilesNarrowDrawerOpen,
   isMarkdownPath,
   isMarkdownRendered,
+  nextFilesDrawerOpenOnWidthChange,
 } from './files'
 
 describe('folderEntryCount', () => {
@@ -204,5 +206,100 @@ describe('filePreviewHeaderNoteState', () => {
         }),
       ).toEqual({ mounted: false, unavailable: true })
     }
+  })
+})
+
+describe('initialFilesNarrowDrawerOpen & nextFilesDrawerOpenOnWidthChange', () => {
+  it('opens the narrow drawer by default only when no files are open', () => {
+    expect(initialFilesNarrowDrawerOpen(false)).toBe(true)
+    expect(initialFilesNarrowDrawerOpen(true)).toBe(false)
+  })
+
+  it('handles initial width measurements without disturbing narrow empty-state or reveal drawers', () => {
+    // Initial narrow measurement keeps empty-state default open and folder reveal open.
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: null,
+        nextWide: false,
+        drawerOpen: true,
+        railOpen: true,
+        hasOpenFiles: false,
+      }),
+    ).toBe(true)
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: null,
+        nextWide: false,
+        drawerOpen: false,
+        railOpen: false,
+        hasOpenFiles: true,
+      }),
+    ).toBe(false)
+
+    // Initial wide measurement clears the narrow drawer flag.
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: null,
+        nextWide: true,
+        drawerOpen: true,
+        railOpen: true,
+        hasOpenFiles: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('handles wide/narrow resize transitions cleanly', () => {
+    // Narrow -> wide always clears drawerOpen (caller transfers open state to docked rail).
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: false,
+        nextWide: true,
+        drawerOpen: true,
+        railOpen: true,
+        hasOpenFiles: false,
+      }),
+    ).toBe(false)
+
+    // Wide -> narrow collapses when files are open to keep reading space.
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: true,
+        nextWide: false,
+        drawerOpen: false,
+        railOpen: true,
+        hasOpenFiles: true,
+      }),
+    ).toBe(false)
+
+    // Wide -> narrow with no open files preserves visible tree and respects an explicitly hidden rail.
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: true,
+        nextWide: false,
+        drawerOpen: false,
+        railOpen: true,
+        hasOpenFiles: false,
+      }),
+    ).toBe(true)
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: true,
+        nextWide: false,
+        drawerOpen: false,
+        railOpen: false,
+        hasOpenFiles: false,
+      }),
+    ).toBe(false)
+
+    // Unchanged width preserves current drawer state.
+    expect(
+      nextFilesDrawerOpenOnWidthChange({
+        prevWide: false,
+        nextWide: false,
+        drawerOpen: false,
+        railOpen: false,
+        hasOpenFiles: false,
+      }),
+    ).toBe(false)
   })
 })

@@ -32,9 +32,18 @@ export interface FloatingBoardTransitionResult {
   readonly changed: boolean
 }
 
+export interface FloatingBoardManualChangeOptions {
+  /** Whether the `thread.autoHideFloatingBoard` setting is currently enabled. */
+  readonly enabled?: boolean
+  /** Whether a visible right side panel is currently open for this panel. */
+  readonly sidePanelOpen?: boolean
+}
+
 export interface FloatingBoardManualChangeResult extends FloatingBoardTransitionResult {
   /** Resolved floating board open state for the panel after the manual action. */
   readonly nextOpen: boolean
+  /** Whether an open right side panel for this panel should collapse to keep 3-column mutual exclusion. */
+  readonly shouldCollapseSidePanel: boolean
 }
 
 export interface FloatingBoardBatchResult {
@@ -144,12 +153,15 @@ export function reconcileFloatingBoardSidePanelMapTransition(
 /**
  * Applies a manual floating-board toggle or explicit open/close action for `panel`.
  * Always clears `autoHidden` so the user's explicit choice is respected when the side panel later
- * collapses, including an explicit close (`open: false`) while already auto-hidden.
+ * collapses, including an explicit close (`open: false`) while already auto-hidden. When
+ * `options.enabled` is true and the action leaves the floating board open while a side panel is
+ * visible, signals that the open side panel should collapse for bidirectional mutual exclusion.
  */
 export function applyManualFloatingBoardChange(
   state: FloatingBoardAutoHideMaps,
   panel: string,
   open?: boolean,
+  options?: FloatingBoardManualChangeOptions,
 ): FloatingBoardManualChangeResult {
   const currentlyOpen = state.open[panel] === true
   const nextOpen = open ?? !currentlyOpen
@@ -157,10 +169,13 @@ export function applyManualFloatingBoardChange(
   const nextAutoHiddenMap = setPanelFlag(state.autoHidden, panel, false)
   const openChanged = nextOpenMap !== state.open
   const autoHiddenChanged = nextAutoHiddenMap !== state.autoHidden
+  const shouldCollapseSidePanel =
+    nextOpen && options?.enabled === true && options?.sidePanelOpen === true
   return {
     open: nextOpenMap,
     autoHidden: nextAutoHiddenMap,
     nextOpen,
+    shouldCollapseSidePanel,
     openChanged,
     autoHiddenChanged,
     changed: openChanged || autoHiddenChanged,

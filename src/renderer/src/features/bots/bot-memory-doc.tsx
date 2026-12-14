@@ -14,6 +14,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
 import { botChatOfSession, botChats, botRequestChatSession, type BotView } from '@shared/bots'
 import {
   MEMORY_BODY_CHARS,
@@ -72,7 +73,14 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
   const [description, setDescription] = useState('')
   const [body, setBody] = useState('')
   const hydratedRef = useRef<string | null>(target.mode === 'create' ? '__create__' : null)
-  const [mode, setMode] = useState<'edit' | 'preview'>('edit')
+  const defaultMode = defaultBotMemoryDocMode(target.mode)
+  const targetKey = `${bot.id}:${target.mode === 'edit' ? `edit:${target.entryId}` : 'create'}`
+  const [modeTargetKey, setModeTargetKey] = useState(targetKey)
+  const [mode, setMode] = useState<BotMemoryDocViewMode>(() => defaultMode)
+  if (modeTargetKey !== targetKey) {
+    setModeTargetKey(targetKey)
+    setMode(defaultMode)
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)

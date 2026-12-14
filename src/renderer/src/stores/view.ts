@@ -3022,20 +3022,31 @@ export function showPanelSidePane(panel: string, pane: SidePane): void {
   })
 }
 
+/** Clears the active side pane without running floating-board auto-hide reconciliation. */
+function closedPanelWithoutBoardAutoHide(
+  s: ViewStore,
+  panel: string,
+): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
+  Partial<Pick<ViewStore, 'retainedSidePanel'>> {
+  const shown = s.sidePane[panel]
+  return {
+    sidePane: withPane(s.sidePane, panel, null),
+    sideLast: shown ? withPane(s.sideLast, panel, shown) : s.sideLast,
+    sidePaneMaximized: false,
+    ...clearedRetained(s, panel, false),
+  }
+}
+
 /** The state with the panel closed, remembering what it showed for its button. */
 function closedPanel(
   s: ViewStore,
   panel: string,
 ): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
   Partial<Pick<ViewStore, 'retainedSidePanel' | 'floatingBoardOpen' | 'floatingBoardAutoHidden'>> {
-  const shown = s.sidePane[panel]
-  const sidePane = withPane(s.sidePane, panel, null)
+  const closed = closedPanelWithoutBoardAutoHide(s, panel)
   return {
-    sidePane,
-    sideLast: shown ? withPane(s.sideLast, panel, shown) : s.sideLast,
-    sidePaneMaximized: false,
-    ...clearedRetained(s, panel, false),
-    ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    ...closed,
+    ...withFloatingBoardAutoHide(s, closed.sidePane, { panels: [panel] }),
   }
 }
 
@@ -3196,20 +3207,28 @@ export function toggleBoard(
   open?: boolean,
   options?: { allowFloating?: boolean },
 ): void {
-  if (options?.allowFloating !== false && isBoardFloatingNow(useViewStore.getState(), sessionId)) {
+  const phone = isPhoneViewport()
+  if (
+    options?.allowFloating !== false &&
+    isBoardFloatingNow(useViewStore.getState(), sessionId, phone)
+  ) {
+    const autoHideEnabled = isAutoHideFloatingBoardEnabled()
     useViewStore.setState((s) => {
+      const sidePanelOpen = visibleSidePane(s, sessionId, { phone }) !== undefined
       const result = applyManualFloatingBoardChange(
         { open: s.floatingBoardOpen, autoHidden: s.floatingBoardAutoHidden },
         sessionId,
         open,
+        { enabled: autoHideEnabled, sidePanelOpen },
       )
-      if (!result.changed) {
+      if (!result.changed && !result.shouldCollapseSidePanel) {
         if (isNewSessionPanel(sessionId) && s.boardDraftChoice[sessionId] !== result.nextOpen) {
           return { boardDraftChoice: { ...s.boardDraftChoice, [sessionId]: result.nextOpen } }
         }
         return s
       }
       return {
+        ...(result.shouldCollapseSidePanel ? closedPanelWithoutBoardAutoHide(s, sessionId) : {}),
         ...(result.open !== s.floatingBoardOpen ? { floatingBoardOpen: result.open } : {}),
         ...(result.autoHidden !== s.floatingBoardAutoHidden
           ? { floatingBoardAutoHidden: result.autoHidden }
