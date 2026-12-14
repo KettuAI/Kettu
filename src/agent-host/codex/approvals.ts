@@ -367,6 +367,8 @@ export function userInputApproval(
       }
       return { answers: given }
     },
+    // Codex sends no item/completed for requestUserInput; settle the entry once answered or skipped.
+    settled: (answer) => (answer === 'cancelled' ? 'cancelled' : 'completed'),
   }
 }
 

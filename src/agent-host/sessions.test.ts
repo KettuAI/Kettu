@@ -53,6 +53,7 @@ import {
   CONTINUE_STAGGER_MS,
   entryHolds,
   fallbackTitle,
+  forkCut,
   forkSlice,
   isolateCopiedEntries,
   opensWithCommand,
@@ -73,7 +74,7 @@ import {
 import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
-import { historyPage } from './carried-context'
+import { formatHistoryTurn, historyPage } from './carried-context'
 import {
   EMPTY_SESSION,
   type PositionedEntry,
@@ -32653,5 +32654,252 @@ describe('reviving stored sessions ignores stale subagent metadata on non-subage
     } finally {
       db.close()
     }
+  })
+})
+
+describe('multi-compaction forkCut and empty-answer request_user_input reconciliation', () => {
+  it('forkCut slices pre-compaction replies across multiple auto-compactions and post-turn_end autonomous turns', () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Turn 1' }] },
+      {
+        kind: 'agent',
+        id: 'm:msg_pre_1',
+        markdown: 'Done.',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:1', stopReason: 'end_turn', durationMs: 100 },
+      // Autonomous post-compaction continuation without a user entry between turns.
+      { kind: 'compaction', id: 'c:1', status: 'completed', summary: '' },
+      {
+        kind: 'agent',
+        id: 'm:msg_pre_2',
+        markdown: 'After first compact',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:2', stopReason: 'end_turn', durationMs: 120 },
+      { kind: 'user', id: 'u:2', content: [{ type: 'text', text: 'Turn 3' }] },
+      { kind: 'compaction', id: 'c:2', status: 'completed', summary: '' },
+      {
+        kind: 'agent',
+        id: 'm:msg_mid_3',
+        markdown: 'Working...',
+        attachments: [],
+        streaming: false,
+      },
+      {
+        kind: 'agent',
+        id: 'm:msg_post_3',
+        markdown: 'Done.',
+        attachments: [],
+        streaming: false,
+      },
+      { kind: 'turn_end', id: 'e:3', stopReason: 'end_turn', durationMs: 150 },
+    ]
+    const thread = {
+      order: entries.map((e) => e.id),
+      byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+    }
+
+    const firstCut = forkCut(thread, 'm:msg_pre_1')
+    expect(firstCut).not.toBeNull()
+    expect(firstCut!.point).toEqual({ messageId: 'msg_pre_1', text: 'Done.', occurrence: 1 })
+    expect(firstCut!.entries.map((e) => e.id)).toEqual(['u:1', 'm:msg_pre_1', 'e:1'])
+
+    const secondCut = forkCut(thread, 'm:msg_pre_2')
+    expect(secondCut).not.toBeNull()
+    expect(secondCut!.point).toEqual({
+      messageId: 'msg_pre_2',
+      text: 'After first compact',
+      occurrence: 1,
+    })
+    expect(secondCut!.entries.map((e) => e.id)).toEqual([
+      'u:1',
+      'm:msg_pre_1',
+      'e:1',
+      'c:1',
+      'm:msg_pre_2',
+      'e:2',
+    ])
+
+    // True mid-turn intermediate agent message (no turn_end before the next agent message) is still rejected.
+    expect(() => forkCut(thread, 'm:msg_mid_3')).toThrow(HostError)
+    // Latest turn still returns null unless forcePoint is requested.
+    expect(forkCut(thread, 'm:msg_post_3')).toBeNull()
+    expect(forkCut(thread, 'm:msg_post_3', true)?.point).toEqual({
+      messageId: 'msg_post_3',
+      text: 'Done.',
+      occurrence: 2,
+    })
+  })
+
+  it('reconciles completed request_user_input with empty answers out of pendingRequests, awaiting_permission, asking, and history', async () => {
+    const repo = path.join(dir, 'repo-5850-empty-answers')
+    await mkdir(repo, { recursive: true })
+    let sessionTarget: SessionTarget | null = null
+    let finishTurn!: () => void
+    const waitingCalls: Array<[string, boolean]> = []
+    const codexModeConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        category: 'mode',
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'agent', name: 'Agent' },
+        ],
+      },
+    ]
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        close: () => {},
+        newSession: async () => ({ sessionId: 'codex-step-1', config: codexModeConfig }),
+        loadSession: async () => ({ config: codexModeConfig }),
+        resumeSession: async () => ({ config: codexModeConfig }),
+        prompt: async () => {
+          await new Promise<void>((resolve) => {
+            finishTurn = resolve
+          })
+          return { stopReason: 'end_turn' as StopReason }
+        },
+        cancel: async () => {},
+        setConfigOption: async () => codexModeConfig,
+        register: (_id: string, target: SessionTarget) => {
+          sessionTarget = target
+        },
+        unregister: () => {},
+      },
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Codex',
+      isDisabled: () => false,
+      readConfig: async () => [],
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const taskHooks = {
+      current: {
+        sessionCreated: () => {},
+        turnStarted: () => {},
+        turnEnded: () => {},
+        turnLimit: () => {},
+        waiting: (sid: string, waiting: boolean) => {
+          waitingCalls.push([sid, waiting])
+        },
+        sessionGone: () => {},
+        working: () => true,
+      },
+    }
+    const { sessions } = manager({}, { agents, task: taskHooks })
+    await sessions.load()
+    const created = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Step',
+      prompt: 'Ask if needed then report',
+      task: { taskId: 'task-1', roundId: 'round-1', stepId: 'plan' },
+    })
+    await vi.waitFor(() => expect(sessionTarget).not.toBeNull())
+
+    // 1. Live blocking request_user_input puts the session in awaiting_permission and reports pending details.
+    const askEntry: Extract<ThreadEntry, { kind: 'tool' }> = {
+      kind: 'tool',
+      id: 't:ask-1',
+      title: 'request_user_input',
+      toolKind: 'other',
+      status: 'pending',
+      question: 'Confirm target branch?',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const permissionPromise = sessionTarget!.requestPermission(
+      {
+        toolCallId: 'ask-1',
+        toolEntryId: 't:ask-1',
+        output: { patches: [{ op: 'entry.add', entry: askEntry }], effects: [] },
+        options: [
+          { id: 'answer:0', name: 'dev', kind: 'allow_once' },
+          { id: 'other', name: 'Other', kind: 'reject_once' },
+        ],
+        questions: [
+          {
+            header: 'Branch',
+            question: 'Confirm target branch?',
+            multiSelect: false,
+            options: [{ label: 'dev' }],
+            allowsText: true,
+            secret: false,
+          },
+        ],
+      },
+      new AbortController().signal,
+    )
+    expect(sessions.hasPending(created.id)).toBe(true)
+    expect(sessions.pendingRequests(created.id)).toEqual([
+      {
+        id: expect.any(String),
+        entryId: 't:ask-1',
+        summary: 'Confirm target branch?',
+      },
+    ])
+    expect((await sessions.snapshot(created.id)).session.status).toBe('awaiting_permission')
+    expect(waitingCalls).toContainEqual([created.id, true])
+
+    // 2. When the tool settles directly with empty `{ answers: {} }`, pendingRequests/asking/awaiting_permission clear.
+    sessionTarget!.apply({
+      patches: [
+        {
+          op: 'entry.update',
+          id: 't:ask-1',
+          changes: {
+            content: [{ type: 'markdown', markdown: '{"answers":{}}' }],
+          },
+        },
+      ],
+      effects: [],
+    })
+    await expect(permissionPromise).resolves.toEqual({ answers: [] })
+    expect(sessions.hasPending(created.id)).toBe(false)
+    expect(sessions.pendingRequests(created.id)).toEqual([])
+    expect((await sessions.snapshot(created.id)).session.status).toBe('running')
+    expect(waitingCalls.at(-1)).toEqual([created.id, false])
+
+    // 3. Session history must not report the settled empty-answer question as pending.
+    const page = await sessions.historyTurnPage(created.id, undefined, 5)
+    expect(page.turns).toHaveLength(1)
+    const rendered = formatHistoryTurn(page.turns[0]!, 'Codex', 8192)
+    expect(rendered).toContain('[tool: request_user_input (completed)]')
+    expect(rendered).not.toContain('(pending)')
+
+    finishTurn()
+    await sessions.shutdown()
   })
 })

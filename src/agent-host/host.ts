@@ -4018,6 +4018,7 @@ export class AgentHost {
         },
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         hasPending: (sessionId) => this.sessions.hasPending(sessionId),
+        pendingRequests: (sessionId) => this.sessions.pendingRequests(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),

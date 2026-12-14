@@ -2,7 +2,7 @@
 // Kettu's own copy of the thread, never summarized, within a budget counted as one token per UTF-8
 // byte. The same rendering serves the history tool, which reads the turns left out.
 
-import type { AgentId, ThreadEntry, UserContent } from '@shared/thread'
+import type { AgentId, ThreadEntry, ToolEntry, UserContent } from '@shared/thread'
 import type { HistoryMessage } from './connection'
 
 /** About 16k tokens of history; the user's own message never counts against it. */
@@ -294,18 +294,89 @@ function headTail(text: string, detail: ToolDetail): string {
   return `${cutStart(text, detail.result)}\n${cutEnd(text, detail.resultTail)}`
 }
 
-/** What a tool call did: its title and, as far as the detail goes, its input and result. */
-function toolLine(entry: Extract<ThreadEntry, { kind: 'tool' }>, detail: ToolDetail): string {
-  const result = entry.content
+/**
+ * Whether tool output text is a JSON payload carrying settled `request_user_input` answers
+ * (including the empty `{ "answers": {} }` payload).
+ */
+export function hasSettledAnswersPayload(result: string): boolean {
+  let trimmed = result.trim()
+  if (trimmed.startsWith('```') && trimmed.endsWith('```')) {
+    const firstNewline = trimmed.indexOf('\n')
+    if (firstNewline > 0) trimmed = trimmed.slice(firstNewline + 1, -3).trim()
+  }
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      'answers' in parsed &&
+      typeof (parsed as { answers?: unknown }).answers === 'object' &&
+      (parsed as { answers?: unknown }).answers !== null &&
+      !Array.isArray((parsed as { answers?: unknown }).answers)
+    )
+  } catch {
+    return false
+  }
+}
+
+function toolResultText(entry: ToolEntry): string {
+  return entry.content
     .map((item) =>
       item.type === 'markdown' ? item.markdown : item.type === 'diff' ? `edited ${item.path}` : '',
     )
     .filter((text) => text.trim() !== '')
     .join('\n')
-  const lines = [`[tool: ${entry.title} (${entry.status})]`]
+}
+
+function isQuestionToolEntry(entry: ToolEntry): boolean {
+  if (entry.question !== undefined) return true
+  if (
+    typeof entry.permissionResult === 'object' &&
+    entry.permissionResult !== null &&
+    (entry.permissionResult.optionId === 'answers' ||
+      entry.permissionResult.questions !== undefined)
+  ) {
+    return true
+  }
+  return /\brequest_user_input(?:_async)?\b/i.test(entry.title)
+}
+
+function effectiveToolStatus(entry: ToolEntry, result: string): ToolEntry['status'] {
+  if (entry.status !== 'pending' && entry.status !== 'in_progress') return entry.status
+  if (entry.permission !== null) return entry.status
+  if (entry.permissionResult === 'cancelled' || entry.permissionResult === 'withdrawn') {
+    return 'cancelled'
+  }
+  if (
+    isQuestionToolEntry(entry) &&
+    (entry.permissionResult !== null || hasSettledAnswersPayload(result))
+  ) {
+    return 'completed'
+  }
+  return entry.status
+}
+
+function questionResultSummary(result: ToolEntry['permissionResult']): string {
+  if (typeof result !== 'object' || result === null || !result.questions?.length) return ''
+  return result.questions
+    .map((q) => {
+      if (!q.answered) return `${q.question}: (no answer)`
+      return q.answer ? `${q.question}: ${q.answer}` : `${q.question}: (answered)`
+    })
+    .join('\n')
+}
+
+/** What a tool call did: its title and, as far as the detail goes, its input and result. */
+function toolLine(entry: Extract<ThreadEntry, { kind: 'tool' }>, detail: ToolDetail): string {
+  const result = toolResultText(entry)
+  const status = effectiveToolStatus(entry, result)
+  const lines = [`[tool: ${entry.title} (${status})]`]
   const input = entry.rawInput?.trim()
   if (detail.input > 0 && input) lines.push(`input: ${cutStart(input, detail.input)}`)
-  if (detail.result > 0 && result) lines.push(headTail(result.trim(), detail))
+  const body = result || questionResultSummary(entry.permissionResult)
+  if (detail.result > 0 && body) lines.push(headTail(body.trim(), detail))
   return lines.join('\n')
 }
 

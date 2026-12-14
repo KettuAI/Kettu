@@ -1,7 +1,7 @@
 // Where an edit from a message cuts a Claude Code session: read from the session's own transcript,
 // whose records keep the whole chain, the turns before the latest compaction included.
 
-import type { RewindPoint } from '../connection'
+import type { ForkPoint, RewindPoint } from '../connection'
 import { withoutAhead } from '../session-updates'
 
 const COMPACT_SUMMARY = /^This session is being continued from a previous conversation/
@@ -14,11 +14,15 @@ export interface TranscriptRecord {
   subtype?: unknown
   uuid?: unknown
   parentUuid?: unknown
+  logicalParentUuid?: unknown
   parentToolUseId?: unknown
   parent_tool_use_id?: unknown
+  agentId?: unknown
+  agent_id?: unknown
   isSidechain?: unknown
   isMeta?: unknown
   isCompactSummary?: unknown
+  isApiErrorMessage?: unknown
   promptSource?: unknown
   message?: unknown
   content?: unknown
@@ -276,4 +280,220 @@ export class RewindPointMissing extends Error {
     super('The message is not in the session transcript')
     this.name = 'RewindPointMissing'
   }
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function isMainThreadRecord(record: TranscriptRecord): boolean {
+  if (nonEmptyString(record.uuid) === null) return false
+  if (record.isSidechain === true) return false
+  if (
+    nonEmptyString(record.parentToolUseId) !== null ||
+    nonEmptyString(record.parent_tool_use_id) !== null
+  ) {
+    return false
+  }
+  if (nonEmptyString(record.agentId) !== null || nonEmptyString(record.agent_id) !== null) {
+    return false
+  }
+  return true
+}
+
+function isConversationalRecord(record: TranscriptRecord): boolean {
+  return isMainThreadRecord(record) && (record.type === 'assistant' || record.type === 'user')
+}
+
+function isCompactionBreak(record: TranscriptRecord): boolean {
+  if (record.type === 'system' && record.subtype === 'compact_boundary') return true
+  if (record.isCompactSummary === true) return true
+  return record.type === 'user' && COMPACT_SUMMARY.test(textOf(record))
+}
+
+function isTopLevelAssistant(record: TranscriptRecord): boolean {
+  if (record.type !== 'assistant' || !isMainThreadRecord(record)) return false
+  if (record.isApiErrorMessage === true) return false
+  const inner = record.message as { model?: unknown } | undefined
+  if (inner?.model === '<synthetic>') return false
+  return true
+}
+
+function assistantTextOf(record: TranscriptRecord): string {
+  const content = contentOf(record)
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let out = ''
+  for (const block of content as { type?: unknown; text?: unknown }[]) {
+    if (block?.type === 'text' && typeof block.text === 'string') out += block.text
+  }
+  return out
+}
+
+interface AssistantGroup {
+  id: string
+  uuid: string
+  text: string
+  uuids: Set<string>
+  forkedFrom: Set<string>
+}
+
+function groupAssistantRecords(records: readonly TranscriptRecord[]): AssistantGroup[] {
+  const byId = new Map<string, AssistantGroup>()
+  for (const record of records) {
+    if (!isTopLevelAssistant(record)) continue
+    const uuid = record.uuid as string
+    const inner = record.message as { id?: unknown } | undefined
+    const id = nonEmptyString(inner?.id) ?? uuid
+    const group = byId.get(id) ?? {
+      id,
+      uuid,
+      text: '',
+      uuids: new Set<string>(),
+      forkedFrom: new Set<string>(),
+    }
+    group.uuid = uuid
+    group.uuids.add(uuid)
+    const from = forkedFromUuid(record)
+    if (from !== null) group.forkedFrom.add(from)
+    group.text += assistantTextOf(record)
+    byId.set(id, group)
+  }
+  return [...byId.values()]
+}
+
+/**
+ * Traces the active main-thread chain backwards from the latest conversational record, bridging
+ * across multiple compaction boundaries via `logicalParentUuid` or, when an intermediate
+ * compaction boundary or summary breaks the parent chain, continuing from the preceding segment's
+ * latest main-thread conversational record.
+ */
+function activeChainRecords(records: readonly TranscriptRecord[]): {
+  chain: TranscriptRecord[]
+  complete: boolean
+} {
+  const byUuid = new Map<string, { record: TranscriptRecord; index: number }>()
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!
+    const uuid = nonEmptyString(record.uuid)
+    if (uuid !== null) byUuid.set(uuid, { record, index: i })
+  }
+
+  const findLatestBefore = (
+    beforeIndex: number,
+    visited: ReadonlySet<string>,
+  ): { record: TranscriptRecord; index: number } | null => {
+    for (let i = beforeIndex - 1; i >= 0; i--) {
+      const candidate = records[i]!
+      const uuid = nonEmptyString(candidate.uuid)
+      if (uuid === null || visited.has(uuid)) continue
+      if (isConversationalRecord(candidate)) return { record: candidate, index: i }
+    }
+    return null
+  }
+
+  const visited = new Set<string>()
+  const reversed: TranscriptRecord[] = []
+  let complete = true
+  let current = findLatestBefore(records.length, visited)
+
+  while (current) {
+    const uuid = nonEmptyString(current.record.uuid)
+    if (uuid === null || visited.has(uuid)) break
+    visited.add(uuid)
+    reversed.push(current.record)
+
+    const parentId = nonEmptyString(current.record.parentUuid)
+    const parent = parentId !== null ? byUuid.get(parentId) : undefined
+    if (parent && !visited.has(parentId!)) {
+      current = parent
+      continue
+    }
+
+    const logicalParentId = nonEmptyString(current.record.logicalParentUuid)
+    const logicalParent = logicalParentId !== null ? byUuid.get(logicalParentId) : undefined
+    if (logicalParent && !visited.has(logicalParentId!)) {
+      current = logicalParent
+      continue
+    }
+
+    if (isCompactionBreak(current.record)) {
+      current = findLatestBefore(current.index, visited)
+      continue
+    }
+
+    if (parentId !== null || findLatestBefore(current.index, visited) !== null) {
+      complete = false
+    }
+    break
+  }
+
+  reversed.reverse()
+  return { chain: reversed, complete }
+}
+
+function toLf(text: string): string {
+  return text.replace(/\r\n/g, '\n')
+}
+
+function findAssistantById(
+  groups: readonly AssistantGroup[],
+  messageId: string,
+  mapped?: string,
+): string | null {
+  for (const group of groups) {
+    if (
+      group.id === messageId ||
+      group.uuids.has(messageId) ||
+      (mapped !== undefined && group.uuids.has(mapped)) ||
+      group.forkedFrom.has(messageId)
+    ) {
+      return group.uuid
+    }
+  }
+  return null
+}
+
+function findAssistantByText(
+  groups: readonly AssistantGroup[],
+  text: string,
+  occurrence: number,
+): string | null {
+  if (occurrence < 1) return null
+  const target = toLf(text)
+  const exact = groups.filter((group) => toLf(group.text) === target)
+  if (exact.length > 0) return exact[occurrence - 1]?.uuid ?? null
+  const trimmedTarget = target.trim()
+  if (trimmedTarget === '') return null
+  const trimmed = groups.filter((group) => toLf(group.text).trim() === trimmedTarget)
+  return trimmed[occurrence - 1]?.uuid ?? null
+}
+
+/**
+ * The transcript record uuid where a fork at assistant reply `point` should cut. Traces across
+ * multiple compaction boundaries and falls back safely when intermediate compaction summaries
+ * break the immediate parent chain.
+ */
+export function forkCut(
+  records: readonly TranscriptRecord[],
+  point: ForkPoint,
+  resolvedRefs?: Readonly<Record<string, string>>,
+): string | null {
+  const mapped = resolvedRefs?.[point.messageId]
+  const { chain, complete } = activeChainRecords(records)
+  const activeGroups = groupAssistantRecords(chain)
+  const activeId = findAssistantById(activeGroups, point.messageId, mapped)
+  if (activeId !== null) return activeId
+
+  const allGroups = groupAssistantRecords(records)
+  const fallbackId = findAssistantById(allGroups, point.messageId, mapped)
+  if (fallbackId !== null) return fallbackId
+
+  const activeText = findAssistantByText(activeGroups, point.text, point.occurrence)
+  if (activeText !== null) return activeText
+
+  if (!complete) {
+    return findAssistantByText(allGroups, point.text, point.occurrence)
+  }
+  return null
 }
