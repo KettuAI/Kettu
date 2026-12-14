@@ -20,6 +20,10 @@ import {
   createMediaFileState,
   reduceMediaFileState,
 } from '@renderer/features/session/media/use-media-file'
+import {
+  createStableVideoSource,
+  reconcileStableVideoSource,
+} from '@renderer/features/session/media/local-video-source'
 
 function makeAudioGrant(token: string, version = '3000:1:1:bad'): MediaGrant {
   return {
@@ -362,5 +366,161 @@ describe('media grants cache', () => {
       unsubA()
       unsubB()
     }
+  })
+
+  it('keeps an already-granted video URL stable across external forced refreshes and superseded revalidations', async () => {
+    vi.useFakeTimers()
+    const makeVideoGrant = (token: string, version = '4500000:10:10:v1'): MediaGrant => ({
+      url: `kettu-media://${token}/clip.mp4?v=10`,
+      kind: 'video',
+      mimeType: 'video/mp4',
+      size: 4_500_000,
+      mtimeMs: 10,
+      version,
+    })
+
+    let resolveFirst!: (result: MediaOpenResult) => void
+    let resolveSecond!: (result: MediaOpenResult) => void
+    let call = 0
+    hostMock.mockImplementation((method: string) => {
+      if (method !== 'media.open') return Promise.resolve(undefined)
+      call++
+      if (call === 1) {
+        return new Promise<MediaOpenResult>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      if (call === 2) {
+        return new Promise<MediaOpenResult>((resolve) => {
+          resolveSecond = resolve
+        })
+      }
+      return Promise.resolve({
+        kind: 'granted',
+        grant: makeVideoGrant(`forced${call}`),
+      } satisfies MediaOpenResult)
+    })
+
+    const remoteRoot = 'kettu-host:0123456789abcdef0123456789abcdef:/srv/project'
+    const notifications: MediaGrant[] = []
+    let healthyState = createMediaFileState()
+    const unsub = subscribeMedia(remoteRoot, 'clip.mp4', 's-video', (result, { forced }) => {
+      if (result.kind === 'granted') notifications.push(result.grant)
+      healthyState = reduceMediaFileState(healthyState, {
+        type: 'subscribed',
+        result,
+        forced,
+        path: 'clip.mp4',
+        origin: 'text',
+      })
+    })
+
+    try {
+      // Initial remote request starts, then stream update invalidates session before it finishes.
+      const firstPromise = openMedia(remoteRoot, 'clip.mp4', 's-video')
+      invalidateMediaForSession('s-video')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(call).toBe(2)
+
+      // Request #1 resolves first and mounts the video preview.
+      const g1 = makeVideoGrant('tok1')
+      resolveFirst({ kind: 'granted', grant: g1 })
+      const firstResult = await firstPromise
+      expect(firstResult).toEqual({ kind: 'granted', grant: g1 })
+      healthyState = reduceMediaFileState(healthyState, {
+        type: 'ask_resolved',
+        next: { kind: 'granted', grant: g1 },
+        fresh: false,
+        asked: 0,
+      })
+
+      // Request #2 resolves with a rotated token for the exact same file version:
+      // grants cache must keep g1 and emit no redundant subscriber update.
+      resolveSecond({ kind: 'granted', grant: makeVideoGrant('tok2') })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(notifications).toHaveLength(0)
+      expect(healthyState.shown).toEqual({ kind: 'granted', grant: g1 })
+
+      // Even if another consumer triggers a forced refresh for the same unchanged file version,
+      // the healthy video preview keeps its existing URL so <video> never reloads metadata.
+      await openMedia(remoteRoot, 'clip.mp4', 's-video', true)
+      expect(notifications).toHaveLength(1)
+      expect(healthyState.shown).toEqual({ kind: 'granted', grant: g1 })
+
+      // A genuine file update (new version) still updates the healthy preview.
+      const gNew = makeVideoGrant('tok-new', '4600000:20:20:v2')
+      healthyState = reduceMediaFileState(healthyState, {
+        type: 'subscribed',
+        result: { kind: 'granted', grant: gNew },
+        forced: false,
+        path: 'clip.mp4',
+        origin: 'text',
+      })
+      expect(healthyState.shown).toEqual({ kind: 'granted', grant: gNew })
+    } finally {
+      unsub()
+    }
+  })
+
+  it('reconciles stable video sources without changing src on token rotation for unchanged clips', () => {
+    const g1: MediaGrant = {
+      url: 'kettu-media://tok1/demo.mp4?v=1',
+      kind: 'video',
+      mimeType: 'video/mp4',
+      size: 4_500_000,
+      mtimeMs: 1,
+      version: '4500000:1:1:abc',
+    }
+    const g1Rotated: MediaGrant = {
+      ...g1,
+      url: 'kettu-media://tok2/demo.mp4?v=1',
+    }
+    const g2Edited: MediaGrant = {
+      ...g1,
+      url: 'kettu-media://tok3/demo.mp4?v=2',
+      mtimeMs: 2,
+      version: '4500000:2:2:def',
+    }
+
+    const initial = createStableVideoSource({ kind: 'file', path: 'demo.mp4', grant: g1 })
+    // Re-render with a fresh object wrapper and identical URL returns the same reference.
+    expect(
+      reconcileStableVideoSource(initial, { kind: 'file', path: 'demo.mp4', grant: { ...g1 } }),
+    ).toBe(initial)
+    // Token rotation on an unchanged file preserves the mounted URL and playback state.
+    expect(
+      reconcileStableVideoSource(initial, { kind: 'file', path: 'demo.mp4', grant: g1Rotated }),
+    ).toBe(initial)
+    // After the previous URL failed to load, adopting the rotated token is allowed.
+    const recovered = reconcileStableVideoSource(
+      initial,
+      { kind: 'file', path: 'demo.mp4', grant: g1Rotated },
+      initial.src,
+    )
+    expect(recovered.src).toBe(g1Rotated.url)
+    // Genuine file modification updates the video source.
+    const edited = reconcileStableVideoSource(initial, {
+      kind: 'file',
+      path: 'demo.mp4',
+      grant: g2Edited,
+    })
+    expect(edited.src).toBe(g2Edited.url)
+
+    // Carried video payloads keep their data URL stable across fresh object wrappers.
+    const carried = createStableVideoSource({
+      kind: 'carried',
+      mimeType: 'video/mp4',
+      data: 'AAAA',
+      size: 3,
+    })
+    expect(
+      reconcileStableVideoSource(carried, {
+        kind: 'carried',
+        mimeType: 'video/mp4',
+        data: 'AAAA',
+        size: 3,
+      }),
+    ).toBe(carried)
   })
 })

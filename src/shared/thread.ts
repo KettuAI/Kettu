@@ -2684,6 +2684,21 @@ export function isMemoryStep(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>):
   return !isMemoryProposal(entry)
 }
 
+/**
+ * Whether a notice entry is an agent/extension informational status note (such as a Pi extension's
+ * `info` `notify` call) that folds into adjacent turn steps instead of breaking the thread as a
+ * top-level alert. Warnings, errors, and Kettu's own anchored/causal notices stay top-level.
+ */
+export function isStepInfoNotice(entry: ThreadEntry): boolean {
+  return (
+    entry.kind === 'notice' &&
+    entry.severity === 'info' &&
+    entry.cause === undefined &&
+    entry.after === undefined &&
+    entry.configWarning === undefined
+  )
+}
+
 export type ToolKind =
   | 'read'
   | 'edit'

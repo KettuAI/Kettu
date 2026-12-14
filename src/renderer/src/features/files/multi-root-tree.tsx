@@ -611,7 +611,13 @@ export function MultiRootFileTree({
                 <span className="kp-node__chev">
                   {row.folder && <PaneIcon icon={ArrowRight01Icon} size={12} />}
                 </span>
-                <FileTypeIcon path={row.path} folder={row.folder} open={open} className="size-4" />
+                <FileTypeIcon
+                  path={row.path}
+                  folder={row.folder}
+                  open={open}
+                  projectPath={row.root.path}
+                  className="size-4"
+                />
                 <span className="kp-node__name">
                   <span>{nameOf(row.path)}</span>
                 </span>

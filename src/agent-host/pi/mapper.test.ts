@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { cacheHitOf } from '@shared/prompt-cache'
 import {
   applyPatches,
+  isStepInfoNotice,
   threadEntries,
   threadFromSnapshot,
   type Patch,
@@ -429,6 +430,45 @@ describe('other events', () => {
     ])
     expect(thread.session.title).toBe('Refactor auth')
     expect(effects).toEqual([{ kind: 'title', title: 'Refactor auth' }])
+  })
+
+  it('maps info extension notifications as collapsible step info notices while keeping warning and error top-level (#4559)', () => {
+    const { entries } = run([
+      {
+        type: 'extension_ui_request',
+        id: 'n-info',
+        method: 'notify',
+        message: 'RTK: git status -> rtk git status',
+        notifyType: 'info',
+      },
+      {
+        type: 'extension_ui_request',
+        id: 'n-default',
+        method: 'notify',
+        message: 'RTK: saved 82% tokens',
+      },
+      {
+        type: 'extension_ui_request',
+        id: 'n-warn',
+        method: 'notify',
+        message: 'RTK binary missing',
+        notifyType: 'warning',
+      },
+      {
+        type: 'extension_ui_request',
+        id: 'n-err',
+        method: 'notify',
+        message: 'RTK rewrite failed',
+        notifyType: 'error',
+      },
+    ])
+    expect(entries).toMatchObject([
+      { kind: 'notice', severity: 'info', title: 'RTK: git status -> rtk git status' },
+      { kind: 'notice', severity: 'info', title: 'RTK: saved 82% tokens' },
+      { kind: 'notice', severity: 'warning', title: 'RTK binary missing' },
+      { kind: 'notice', severity: 'error', title: 'RTK rewrite failed' },
+    ])
+    expect(entries.map((entry) => isStepInfoNotice(entry))).toEqual([true, true, false, false])
   })
 
   it("leave what belongs to the run or to pi's terminal UI to the connection", () => {

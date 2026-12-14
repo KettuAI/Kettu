@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { memo, useCallback, useMemo, useRef } from 'react'
 import {
   Download01Icon,
   Folder01Icon,
@@ -16,6 +16,7 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { ImageDimension } from '../markdown/local-images'
 import { VIDEO_BOX } from './boxes'
+import type { PlayedMedia } from './carried'
 import { FileCard, FileCardButton, MediaFileCard } from './file-card'
 import { MEDIA_MAX_WIDTH } from './frame'
 import { fileType, mediaRows } from './layout'
@@ -33,7 +34,7 @@ import { useMediaFile, useTextMedia, type MediaOrigin, type Shown } from './use-
  * file that cannot be shown renders nothing. Give it `key={path}`, so a different path starts
  * over.
  */
-export function LocalMedia({
+export const LocalMedia = memo(function LocalMedia({
   path,
   origin,
   known,
@@ -52,8 +53,23 @@ export function LocalMedia({
 }) {
   const near = useRef<HTMLSpanElement>(null)
   const media = useMediaFile(path, origin, near, known)
-  const { shown, name } = media
+  const { shown, name, open, failed } = media
   const nominated = mediaKindOfName(name) ?? 'image'
+  const granted = shown.kind === 'granted' ? shown.grant : null
+  const playedMedia = useMemo<PlayedMedia | null>(
+    () => (granted ? { kind: 'file', path, grant: granted } : null),
+    [path, granted],
+  )
+  const handleOpen = useCallback((from: HTMLElement) => open(from, alt), [open, alt])
+  const handleFailed = useCallback(
+    (message: string | null) => {
+      if (granted) failed(granted, message)
+    },
+    [failed, granted],
+  )
+  const handleImageFailed = useCallback(() => {
+    if (granted) failed(granted, null)
+  }, [failed, granted])
 
   if (!media.enabled || shown.kind === 'text') {
     // Under a block the reference stays the chip or link it was in the sentence.
@@ -83,25 +99,20 @@ export function LocalMedia({
   }
   if (shown.kind === 'granted') {
     const { grant } = shown
+    const fileMedia = playedMedia!
     if (grant.kind === 'video') {
       return (
         <LocalVideo
-          media={{ kind: 'file', path, grant }}
+          media={fileMedia}
           name={name}
           viewerKey={media.viewerKey}
-          onOpen={(from) => media.open(from, alt)}
-          onFailed={(message) => media.failed(grant, message)}
+          onOpen={handleOpen}
+          onFailed={handleFailed}
         />
       )
     }
     if (grant.kind === 'audio') {
-      return (
-        <LocalAudio
-          media={{ kind: 'file', path, grant }}
-          name={name}
-          onFailed={(message) => media.failed(grant, message)}
-        />
-      )
+      return <LocalAudio media={fileMedia} name={name} onFailed={handleFailed} />
     }
     return (
       <LocalImage
@@ -111,8 +122,8 @@ export function LocalMedia({
         viewerKey={media.viewerKey}
         maxWidth={imageWidth}
         maxHeight={imageHeight}
-        onOpen={(from) => media.open(from, alt)}
-        onFailed={() => media.failed(grant, null)}
+        onOpen={handleOpen}
+        onFailed={handleImageFailed}
       />
     )
   }
@@ -120,7 +131,7 @@ export function LocalMedia({
     return <MediaFileCard path={path} name={name} grant={shown.grant} reason={shown.grant.kind} />
   }
   return <MediaState shown={shown} path={path} name={name} onRetry={media.retry} />
-}
+})
 
 /**
  * The media files a block's text names, shown under it in its order once the block is `near` the
