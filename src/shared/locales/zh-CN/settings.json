@@ -4730,9 +4730,11 @@
       "legendInMenu": "放进模型菜单",
       "legendNew": "同步新出现",
       "legendUnknownContext": "上下文长度未知",
+      "legendEditModel": "编辑上下文与价格",
       "tipClickAdd": "点击加入模型菜单",
       "tipClickRemove": "点击移出模型菜单",
-      "tipRightClickEdit": "右键编辑或删除"
+      "tipRightClickEdit": "右键编辑或删除",
+      "tipEditAction": "点击编辑图标或右键修改上下文与价格"
     },
     "empty": {
       "title": "还没有模型 API",
@@ -4840,7 +4842,10 @@
         "sourceSynced": "同步得到",
         "sourceCustom": "自定义",
         "reasoning": "推理",
-        "fillContext": "填上下文"
+        "edit": "编辑",
+        "editModel": "编辑 {{model}} 的上下文与价格",
+        "fillContext": "填上下文",
+        "fillContextModel": "为 {{model}} 设置上下文与价格"
       },
       "usedBy": {
         "group": "用在",

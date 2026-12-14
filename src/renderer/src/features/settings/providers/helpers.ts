@@ -1,6 +1,13 @@
 // Pure presentation, catalog search, family grouping, and error-mapping helpers for Model Providers.
 
 import {
+  currencySymbolPrefix,
+  formatContextWindowCompact,
+  formatInlineModelPrice,
+  formatModelPriceAmount,
+  resolveModelRowAction,
+} from '@shared/provider-model-display'
+import {
   PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_PROTOCOLS,
   parseBalanceJsonPath,
@@ -183,11 +190,16 @@ export function formatNameList(names: readonly string[]): string {
   }
 }
 
+export {
+  currencySymbolPrefix,
+  formatContextWindowCompact,
+  formatInlineModelPrice,
+  formatModelPriceAmount,
+  resolveModelRowAction,
+}
+
 export function formatContextWindow(tokens: number): string {
-  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`
-  return String(tokens)
+  return formatContextWindowCompact(tokens) ?? String(tokens)
 }
 
 export function formatCurrencyAmount(amount: number, currency: string): string {
@@ -199,21 +211,6 @@ export function formatCurrencyAmount(amount: number, currency: string): string {
   if (upper === 'EUR') return `€${fixed}`
   if (upper === 'GBP') return `£${fixed}`
   return money(amount, currency)
-}
-
-export function currencySymbolPrefix(currency: string | null | undefined): string {
-  const upper = (currency ?? '').trim().toUpperCase()
-  if (upper === 'CNY' || upper === 'RMB') return '¥'
-  if (upper === 'USD' || !upper) return '$'
-  if (upper === 'EUR') return '€'
-  if (upper === 'GBP') return '£'
-  return upper
-}
-
-export function formatModelPriceAmount(amount: number, currency: string): string {
-  const prefix = currencySymbolPrefix(currency)
-  const text = Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(/\.?0+$/, '')
-  return `${prefix}${text}`
 }
 
 export function enabledModelsCount(models: readonly ProviderModel[]): number {
