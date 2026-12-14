@@ -4066,7 +4066,15 @@ export class AgentHost {
           customModels: this.settings.workflow.customModels,
           customModelTiers: this.settings.workflow.customModelTiers,
         }),
-      readAgentOptions: (agentId) => this.agents.readFirstOptions(agentId),
+      readAgentOptions: async (agentId) => {
+        if (
+          this.agentOptions.known(agentId) &&
+          !(await this.agents.hasStaleConfigOptions(agentId))
+        ) {
+          return
+        }
+        await this.agents.readFirstOptions(agentId)
+      },
       roleHint: async (ref) => {
         const role = await this.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
@@ -9521,7 +9529,8 @@ export class AgentHost {
           const missing =
             (agentId !== undefined ||
               status.harnessId === 'cursor' ||
-              status.harnessId === 'hermes') &&
+              status.harnessId === 'hermes' ||
+              status.harnessId === 'zcode') &&
             !this.agentOptions.get(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
@@ -10023,7 +10032,10 @@ export class AgentHost {
         this.tasks.recheck()
         return entry
       },
-      'workflows.settings': () => this.workflowSettings(),
+      'workflows.settings': () => {
+        void agents.refreshStaleConfigOptions()
+        return this.workflowSettings()
+      },
       'workflows.setSettings': (change) => {
         const suggested = this.workflowLibrary.suggest
         this.workflowLibrary.setSettings(change)

@@ -664,6 +664,14 @@ const contentOf = (o: AgentOptions): string =>
     o.recent ?? [],
   ])
 
+/** Whether `config` lists at least one selectable model choice. */
+export function hasModelOption(config: readonly ConfigOption[]): boolean {
+  return config.some(
+    (option) =>
+      option.category === 'model' && option.type === 'select' && (option.choices?.length ?? 0) > 0,
+  )
+}
+
 /**
  * The model a session's options are on, as its model menu lists it: a choice shown as another
  * counts as that one, as Claude Code's Default does as the model it stands for.
@@ -710,12 +718,18 @@ function withModels(
   cached: readonly ConfigOption[],
   seen: readonly ConfigOption[],
 ): ConfigOption[] {
-  return cached.map((option) => {
+  const updated = cached.map((option) => {
     if (option.category !== 'model') return option
     const fresh = seen.find((o) => o.id === option.id && o.type === option.type)
     if (!fresh) return option
     return { ...fresh, value: isValueOf(fresh, option.value) ? option.value : fresh.value }
   })
+  const added = seen.filter(
+    (option) =>
+      option.category === 'model' &&
+      !cached.some((existing) => existing.id === option.id && existing.type === option.type),
+  )
+  return added.length > 0 ? [...updated, ...added] : updated
 }
 
 /**
