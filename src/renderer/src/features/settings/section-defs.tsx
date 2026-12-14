@@ -623,12 +623,6 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       {
-        id: 'effort-trigger-bars',
-        setting: 'appearance.effort-trigger-bars',
-        searchOnly: true,
-        render: () => null,
-      },
-      {
         id: 'app-icon',
         setting: 'appearance.app-icon',
         group: group('app-icon', t('appearance.groups.appIcon'), {

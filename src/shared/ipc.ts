@@ -124,6 +124,7 @@ import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
+import type { RemoteDesktopApi, RemoteDesktopRemoteMethod } from './remote-desktop'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -1106,6 +1107,7 @@ export interface IpcSendContract {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
+  'remote-desktop:connect': []
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
@@ -1151,6 +1153,8 @@ export interface PreloadEventContract {
   'terminal-host:reset': HostResetEvent
   'device-host:port': []
   'device-host:reset': HostResetEvent
+  'remote-desktop:port': []
+  'remote-desktop:reset': HostResetEvent
   'host-sessions:port': []
   /** remote-host 到渲染窗口的高频远端事件直连端口。 */
   'host-events:port': []
@@ -1500,7 +1504,7 @@ export interface KettuApi {
      */
     request(
       hostId: string,
-      method: HostMethod | HostAdminMethod | TerminalMethod,
+      method: HostMethod | HostAdminMethod | TerminalMethod | RemoteDesktopRemoteMethod,
       params: unknown,
     ): Promise<unknown>
     /** Each host's events, and whether its session opened, ended or must be read again. */
@@ -1916,4 +1920,6 @@ export interface KettuApi {
      */
     saveCapture(device: string, kind: DeviceCaptureKind, data: ArrayBuffer): Promise<string | null>
   }
+  /** Local Remote Desktop host controls and permission probes (`sh.kettu.remote-desktop`). */
+  remoteDesktop: RemoteDesktopApi
 }

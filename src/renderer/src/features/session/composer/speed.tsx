@@ -13,19 +13,14 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { exactCount, measure } from '@renderer/lib/format'
 
 /**
- * How fast the model writes, on the composer's tray while a turn runs: weighted average for the
- * current turn, falling back to the latest timed request. Clicking opens its speed popover.
+ * How fast the model writes, resident on the composer's tray whenever a speed reading is
+ * available: weighted average for the latest turn, falling back to the latest timed request,
+ * remaining visible after the turn ends and across session switches. Clicking opens its speed
+ * popover.
  */
-export function SpeedButton({
-  speed,
-  running,
-}: {
-  speed: OutputSpeed | undefined
-  /** A turn runs; an idle session's last speed is old news, so the tray leaves it out. */
-  running: boolean
-}) {
+export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
   const { t } = useTranslation('composer')
-  if (!speed || !running) return null
+  if (!speed) return null
   const shown = displaySpeed(speed)
   const rate = measure(shown.rate)
   const approx = shown.approx

@@ -65,6 +65,7 @@ import {
   contentAttachments,
   dropAttachments,
   releaseResent,
+  releaseResentDraft,
   resetAttachments,
   restoreAttachments,
 } from '@renderer/features/session/composer/attachments'
@@ -655,7 +656,26 @@ export async function retrySession(
     setPendingSwitch(sessionId, null)
   }
   if (!retryContent || retryContent.length === 0) return
-  const ids = new Set(contentAttachments(retryContent).map((a) => a.id))
+  clearReturnedDraft(
+    sessionId,
+    promptText(retryContent),
+    contentAttachments(retryContent).map((a) => a.id),
+    retryContent,
+  )
+}
+
+/**
+ * Clears a session's composer draft when it still holds the failed prompt untouched (matching its
+ * text and attachment ids), so retrying from this or another device never leaves a stale returned draft.
+ */
+export function clearReturnedDraft(
+  sessionId: string,
+  expectedText: string | undefined,
+  expectedAttachmentIds: readonly string[] | undefined,
+  retryContent?: readonly UserContent[],
+): void {
+  if (expectedText === undefined) return
+  const ids = new Set(expectedAttachmentIds ?? [])
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
     formatBrowserAnnotationsPrompt(
@@ -664,13 +684,15 @@ export async function retrySession(
     ),
     draftArtifactAttachments(sessionId),
   )
-  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(retryContent).trim()) return
+  const normalizedExpected = stripLegacyBotContext(expectedText).trim()
+  if (draftIsEmpty(sessionId) || composed.trim() !== normalizedExpected) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
-  releaseResent(sessionId, retryContent)
+  if (retryContent) releaseResent(sessionId, retryContent)
+  else releaseResentDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
 

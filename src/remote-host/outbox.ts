@@ -772,6 +772,8 @@ function stateKey(value: unknown): string | null {
       return idKey('session', fields.sessionId)
     case 'session.returned':
       return fields.sessionId === null ? 'returned' : idKey('returned', fields.sessionId)
+    case 'session.returnedCleared':
+      return idKey('returnedCleared', fields.sessionId)
     case 'session.viewers':
       return idKey('viewers', fields.sessionId)
     case 'browser.tabs':

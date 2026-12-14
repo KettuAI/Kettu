@@ -1069,6 +1069,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return merged.stdout.split('\n')[0]!.trim() === tree.stdout.trim()
   }
 
+  /** Every non-empty commit on `head` since `target` has an equivalent patch-id in `target`. */
+  async function cherryPickedInto(cwd: string, target: string, head: string): Promise<boolean> {
+    const result = await git(cwd, ['cherry', target, head])
+    if (!ok(result)) return false
+    const lines = result.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    return lines.length > 0 && lines.every((line) => line.startsWith('-'))
+  }
+
   async function mergeTargets(repoPath: string, baseRefName: string): Promise<string[]> {
     const targets = await Promise.all([
       resolveCommit(repoPath, baseRefName),
@@ -1118,7 +1129,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (merged) break
       merged =
         (await isAncestor(repoPath, head, target)) ||
-        (await mergesToNothing(repoPath, target, head))
+        (await mergesToNothing(repoPath, target, head)) ||
+        (await cherryPickedInto(repoPath, target, head))
     }
     return { exists: existsOnDisk, branchExists: true, head, uncommitted, unpushed, merged }
   }

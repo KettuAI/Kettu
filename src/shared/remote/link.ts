@@ -359,6 +359,7 @@ export class HostLink {
   private readonly hostListeners = new Set<(event: unknown) => void>()
   private readonly terminalListeners = new Set<(event: unknown) => void>()
   private readonly deviceListeners = new Set<(event: unknown) => void>()
+  private readonly remoteDesktopListeners = new Set<(event: unknown) => void>()
   private readonly adminListeners = new Set<(event: HostAdminEvent) => void>()
   private readonly stateListeners = new Set<(state: LinkState) => void>()
   private readonly messageListeners = new Set<(message: Record<string, unknown>) => void>()
@@ -477,6 +478,14 @@ export class HostLink {
     this.deviceListeners.add(listener)
     return () => {
       this.deviceListeners.delete(listener)
+    }
+  }
+
+  /** Remote desktop events pushed from the host, with frame bytes base64-encoded on JSON links. */
+  onRemoteDesktopEvent(listener: (event: unknown) => void): () => void {
+    this.remoteDesktopListeners.add(listener)
+    return () => {
+      this.remoteDesktopListeners.delete(listener)
     }
   }
 
@@ -1111,6 +1120,9 @@ export class HostLink {
         if (isHostAdminEvent(event)) return emit(this.adminListeners, event)
         if (event.type.startsWith('device.') || event.type.startsWith('devices.')) {
           return emit(this.deviceListeners, event)
+        }
+        if (event.type.startsWith('remoteDesktop.')) {
+          return emit(this.remoteDesktopListeners, event)
         }
         const terminal = event.type.startsWith('terminal.')
         return emit(terminal ? this.terminalListeners : this.hostListeners, event)

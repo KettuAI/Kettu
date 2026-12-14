@@ -123,6 +123,13 @@ html[data-overlay] body {
 .kco-float__btn--solid:hover {
   opacity: 0.88;
 }
+.kco-float__btn--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.kco-float__btn--danger:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
 @keyframes kco-float-in {
   from {
     transform: translateY(-14px);

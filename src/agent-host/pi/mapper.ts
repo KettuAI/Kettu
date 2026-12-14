@@ -44,16 +44,17 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
-import type {
-  PiContent,
-  PiEntry,
-  PiEvent,
-  PiMessage,
-  PiMessageDelta,
-  PiStats,
-  PiToolResult,
-  PiUiRequest,
-  PiUsage,
+import {
+  SUBAGENT_NOTIFY_CUSTOM_TYPE,
+  type PiContent,
+  type PiEntry,
+  type PiEvent,
+  type PiMessage,
+  type PiMessageDelta,
+  type PiStats,
+  type PiToolResult,
+  type PiUiRequest,
+  type PiUsage,
 } from './protocol'
 import { nonNegInt, nonNegNum, parsePiTimes } from './usage'
 
@@ -178,6 +179,119 @@ function editsOf(args: Record<string, unknown>): { oldText: string; newText: str
 type ToolFacts = Pick<ToolEntry, 'title' | 'toolKind' | 'locations' | 'content'> &
   Pick<Partial<ToolEntry>, 'rawInput' | 'description'>
 
+function shortOneLine(text: string, limit = 80): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim()
+  if (collapsed === '') return ''
+  const chars = [...collapsed]
+  return chars.length > limit
+    ? `${chars
+        .slice(0, Math.max(0, limit - 1))
+        .join('')
+        .trimEnd()}…`
+    : collapsed
+}
+
+function listStepNames(items: unknown): string[] {
+  if (!Array.isArray(items)) return []
+  const names: string[] = []
+  for (const item of items) {
+    const obj = record(item)
+    const label = str(obj.label) ?? str(obj.agent) ?? str(obj.key)
+    if (label) names.push(shortOneLine(label, 32))
+  }
+  return names
+}
+
+function subagentToolFacts(
+  name: string,
+  input: Record<string, unknown>,
+  raw: string | null,
+): ToolFacts {
+  const withRaw = raw ? { rawInput: raw } : {}
+  switch (name) {
+    case 'subagent': {
+      const workflow = str(input.workflow)
+      const label = str(input.label)
+      const agent = str(input.agent)
+      const task = str(input.task)
+      const tasks = Array.isArray(input.tasks) ? input.tasks : null
+      const chain = Array.isArray(input.chain) ? input.chain : null
+      let title = 'Subagent'
+      if (workflow) {
+        title = label
+          ? `Subagent workflow (${workflow}): ${shortOneLine(label, 60)}`
+          : `Subagent workflow: ${shortOneLine(workflow, 60)}`
+      } else if (tasks && tasks.length > 0) {
+        const names = listStepNames(tasks)
+        const shown = names.slice(0, 3).join(', ')
+        const more = names.length > 3 ? ` +${names.length - 3}` : ''
+        title = shown
+          ? `Subagents (${tasks.length}): ${shown}${more}`
+          : `Subagents (${tasks.length})`
+      } else if (chain && chain.length > 0) {
+        const names = listStepNames(chain)
+        const shown = names.slice(0, 3).join(' -> ')
+        const more = names.length > 3 ? ` +${names.length - 3}` : ''
+        title = shown
+          ? `Subagent chain (${chain.length}): ${shown}${more}`
+          : `Subagent chain (${chain.length})`
+      } else if (label && agent && label.toLowerCase() !== agent.toLowerCase()) {
+        title = `Subagent (${agent}): ${shortOneLine(label, 70)}`
+      } else if (label) {
+        title = `Subagent: ${shortOneLine(label, 80)}`
+      } else if (agent) {
+        title = `Subagent: ${shortOneLine(agent, 80)}`
+      } else if (task) {
+        title = `Subagent: ${shortOneLine(task, 80)}`
+      }
+      const description =
+        task && !title.includes(shortOneLine(task, 40)) ? shortOneLine(task, 160) : undefined
+      return {
+        title,
+        toolKind: 'other',
+        locations: [],
+        content: [],
+        ...withRaw,
+        ...(description ? { description } : {}),
+      }
+    }
+    case 'bg_wait': {
+      const ids = Array.isArray(input.ids)
+        ? input.ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+        : []
+      const single = str(input.asyncId) ?? str(input.runId) ?? str(input.id)
+      let title = 'Wait for background subagents'
+      if (ids.length === 1) title = `Wait for subagent: ${shortOneLine(ids[0]!, 60)}`
+      else if (ids.length > 1) title = `Wait for ${ids.length} subagents`
+      else if (single) title = `Wait for subagent: ${shortOneLine(single, 60)}`
+      return { title, toolKind: 'other', locations: [], content: [], ...withRaw }
+    }
+    case 'subagent_supervisor': {
+      const action = str(input.action)
+      const target = str(input.asyncId) ?? str(input.runId) ?? str(input.target) ?? str(input.agent)
+      const title = action
+        ? target
+          ? `Subagent supervisor: ${action} (${shortOneLine(target, 50)})`
+          : `Subagent supervisor: ${action}`
+        : 'Subagent supervisor'
+      return { title, toolKind: 'other', locations: [], content: [], ...withRaw }
+    }
+    default: {
+      // `subagents_enable`
+      const action = str(input.action)
+      const title =
+        typeof input.enabled === 'boolean'
+          ? input.enabled
+            ? 'Enable subagents'
+            : 'Disable subagents'
+          : action
+            ? `Subagents: ${shortOneLine(action, 60)}`
+            : 'Configure subagents'
+      return { title, toolKind: 'other', locations: [], content: [], ...withRaw }
+    }
+  }
+}
+
 /** What the thread shows of a call before its result: its title, kind, files and input. */
 export function toolFacts(name: string, args: unknown, cwd: string): ToolFacts {
   const input = record(args)
@@ -278,6 +392,13 @@ export function toolFacts(name: string, args: unknown, cwd: string): ToolFacts {
         locations: [],
         content: plan ? [{ type: 'markdown', markdown: toLf(plan) }] : [],
       }
+    }
+    case 'subagent':
+    case 'bg_wait':
+    case 'subagent_supervisor':
+    case 'subagents_enable': {
+      const raw = Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : null
+      return subagentToolFacts(name, input, raw)
     }
   }
   const mcp = mcpTool(name)
@@ -422,6 +543,23 @@ interface Reply {
   calls: Map<number, string>
 }
 
+/** Optional callbacks invoked by `SessionMapper` for extension-driven Pi subagent events. */
+export interface PiMapperHooks {
+  onSubagentNotify?(payload: { content: string; details: unknown; replaying: boolean }): void
+  onSubagentToolUpdate?(payload: {
+    toolCallId: string
+    args: unknown
+    partialResult: PiToolResult | undefined
+  }): void
+  onSubagentToolEnd?(payload: {
+    toolCallId: string
+    args: unknown
+    result: PiToolResult | PiMessage | undefined
+    isError: boolean
+    replaying: boolean
+  }): void
+}
+
 /** One pi session's mapper: what Kettu shows of its events and of its stored entries. */
 export class SessionMapper {
   private readonly calls = new Map<string, Call>()
@@ -431,7 +569,10 @@ export class SessionMapper {
   private compactions = 0
   private compactedPending = false
 
-  constructor(private readonly cwd: string) {}
+  constructor(
+    private readonly cwd: string,
+    private readonly hooks?: PiMapperHooks,
+  ) {}
 
   /** The context window of the session's model, which the usage names as its size. */
   setContextWindow(size: number | null | undefined): void {
@@ -463,7 +604,7 @@ export class SessionMapper {
         this.toolStart(ctx, out, event.toolCallId, event.toolName, event.args, before)
         break
       case 'tool_execution_update':
-        this.toolUpdate(ctx, out, event.toolCallId, event.partialResult)
+        this.toolUpdate(ctx, out, event.toolCallId, event.partialResult, event.toolName, event.args)
         break
       case 'tool_execution_end':
         this.toolEnd(
@@ -660,6 +801,10 @@ export class SessionMapper {
 
   private endMessage(ctx: MapperContext, out: MapperOutput, message: PiMessage): void {
     if (message.role === 'custom') {
+      if (message.customType === SUBAGENT_NOTIFY_CUSTOM_TYPE) {
+        this.subagentNotify(ctx, out, message.content, message.details, message.display === true)
+        return
+      }
       this.custom(ctx, out, message.content, message.display !== false)
       return
     }
@@ -909,8 +1054,19 @@ export class SessionMapper {
     out: MapperOutput,
     callId: string,
     partial: PiToolResult | undefined,
+    toolName?: string,
+    args?: unknown,
   ): void {
     const call = this.calls.get(callId)
+    const effectiveName = call?.name ?? toolName ?? ''
+    if (effectiveName === 'subagent') {
+      this.hooks?.onSubagentToolUpdate?.({
+        toolCallId: callId,
+        args: call?.args ?? args,
+        partialResult: partial,
+      })
+      return
+    }
     const id = findActiveToolEntryId(ctx, callId)
     const existing = id ? ctx.thread.byId[id] : undefined
     if (!call || !id || existing?.kind !== 'tool' || !SHELL_TOOLS.has(call.name)) return
@@ -983,6 +1139,15 @@ export class SessionMapper {
     const after: ToolEntry = { ...existing, status, content, locations }
     out.patches.push({ op: 'entry.update', id, changes: { status, content, locations } })
     toolEffects(out, callId, id, existing.status, after)
+    if (call.name === 'subagent') {
+      this.hooks?.onSubagentToolEnd?.({
+        toolCallId: callId,
+        args: call.args,
+        result,
+        isError: failed,
+        replaying: false,
+      })
+    }
   }
 
   // Compaction.
@@ -1030,6 +1195,40 @@ export class SessionMapper {
         },
       })
     }
+  }
+
+  /**
+   * Handles a `pi-subagents` `subagent-notify` custom message: always forwards structured
+   * `details.runs[]` to the connection's subagent tracker even when `display === false`, and
+   * renders visible notifications as compact notices instead of raw assistant text.
+   */
+  private subagentNotify(
+    ctx: MapperContext,
+    out: MapperOutput,
+    content: PiMessage['content'],
+    details: unknown,
+    display: boolean,
+  ): void {
+    const text = toLf(blockText(content)).trim()
+    this.hooks?.onSubagentNotify?.({ content: text, details, replaying: ctx.replaying })
+    if (!display || text === '') return
+    const lines = text.split('\n').map((line) => line.trim())
+    const title = (lines[0] ?? '').replaceAll('**', '').trim()
+    if (!title) return
+    const description = lines.slice(1).join('\n').trim()
+    const det = record(details)
+    const runs = Array.isArray(det.runs) ? det.runs : []
+    const failed = runs.some((item) => {
+      const status = str(record(item).status)?.toLowerCase()
+      return status === 'failed' || status === 'error' || status === 'rejected'
+    })
+    addEntry(ctx, out, {
+      kind: 'notice',
+      id: ctx.nextId(),
+      severity: failed ? 'error' : 'info',
+      title,
+      ...(description ? { description } : {}),
+    })
   }
 
   /** What an extension put into the conversation, when it means it to be seen. */
@@ -1092,6 +1291,10 @@ export class SessionMapper {
         break
       }
       case 'custom_message':
+        if (entry.customType === SUBAGENT_NOTIFY_CUSTOM_TYPE) {
+          this.subagentNotify(ctx, out, entry.content, entry.details, entry.display === true)
+          break
+        }
         this.custom(ctx, out, entry.content, entry.display !== false)
         break
       case 'session_info': {
@@ -1163,6 +1366,10 @@ export class SessionMapper {
         return true
       }
       case 'custom':
+        if (message.customType === SUBAGENT_NOTIFY_CUSTOM_TYPE) {
+          this.subagentNotify(ctx, out, message.content, message.details, message.display === true)
+          return true
+        }
         this.custom(ctx, out, message.content, message.display !== false)
         return true
       default:
@@ -1228,6 +1435,15 @@ export class SessionMapper {
     const call = this.calls.get(callId) ?? { name: message.toolName ?? '', args: {}, shownAt: 0 }
     this.calls.delete(callId)
     const failed = message.isError === true
+    if (call.name === 'subagent') {
+      this.hooks?.onSubagentToolEnd?.({
+        toolCallId: callId,
+        args: call.args,
+        result: message,
+        isError: failed,
+        replaying: true,
+      })
+    }
     const existingId = findActiveToolEntryId(ctx, callId)
     const existing = existingId ? ctx.thread.byId[existingId] : undefined
     if (!existingId || existing?.kind !== 'tool') {

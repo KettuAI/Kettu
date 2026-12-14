@@ -1125,17 +1125,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'effortGlow', (file) => file.appearance.effortGlow),
   },
-  'appearance.effort-trigger-bars': {
-    section: 'appearance',
-    row: 'effort-trigger-bars',
-    group: 'appearance.groups.modelPicker',
-    name: 'appearance.effortTriggerBars.name',
-    description: 'appearance.effortTriggerBars.description',
-    keywords: 'appearance.effortTriggerBars.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('appearance', 'effortTriggerBars', (file) => file.appearance.effortTriggerBars),
-  },
   'appearance.zoom': {
     section: 'appearance',
     row: 'zoom',

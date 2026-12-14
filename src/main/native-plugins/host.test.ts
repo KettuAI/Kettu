@@ -8,16 +8,22 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginManifestEntry } from '@shared/native-plugins'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  REMOTE_DESKTOP_PLUGIN_ID,
+  type NativePluginManifestEntry,
+} from '@shared/native-plugins'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
 import { updateFileMessage } from '../update-sources'
 import {
   ClientNativePluginHost,
   createDynamicIslandManifestEntry,
+  createRemoteDesktopManifestEntry,
   NativeProcessGuard,
   parseNativeStdioFrame,
   sanitizedNativeEnv,
+  spawnManagedNativeProcess,
   type ManagedNativeProcess,
 } from './host'
 import { nativePluginEnabledArg, nativePluginIdArg } from './ipc'
@@ -156,14 +162,22 @@ describe('按操作系统过滤与最小净化环境变量', () => {
       })
 
     const macHost = makeHost('darwin')
-    expect(macHost.list().map((p) => p.id)).toEqual([DYNAMIC_ISLAND_PLUGIN_ID])
+    expect(macHost.list().map((p) => p.id)).toEqual([
+      DYNAMIC_ISLAND_PLUGIN_ID,
+      REMOTE_DESKTOP_PLUGIN_ID,
+    ])
 
-    for (const os of ['win32', 'linux'] as const) {
-      const host = makeHost(os)
-      expect(host.list()).toEqual([])
-      expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
-      await expect(host.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
-    }
+    const winHost = makeHost('win32')
+    expect(winHost.list().map((p) => p.id)).toEqual([REMOTE_DESKTOP_PLUGIN_ID])
+    expect(winHost.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
+    await expect(winHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
+
+    const linuxHost = makeHost('linux')
+    expect(linuxHost.list()).toEqual([])
+    expect(linuxHost.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
+    expect(linuxHost.get(REMOTE_DESKTOP_PLUGIN_ID)).toBeNull()
+    await expect(linuxHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
+    await expect(linuxHost.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow()
   })
 
   it('sanitizedNativeEnv 严格剥离用户与 Agent 密钥变量', () => {
@@ -782,5 +796,97 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     })
     await reopened.init()
     expect(reopened.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('1.1.0')
+  })
+
+  it('accepts signed sh.kettu.remote-desktop channel manifest with IPC protocolVersion 4 and fires late onExit listeners immediately', async () => {
+    const baseDir = await makeTempDir()
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    expect(rdEntry.minProtocolVersion).toBe(4)
+    expect(rdEntry.maxProtocolVersion).toBe(4)
+
+    const bytes = Buffer.from('#!/bin/sh\nexit 0\n', 'utf8')
+    const binSig = cryptoSign(
+      null,
+      updateFileMessage('kettu-remote-desktop', bytes),
+      privateKey,
+    ).toString('base64')
+    const unsigned = {
+      schemaVersion: 2 as const,
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      releasedAt: '2026-12-14T00:00:00Z',
+      releases: [
+        {
+          ...rdEntry,
+          version: '1.1.0',
+          sizeBytes: bytes.byteLength,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          signature: binSig,
+        },
+      ],
+    }
+    const channelManifest = {
+      ...unsigned,
+      signature: cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+        'base64url',
+      ),
+    }
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) {
+          const text = JSON.stringify(channelManifest)
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => String(Buffer.byteLength(text)) },
+            arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+            text: async () => text,
+            body: null,
+          }
+        }
+        return makeBinaryResponse(bytes)
+      },
+    })
+
+    await host.init()
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    const record = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(record.latestVersion).toBe('1.1.0')
+    expect(record.manifest.minProtocolVersion).toBe(4)
+    expect(record.manifest.maxProtocolVersion).toBe(4)
+
+    // Verify spawnManagedNativeProcess invokes late onExit listeners immediately after exit.
+    if (process.platform !== 'win32') {
+      const proc = spawnManagedNativeProcess(
+        '/bin/sh',
+        sanitizedNativeEnv({ platform: 'darwin' }),
+        ['-c', 'exit 0'],
+      )
+      const firstExit = await new Promise<{ code: number | null; signal: string | null }>(
+        (resolve) => {
+          proc.onExit((code, signal) => resolve({ code, signal }))
+        },
+      )
+      expect(firstExit).toEqual({ code: 0, signal: null })
+
+      const lateExit = await new Promise<{ code: number | null; signal: string | null }>(
+        (resolve) => {
+          proc.onExit((code, signal) => resolve({ code, signal }))
+        },
+      )
+      expect(lateExit).toEqual({ code: 0, signal: null })
+    }
   })
 })

@@ -4,7 +4,16 @@
 import type { ChildProcess } from 'node:child_process'
 import type { ModelProvider } from '@shared/agent-host'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -35,7 +44,9 @@ import {
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
   PERMISSION_AUTO_ALLOW_VARIABLE,
+  PERMISSION_ENFORCED_VARIABLE,
   PERMISSION_GATE_VARIABLE,
+  PERMISSION_MODES_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
@@ -50,6 +61,13 @@ import reply from './fixtures/reply.json'
 import { readJsonLines } from './jsonl'
 import type { PiEntry } from './protocol'
 import { folderName } from './session-files'
+import {
+  piSubagentSessionId,
+  SUBAGENT_ASYNC_PREFIX,
+  SUBAGENT_ASYNC_WIDGET_KEY,
+  SUBAGENT_INSPECT_PREFIX,
+  SUBAGENT_INSPECT_WIDGET_KEY,
+} from './subagents'
 
 type Command = Record<string, unknown> & { type: string; id?: string }
 type Handler = (command: Command, pi: FakePi) => unknown
@@ -2856,6 +2874,572 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
       'example/small-model',
       'example/big/model',
     ])
+
+    await connection.closeSession(opened.sessionId)
+  })
+})
+
+describe('Pi managed-session gate decoupling when permissionModes is disabled (#5110)', () => {
+  it('omits 5-tier mode config and KETTU_PERMISSION_MODES while preserving outer scope gating and fullAccess', async () => {
+    let enabled = false
+    const { connection, spawned, cwd } = await connect({
+      version: '1.9.0',
+      piPermissionModes: () => enabled,
+    })
+
+    // 1. Enforced session with permissionModes OFF: no mode option, no KETTU_PERMISSION_MODES.
+    const managed = await connection.newSession(cwd, { enforcePermissions: true })
+    expect(managed.config.some((o) => o.category === 'mode')).toBe(false)
+    await expect(connection.setMode(managed.sessionId, 'plan')).rejects.toThrow(
+      /turned off|Settings/i,
+    )
+
+    const pi = spawned[0]!
+    const env = pi.options.env
+    expect(env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(env[PERMISSION_ENFORCED_VARIABLE]).toBe('1')
+    expect(env[PERMISSION_MODES_VARIABLE]).toBeUndefined()
+    const nonce = env[PERMISSION_NONCE_VARIABLE]!
+
+    const seen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(managed.sessionId, seen.target)
+
+    // Tool call still reaches outer scope pipeline (target.requestPermission).
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'req-enforced-1',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'c-enforced-1',
+        toolName: 'bash',
+        input: { command: 'echo hi' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-enforced-1',
+        confirmed: false,
+      }),
+    )
+    expect(seen.asked).toHaveLength(1)
+
+    // Plan check and exit_plan_mode stay disabled even with a valid nonce.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'req-plan-chk',
+      method: 'confirm',
+      title: PLAN_CHECK_TITLE,
+      message: nonce,
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'req-exit-plan',
+      method: 'input',
+      title: EXIT_PLAN_TITLE,
+      placeholder: JSON.stringify({ nonce, toolCallId: 'c-ep', plan: '# Plan' }),
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'req-plan-chk', confirmed: false },
+          { type: 'extension_ui_response', id: 'req-exit-plan', cancelled: true },
+        ]),
+      ),
+    )
+
+    // 2. Enforced fullAccess session with permissionModes OFF auto-allows without prompting.
+    const full = await connection.newSession(cwd, { enforcePermissions: true, fullAccess: true })
+    expect(full.config.some((o) => o.category === 'mode')).toBe(false)
+    const fullPi = spawned[1]!
+    const fullSeen = watch()
+    connection.register(full.sessionId, fullSeen.target)
+    fullPi.send({
+      type: 'extension_ui_request',
+      id: 'req-full-1',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: fullPi.options.env[PERMISSION_NONCE_VARIABLE]!,
+        toolCallId: 'c-full-1',
+        toolName: 'bash',
+        input: { command: 'npm test' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(fullPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full-1',
+        confirmed: true,
+      }),
+    )
+    expect(fullSeen.asked).toHaveLength(0)
+
+    // 3. When permissionModes is ON, enforced session sets BOTH KETTU_PERMISSION_MODES and KETTU_PERMISSION_ENFORCED.
+    enabled = true
+    const managedOn = await connection.newSession(cwd, { enforcePermissions: true })
+    expect(managedOn.config.find((o) => o.category === 'mode')?.value).toBe('default')
+    expect(spawned[2]!.options.env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(spawned[2]!.options.env[PERMISSION_MODES_VARIABLE]).toBe('1')
+    expect(spawned[2]!.options.env[PERMISSION_ENFORCED_VARIABLE]).toBe('1')
+
+    await connection.closeSession(managed.sessionId)
+    await connection.closeSession(full.sessionId)
+    await connection.closeSession(managedOn.sessionId)
+  })
+})
+
+describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone offline load (#5556)', () => {
+  it('intercepts subagent-async widgets, maps subagent tree, and protects wakeup handoff with backgroundRunning', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.10.0' })
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const seen = watch()
+    connection.register(opened.sessionId, seen.target)
+
+    const singleId = piSubagentSessionId(opened.sessionId, ['run-01a2b3c4'])
+    const wfId = piSubagentSessionId(opened.sessionId, ['wf-09e8d7c6'])
+    const stepId = piSubagentSessionId(opened.sessionId, ['wf-09e8d7c6', 'review'])
+    expect(connection.rootOf(singleId)).toBe(opened.sessionId)
+    expect(connection.rootOf(stepId)).toBe(opened.sessionId)
+
+    const singleChild = watch()
+    const wfChild = watch()
+    const stepChild = watch()
+    singleChild.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(singleId, singleChild.target)
+    connection.register(wfId, wfChild.target)
+    connection.register(stepId, stepChild.target)
+
+    // Send an ordinary widget plus a `subagent-async` machine snapshot.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-text',
+      method: 'setWidget',
+      widgetKey: 'my-widget',
+      widgetLines: ['Normal text'],
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-async-1',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+      widgetLines: [
+        `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+          kind: 'pi-subagents.async-status-snapshot',
+          version: 1,
+          runs: [
+            {
+              id: 'run-01a2b3c4',
+              kind: 'subagent',
+              label: 'scout',
+              state: 'running',
+              children: [
+                {
+                  id: 'run-01a2b3c4',
+                  kind: 'step',
+                  label: 'Map auth flow',
+                  state: 'running',
+                  progressText: 'Scanning src/auth/',
+                  agent: 'scout',
+                  model: 'anthropic/claude-sonnet-4',
+                  thinking: 'medium',
+                },
+              ],
+            },
+            {
+              id: 'wf-09e8d7c6',
+              kind: 'workflow',
+              label: 'worker, reviewer',
+              state: 'running',
+              children: [
+                {
+                  id: 'review',
+                  kind: 'step',
+                  label: 'Review diff',
+                  state: 'running',
+                  agent: 'reviewer',
+                  model: 'anthropic/claude-opus-4-8',
+                },
+              ],
+            },
+          ],
+        })}`,
+      ],
+    })
+
+    await vi.waitFor(() =>
+      expect(seen.effects.some((e) => e.kind === 'subagent' && e.sessionId === singleId)).toBe(
+        true,
+      ),
+    )
+
+    // Machine-protocol widget must NOT leak into SessionView.extensionUi; normal widget stays intact.
+    expect(seen.thread().session.extensionUi?.widgets).toEqual([
+      { key: 'my-widget', lines: ['Normal text'], placement: 'aboveEditor' },
+    ])
+
+    // Collapsed single subagent + workflow on parent; step child on workflow target.
+    expect(seen.effects).toContainEqual({
+      kind: 'subagent',
+      sessionId: singleId,
+      title: 'Map auth flow',
+      description: 'Scanning src/auth/',
+      canCancel: false,
+      state: { kind: 'running' },
+    })
+    expect(wfChild.effects).toContainEqual({
+      kind: 'subagent',
+      sessionId: stepId,
+      title: 'Review diff',
+      description: 'reviewer',
+      canCancel: false,
+      state: { kind: 'running' },
+    })
+    expect(singleChild.thread().session.subagent?.model).toBe('anthropic/claude-sonnet-4 (medium)')
+
+    // Background keep-alive is asserted while async runs are active.
+    expect(seen.effects).toContainEqual({
+      kind: 'backgroundRunning',
+      running: true,
+      listed: false,
+    })
+
+    // Clearing the async widget arms the handoff window (does NOT immediately emit false),
+    // and `agent_start` (from subagent-notify wakeup) flushes `backgroundRunning: false`.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-async-clear',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+    })
+    await vi.waitFor(() =>
+      expect(
+        seen.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === singleId && e.state?.kind === 'idle',
+        ),
+      ).toBe(true),
+    )
+    expect(seen.effects.some((e) => e.kind === 'backgroundRunning' && e.running === false)).toBe(
+      false,
+    )
+
+    pi.send({ type: 'agent_start' })
+    await vi.waitFor(() =>
+      expect(seen.effects).toContainEqual({
+        kind: 'backgroundRunning',
+        running: false,
+        listed: false,
+      }),
+    )
+
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('tails local fresh and fork .jsonl files incrementally and supports offline loadStandaloneSubagent without spawning Pi', async () => {
+    const { connection, spawned, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-13T09-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+
+    // Write parent .jsonl with shared prefix + a `display: false` subagent-notify record.
+    const forkFile = path.join(
+      parentBase,
+      'forks',
+      'run-fork-live',
+      '2026-12-13T09-01-00-000Z_child-fork-live.jsonl',
+    )
+    await mkdir(path.dirname(forkFile), { recursive: true })
+    await writeFile(
+      parentFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_u1',
+          parentId: null,
+          message: { role: 'user', content: 'Parent history message' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_a1',
+          parentId: 'p_u1',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Parent answer' }] },
+        }),
+        JSON.stringify({
+          type: 'custom_message',
+          id: 'p_notify',
+          parentId: 'p_a1',
+          customType: 'subagent-notify',
+          content: 'Background task completed: **scout**',
+          display: false,
+          details: {
+            runs: [
+              {
+                runId: 'run-fork-live',
+                agent: 'scout',
+                status: 'completed',
+                source: 'async',
+                sessionValue: forkFile,
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Fork child `.jsonl` copies `p_u1` and `p_a1` then appends its own turn.
+    await writeFile(
+      forkFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-fork-live',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_u1',
+          parentId: null,
+          message: { role: 'user', content: 'Parent history message' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_a1',
+          parentId: 'p_u1',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Parent answer' }] },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_u1',
+          parentId: 'p_a1',
+          message: { role: 'user', content: 'Inspect token refresh flow' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a1',
+          parentId: 'c_u1',
+          message: {
+            role: 'assistant',
+            provider: 'anthropic',
+            model: 'claude-sonnet-4',
+            content: [
+              { type: 'thinking', thinking: 'Checking auth module' },
+              { type: 'text', text: 'Found 3 refresh handlers.' },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Attach child target and open via `ensureSubagentLoaded`: must skip parent prefix and render own entries.
+    const childAcpId = piSubagentSessionId(opened.sessionId, ['run-fork-live'])
+    const childWatch = watch()
+    childWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(childAcpId, childWatch.target)
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+
+    const texts = childWatch
+      .entries()
+      .map((e) =>
+        e.kind === 'user'
+          ? e.content[0]
+          : e.kind === 'agent' || e.kind === 'thought'
+            ? e.markdown
+            : '',
+      )
+    expect(JSON.stringify(texts)).not.toContain('Parent history message')
+    expect(JSON.stringify(texts)).not.toContain('Parent answer')
+    expect(JSON.stringify(texts)).toContain('Inspect token refresh flow')
+    expect(JSON.stringify(texts)).toContain('Checking auth module')
+    expect(JSON.stringify(texts)).toContain('Found 3 refresh handlers.')
+    expect(childWatch.thread().session.subagent?.model).toBe('anthropic/claude-sonnet-4')
+
+    // Appending a new line streams incrementally into the child thread.
+    await appendFile(
+      forkFile,
+      `${JSON.stringify({
+        type: 'message',
+        id: 'c_a2',
+        parentId: 'c_a1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'All checks verified.' }] },
+      })}\n`,
+    )
+    await connection.ensureSubagentLoaded(childAcpId, opened.sessionId)
+    expect(
+      childWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'All checks verified.'),
+    ).toBe(true)
+
+    await connection.closeSession(opened.sessionId)
+
+    // Cold offline `loadStandaloneSubagent` on a fresh connection with ZERO spawned Pi processes.
+    const cold = await connect({
+      version: '1.10.0',
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    })
+    const offlineWatch = watch()
+    offlineWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    cold.connection.register(childAcpId, offlineWatch.target)
+    await cold.connection.loadStandaloneSubagent(childAcpId, cwd)
+    expect(cold.spawned).toHaveLength(0)
+    expect(
+      offlineWatch
+        .entries()
+        .some((e) => e.kind === 'agent' && e.markdown === 'All checks verified.'),
+    ).toBe(true)
+    expect(
+      offlineWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Parent answer'),
+    ).toBe(false)
+  })
+
+  it('falls back to /subagents-inspect-rpc when no local .jsonl exists and swallows emit-then-retract frames', async () => {
+    const { connection, spawned, cwd } = await connect({
+      version: '1.10.0',
+      script: (pi) => {
+        pi.handlers.prompt = (command) => {
+          const msg = String(command.message ?? '')
+          const match = /^\/subagents-inspect-rpc (\S+) (\S+)(?: (\S+))? --lines \d+$/.exec(msg)
+          if (match) {
+            const [, requestId, asyncId, childId] = match
+            const payload =
+              asyncId === 'run-expired01'
+                ? {
+                    kind: 'pi-subagents.inspect-reply',
+                    version: 1,
+                    requestId,
+                    asyncId,
+                    error: { code: 'stale', message: 'Artifacts expired.' },
+                  }
+                : {
+                    kind: 'pi-subagents.inspect-reply',
+                    version: 1,
+                    requestId,
+                    asyncId,
+                    ...(childId ? { childId } : {}),
+                    status: 'running',
+                    label: 'Remote reviewer',
+                    task: 'Review cache diff',
+                    messages: [
+                      { role: 'assistant', kind: 'toolCall', name: 'read', text: 'src/cache.ts' },
+                      { role: 'toolResult', kind: 'toolResult', name: 'read', text: 'export {}' },
+                      { role: 'assistant', kind: 'text', text: 'Looks solid so far.' },
+                    ],
+                    resolvedModel: { provider: 'anthropic', model: 'claude-opus-4-8' },
+                  }
+            // Emit-then-retract sequence matching `pi-subagents`.
+            setTimeout(() => {
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-1-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+                widgetLines: [`${SUBAGENT_INSPECT_PREFIX}${JSON.stringify(payload)}`],
+              })
+              pi.send({
+                type: 'extension_ui_request',
+                id: `insp-2-${requestId}`,
+                method: 'setWidget',
+                widgetKey: SUBAGENT_INSPECT_WIDGET_KEY,
+              })
+            }, 5)
+            return { disposition: 'handled' }
+          }
+          return { disposition: 'started' }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentWatch = watch()
+    connection.register(opened.sessionId, parentWatch.target)
+
+    const remoteId = piSubagentSessionId(opened.sessionId, ['wf-09e8d7c6', 'review'])
+    const remoteWatch = watch()
+    remoteWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(remoteId, remoteWatch.target)
+
+    await connection.ensureSubagentLoaded(remoteId, opened.sessionId)
+
+    expect(
+      pi
+        .sent('prompt')
+        .some((cmd) => String(cmd.message).includes('wf-09e8d7c6 review --lines 200')),
+    ).toBe(true)
+    expect(parentWatch.thread().session.extensionUi ?? null).toBeNull()
+    expect(parentWatch.entries()).toEqual([])
+    expect(remoteWatch.thread().session.subagent?.model).toBe('anthropic/claude-opus-4-8')
+    expect(
+      remoteWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Looks solid so far.'),
+    ).toBe(true)
+
+    // Stale inspect error degrades gracefully to a warning notice without throwing.
+    const expiredId = piSubagentSessionId(opened.sessionId, ['run-expired01'])
+    const expiredWatch = watch()
+    connection.register(expiredId, expiredWatch.target)
+    await connection.ensureSubagentLoaded(expiredId, opened.sessionId)
+    expect(
+      expiredWatch
+        .entries()
+        .some(
+          (e) =>
+            e.kind === 'notice' &&
+            e.severity === 'warning' &&
+            e.description === 'Artifacts expired.',
+        ),
+    ).toBe(true)
 
     await connection.closeSession(opened.sessionId)
   })

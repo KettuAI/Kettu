@@ -124,7 +124,6 @@ export const PORTABLE_SETTINGS_KEYS = [
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
   'appearance.effortStyle',
   'appearance.effortGlow',
-  'appearance.effortTriggerBars',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',
@@ -563,7 +562,6 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.themeMix',
   'appearance.effortStyle',
   'appearance.effortGlow',
-  'appearance.effortTriggerBars',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.conversationWidth',

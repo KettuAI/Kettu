@@ -255,6 +255,7 @@ import {
   deliveryCleaned,
   deliveryContext,
   deliveryFromReport,
+  deliveryMerged,
   deliveryNextText,
   deliveryStopped,
   type BotDeliveryReport,
@@ -481,7 +482,13 @@ export interface BotSessionBridge {
   sendMessage(
     sessionId: string,
     content: UserContent[],
-    options?: { kettu?: true; from?: FromSession; channel?: FromChannel },
+    options?: {
+      kettu?: true
+      from?: FromSession
+      channel?: FromChannel
+      portId?: string
+      device?: FromDevice
+    },
   ): Promise<void>
   /** Reads the latest assistant reply text from a local session. */
   readLatestReply(sessionId: string): Promise<string | null>
@@ -657,11 +664,13 @@ export interface BotSessionBridge {
   pendingTargetAsks?(botId: string): BotGrantAsk[]
   /** The change a local work session made in its worktree; null without a worktree. */
   botWorkChange?(sessionId: string): Promise<BotWorkChange | null>
+  /** Read-only check for whether a local work session's worktree is cleanly merged. */
+  isBotWorktreeMerged?(sessionId: string): Promise<boolean>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
   removeBotWorktree?(
     sessionId: string,
     why: 'merged' | 'discarded',
-  ): Promise<'removed' | 'kept' | 'gone'>
+  ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   /** Appends an @Bot handoff row inside a regular session or Bot main chat. */
   addHandoffEntry(
     sessionId: string,
@@ -1474,6 +1483,7 @@ export class BotManager {
   private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
+  private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
   private readonly heldAnswers = new Map<
     string,
@@ -1600,6 +1610,8 @@ export class BotManager {
     this.restoreRuntime(runtime)
     this.loaded = true
     await this.reconcileMainSessions()
+    if (this.disposed) return
+    await this.reconcileRegisteredProjects(this.deps.projects(), { silent: true })
     if (this.disposed) return
     await this.moveTopicsIntoChats(
       storedBots.filter((item) => item.legacyTopics).map((item) => item.bot.id),
@@ -3873,8 +3885,47 @@ export class BotManager {
     } else {
       return null
     }
+    grants = this.deduplicatePlatformProjectFolders(grants)
     this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
     return grants
+  }
+
+  /**
+   * Collapses same-path folder + project pairs using host-platform path normalization (for example
+   * case-insensitive Windows paths) while keeping the project grant at the higher level.
+   */
+  private deduplicatePlatformProjectFolders(grants: readonly BotGrant[]): BotGrant[] {
+    const cachedById = new Map(this.remoteTargetsCache.map((target) => [target.hostId, target]))
+    const platformOf = (hostId: string | null): Platform =>
+      hostId === null ? this.deps.platform : (cachedById.get(hostId)?.platform ?? 'linux')
+    const keyOf = (grant: Extract<BotGrant, { kind: 'project' | 'folder' }>): string =>
+      `${grant.hostId ?? ''}:${normalizeBotProjectPath(grant.path, platformOf(grant.hostId))}`
+
+    const projectIndexByKey = new Map<string, number>()
+    for (let i = 0; i < grants.length; i++) {
+      const grant = grants[i]!
+      if (grant.kind === 'project') projectIndexByKey.set(keyOf(grant), i)
+    }
+    if (projectIndexByKey.size === 0) return [...grants]
+
+    const out = [...grants]
+    const drop = new Set<number>()
+    for (let i = 0; i < out.length; i++) {
+      const grant = out[i]!
+      if (grant.kind !== 'folder') continue
+      const projectIdx = projectIndexByKey.get(keyOf(grant))
+      if (projectIdx === undefined) continue
+      drop.add(i)
+      const projectGrant = out[projectIdx]!
+      if (
+        projectGrant.kind === 'project' &&
+        grantLevelRank(grant.level) > grantLevelRank(projectGrant.level)
+      ) {
+        out[projectIdx] = { ...projectGrant, level: grant.level }
+      }
+    }
+    if (drop.size === 0) return out
+    return normalizeBotGrants(out.filter((_, index) => !drop.has(index)))
   }
 
   /** Refuses what `create` would refuse, without creating anything. */
@@ -6623,10 +6674,12 @@ export class BotManager {
     const wantKey = normalizeBotProjectPath(folderCheck.path, platform)
     for (const proj of this.deps.projects()) {
       if (normalizeBotProjectPath(proj.path, platform) === wantKey) {
+        await this.reconcileRegisteredProjects([proj])
         return { kind: 'already_registered', project: proj }
       }
       const canonicalProj = await realpath(proj.path).catch(() => null)
       if (canonicalProj && normalizeBotProjectPath(canonicalProj, platform) === wantKey) {
+        await this.reconcileRegisteredProjects([proj])
         return { kind: 'already_registered', project: proj }
       }
     }
@@ -6742,7 +6795,7 @@ export class BotManager {
     }
 
     if (params.decision === 'allow_permanent') {
-      const added: BotGrant[] =
+      const added: Extract<BotGrant, { kind: 'computer' | 'project' | 'folder' }>[] =
         params.projectMode === 'all_projects'
           ? [{ kind: 'computer', hostId: host.hostId, hostName: host.name, level }]
           : unlockedProjects.map((p) => ({
@@ -6753,19 +6806,43 @@ export class BotManager {
               name: p.name,
               level,
             }))
-      // 添加或升级授权时永不降低同一资源的已有权限等级，并按目标平台路径规则替换旧条目以避免大小写/分隔符差异造成的重复记录
+      // Never lower an existing grant level, and remove duplicate same-path project/folder entries
+      // using platform-aware normalization (plus local realpath resolution).
       const replaced = new Set<BotGrant>()
-      const raised = added.map((grant) => {
-        const matchedOld = bot.grants.filter(
-          (g) =>
-            isBotPlaceGrant(g) &&
-            g.kind === grant.kind &&
-            g.hostId === host.hostId &&
-            (grant.kind !== 'project' ||
-              (g.kind === 'project' &&
-                normalizeBotProjectPath(g.path, host.platform) ===
-                  normalizeBotProjectPath(grant.path, host.platform))),
+      const extraGrants: BotGrant[] = []
+      const pathKeysCache = new Map<string, Set<string>>()
+      const keysFor = async (p: string): Promise<Set<string>> => {
+        const cached = pathKeysCache.get(p)
+        if (cached) return cached
+        const candidates = await this.targetPaths(host.hostId, p)
+        const set = new Set(
+          candidates
+            .map((c) => normalizeBotProjectPath(c, host.platform))
+            .filter((k) => k.length > 0),
         )
+        pathKeysCache.set(p, set)
+        return set
+      }
+      const setsIntersect = (a: Set<string>, b: Set<string>): boolean => {
+        for (const item of a) if (b.has(item)) return true
+        return false
+      }
+      const raised: BotGrant[] = []
+      for (const grant of added) {
+        const matchedOld: BotGrant[] = []
+        if (grant.kind === 'computer') {
+          for (const g of bot.grants) {
+            if (g.kind === 'computer' && g.hostId === host.hostId) matchedOld.push(g)
+          }
+        } else if (grant.kind === 'project') {
+          const targetKeys = await keysFor(grant.path)
+          for (const g of bot.grants) {
+            if ((g.kind !== 'project' && g.kind !== 'folder') || g.hostId !== host.hostId) {
+              continue
+            }
+            if (setsIntersect(targetKeys, await keysFor(g.path))) matchedOld.push(g)
+          }
+        }
         let highest = level
         for (const old of matchedOld) {
           replaced.add(old)
@@ -6773,11 +6850,47 @@ export class BotManager {
             highest = old.level
           }
         }
-        return highest !== level ? { ...grant, level: highest } : grant
-      })
+        const effective = highest !== level ? { ...grant, level: highest } : grant
+        raised.push(effective)
+
+        // When granting whole-computer project access, also clean up stale folder grants that match
+        // a registered project on that host (promoting higher-level ones to project to avoid downgrade).
+        if (effective.kind === 'computer' && host.projects.length > 0) {
+          const projectByKey = new Map<string, { path: string; name: string }>()
+          for (const proj of host.projects) {
+            for (const key of await keysFor(proj.path)) {
+              if (!projectByKey.has(key)) projectByKey.set(key, proj)
+            }
+          }
+          for (const g of bot.grants) {
+            if (g.kind !== 'folder' || g.hostId !== host.hostId || replaced.has(g)) continue
+            let matchedProj: { path: string; name: string } | undefined
+            for (const key of await keysFor(g.path)) {
+              matchedProj = projectByKey.get(key)
+              if (matchedProj) break
+            }
+            if (!matchedProj) continue
+            replaced.add(g)
+            if (grantLevelRank(g.level) > grantLevelRank(effective.level)) {
+              extraGrants.push({
+                kind: 'project',
+                hostId: host.hostId,
+                hostName: host.name,
+                path: matchedProj.path,
+                name: matchedProj.name,
+                level: g.level,
+              })
+            }
+          }
+        }
+      }
       const next: Bot = {
         ...bot,
-        grants: normalizeBotGrants([...bot.grants.filter((g) => !replaced.has(g)), ...raised]),
+        grants: normalizeBotGrants([
+          ...bot.grants.filter((g) => !replaced.has(g)),
+          ...raised,
+          ...extraGrants,
+        ]),
         updatedAt: this.now(),
       }
       await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
@@ -6915,6 +7028,7 @@ export class BotManager {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
     await this.emitBotChanged(nextBot)
+    await this.reconcileRegisteredProjects([project], { excludeBotId: current.id })
 
     const updatedHost: BotHostTarget = {
       ...host,
@@ -6932,6 +7046,156 @@ export class BotManager {
       unlockedProjects: [{ path: project.path, name: project.name }],
       level: effectiveLevel,
       promotedProject: true,
+    }
+  }
+
+  /**
+   * Reconciles all Bots' local `folder` grants against registered sidebar projects: any exact
+   * path (or realpath) match upgrades cleanly to a `project` grant at the same level, or drops
+   * the redundant `folder` grant when an equal-or-higher local `computer` grant already covers
+   * the project. Parent-directory folder grants are never altered, and removing a project never
+   * downgrades an existing `project` grant back to `folder`.
+   */
+  async reconcileRegisteredProjects(
+    projects: readonly Project[] = this.deps.projects(),
+    options?: { excludeBotId?: string; silent?: boolean },
+  ): Promise<void> {
+    if (!this.loaded || this.disposed || projects.length === 0) return
+    const excludeBotId = options?.excludeBotId
+    const candidateBotIds: string[] = []
+    for (const bot of this.bots.values()) {
+      if (bot.id === excludeBotId) continue
+      if (bot.grants.some((g) => g.kind === 'folder' && g.hostId === null)) {
+        candidateBotIds.push(bot.id)
+      }
+    }
+    if (candidateBotIds.length === 0) return
+
+    const platform = this.deps.platform
+    type ProjectEntry = { id: string; project: Project }
+    const projectByKey = new Map<string, ProjectEntry>()
+    for (const project of projects) {
+      const candidates = await this.targetPaths(null, project.path)
+      const keys = candidates
+        .map((p) => normalizeBotProjectPath(p, platform))
+        .filter((k) => k.length > 0)
+      if (keys.length === 0) continue
+      const entry: ProjectEntry = { id: keys[0]!, project }
+      for (const key of keys) {
+        if (!projectByKey.has(key)) projectByKey.set(key, entry)
+      }
+    }
+    if (projectByKey.size === 0 || this.disposed) return
+
+    const fallbackHostName = this.deps.hostName().trim() || os.hostname()
+    const pathKeysCache = new Map<string, string[]>()
+    const keysFor = async (p: string): Promise<string[]> => {
+      const cached = pathKeysCache.get(p)
+      if (cached) return cached
+      const keys = (await this.targetPaths(null, p))
+        .map((c) => normalizeBotProjectPath(c, platform))
+        .filter((k) => k.length > 0)
+      pathKeysCache.set(p, keys)
+      return keys
+    }
+
+    for (const botId of candidateBotIds) {
+      if (this.disposed) return
+      let updatedBot: Bot | null = null
+      await this.writeBot(botId, async () => {
+        if (this.disposed) return
+        const current = this.bots.get(botId)
+        if (!current) return
+
+        const matchedByProject = new Map<
+          string,
+          {
+            project: Project
+            folders: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
+            existingProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
+          }
+        >()
+        for (const grant of current.grants) {
+          if (grant.kind !== 'folder' || grant.hostId !== null) continue
+          let matched: ProjectEntry | undefined
+          for (const key of await keysFor(grant.path)) {
+            matched = projectByKey.get(key)
+            if (matched) break
+          }
+          if (!matched) continue
+          let bucket = matchedByProject.get(matched.id)
+          if (!bucket) {
+            bucket = { project: matched.project, folders: [], existingProjects: [] }
+            matchedByProject.set(matched.id, bucket)
+          }
+          bucket.folders.push(grant)
+        }
+        if (matchedByProject.size === 0) return
+
+        for (const grant of current.grants) {
+          if (grant.kind !== 'project' || grant.hostId !== null) continue
+          for (const key of await keysFor(grant.path)) {
+            const matched = projectByKey.get(key)
+            if (!matched) continue
+            const bucket = matchedByProject.get(matched.id)
+            if (bucket) {
+              bucket.existingProjects.push(grant)
+              break
+            }
+          }
+        }
+
+        const computerGrant = current.grants.find(
+          (g): g is Extract<BotGrant, { kind: 'computer' }> =>
+            g.kind === 'computer' && g.hostId === null,
+        )
+        const removed = new Set<BotGrant>()
+        const added: BotGrant[] = []
+        for (const { project, folders, existingProjects } of matchedByProject.values()) {
+          let highestLevel: BotGrantLevel = folders[0]!.level
+          for (const old of [...folders, ...existingProjects]) {
+            if (grantLevelRank(old.level) > grantLevelRank(highestLevel)) {
+              highestLevel = old.level
+            }
+          }
+          if (
+            computerGrant !== undefined &&
+            grantLevelRank(computerGrant.level) >= grantLevelRank(highestLevel)
+          ) {
+            for (const folder of folders) removed.add(folder)
+            continue
+          }
+          for (const old of [...folders, ...existingProjects]) removed.add(old)
+          const hostName =
+            existingProjects.find((g) => g.hostName?.trim())?.hostName?.trim() ??
+            folders.find((g) => g.hostName?.trim())?.hostName?.trim() ??
+            fallbackHostName
+          added.push({
+            kind: 'project',
+            hostId: null,
+            ...(hostName ? { hostName } : {}),
+            path: project.path,
+            name: project.name,
+            level: highestLevel,
+          })
+        }
+
+        const nextGrants = normalizeBotGrants([
+          ...current.grants.filter((g) => !removed.has(g)),
+          ...added,
+        ])
+        const nextBot: Bot = { ...current, grants: nextGrants, updatedAt: this.now() }
+        await this.storage.saveBotConfig(nextBot)
+        this.bots.set(botId, nextBot)
+        updatedBot = nextBot
+      })
+      if (updatedBot !== null && !this.disposed && !options?.silent) {
+        const changed: Bot = updatedBot
+        for (const sessionId of this.openChatSessions(changed)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+        await this.emitBotChanged(changed)
+      }
     }
   }
 
@@ -7633,19 +7897,26 @@ export class BotManager {
   }
 
   /** Sends the user's message into one of the Bot's chats, opening its session on the first one. */
-  async sendChat(params: {
-    botId: string
-    chatId: string
-    text: string
-    content?: UserContent[]
-    start?: BotChatStart
-  }): Promise<{ sessionId: string; bot: BotView }> {
+  async sendChat(
+    params: {
+      botId: string
+      chatId: string
+      text: string
+      content?: UserContent[]
+      start?: BotChatStart
+    },
+    sender?: { portId?: string; device?: FromDevice },
+  ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const chat = this.chatOf(bot, params.chatId)
     if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
-      return this.sendMainInternal(params, { trackAsOther: true, start: params.start })
+      return this.sendMainInternal(params, {
+        trackAsOther: true,
+        start: params.start,
+        ...(sender ? { sender } : {}),
+      })
     }
     const { blocks, openingText } = userBlocksOf(params)
     const hadSession = Boolean(chat.sessionId)
@@ -7660,7 +7931,11 @@ export class BotManager {
     this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
-      await this.deps.sessions.sendMessage(sessionId, blocks)
+      if (sender && (sender.portId !== undefined || sender.device !== undefined)) {
+        await this.deps.sessions.sendMessage(sessionId, blocks, sender)
+      } else {
+        await this.deps.sessions.sendMessage(sessionId, blocks)
+      }
     } catch (error) {
       if (!hadSession) {
         const latest = this.bots.get(bot.id)
@@ -8239,17 +8514,21 @@ export class BotManager {
   }
 
   /** Sends a user message into the Bot's main conversation (lazily creating & priming it). */
-  async sendMain(params: {
-    botId: string
-    text: string
-    content?: UserContent[]
-    sourceSessionId?: string
-    sourceHostId?: string | null
-    start?: BotChatStart
-  }): Promise<{ sessionId: string; bot: BotView }> {
+  async sendMain(
+    params: {
+      botId: string
+      text: string
+      content?: UserContent[]
+      sourceSessionId?: string
+      sourceHostId?: string | null
+      start?: BotChatStart
+    },
+    sender?: { portId?: string; device?: FromDevice },
+  ): Promise<{ sessionId: string; bot: BotView }> {
     return this.sendMainInternal(params, {
       trackAsOther: true,
       ...(params.start ? { start: params.start } : {}),
+      ...(sender ? { sender } : {}),
     })
   }
 
@@ -8261,7 +8540,11 @@ export class BotManager {
       sourceSessionId?: string
       sourceHostId?: string | null
     },
-    options: { trackAsOther: boolean; start?: BotChatStart },
+    options: {
+      trackAsOther: boolean
+      start?: BotChatStart
+      sender?: { portId?: string; device?: FromDevice }
+    },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
     const bot = this.bots.get(params.botId)
@@ -8282,7 +8565,14 @@ export class BotManager {
     }
     this.mainTurnArmed.add(bot.id)
     try {
-      await this.deps.sessions.sendMessage(sessionId, blocks)
+      if (
+        options.sender &&
+        (options.sender.portId !== undefined || options.sender.device !== undefined)
+      ) {
+        await this.deps.sessions.sendMessage(sessionId, blocks, options.sender)
+      } else {
+        await this.deps.sessions.sendMessage(sessionId, blocks)
+      }
     } catch (error) {
       if (!hadMain) {
         const latest = this.bots.get(bot.id)
@@ -11110,14 +11400,14 @@ export class BotManager {
           req.worktree &&
           (!req.delivery ||
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
-        let wtResult: 'removed' | 'gone' | 'kept' = 'gone'
+        let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'
         if (shouldDiscardWorktree) {
           wtResult = await this.removeWorkWorktree(req, 'discarded').catch(() => 'kept' as const)
         }
         if (req.delivery && botDeliveryWaits(req.delivery) && req.delivery.choice !== 'discard') {
           const discarded = deliveryAfterAction(req.delivery, 'discard')
           req.delivery =
-            shouldDiscardWorktree && wtResult === 'kept'
+            shouldDiscardWorktree && (wtResult === 'kept' || wtResult === 'merged_kept')
               ? discarded
               : { ...discarded, cleanedAt: now }
           await this.syncRemoteDelivery(req).catch(() => {})
@@ -11207,6 +11497,7 @@ export class BotManager {
     this.folderReported.delete(req.id)
     this.readingWorkReply.delete(req.id)
     this.deliveryCleaning.delete(req.id)
+    this.lastWorkTurnEndedAt.delete(req.id)
     this.requests.delete(req.id)
     return releasedStartupSlot
   }
@@ -14432,6 +14723,33 @@ export class BotManager {
     if (wasTerminalOrArchived) {
       delete request.cutAt
       delete request.reconnectedAt
+      // Reused delivered work sessions (e.g. follow-up `send_message` running a local merge)
+      // never leave terminal status, so recheck delivery convergence when a newer turn ends.
+      if (
+        request.status === 'delivered' &&
+        request.archivedAt === null &&
+        (update.status === 'ready' || update.status === 'closed') &&
+        update.workPending !== true &&
+        update.lastTurnEndedAt != null
+      ) {
+        const prevEnded = this.lastWorkTurnEndedAt.get(request.id) ?? request.endedAt ?? null
+        if (prevEnded === null || update.lastTurnEndedAt > prevEnded) {
+          this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+          if (
+            request.delivery &&
+            request.delivery.cleanedAt === undefined &&
+            request.delivery.choice !== 'discard'
+          ) {
+            void this.cleanUpDelivery(request)
+          } else if (request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+        }
+      }
     } else if (
       (request.cutAt !== undefined || request.reconnectedAt !== undefined) &&
       (await this.settleCut(request, update))
@@ -14600,6 +14918,9 @@ export class BotManager {
       (request.status === 'delivered' || request.status === 'failed') &&
       prevStatus !== request.status
     ) {
+      if (update.lastTurnEndedAt != null) {
+        this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+      }
       await this.finishRequest(bot, request, prevStatus)
       return
     }
@@ -14654,6 +14975,9 @@ export class BotManager {
         request,
         request.status === 'failed' ? 'request-failed' : 'undelivered',
       )
+    }
+    if (request.status === 'delivered' && request.projectPath) {
+      void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
     }
     const latestBot = this.bots.get(request.botId)
     if (
@@ -14807,6 +15131,15 @@ export class BotManager {
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
     this.noteDeliveryStuck(bot, request, waited)
+    if (
+      botDeliveryMerged(delivery) ||
+      (change !== null && change.files === 0 && (change.uncommitted ?? 0) === 0)
+    ) {
+      if (BOT_TERMINAL_STATUSES.has(request.status)) void this.cleanUpDelivery(request)
+      if (request.projectPath) {
+        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
+      }
+    }
     return deliveryNextText(delivery)
   }
 
@@ -14888,11 +15221,11 @@ export class BotManager {
     this.noteDeliveryStuck(bot, latest, waited)
   }
 
-  /** Removes the worktree of work here or on another computer; `kept` when it could not. */
+  /** Removes the worktree of work here or on another computer; `merged_kept` when merged but held/shared; `kept` otherwise. */
   private async removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-  ): Promise<'removed' | 'kept' | 'gone'> {
+  ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     if (request.targetHostId === null) {
       return (await this.deps.sessions.removeBotWorktree?.(request.sessionId, why)) ?? 'kept'
@@ -14904,8 +15237,73 @@ export class BotManager {
       op: 'clean',
       why,
     })
-    const result = answer.ok ? (answer.data as { result?: unknown } | null)?.result : undefined
-    return result === 'removed' || result === 'gone' ? result : 'kept'
+    const data = answer.ok ? (answer.data as { result?: unknown; merged?: unknown } | null) : null
+    const result = data?.result
+    if (result === 'removed' || result === 'gone') return result
+    if (result === 'kept' && data?.merged === true) return 'merged_kept'
+    return 'kept'
+  }
+
+  /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
+  private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
+    if (!request.sessionId || !request.worktree || request.targetHostId !== null) return false
+    return (
+      (await this.deps.sessions.isBotWorktreeMerged?.(request.sessionId).catch(() => false)) ??
+      false
+    )
+  }
+
+  /** Converges a delivery card to merged or cleaned state, syncing storage and chats. */
+  private async convergeDeliveryMerged(
+    requestId: string,
+    outcome: 'removed' | 'merged_kept' | 'gone',
+  ): Promise<boolean> {
+    const latest = this.requests.get(requestId)
+    if (
+      !latest?.delivery ||
+      latest.delivery.cleanedAt !== undefined ||
+      latest.delivery.choice === 'discard'
+    ) {
+      return false
+    }
+    if (outcome === 'merged_kept') {
+      if (botDeliveryMerged(latest.delivery)) return false
+      latest.delivery = deliveryMerged(latest.delivery)
+    } else {
+      latest.delivery = deliveryCleaned(latest.delivery, this.now(), outcome === 'removed')
+    }
+    latest.updatedAt = this.now()
+    await this.persistRequests()
+    await this.syncRemoteDelivery(latest)
+    const bot = this.bots.get(latest.botId)
+    if (bot) this.syncDeliveryCard(bot, latest)
+    this.emitRequest(latest)
+    if (bot) await this.emitBotChanged(bot)
+    return true
+  }
+
+  /** Lightweight local recheck of other uncleaned delivered cards in the same project. */
+  private async recheckProjectDeliveries(
+    projectPath: string,
+    targetHostId: string | null,
+    excludeRequestId?: string,
+  ): Promise<void> {
+    if (this.disposed || !projectPath) return
+    const candidates = [...this.requests.values()].filter(
+      (request) =>
+        request.id !== excludeRequestId &&
+        request.targetHostId === targetHostId &&
+        request.worktree === true &&
+        request.delivery !== undefined &&
+        request.delivery.cleanedAt === undefined &&
+        request.delivery.choice !== 'discard' &&
+        BOT_TERMINAL_STATUSES.has(request.status) &&
+        samePath(request.projectPath, projectPath, this.deps.platform),
+    )
+    for (const candidate of candidates) {
+      if (this.disposed) return
+      await this.cleanUpDelivery(candidate, { recheckSiblings: false })
+    }
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */
@@ -14942,9 +15340,32 @@ export class BotManager {
     if (action === 'discard') {
       const result = await this.removeWorkWorktree(request, 'discarded')
       const discarded = deliveryAfterAction(delivery, 'discard')
-      request.delivery = result === 'kept' ? discarded : { ...discarded, cleanedAt: this.now() }
+      request.delivery =
+        result === 'kept' || result === 'merged_kept'
+          ? discarded
+          : { ...discarded, cleanedAt: this.now() }
       await this.syncRemoteDelivery(request)
     } else {
+      if (action === 'merge' && request.worktree && request.sessionId) {
+        const held = this.workSessionCleanupHold(request)
+        const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
+          held !== null
+            ? (await this.inspectWorkWorktreeMerged(request))
+              ? 'merged_kept'
+              : 'kept'
+            : await this.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+        if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
+          await this.convergeDeliveryMerged(request.id, precheck)
+          if (request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+          return this.requests.get(request.id) ?? request
+        }
+      }
       const next = deliveryAfterAction(delivery, action)
       const text = deliveryActionText(action, next)
       request.delivery = next
@@ -14982,22 +15403,40 @@ export class BotManager {
 
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
-   * and marks its delivery cleaned up. Work still running or discarded is left alone.
+   * and converges its delivery card immediately even when worktree deletion is deferred.
    */
-  private async cleanUpDelivery(request: BotRequest): Promise<void> {
+  private async cleanUpDelivery(
+    request: BotRequest,
+    options?: { recheckSiblings?: boolean },
+  ): Promise<void> {
     const delivery = request.delivery
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
     if (!request.sessionId || !request.worktree) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
+    if (this.deliveryCleaning.has(request.id)) return
     const held = this.workSessionCleanupHold(request)
     if (held !== null) {
+      this.deliveryCleaning.add(request.id)
+      try {
+        if (!botDeliveryMerged(delivery) && (await this.inspectWorkWorktreeMerged(request))) {
+          const changed = await this.convergeDeliveryMerged(request.id, 'merged_kept')
+          if (changed && options?.recheckSiblings !== false && request.projectPath) {
+            void this.recheckProjectDeliveries(
+              request.projectPath,
+              request.targetHostId,
+              request.id,
+            )
+          }
+        }
+      } finally {
+        this.deliveryCleaning.delete(request.id)
+      }
       this.deps.log(
         'info',
         `Skipped delivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged): held (${held})`,
       )
       return
     }
-    if (this.deliveryCleaning.has(request.id)) return
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
@@ -15007,17 +15446,11 @@ export class BotManager {
           `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
         )
       }
-      if (result !== 'removed' && result !== 'gone') return
-      const latest = this.requests.get(request.id)
-      if (!latest?.delivery || latest.delivery.cleanedAt !== undefined) return
-      latest.delivery = deliveryCleaned(latest.delivery, this.now(), result === 'removed')
-      latest.updatedAt = this.now()
-      await this.persistRequests()
-      await this.syncRemoteDelivery(latest)
-      const bot = this.bots.get(latest.botId)
-      if (bot) this.syncDeliveryCard(bot, latest)
-      this.emitRequest(latest)
-      if (bot) await this.emitBotChanged(bot)
+      if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') return
+      const changed = await this.convergeDeliveryMerged(request.id, result)
+      if (changed && options?.recheckSiblings !== false && request.projectPath) {
+        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
+      }
     } catch (error) {
       this.deps.log(
         'warn',

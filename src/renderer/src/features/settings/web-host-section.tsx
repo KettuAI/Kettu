@@ -17,6 +17,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isRelayPage } from '@renderer/lib/platform'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import { CONFIRM, ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
 import { webHostLine } from './host-text'
@@ -40,17 +41,20 @@ export function WebHostRow({ host }: { host: WebHost }) {
   useLoadWatch(null, online)
   const live = useLiveLoad(null)
   return (
-    <div className="ui-sg-row">
-      <Thing
-        mark={<DeviceTile icon={<HostIcon platform={host.platform ?? ''} />} />}
-        name={<span className="k-name">{host.name}</span>}
-      >
-        <ItemLine>{webHostLine(t, host)}</ItemLine>
-      </Thing>
-      <span className="ui-sg-control">
-        {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
-      </span>
-    </div>
+    <>
+      <div className="ui-sg-row">
+        <Thing
+          mark={<DeviceTile icon={<HostIcon platform={host.platform ?? ''} />} />}
+          name={<span className="k-name">{host.name}</span>}
+        >
+          <ItemLine>{webHostLine(t, host)}</ItemLine>
+        </Thing>
+        <span className="ui-sg-control">
+          {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
+        </span>
+      </div>
+      <RemoteDesktopHostRow hostId={null} hostName={host.name} online={online} />
+    </>
   )
 }
 

@@ -4,13 +4,14 @@
 // session is resumed by the file found here.
 
 import { readFileSync } from 'node:fs'
-import { open, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { getEnv, type Env } from '../find-command'
 import type { Platform } from '@shared/platform'
 import type { ListedSession } from '../connection'
 import { titleWithoutAhead, withoutAhead } from '../session-updates'
+import type { PiEntry } from './protocol'
 
 const HEAD_BYTES = 64 * 1024
 const TAIL_BYTES = 256 * 1024
@@ -156,10 +157,13 @@ export function folderName(cwd: string): string {
   return `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
 }
 
-interface Header {
+export interface PiSessionHeader {
   id: string
   cwd: string
+  parentSession?: string
 }
+
+const MAX_INCREMENTAL_BYTES = 16 * 1024 * 1024
 
 async function readHead(file: string): Promise<string | null> {
   let handle
@@ -189,15 +193,168 @@ async function readTail(file: string, size: number): Promise<string> {
   }
 }
 
-export function parseHeader(line: string | null): Header | null {
+export function parseHeader(line: string | null): PiSessionHeader | null {
   if (!line) return null
   try {
-    const value = JSON.parse(line) as { type?: unknown; id?: unknown; cwd?: unknown }
-    return value.type === 'session' && typeof value.id === 'string' && typeof value.cwd === 'string'
-      ? { id: value.id, cwd: value.cwd }
-      : null
+    const value = JSON.parse(line) as {
+      type?: unknown
+      id?: unknown
+      cwd?: unknown
+      parentSession?: unknown
+    }
+    if (value.type !== 'session' || typeof value.id !== 'string' || typeof value.cwd !== 'string') {
+      return null
+    }
+    const parentSession =
+      typeof value.parentSession === 'string' && value.parentSession.trim() !== ''
+        ? value.parentSession
+        : undefined
+    return parentSession
+      ? { id: value.id, cwd: value.cwd, parentSession }
+      : { id: value.id, cwd: value.cwd }
   } catch {
     return null
+  }
+}
+
+/** Reads and parses the first-line session header of a Pi `.jsonl` file. */
+export async function readSessionHeader(file: string): Promise<PiSessionHeader | null> {
+  return parseHeader(await readHead(file))
+}
+
+function canonicalForCompare(target: string, platform: Platform): string {
+  const p = pathModule(platform)
+  const resolved = p.resolve(target)
+  return platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isPathInside(candidate: string, root: string, platform: Platform): boolean {
+  const p = pathModule(platform)
+  const rel = p.relative(
+    canonicalForCompare(root, platform),
+    canonicalForCompare(candidate, platform),
+  )
+  return rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel)
+}
+
+/**
+ * Validates that a candidate subagent `.jsonl` path resolves (after `realpath`) to a regular file
+ * strictly inside one of `trustedRoots` and carries a valid Pi `session` header. When
+ * `expectedParentFile` is provided and the header declares `parentSession`, requires it to match
+ * `expectedParentFile` or lie within the parent's sibling subagent folder (for nested subagents).
+ */
+export async function validateSubagentSessionFile(
+  file: string,
+  trustedRoots: readonly string[],
+  platform: Platform,
+  expectedParentFile?: string | null,
+): Promise<{ realFile: string; header: PiSessionHeader } | null> {
+  const p = pathModule(platform)
+  if (!file || !p.isAbsolute(file) || !file.endsWith('.jsonl')) return null
+  const realFile = await realpath(file).catch(() => null)
+  if (!realFile) return null
+  const info = await stat(realFile).catch(() => null)
+  if (!info?.isFile()) return null
+
+  const realRoots: string[] = []
+  for (const root of trustedRoots) {
+    if (!root) continue
+    const resolved = await realpath(root).catch(() => p.resolve(root))
+    realRoots.push(resolved)
+  }
+  if (!realRoots.some((root) => isPathInside(realFile, root, platform))) return null
+
+  const header = await readSessionHeader(realFile)
+  if (!header) return null
+
+  if (expectedParentFile && header.parentSession) {
+    const parentReal = await realpath(expectedParentFile).catch(() => p.resolve(expectedParentFile))
+    const headerParentReal = await realpath(header.parentSession).catch(() =>
+      p.resolve(header.parentSession!),
+    )
+    const parentBase = expectedParentFile.endsWith('.jsonl')
+      ? expectedParentFile.slice(0, -'.jsonl'.length)
+      : null
+    const parentBaseReal = parentBase
+      ? await realpath(parentBase).catch(() => p.resolve(parentBase))
+      : null
+    const matchesParent =
+      canonicalForCompare(headerParentReal, platform) === canonicalForCompare(parentReal, platform)
+    const insideParentSubagents =
+      parentBaseReal !== null && isPathInside(headerParentReal, parentBaseReal, platform)
+    if (!matchesParent && !insideParentSubagents) return null
+  }
+
+  return { realFile, header }
+}
+
+/**
+ * Reads newly appended Pi JSONL entries starting at `offset` bytes.
+ * When `eof` is false (live tailing), stops at the last complete newline so partial writes are
+ * left for the next poll; when `eof` is true (historical/final flush), also parses a trailing
+ * newline-less line if valid JSON.
+ */
+export async function readPiSessionEntriesFrom(
+  file: string,
+  offset: number,
+  eof = false,
+): Promise<{ entries: PiEntry[]; nextOffset: number; header: PiSessionHeader | null }> {
+  const start = Math.max(0, offset)
+  const info = await stat(file).catch(() => null)
+  if (!info?.isFile() || info.size <= start) {
+    return { entries: [], nextOffset: start, header: null }
+  }
+  const toRead = Math.min(info.size - start, MAX_INCREMENTAL_BYTES)
+  let handle
+  try {
+    handle = await open(file, 'r')
+    const buffer = Buffer.alloc(toRead)
+    const { bytesRead } = await handle.read(buffer, 0, toRead, start)
+    if (bytesRead <= 0) return { entries: [], nextOffset: start, header: null }
+
+    const slice = buffer.subarray(0, bytesRead)
+    const lastNewline = slice.lastIndexOf(0x0a)
+    let consumed = bytesRead
+    if (!eof) {
+      if (lastNewline === -1) {
+        return { entries: [], nextOffset: start, header: null }
+      }
+      consumed = lastNewline + 1
+    } else if (start + bytesRead < info.size && lastNewline !== -1) {
+      // Truncated by the per-read byte cap: advance only to the last complete line boundary.
+      consumed = lastNewline + 1
+    }
+
+    const text = slice.subarray(0, consumed).toString('utf8')
+    const entries: PiEntry[] = []
+    let header: PiSessionHeader | null = null
+    for (const raw of text.split('\n')) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (line === '') continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+      const record = parsed as Record<string, unknown>
+      if (record.type === 'session') {
+        if (start === 0 && header === null) header = parseHeader(line)
+        continue
+      }
+      if (typeof record.type !== 'string' || typeof record.id !== 'string' || record.id === '') {
+        continue
+      }
+      const parentId =
+        typeof record.parentId === 'string' && record.parentId !== '' ? record.parentId : null
+      entries.push({ ...(record as unknown as PiEntry), id: record.id, parentId })
+    }
+    return { entries, nextOffset: start + consumed, header }
+  } catch {
+    return { entries: [], nextOffset: start, header: null }
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 

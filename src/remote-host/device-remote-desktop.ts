@@ -1,0 +1,288 @@
+// Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
+// Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
+
+import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import type { PortChannel } from '@shared/port-channel'
+import type { PortError } from '@shared/port-rpc'
+import type { PortDevice } from '@shared/remote/device'
+import {
+  isRemoteDesktopLocalMethod,
+  isRemoteDesktopMethod,
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+} from '@shared/remote-desktop'
+import type { LogFn } from '../agent-host/storage'
+import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
+import type { DataLaneRouter, IncomingLaneRequest } from './data-lane'
+
+const MAX_WAITING = 1024
+
+const unavailable = (): PortError => ({
+  code: 'unavailable',
+  message: 'Remote desktop is unavailable on this host',
+})
+
+const tooMany = (): PortError => ({
+  code: 'busy',
+  message: 'Too many remote desktop requests in flight',
+})
+
+const forbiddenLocalOnly = (method: string): PortError => ({
+  code: 'forbidden',
+  message: `Method "${method}" is only allowed locally on the host computer`,
+})
+
+type Request = { type: 'request'; id?: unknown; method: string; params?: unknown }
+
+/** True when `method` belongs to the `remoteDesktop.*` namespace. */
+export function isRemoteDesktopRpcMethod(method: unknown): method is string {
+  return isRemoteDesktopMethod(method)
+}
+
+function base64(value: unknown): string | null {
+  if (value instanceof ArrayBuffer) return Buffer.from(value).toString('base64')
+  if (ArrayBuffer.isView(value)) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+  }
+  return null
+}
+
+/** Converts `remoteDesktop.frame.data` binary payloads to base64 strings for JSON channels. */
+export function forRemoteDesktopChannel(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null) return data
+  const message = data as Record<string, unknown>
+  if (message.type === 'event') {
+    const event = message.event as Record<string, unknown> | null
+    if (event?.type === 'remoteDesktop.frame' && typeof event.data !== 'string') {
+      const encoded = base64(event.data)
+      return { ...message, event: { ...event, data: encoded ?? '' } }
+    }
+  }
+  return data
+}
+
+export interface DeviceRemoteDesktopOptions {
+  device: PortDevice
+  /** Current network path of the paired device's session (`direct` or `relay`). */
+  via(): 'direct' | 'relay'
+  open(device: PortDevice, via: 'direct' | 'relay'): Promise<PortChannel | null>
+  send(value: unknown): void
+  log: LogFn
+}
+
+export class DeviceRemoteDesktop {
+  private state: 'idle' | 'opening' | 'open' | 'ended' = 'idle'
+  private port: PortChannel | null = null
+  private generation = 0
+  private readonly queued: Request[] = []
+  private readonly waiting = new Set<number>()
+
+  constructor(private readonly options: DeviceRemoteDesktopOptions) {}
+
+  request(request: Request): void {
+    if (this.state === 'ended') return
+    if (isRemoteDesktopLocalMethod(request.method)) {
+      this.refuse(request.id, forbiddenLocalOnly(request.method))
+      return
+    }
+    if (this.queued.length + this.waiting.size >= MAX_WAITING) {
+      this.refuse(request.id, tooMany())
+      return
+    }
+    if (this.state === 'open') {
+      this.forward(request)
+      return
+    }
+    this.queued.push(request)
+    if (this.state === 'idle') void this.openPort()
+  }
+
+  close(error: PortError | null): void {
+    if (this.state === 'ended') return
+    const port = this.port
+    this.port = null
+    this.generation++
+    this.state = error ? 'idle' : 'ended'
+    this.reset(error ?? unavailable())
+    port?.close()
+  }
+
+  private async openPort(): Promise<void> {
+    this.state = 'opening'
+    const generation = ++this.generation
+    const port = await this.options.open(this.options.device, this.options.via()).catch(() => null)
+    if (generation !== this.generation) {
+      port?.close()
+      return
+    }
+    if (!port) {
+      this.state = 'idle'
+      this.reset(unavailable())
+      return
+    }
+    this.port = port
+    this.state = 'open'
+
+    port.onMessage((data) => {
+      if (this.port !== port) return
+      const { type, id } = (data ?? {}) as Record<string, unknown>
+      if ((type === 'response' || type === 'error') && typeof id === 'number') {
+        this.waiting.delete(id)
+      }
+      this.options.send(forRemoteDesktopChannel(data))
+    })
+
+    port.onClose(() => {
+      if (this.port !== port) return
+      this.options.log(
+        'info',
+        `The remote desktop port of paired device ${this.options.device.id} closed`,
+      )
+      this.port = null
+      this.state = 'idle'
+      this.reset(unavailable())
+    })
+
+    for (const req of this.queued.splice(0)) this.forward(req)
+  }
+
+  private forward(request: Request): void {
+    if (typeof request.id === 'number' && Number.isSafeInteger(request.id)) {
+      this.waiting.add(request.id)
+    }
+    this.port?.send(request)
+  }
+
+  private refuse(id: unknown, error: PortError): void {
+    if (typeof id === 'number') {
+      this.options.send({ type: 'error', id, error })
+    }
+  }
+
+  private reset(error: PortError): void {
+    for (const req of this.queued.splice(0)) this.refuse(req.id, error)
+    for (const id of this.waiting) this.refuse(id, error)
+    this.waiting.clear()
+  }
+}
+
+export type OpenRemoteDesktopLanePort = (params: {
+  device: PortDevice
+  via: 'direct' | 'relay'
+  channel: string
+  meta?: Record<string, unknown>
+}) => Promise<PortChannel<RemoteDesktopLanePortMessage> | null>
+
+/**
+ * Registers `sh.kettu.remote-desktop` (`rd/control` and `rd/video`) on `DataLaneRouter`,
+ * forwarding raw binary frames to main's `RemoteDesktopHostService` over MessagePort with zero base64.
+ */
+export function bridgeRemoteDesktopDataLane(
+  router: DataLaneRouter,
+  openLanePort: OpenRemoteDesktopLanePort,
+  log: LogFn,
+): () => void {
+  const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
+    const port = await openLanePort({
+      device: { id: request.device.id, name: request.device.name },
+      via: request.via,
+      channel,
+      ...(request.meta !== undefined ? { meta: request.meta } : {}),
+    }).catch(() => null)
+
+    if (!port) {
+      request.reject(unavailable())
+      return
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false
+      let stream: ReturnType<IncomingLaneRequest['accept']> | null = null
+      const pendingFromMain: Uint8Array[] = []
+
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+
+      port.onMessage((raw) => {
+        if (!raw || typeof raw !== 'object') return
+        const msg = raw as RemoteDesktopLanePortMessage
+        if (msg.type === 'lane.ack') {
+          if (settled) return
+          if (!msg.ok) {
+            request.reject(msg.error)
+            port.close()
+            done()
+            return
+          }
+          stream = request.accept({
+            initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
+          })
+          done()
+          for (const chunk of pendingFromMain.splice(0)) {
+            void stream.write(chunk).catch(() => {})
+          }
+          stream.onData((chunk) => {
+            stream?.consume(chunk.byteLength)
+            port.send({ type: 'lane.data', data: chunk })
+          })
+          stream.onEnd(() => {
+            port.send({ type: 'lane.end' })
+          })
+          stream.onClose((error) => {
+            port.send({ type: 'lane.close', ...(error ? { error } : {}) })
+            port.close()
+          })
+          return
+        }
+
+        if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
+          if (stream) {
+            void stream.write(msg.data).catch(() => {})
+          } else {
+            pendingFromMain.push(msg.data)
+          }
+        } else if (msg.type === 'lane.end') {
+          void stream?.end().catch(() => {})
+        } else if (msg.type === 'lane.close') {
+          if (!settled) {
+            request.reject(msg.error ?? unavailable())
+            done()
+          } else {
+            void stream?.cancel(msg.error).catch(() => {})
+          }
+          port.close()
+        }
+      })
+
+      port.onClose(() => {
+        if (!settled) {
+          request.reject(unavailable())
+          done()
+        } else if (stream && !stream.closed) {
+          void stream.cancel(unavailable()).catch(() => {})
+        }
+      })
+    }).catch((error) => {
+      log('warn', `Remote desktop lane bridge failed on ${channel}: ${String(error)}`)
+    })
+  }
+
+  const offControl = router.registerPlugin(
+    REMOTE_DESKTOP_PLUGIN_ID,
+    REMOTE_DESKTOP_CONTROL_CHANNEL,
+    (req) => handle(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
+  )
+  const offVideo = router.registerPlugin(
+    REMOTE_DESKTOP_PLUGIN_ID,
+    REMOTE_DESKTOP_VIDEO_CHANNEL,
+    (req) => handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
+  )
+
+  return () => {
+    offControl()
+    offVideo()
+  }
+}

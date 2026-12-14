@@ -198,6 +198,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   async function createBotManager(options?: {
     projects?: Project[]
     addProject?: (folderPath: string) => Promise<Project>
+    remoteTargets?: Array<{
+      hostId: string
+      name: string
+      platform: 'darwin' | 'linux' | 'win32'
+      online: boolean
+      projects: Array<{ path: string; name: string }>
+    }>
+    markBotContextDirty?: (sessionId: string) => void
   }) {
     const projectList = options?.projects ?? []
     const events: HostEvent[] = []
@@ -213,6 +221,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         projectList.push(added)
         return added
       })
+    const sessionBridge = makeSessionBridge()
+    if (options?.markBotContextDirty) {
+      sessionBridge.markBotContextDirty = options.markBotContextDirty
+    }
     const deps: BotManagerDeps = {
       userDataPath: path.join(tmpDir, 'user-data'),
       platform: process.platform === 'win32' ? 'win32' : 'darwin',
@@ -226,9 +238,9 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         fakeAgentStatus('claude-code', 'Claude Code'),
         fakeAgentStatus('codex', 'Codex'),
       ],
-      sessions: makeSessionBridge(),
+      sessions: sessionBridge,
       remote: async (call): Promise<BotRemoteAnswer> => {
-        if (call.kind === 'list_targets') return { ok: true, data: [] }
+        if (call.kind === 'list_targets') return { ok: true, data: options?.remoteTargets ?? [] }
         return { ok: true, data: null }
       },
       emit: (event) => {
@@ -1059,5 +1071,216 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       optionId: 'reject-once',
     })
     await expect(channelPromise).resolves.toEqual({ optionId: 'reject-once' })
+  })
+
+  it('reconciles matching local folder grants to project grants across all Bots when projects are registered (#5513)', async () => {
+    const workspaceDir = path.join(fakeHome, 'workspace')
+    const demoRepoDir = path.join(workspaceDir, 'demo-repo')
+    const demoRepoLink = path.join(workspaceDir, 'demo-repo-link')
+    const otherRepoDir = path.join(workspaceDir, 'other-repo')
+    await mkdir(demoRepoDir, { recursive: true })
+    await mkdir(otherRepoDir, { recursive: true })
+    await symlink(demoRepoDir, demoRepoLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const { manager, projectList, events } = await createBotManager({
+      projects: [],
+      remoteTargets: [
+        {
+          hostId: 'remote-1',
+          name: 'Build Box',
+          platform: 'linux',
+          online: true,
+          projects: [{ path: '/srv/demo-repo', name: 'demo-repo' }],
+        },
+      ],
+    })
+
+    // Bot A: exact folder grant (commands) + unrelated folder grant.
+    const botA = await manager.create({
+      name: 'Bot A',
+      handle: 'bota',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: demoRepoDir, level: 'commands' },
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: otherRepoDir, level: 'read' },
+      ],
+    })
+    // Bot B: symlink folder grant pointing at demoRepoDir (write) + parent folder grant (read).
+    const botB = await manager.create({
+      name: 'Bot B',
+      handle: 'botb',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: demoRepoLink, level: 'write' },
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: workspaceDir, level: 'read' },
+      ],
+    })
+    // Bot C: equal/higher computer grant (full) + stale folder grant (commands) -> drops folder.
+    const botC = await manager.create({
+      name: 'Bot C',
+      handle: 'botc',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, hostName: 'My Mac', level: 'full' },
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: demoRepoDir, level: 'commands' },
+      ],
+    })
+    // Bot D: lower computer grant (read) + higher folder grant (commands) -> upgrades to project (commands).
+    const botD = await manager.create({
+      name: 'Bot D',
+      handle: 'botd',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, hostName: 'My Mac', level: 'read' },
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: demoRepoDir, level: 'commands' },
+      ],
+    })
+
+    // 1. Registering demoRepoDir (e.g. via projects.add / sidebar) reconciles all Bots cleanly.
+    const registered: Project = {
+      path: demoRepoDir,
+      name: 'demo-repo',
+      missing: false,
+      lastOpenedAt: Date.now(),
+    }
+    projectList.push(registered)
+    events.length = 0
+    await manager.reconcileRegisteredProjects(projectList)
+
+    expect((await manager.get(botA.id)).grants).toEqual([
+      { kind: 'folder', hostId: null, hostName: 'My Mac', path: otherRepoDir, level: 'read' },
+      {
+        kind: 'project',
+        hostId: null,
+        hostName: 'My Mac',
+        path: demoRepoDir,
+        name: 'demo-repo',
+        level: 'commands',
+      },
+    ])
+    // Symlink matched demoRepoDir via realpath and upgraded at exact level; parent folder untouched!
+    expect((await manager.get(botB.id)).grants).toEqual([
+      { kind: 'folder', hostId: null, hostName: 'My Mac', path: workspaceDir, level: 'read' },
+      {
+        kind: 'project',
+        hostId: null,
+        hostName: 'My Mac',
+        path: demoRepoDir,
+        name: 'demo-repo',
+        level: 'write',
+      },
+    ])
+    // Covered by higher computer grant -> stale folder grant dropped without adding duplicate project.
+    expect((await manager.get(botC.id)).grants).toEqual([
+      { kind: 'computer', hostId: null, hostName: 'My Mac', level: 'full' },
+    ])
+    // Higher folder grant over lower computer grant -> upgraded to project at commands (no downgrade).
+    expect((await manager.get(botD.id)).grants).toEqual([
+      { kind: 'computer', hostId: null, hostName: 'My Mac', level: 'read' },
+      {
+        kind: 'project',
+        hostId: null,
+        hostName: 'My Mac',
+        path: demoRepoDir,
+        name: 'demo-repo',
+        level: 'commands',
+      },
+    ])
+    expect(events.filter((e) => e.type === 'bot.changed')).toHaveLength(4)
+
+    // Reverse safety boundary: removing a project NEVER downgrades project grants back to folder.
+    projectList.splice(0, projectList.length)
+    await manager.reconcileRegisteredProjects(projectList)
+    expect((await manager.get(botA.id)).grants.some((g) => g.kind === 'project')).toBe(true)
+
+    // 2. Promoting otherRepoDir via Bot C's register_project ALSO upgrades peer Bot A's folder grant!
+    await manager.applyTargetAccessGrant({
+      botId: botC.id,
+      sessionId: 's-promote',
+      hostId: null,
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [otherRepoDir],
+      folder: { path: otherRepoDir, name: 'other-repo' },
+      level: 'full',
+      registerProject: true,
+    })
+    expect((await manager.get(botA.id)).grants).toEqual([
+      {
+        kind: 'project',
+        hostId: null,
+        hostName: 'My Mac',
+        path: demoRepoDir,
+        name: 'demo-repo',
+        level: 'commands',
+      },
+      expect.objectContaining({
+        kind: 'project',
+        hostId: null,
+        name: 'other-repo',
+        level: 'read',
+      }),
+    ])
+
+    // 3. Approving a remote paired-host project access grant removes any same-path stale folder grant
+    // and preserves the highest level (no duplicate folder + project entries).
+    const remoteBot = await manager.create({
+      name: 'Remote Bot',
+      handle: 'remotebot',
+      agentId: 'claude-code',
+      grants: [
+        {
+          kind: 'folder',
+          hostId: 'remote-1',
+          hostName: 'Build Box',
+          path: '/srv/demo-repo',
+          level: 'commands',
+        },
+      ],
+    })
+    await manager.applyTargetAccessGrant({
+      botId: remoteBot.id,
+      sessionId: 's-remote',
+      hostId: 'remote-1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/demo-repo'],
+      level: 'read',
+    })
+    expect((await manager.get(remoteBot.id)).grants).toEqual([
+      {
+        kind: 'project',
+        hostId: 'remote-1',
+        hostName: 'Build Box',
+        path: '/srv/demo-repo',
+        name: 'demo-repo',
+        level: 'commands',
+      },
+    ])
+
+    // 4. Startup self-healing: reloading BotManager reconciles persisted pre-existing folder grants.
+    const thirdDir = path.join(workspaceDir, 'third-repo')
+    await mkdir(thirdDir, { recursive: true })
+    const legacyBot = await manager.create({
+      name: 'Legacy Bot',
+      handle: 'legacybot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'folder', hostId: null, hostName: 'My Mac', path: thirdDir, level: 'write' },
+      ],
+    })
+    const reloaded = await createBotManager({
+      projects: [{ path: thirdDir, name: 'third-repo', missing: false, lastOpenedAt: Date.now() }],
+    })
+    expect((await reloaded.manager.get(legacyBot.id)).grants).toEqual([
+      {
+        kind: 'project',
+        hostId: null,
+        hostName: 'My Mac',
+        path: thirdDir,
+        name: 'third-repo',
+        level: 'write',
+      },
+    ])
   })
 })

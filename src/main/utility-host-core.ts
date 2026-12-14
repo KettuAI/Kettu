@@ -90,6 +90,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private status: UtilityHostState = 'idle'
   private readonly policy = new RestartPolicy()
   private readonly clients = new Set<WebContents>()
+  private readonly watchedClients = new Set<WebContents>()
   private readonly pendingConnects = new Map<number, WebContents>()
   private readonly events: UtilityHostEvent[] = []
   private readonly log: Logger
@@ -157,21 +158,26 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
 
   /** Hands a fresh port to the page in `webContents`, now or as soon as the process is ready. */
   connect(webContents: WebContents): void {
-    if (webContents.isDestroyed()) return
+    if (webContents.isDestroyed() || this.shutDown) return
     this.lastActivityAt = this.now()
     this.clearIdleTimer()
-    if (!this.clients.has(webContents)) {
-      this.clients.add(webContents)
+    if (!this.watchedClients.has(webContents)) {
+      this.watchedClients.add(webContents)
       webContents.once('destroyed', () => {
-        this.clients.delete(webContents)
-        this.pendingConnects.delete(webContents.id)
-        if (this.clients.size === 0 && this.status === 'ready') {
+        this.watchedClients.delete(webContents)
+        const hadConnection = this.detachClient(webContents)
+        if (
+          hadConnection &&
+          this.clients.size === 0 &&
+          this.pendingConnects.size === 0 &&
+          this.status === 'ready'
+        ) {
           this.lastActivityAt = this.now()
           this.scheduleIdleCheck()
         }
       })
     }
-    if (this.shutDown) return
+    this.clients.add(webContents)
     if (this.status === 'failed') {
       this.sendReset(webContents, true)
       return
@@ -186,8 +192,23 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
 
   /** Takes the page's port away; it gets a new one only by asking again through IPC. */
   revoke(webContents: WebContents): void {
-    this.pendingConnects.delete(webContents.id)
+    const hadConnection = this.detachClient(webContents)
     this.sendReset(webContents, true, true)
+    if (
+      hadConnection &&
+      this.clients.size === 0 &&
+      this.pendingConnects.size === 0 &&
+      this.status === 'ready'
+    ) {
+      this.lastActivityAt = this.now()
+      this.scheduleIdleCheck()
+    }
+  }
+
+  private detachClient(webContents: WebContents): boolean {
+    const removedClient = this.clients.delete(webContents)
+    const removedPending = this.pendingConnects.delete(webContents.id)
+    return removedClient || removedPending
   }
 
   /**

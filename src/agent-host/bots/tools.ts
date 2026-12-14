@@ -1,6 +1,6 @@
 // Bot MCP tool group for Kettu's MCP service:
-// 1. list_bots, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows a card
-//    for a grant the Bot lacks. Dispatching goes through the unified session tools.
+// 1. list_bots, get_bot, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows
+//    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
 // 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
 //    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
 
@@ -70,6 +70,7 @@ import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 
 export const LIST_BOTS = 'list_bots'
+export const GET_BOT = 'get_bot'
 export const REQUEST_BOT_TARGET_ACCESS = 'request_bot_target_access'
 export const REGISTER_PROJECT = 'register_project'
 export const READ_BOT_WORK = 'read_bot_work'
@@ -88,6 +89,7 @@ export const OPEN_BOT_CHAT_BRIEF_CHARS = 12_000
 
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
+  GET_BOT,
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
   READ_BOT_WORK,
@@ -115,9 +117,10 @@ export const BOT_CHANGE_WAIT_MS = 10 * 60_000
 
 const NAMES = new Set<string>(BOT_TOOL_NAMES)
 
-/** A top-level session's Bot tools: listing, hand-off and card-confirmed changes, no work tools. */
+/** A top-level session's Bot tools: listing, inspection, hand-off and card-confirmed changes. */
 const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
+  GET_BOT,
   HANDOFF_TO_BOT,
   CREATE_BOT,
   UPDATE_BOT,
@@ -127,6 +130,7 @@ const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
 /** Bot main-chat MCP tools: session dispatch uses SESSION_TOOLS; peers hand work via handoff_to_bot. */
 const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
+  GET_BOT,
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
   OPEN_BOT_CHAT,
@@ -325,9 +329,30 @@ export const BOT_TOOLS: Tool[] = [
     name: LIST_BOTS,
     title: 'List Kettu Bots',
     description:
-      'Lists all Bots on this Home Host with their ids, @handles, avatars, agents, status, ' +
-      'managed targets and active work counts. Call this before creating or updating a Bot.',
+      'Lists all Bots on this Home Host with their ids, @handles, avatars, agents, models, ' +
+      'efforts, status, managed targets and active work counts. Call this before creating or updating a Bot.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: GET_BOT,
+    title: 'Inspect a Kettu Bot',
+    description:
+      'Reads one Bot configuration (agent, model, effort, description, avatar, grants, limits, ' +
+      'status counts, and optionally ROLE.md) by id or @handle before calling update_bot. ' +
+      'Never exposes chats, memory, workspace files, or webhook/channel secrets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: { type: 'string', description: 'Bot id or @handle to inspect.' },
+        includeRole: {
+          type: 'boolean',
+          description: 'Include ROLE.md content (default true).',
+        },
+      },
+      required: ['bot'],
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -1297,6 +1322,78 @@ function parseOptionalHostIdArg(value: unknown): string | null {
   return value.trim()
 }
 
+function sanitizeGrantForInspect(grant: BotGrant): BotGrant {
+  switch (grant.kind) {
+    case 'project':
+    case 'folder':
+      return {
+        kind: grant.kind,
+        hostId: grant.hostId,
+        ...(grant.hostName ? { hostName: grant.hostName } : {}),
+        path: grant.path,
+        ...(grant.name ? { name: grant.name } : {}),
+        level: grant.level,
+      }
+    case 'computer':
+      return {
+        kind: 'computer',
+        hostId: grant.hostId,
+        ...(grant.hostName ? { hostName: grant.hostName } : {}),
+        level: grant.level,
+      }
+    case 'ssh':
+      return {
+        kind: 'ssh',
+        serverId: grant.serverId,
+        ...(grant.name ? { name: grant.name } : {}),
+        level: grant.level,
+      }
+    case 'mcp_tool':
+      return {
+        kind: 'mcp_tool',
+        server: grant.server,
+        tool: grant.tool,
+        ...(grant.grantedAt !== undefined ? { grantedAt: grant.grantedAt } : {}),
+      }
+  }
+}
+
+function sanitizeAvatarForInspect(avatar: BotAvatar): BotAvatar {
+  if (avatar.kind === 'preset') {
+    return { kind: 'preset', preset: avatar.preset, palette: avatar.palette }
+  }
+  if (avatar.kind === 'monogram') {
+    return { kind: 'monogram', text: avatar.text, palette: avatar.palette }
+  }
+  return {
+    kind: 'image',
+    file: avatar.file,
+    ...(avatar.crop ? { crop: { ...avatar.crop } } : {}),
+  }
+}
+
+function formatGrantForInspect(grant: BotGrant): string {
+  switch (grant.kind) {
+    case 'project':
+    case 'folder': {
+      const host = grant.hostId
+        ? `${grant.hostId}${grant.hostName ? ` (${grant.hostName})` : ''}`
+        : 'local'
+      return `${grant.kind} [${host}] ${grant.path} (${grant.level})`
+    }
+    case 'computer': {
+      const host = grant.hostId
+        ? `${grant.hostId}${grant.hostName ? ` (${grant.hostName})` : ''}`
+        : 'local'
+      return `computer [${host}] (${grant.level})`
+    }
+    case 'ssh':
+      return `ssh [${grant.serverId}${grant.name ? ` (${grant.name})` : ''}] (${grant.level})`
+    case 'mcp_tool':
+      return `mcp_tool ${grant.server}/${grant.tool}`
+  }
+}
+
 export class BotTools {
   private readonly jobs = new Map<string, CardJob>()
   private readonly targetJobs = new Map<string, TargetAccessJob>()
@@ -1330,6 +1427,8 @@ export class BotTools {
       switch (name) {
         case LIST_BOTS:
           return await this.listBots(caller)
+        case GET_BOT:
+          return await this.getBot(caller, o)
         case REQUEST_BOT_TARGET_ACCESS:
           return await this.requestTargetAccess(caller, o)
         case REGISTER_PROJECT:
@@ -1393,11 +1492,78 @@ export class BotTools {
     const canSee = this.deps.canSeeBot
     const bots = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
-    const lines = bots.map(
-      (b) =>
-        `- ${b.name} (@${b.handle}, id=${b.id}, agent=${b.agentId}, grants=${b.grants.length}, status=${b.status}, active=${b.activeCount}, needsYou=${b.needsYouCount}, pendingHost=${b.pendingHostCount})`,
-    )
+    const lines = bots.map((b) => {
+      const fields = [
+        `@${b.handle}`,
+        `id=${b.id}`,
+        `agent=${b.agentId}`,
+        ...(b.model ? [`model=${b.model}`] : []),
+        ...(b.effort ? [`effort=${b.effort}`] : []),
+        `grants=${b.grants.length}`,
+        `status=${b.status}`,
+        `active=${b.activeCount}`,
+        `needsYou=${b.needsYouCount}`,
+        `pendingHost=${b.pendingHostCount}`,
+      ]
+      return `- ${b.name} (${fields.join(', ')})`
+    })
     return okResult(lines.join('\n'), { bots })
+  }
+
+  private async getBot(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    if (o.includeRole !== undefined && typeof o.includeRole !== 'boolean') {
+      throw new Refusal('includeRole must be a boolean.')
+    }
+    const includeRole = o.includeRole !== false
+    const found = await this.resolveBot(o.bot, caller)
+    const grants = found.grants.map(sanitizeGrantForInspect)
+    const avatar = sanitizeAvatarForInspect(found.avatar)
+    const limits = {
+      maxConcurrent: found.limits.maxConcurrent,
+      maxDaily: found.limits.maxDaily,
+      timeLimitMinutes: found.limits.timeLimitMinutes,
+    }
+    const showWorkInProjects = botShowsWorkInProjects(found)
+    const bot: Record<string, unknown> = {
+      id: found.id,
+      handle: found.handle,
+      name: found.name,
+      description: found.description,
+      agent: found.agentId,
+      model: found.model,
+      effort: found.effort,
+      avatar,
+      grants,
+      limits,
+      showWorkInProjects,
+      status: found.status,
+      activeCount: found.activeCount,
+      needsYouCount: found.needsYouCount,
+      pendingHostCount: found.pendingHostCount,
+      todayCount: found.todayCount,
+      ...(includeRole ? { roleMarkdown: found.roleMarkdown } : {}),
+    }
+    const avatarSummary =
+      avatar.kind === 'preset'
+        ? `${avatar.preset}/${avatar.palette}`
+        : avatar.kind === 'monogram'
+          ? `monogram(${avatar.text})/${avatar.palette}`
+          : `image(${avatar.file})`
+    const lines = [
+      `Bot: ${found.name} (@${found.handle}, id=${found.id})`,
+      `Agent: ${found.agentId} (model=${found.model ?? 'default'}, effort=${found.effort ?? 'default'})`,
+      `Description: ${found.description || '(none)'}`,
+      `Avatar: ${avatarSummary}`,
+      `Status: ${found.status} (active=${found.activeCount}, needsYou=${found.needsYouCount}, pendingHost=${found.pendingHostCount}, today=${found.todayCount})`,
+      `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}`,
+      `ShowWorkInProjects: ${showWorkInProjects ? 'true' : 'false'}`,
+      `Grants (${grants.length}):`,
+      ...(grants.length > 0 ? grants.map((g) => `- ${formatGrantForInspect(g)}`) : ['- (none)']),
+    ]
+    if (includeRole) {
+      lines.push('', 'ROLE.md:', found.roleMarkdown || '(empty)')
+    }
+    return okResult(lines.join('\n'), { bot })
   }
 
   /**

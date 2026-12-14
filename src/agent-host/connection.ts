@@ -398,6 +398,11 @@ export type McpServer =
       autoAllow?: string[]
       /** 仅在 Auto 权限模式下自动放行的可回滚内置工具（不涉及不可逆破坏操作）。 */
       autoModeAllow?: string[]
+      /**
+       * Tools to declare eagerly (`direct`) when a harness defaults the server to deferred
+       * exposure (e.g. Pi). Omitted when the harness uses its own default set.
+       */
+      directTools?: string[]
       /** A paragraph for the agent's own instructions, where it takes one. */
       prompt?: string
       /** Holds a token or a value from the key store, so it must never reach a command line. */

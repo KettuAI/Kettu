@@ -23,6 +23,7 @@ import {
   ContextMenu,
   ContextMenuCheckboxItem,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuRadioGroup,
@@ -47,8 +48,6 @@ export interface EffortAppearanceMenuProps {
   onStyleChange: (style: EffortStyle) => void
   effortGlow: boolean
   onGlowChange: (on: boolean) => void
-  effortTriggerBars: boolean
-  onTriggerBarsChange: (on: boolean) => void
   onOpenSettings: () => void
 }
 
@@ -90,21 +89,6 @@ export function EffortAmbientGlow({ rank }: { rank: EffortRank }) {
     <div className="k-ef-glow" data-rank={rank} aria-hidden="true">
       <div className="k-ef-glow__orb" />
     </div>
-  )
-}
-
-/** Ascending micro depth bars shown next to the effort name on the composer trigger button. */
-export function EffortTriggerBars({ total, activeIndex }: { total: number; activeIndex: number }) {
-  if (total <= 0 || activeIndex < 0) return null
-  return (
-    <span className="k-ef-trig-bars" aria-hidden="true">
-      {Array.from({ length: total }, (_, i) => {
-        const h = Math.round(4 + (i / Math.max(1, total - 1)) * 6)
-        return (
-          <i key={i} style={{ height: `${h}px` }} data-on={i <= activeIndex ? '' : undefined} />
-        )
-      })}
-    </span>
   )
 }
 
@@ -356,32 +340,28 @@ export function EffortControl({
     <ContextMenu>
       <ContextMenuTrigger render={body} />
       <ContextMenuContent data-kettu-keep-picker-open="">
-        <ContextMenuLabel>{tSettings('appearance.effortStyle.name')}</ContextMenuLabel>
-        <ContextMenuRadioGroup
-          value={style}
-          onValueChange={(next) => {
-            const picked = normalizeEffortStyle(next)
-            if (picked && picked !== style) appearanceMenu.onStyleChange(picked)
-          }}
-        >
-          {EFFORT_STYLES.map((id) => (
-            <ContextMenuRadioItem key={id} value={id}>
-              {tSettings(`appearance.effortStyle.options.${id}`)}
-            </ContextMenuRadioItem>
-          ))}
-        </ContextMenuRadioGroup>
+        <ContextMenuGroup>
+          <ContextMenuLabel>{tSettings('appearance.effortStyle.name')}</ContextMenuLabel>
+          <ContextMenuRadioGroup
+            value={style}
+            onValueChange={(next) => {
+              const picked = normalizeEffortStyle(next)
+              if (picked && picked !== style) appearanceMenu.onStyleChange(picked)
+            }}
+          >
+            {EFFORT_STYLES.map((id) => (
+              <ContextMenuRadioItem key={id} value={id}>
+                {tSettings(`appearance.effortStyle.options.${id}`)}
+              </ContextMenuRadioItem>
+            ))}
+          </ContextMenuRadioGroup>
+        </ContextMenuGroup>
         <ContextMenuSeparator />
         <ContextMenuCheckboxItem
           checked={appearanceMenu.effortGlow}
           onCheckedChange={appearanceMenu.onGlowChange}
         >
           {tSettings('appearance.effortGlow.name')}
-        </ContextMenuCheckboxItem>
-        <ContextMenuCheckboxItem
-          checked={appearanceMenu.effortTriggerBars}
-          onCheckedChange={appearanceMenu.onTriggerBarsChange}
-        >
-          {tSettings('appearance.effortTriggerBars.name')}
         </ContextMenuCheckboxItem>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={appearanceMenu.onOpenSettings}>

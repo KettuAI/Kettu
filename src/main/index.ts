@@ -6,6 +6,7 @@ import {
   BrowserWindow,
   dialog,
   globalShortcut,
+  MessageChannelMain,
   nativeTheme,
   powerMonitor,
   protocol,
@@ -14,6 +15,7 @@ import {
   shell,
   systemPreferences,
   webContents,
+  type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
@@ -121,15 +123,24 @@ import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
-import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
+import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
+  PROTOCOL_BRIDGE_PLUGIN_ID,
+  REMOTE_DESKTOP_PLUGIN_ID,
+} from '@shared/native-plugins'
+import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
-import { ClientNativePluginHost } from './native-plugins/host'
+import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
+import {
+  RemoteDesktopHostService,
+  type RemoteDesktopLanePortMessage,
+} from './remote-desktop/host-service'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -990,8 +1001,16 @@ async function start(): Promise<void> {
     log: createLogger('ssh-vault'),
   })
   const sshAudit = new SshAuditLog(sshAuditFile(userDataPath), createLogger('ssh-audit'))
+  let remoteDesktopRef: RemoteDesktopHostService | null = null
   const computerOverlay = new ComputerOverlay({
     control: (sessionId, action) => agentHost.computerControl(sessionId, action),
+    remoteDesktopControl: (action) => {
+      if (action === 'rd-read-only') {
+        void remoteDesktopRef?.demoteActiveControllerToReadOnly()
+      } else {
+        void remoteDesktopRef?.disconnectAll('host_disconnected')
+      }
+    },
     frame: () => agentHost.computerFrame(),
     appIcon: (path) => computerAppIcon(path),
     settings: () => settings.get(),
@@ -1022,7 +1041,9 @@ async function start(): Promise<void> {
         ? bundledIslandHelperFile()
         : id === PROTOCOL_BRIDGE_PLUGIN_ID && !app.isPackaged
           ? join(app.getAppPath(), 'out', 'native-plugins', protocolBridgeFile(process.platform))
-          : null,
+          : id === REMOTE_DESKTOP_PLUGIN_ID
+            ? resolveRemoteDesktopDevBinary()
+            : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
@@ -1154,6 +1175,49 @@ async function start(): Promise<void> {
     },
   })
   registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
+  const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
+  const remoteDesktop = new RemoteDesktopHostService({
+    supported: remoteDesktopSupported,
+    platform: process.platform,
+    getSettings: () => settings.get().remoteDesktop,
+    disableRemoteDesktopSetting: () => {
+      if (settings.get().remoteDesktop.enabled) {
+        settings.update({ remoteDesktop: { enabled: false } })
+      }
+    },
+    getInstalledBinary: () => {
+      const record = nativePlugins.get(REMOTE_DESKTOP_PLUGIN_ID)
+      const binaryPath = nativePlugins.getInstalledBinaryPath(REMOTE_DESKTOP_PLUGIN_ID)
+      return {
+        installed: Boolean(record?.installState === 'installed' && binaryPath),
+        enabled: nativePlugins.isEnabled(REMOTE_DESKTOP_PLUGIN_ID),
+        binaryPath,
+        version: record?.installedVersion ?? undefined,
+      }
+    },
+    getComputerHold: () => computerHold,
+    pauseComputerUse: (sessionId) => {
+      agentHost.computerControl(sessionId, 'take-over')
+    },
+    onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
+    log: createLogger('remote-desktop'),
+  })
+  remoteDesktopRef = remoteDesktop
+  nativePlugins.registerDriver(remoteDesktop.createNativePluginDriver())
+
+  function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {
+    return {
+      send: (message) => port.postMessage(message),
+      onMessage: (listener) => {
+        port.on('message', (event) => listener(event.data as T))
+        port.start()
+      },
+      onClose: (listener) => port.on('close', listener),
+      close: () => port.close(),
+    }
+  }
+
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
@@ -1413,6 +1477,7 @@ async function start(): Promise<void> {
     onComputerHold: (hold) => {
       computerHold = hold
       computerOverlay.setHold(hold)
+      remoteDesktop.onComputerHoldChanged()
     },
     browser: (request) =>
       remoteBrowser.claimLocal(request.sessionId)
@@ -2010,6 +2075,24 @@ async function start(): Promise<void> {
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
+    openRemoteDesktopPort: (device, via) => {
+      const { port1, port2 } = new MessageChannelMain()
+      remoteDesktop.connectRemotePort(
+        { deviceId: device.id, deviceName: device.name, via, role: 'owner' },
+        portChannelOf(port1),
+      )
+      return port2
+    },
+    openRemoteDesktopLanePort: ({ device, via, channel, meta }) => {
+      const { port1, port2 } = new MessageChannelMain()
+      remoteDesktop.connectDataLanePort(
+        { deviceId: device.id, deviceName: device.name, via, role: 'owner' },
+        channel,
+        meta,
+        portChannelOf<RemoteDesktopLanePortMessage>(port1),
+      )
+      return port2
+    },
     admin: async (deviceId, method, params) =>
       hostAdmin
         ? hostAdmin.answer(deviceId, method, params)
@@ -2443,6 +2526,7 @@ async function start(): Promise<void> {
         remoteHost.stop().then(() => agentHost.stop()),
         terminalHost.stop(),
         deviceHost.stop(),
+        remoteDesktop.dispose(),
         pluginHost.stop(),
         externalBrowser.shutdown(),
         nativePlugins.dispose(),
@@ -2468,6 +2552,7 @@ async function start(): Promise<void> {
       tray.stop()
       island.quit()
       computerOverlay.setHold(null)
+      computerOverlay.setRemoteDesktop(null)
       browserViews.closeAll()
     },
     onCleanExit: () => {
@@ -2615,6 +2700,7 @@ async function start(): Promise<void> {
       folderAttachments: true,
       fileAttachments: true,
       computerUse: true,
+      remoteDesktop: remoteDesktopSupported,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
       sshVault: true,
@@ -2628,6 +2714,7 @@ async function start(): Promise<void> {
     updates: updater,
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
+    remoteDesktopSupported,
     diagnostics: {
       status: diagnosticsStatus,
       startRecording: () => {
@@ -2813,6 +2900,9 @@ async function start(): Promise<void> {
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
     }
+    if (changed.has('remoteDesktop')) {
+      remoteDesktop.onSettingsChanged(next.remoteDesktop)
+    }
     if (changed.has('appearance') || changed.has('general') || changed.has('computerUse')) {
       computerOverlay.settingsChanged()
     }
@@ -2881,6 +2971,13 @@ async function start(): Promise<void> {
     agentHost,
     terminalHost,
     deviceHost,
+    connectRemoteDesktop: (sender) => {
+      if (sender.isDestroyed()) return
+      const { port1, port2 } = new MessageChannelMain()
+      remoteDesktop.connectLocalPort(portChannelOf(port1))
+      sender.postMessage('remote-desktop:port', null, [port2])
+      sender.once('destroyed', () => port1.close())
+    },
     artifacts,
     genUiFrames,
     browserViews,

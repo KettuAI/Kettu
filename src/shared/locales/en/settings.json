@@ -558,11 +558,6 @@
       "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
       "keywords": "effort ambient glow bottom light model picker blue violet"
     },
-    "effortTriggerBars": {
-      "name": "Trigger depth bars",
-      "description": "Show ascending micro depth bars next to the effort label on the composer model button.",
-      "keywords": "effort trigger bars pips equalizer composer model button"
-    },
     "textSize": {
       "name": "Text size",
       "description": "Thread messages and the composer.",

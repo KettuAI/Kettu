@@ -5,6 +5,7 @@ import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
+import { REMOTE_DESKTOP_METHODS, type RemoteDesktopEvent } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
@@ -54,6 +55,13 @@ const devices = new PortClient<DeviceEvent>({
   label: 'device host',
   methods: DEVICE_METHODS,
   transport: hostTransport('device-host'),
+  lazy: true,
+})
+
+const remoteDesktop = new PortClient<RemoteDesktopEvent>({
+  label: 'remote desktop',
+  methods: REMOTE_DESKTOP_METHODS,
+  transport: hostTransport('remote-desktop'),
   lazy: true,
 })
 
@@ -674,6 +682,11 @@ const api: KettuApi = {
     onOpened: onDeviceOpened,
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
   } as KettuApi['devices'],
+  remoteDesktop: {
+    request: (method, params) => remoteDesktop.request(method, params),
+    onEvent: (listener) => remoteDesktop.onEvent(listener),
+    onConnection: (listener) => remoteDesktop.onConnection(listener),
+  } as KettuApi['remoteDesktop'],
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

@@ -69,11 +69,7 @@ import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
-import {
-  EffortAmbientGlow,
-  EffortControl,
-  EffortTriggerBars,
-} from '@renderer/features/agents/effort-control'
+import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effort-control'
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -418,7 +414,6 @@ export function AgentModelPicker({
   const { t: tAgents } = useTranslation('agents')
   const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
-  const effortTriggerBars = useSettingsStore((s) => s.settings.appearance.effortTriggerBars)
 
   const isBotMode = botChoice !== undefined && botChoice !== null
   const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
@@ -695,12 +690,6 @@ export function AgentModelPicker({
     const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
     return stop && !stop.isDefault ? stop.name : null
   })()
-  const triggerEffortDepth = useMemo(() => {
-    if (!triggerDial || !triggerEffortLabel) return null
-    const levels = triggerDial.stops.filter((s) => !s.isDefault)
-    const idx = levels.findIndex((s) => s.value === triggerDial.shown)
-    return idx >= 0 ? { total: levels.length, activeIndex: idx } : null
-  }, [triggerDial, triggerEffortLabel])
 
   const triggerFlags = useMemo(
     () =>
@@ -789,7 +778,6 @@ export function AgentModelPicker({
     activeProvider?.providerId ?? '',
     triggerModelName,
     triggerEffortLabel ?? '',
-    effortTriggerBars ? 'bars' : '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
     triggerBadges.map((b) => (b.active ? `${b.id}:${b.label}` : '')).join(','),
     triggerIndicators.map((i) => (i.on ? i.id : '')).join(','),
@@ -1927,13 +1915,7 @@ export function AgentModelPicker({
                   </span>
                 ))}
                 {triggerEffortLabel && (
-                  <span className="ui-mdpc__detail k-ef-trig-detail">
-                    {effortTriggerBars && triggerEffortDepth && (
-                      <EffortTriggerBars
-                        total={triggerEffortDepth.total}
-                        activeIndex={triggerEffortDepth.activeIndex}
-                      />
-                    )}
+                  <span className="ui-mdpc__detail">
                     <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
                   </span>
                 )}
@@ -2057,12 +2039,6 @@ export function AgentModelPicker({
                   effortGlow,
                   onGlowChange: (checked) => {
                     void useSettingsStore.getState().update({ appearance: { effortGlow: checked } })
-                  },
-                  effortTriggerBars,
-                  onTriggerBarsChange: (checked) => {
-                    void useSettingsStore
-                      .getState()
-                      .update({ appearance: { effortTriggerBars: checked } })
                   },
                   onOpenSettings: () => {
                     changeOpen(false)

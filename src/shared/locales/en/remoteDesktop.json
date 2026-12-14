@@ -1,0 +1,57 @@
+{
+  "title": "Remote Desktop",
+  "entry": {
+    "open": "Open Remote Desktop",
+    "rowTitle": "Remote Desktop",
+    "readyDesc": "View and control {{host}}’s screen over an end-to-end encrypted stream.",
+    "activeDesc_one": "{{count}} viewer connected right now.",
+    "activeDesc_other": "{{count}} viewers connected right now.",
+    "enableLocalHint": "Enable on this computer first",
+    "installLocalHint": "Install Remote Desktop on this computer first",
+    "permissionLocalHint": "Grant Screen Recording & Accessibility on this computer first",
+    "offlineHint": "Connect to this computer first",
+    "checking": "Checking availability…"
+  },
+  "viewer": {
+    "back": "Back",
+    "connecting": "Connecting to {{host}}…",
+    "waitingFrame": "Waiting for first video frame…",
+    "disconnected": "Disconnected",
+    "reconnect": "Reconnect",
+    "disconnect": "Disconnect",
+    "readOnly": "Read-only",
+    "controlling": "Controlling",
+    "captureShortcuts": "Capture shortcuts",
+    "captureShortcutsHint": "Forward system shortcuts such as Cmd/Ctrl+W, Tab, and Escape to the remote computer",
+    "display": "Display",
+    "displayIndex": "Display {{index}}",
+    "quality": {
+      "label": "Quality",
+      "smooth": "Smooth",
+      "auto": "Auto",
+      "crisp": "Crisp",
+      "native": "Native"
+    },
+    "route": {
+      "direct": "Direct",
+      "relay": "Relay",
+      "local": "Local"
+    },
+    "stats": "{{route}} · {{fps}} fps",
+    "statsLatency": "{{route}} · {{latency}} ms · {{fps}} fps",
+    "takeOverBanner": "{{device}} is currently controlling this computer. You are in read-only view.",
+    "takeOverAction": "Take over",
+    "agentBanner": "{{agent}} is using Computer Use on this computer. Taking control will pause the agent.",
+    "uipiBanner": "An elevated administrator window is in focus on Windows; remote mouse and keyboard input is temporarily blocked by Windows UIPI.",
+    "jpegFallbackBanner": "Plain HTTP context detected: WebCodecs hardware decoding is unavailable, so streaming automatically fell back to JPEG frames.",
+    "permissionLostBanner": "Screen Recording or Accessibility permission was revoked on the host computer.",
+    "closed": {
+      "host_disconnected": "The remote desktop session was disconnected from the host computer.",
+      "kicked_by_owner": "Disconnected by the computer owner.",
+      "plugin_stopped": "The Remote Desktop helper stopped on the host computer.",
+      "disabled": "Remote Desktop was turned off on the host computer."
+    },
+    "errorTitle": "Couldn’t start Remote Desktop",
+    "canvasLabel": "Remote desktop screen of {{host}}"
+  }
+}
