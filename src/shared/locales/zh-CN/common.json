@@ -131,7 +131,9 @@
     "collapseSection": "收起子章节",
     "popMove": "移动",
     "popGo": "跳转",
-    "closesOnPick": "点击后收起"
+    "closesOnPick": "点击后收起",
+    "resize": "调整目录宽度",
+    "resizeHint": "拖动以调整宽度，双击恢复默认。"
   },
   "themeRecovery": {
     "title": "已启用内置主题（安全模式）。",

@@ -22,6 +22,7 @@ import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
+import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -70,6 +71,7 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
@@ -80,6 +82,7 @@ import {
   newSessionPanelHost,
   newSessionPanelPath,
   openArtifact,
+  openArtifacts,
   MAIN_ARTIFACT_PANEL,
   openSessionWithArtifact,
   panelSession,
@@ -1693,6 +1696,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   // Waiting for the content: the shell shows, its cards hold placeholder rows.
   const opening = !showing && !states.error && !artifact.stopped
+  const tocWidth = useTocWidth((s) => s.width)
   const leftCard = useMemo(
     () =>
       showing && isDocument
@@ -1705,6 +1709,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 </>
               ),
               width: place.where === 'panel' ? PAGES_CARD_W : undefined,
+              resizable:
+                place.where === 'main'
+                  ? {
+                      width: tocWidth,
+                      onCommit: setTocWidth,
+                      onReset: resetTocWidth,
+                    }
+                  : undefined,
               pop: place.where === 'panel',
               // Collapsed by default so the TOC does not crowd document body width.
               byDefault: false,
@@ -1776,6 +1788,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       place.where,
       docShown,
       doc,
+      tocWidth,
       state.left,
       id,
       t,
@@ -1868,6 +1881,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     kind,
     title,
     switcher,
+    onBack: shouldShowViewerBackButton(place.where) ? () => openArtifacts({ reset: true }) : null,
     files,
     version: shown
       ? {

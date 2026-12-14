@@ -1,14 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import { documentSections } from './artifact-changes'
+import enCommon from './locales/en/common.json'
+import zhCommon from './locales/zh-CN/common.json'
 import {
+  DEFAULT_TOC_WIDTH,
+  MAX_TOC_WIDTH,
   MIN_TOC_HEADINGS,
+  MIN_TOC_WIDTH,
+  TOC_WIDTH_KEY_STEP,
+  TOC_WIDTH_STORAGE_KEY,
   allocateUniqueHeadingId,
   buildMarkdownTocTree,
+  clampTocWidth,
+  dragTocWidth,
   extractMarkdownHeadings,
   findActiveHeadingId,
   hasMarkdownToc,
+  parseStoredTocWidth,
+  readStoredTocWidth,
   slugifyMarkdownHeading,
+  stepTocWidth,
   stripInlineMarkdown,
+  writeStoredTocWidth,
+  type TocWidthStorage,
 } from './markdown-toc'
 
 describe('extractMarkdownHeadings', () => {
@@ -389,5 +403,89 @@ describe('documentSections integration with markdown-toc helpers', () => {
       { heading: 'Setup 1', slug: 'setup-1', level: 2 },
       { heading: 'Setup', slug: 'setup-2', level: 2 },
     ])
+  })
+})
+
+describe('docked TOC width clamping, stepping, and persistence', () => {
+  it('clamps finite widths into [180, 380] and falls back to 248 for non-finite inputs', () => {
+    expect(DEFAULT_TOC_WIDTH).toBe(248)
+    expect(MIN_TOC_WIDTH).toBe(180)
+    expect(MAX_TOC_WIDTH).toBe(380)
+
+    expect(clampTocWidth(120)).toBe(MIN_TOC_WIDTH)
+    expect(clampTocWidth(180)).toBe(180)
+    expect(clampTocWidth(263.6)).toBe(264)
+    expect(clampTocWidth(380)).toBe(380)
+    expect(clampTocWidth(520)).toBe(MAX_TOC_WIDTH)
+    expect(clampTocWidth(Number.NaN)).toBe(DEFAULT_TOC_WIDTH)
+    expect(clampTocWidth(Number.POSITIVE_INFINITY)).toBe(DEFAULT_TOC_WIDTH)
+    expect(clampTocWidth(Number.NEGATIVE_INFINITY)).toBe(DEFAULT_TOC_WIDTH)
+  })
+
+  it('resolves horizontal drag deltas within bounds', () => {
+    expect(dragTocWidth(248, 40)).toBe(288)
+    expect(dragTocWidth(248, -100)).toBe(MIN_TOC_WIDTH)
+    expect(dragTocWidth(248, 300)).toBe(MAX_TOC_WIDTH)
+    expect(dragTocWidth(248, Number.NaN)).toBe(248)
+  })
+
+  it('steps width via ArrowLeft/ArrowRight, supports Shift acceleration, and resets on Home', () => {
+    expect(stepTocWidth(248, 'ArrowRight')).toBe(248 + TOC_WIDTH_KEY_STEP)
+    expect(stepTocWidth(248, 'ArrowLeft')).toBe(248 - TOC_WIDTH_KEY_STEP)
+    expect(stepTocWidth(248, 'ArrowRight', true)).toBe(248 + TOC_WIDTH_KEY_STEP * 4)
+    expect(stepTocWidth(190, 'ArrowLeft', true)).toBe(MIN_TOC_WIDTH)
+    expect(stepTocWidth(360, 'ArrowRight', true)).toBe(MAX_TOC_WIDTH)
+    expect(stepTocWidth(320, 'Home')).toBe(DEFAULT_TOC_WIDTH)
+    expect(stepTocWidth(320, 'Enter')).toBeUndefined()
+  })
+
+  it('parses, reads, and writes persisted TOC widths safely', () => {
+    expect(parseStoredTocWidth(null)).toBe(DEFAULT_TOC_WIDTH)
+    expect(parseStoredTocWidth(undefined)).toBe(DEFAULT_TOC_WIDTH)
+    expect(parseStoredTocWidth('')).toBe(DEFAULT_TOC_WIDTH)
+    expect(parseStoredTocWidth('   ')).toBe(DEFAULT_TOC_WIDTH)
+    expect(parseStoredTocWidth('not-a-number')).toBe(DEFAULT_TOC_WIDTH)
+    expect(parseStoredTocWidth('120')).toBe(MIN_TOC_WIDTH)
+    expect(parseStoredTocWidth('312.4')).toBe(312)
+    expect(parseStoredTocWidth('999')).toBe(MAX_TOC_WIDTH)
+
+    const backing = new Map<string, string>()
+    const memoryStorage: TocWidthStorage = {
+      getItem: (key) => backing.get(key) ?? null,
+      setItem: (key, value) => {
+        backing.set(key, value)
+      },
+    }
+
+    expect(readStoredTocWidth(memoryStorage)).toBe(DEFAULT_TOC_WIDTH)
+    expect(writeStoredTocWidth(memoryStorage, 304.6)).toBe(305)
+    expect(backing.get(TOC_WIDTH_STORAGE_KEY)).toBe('305')
+    expect(readStoredTocWidth(memoryStorage)).toBe(305)
+
+    expect(writeStoredTocWidth(memoryStorage, 999)).toBe(MAX_TOC_WIDTH)
+    expect(readStoredTocWidth(memoryStorage)).toBe(MAX_TOC_WIDTH)
+
+    expect(writeStoredTocWidth(memoryStorage, DEFAULT_TOC_WIDTH)).toBe(DEFAULT_TOC_WIDTH)
+    expect(readStoredTocWidth(memoryStorage)).toBe(DEFAULT_TOC_WIDTH)
+
+    const failingStorage: TocWidthStorage = {
+      getItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {
+        throw new Error('quota')
+      },
+    }
+    expect(readStoredTocWidth(failingStorage)).toBe(DEFAULT_TOC_WIDTH)
+    expect(writeStoredTocWidth(failingStorage, 290)).toBe(290)
+    expect(readStoredTocWidth(null)).toBe(DEFAULT_TOC_WIDTH)
+    expect(writeStoredTocWidth(undefined, 290)).toBe(290)
+  })
+
+  it('defines TOC resizer copy in both en and zh-CN common locales', () => {
+    expect(enCommon.toc.resize.trim().length).toBeGreaterThan(0)
+    expect(enCommon.toc.resizeHint.trim().length).toBeGreaterThan(0)
+    expect(zhCommon.toc.resize.trim().length).toBeGreaterThan(0)
+    expect(zhCommon.toc.resizeHint.trim().length).toBeGreaterThan(0)
   })
 })
