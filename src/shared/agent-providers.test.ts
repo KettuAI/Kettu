@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildProviderEffortOption,
   classifyProviderSwitch,
   isProviderConversionEnabled,
+  providerModelEffortLevels,
   resolveConvertedProtocolProbe,
   resolveProviderRoute,
   routeUpstreamProtocol,
@@ -481,5 +483,115 @@ describe('classifyProviderSwitch (D7 next-turn cross-protocol policy)', () => {
         next: { kind: 'official' },
       }),
     ).toEqual({ kind: 'same-protocol' })
+  })
+})
+
+describe('providerModelEffortLevels and buildProviderEffortOption', () => {
+  it('resolves configured and default reasoning levels for OpenCode custom provider models', () => {
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-v4.1-flash:1017',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual(['low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-chat',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(
+      providerModelEffortLevels('opencode', {
+        id: 'deepseek-chat',
+      }),
+    ).toEqual([])
+
+    const option = buildProviderEffortOption(
+      'opencode',
+      {
+        id: 'deepseek-v4.1-flash:1017',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      },
+      'max',
+    )
+    expect(option).toEqual({
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+  })
+
+  it('preserves configured max and xhigh levels for Pi without remapping max to xhigh', () => {
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual(['low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'xhigh', 'max'],
+      }),
+    ).toEqual(['off', 'low', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      }),
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'deepseek-chat',
+        reasoning: false,
+        reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual([])
+
+    const option = buildProviderEffortOption(
+      'pi',
+      {
+        id: 'DeepSeek-V4-Pro',
+        reasoning: true,
+        reasoningLevels: ['low', 'high', 'max'],
+      },
+      'max',
+    )
+    expect(option).toEqual({
+      id: 'thought_level',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'max',
+      choices: [
+        { value: 'low', name: 'Thinking: low' },
+        { value: 'high', name: 'Thinking: high' },
+        { value: 'max', name: 'Thinking: max' },
+      ],
+    })
   })
 })

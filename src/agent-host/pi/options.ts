@@ -3,6 +3,7 @@
 // and names are the ones Kettu's stored sessions and remembered choices already hold.
 
 import type { ModelProvider } from '@shared/agent-host'
+import { carriedEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { PiModel } from './protocol'
@@ -94,6 +95,8 @@ export interface Choices {
   level: string
   models: readonly PiModel[]
   levels: readonly string[]
+  /** Configured effort levels for a custom provider model (`[]` when reasoning is disabled). */
+  customLevels?: readonly string[]
   /** The models pi scoped the session to; null for every model. */
   scope: ReadonlySet<string> | null
 }
@@ -160,17 +163,37 @@ export function configOptions(choices: Choices): ConfigOption[] {
       })
     }
   }
-  const levels = choices.levels.includes(choices.level)
-    ? choices.levels
-    : [...choices.levels, choices.level]
-  options.push({
-    id: CONFIG.level,
-    name: 'Thinking',
-    description: 'Set the reasoning effort for this session',
-    category: 'thought_level',
-    type: 'select',
-    value: choices.level,
-    choices: levels.map((level) => ({ value: level, name: `Thinking: ${level}` })),
-  })
+  if (choices.customLevels !== undefined) {
+    if (choices.customLevels.length > 0) {
+      const value = choices.customLevels.includes(choices.level)
+        ? choices.level
+        : (carriedEffort(choices.customLevels, choices.level) ?? choices.customLevels[0]!)
+      options.push({
+        id: CONFIG.level,
+        name: 'Thinking',
+        description: 'Set the reasoning effort for this session',
+        category: 'thought_level',
+        type: 'select',
+        value,
+        choices: choices.customLevels.map((level) => ({
+          value: level,
+          name: `Thinking: ${level}`,
+        })),
+      })
+    }
+  } else {
+    const levels = choices.levels.includes(choices.level)
+      ? choices.levels
+      : [...choices.levels, choices.level]
+    options.push({
+      id: CONFIG.level,
+      name: 'Thinking',
+      description: 'Set the reasoning effort for this session',
+      category: 'thought_level',
+      type: 'select',
+      value: choices.level,
+      choices: levels.map((level) => ({ value: level, name: `Thinking: ${level}` })),
+    })
+  }
   return options
 }

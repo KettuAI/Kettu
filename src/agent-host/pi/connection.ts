@@ -1656,9 +1656,14 @@ export class PiConnection implements AgentConnection {
             { type: 'set_model', provider: target.provider, modelId: target.id },
             START_TIMEOUT_MS,
           )
-          .then(() => {
+          .then(async () => {
             session.model = target
             session.mapper.setContextWindow(target.contextWindow)
+            await this.refresh(session, proc).catch(() => {})
+            if (!session.model) {
+              session.model = target
+              session.mapper.setContextWindow(target.contextWindow)
+            }
           })
           .catch(() => {})
       }
@@ -1686,7 +1691,16 @@ export class PiConnection implements AgentConnection {
   }
 
   private config(session: Session): ConfigOption[] {
-    return configOptions(session)
+    const piProvider = session.options.providerLaunch?.piProvider
+    const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
+    const isProviderModel = Boolean(
+      piProvider &&
+      wantedModelId &&
+      session.model?.provider === piProvider.providerKey &&
+      session.model?.id === wantedModelId,
+    )
+    const customLevels = isProviderModel ? session.options.providerLaunch?.effortLevels : undefined
+    return configOptions({ ...session, customLevels })
   }
 
   private pushConfig(session: Session): void {
