@@ -771,8 +771,10 @@ export function ModelPicker({
 
   /* ---------- Opening and closing ---------- */
 
+  const wasOpen = useRef(isOpen);
   const setOpen = (next: boolean, focus?: "list" | "trigger") => {
     if (next !== isOpen) {
+      wasOpen.current = next;
       if (next) {
         setOpenGen((g) => g + 1);
         setActive(startIndex);
@@ -791,7 +793,6 @@ export function ModelPicker({
     if (focus === "trigger") triggerRef.current?.focus({ preventScroll: true });
   };
   // The parent may open the menu itself – start on the chosen row
-  const wasOpen = useRef(isOpen);
   useEffect(() => {
     if (isOpen && !wasOpen.current) {
       setOpenGen((g) => g + 1);
@@ -856,6 +857,7 @@ export function ModelPicker({
   const [flySide, setFlySide] = useState<"right" | "left">("right");
 
   // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  const hasRail = Boolean(rail);
   useLayoutEffect(() => {
     const pop = popRef.current;
     if (!isOpen) {
@@ -869,7 +871,7 @@ export function ModelPicker({
     const cardOverflow = card ? card.scrollHeight > card.clientHeight + 1 : false;
 
     if (!fillList || busy || cardBody || more.length === 0) {
-      if (rail) {
+      if (hasRail) {
         const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
         openMinHeightRef.current = nextMin;
         pop.style.minHeight = `${nextMin}px`;
@@ -879,7 +881,7 @@ export function ModelPicker({
 
     if (fillState.sig !== fillSig) {
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
-      if (rail) {
+      if (hasRail) {
         openMinHeightRef.current = base;
         pop.style.minHeight = `${base}px`;
       }
@@ -904,12 +906,12 @@ export function ModelPicker({
       setFillState(next);
       return;
     }
-    if (rail) {
+    if (hasRail) {
       const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
       openMinHeightRef.current = nextMin;
       pop.style.minHeight = `${nextMin}px`;
     }
-  }, [isOpen, rail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
+  }, [isOpen, hasRail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
