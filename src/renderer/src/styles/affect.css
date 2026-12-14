@@ -6316,8 +6316,11 @@ li[data-row-exit='dust'] > * {
   color: var(--ink);
 }
 .kettu-settings .kettu-settings__list {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   margin: 0 -4px;
   padding: 0 4px;
@@ -6358,7 +6361,7 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--spacing-scale));
-  margin: 14px 0 6px;
+  padding: 14px 0 6px;
 }
 .kettu-settings .kettu-settings__scope > .ui-as-side__label {
   margin: 0;
