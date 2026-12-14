@@ -28,8 +28,10 @@ import {
   type HostSyncRoutineItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import type { HostRelayRoute } from '@shared/remote/hosts'
+import { isRelayRoutingMode } from '@shared/remote/relay'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
-import type { SettingsPatch } from '@shared/settings'
+import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
 import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
@@ -96,10 +98,16 @@ export interface DesktopLocalSyncAdapterDeps {
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
   sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete'>
-  /** 可选：读写自建 Relay 访问密钥（用于 `secrets` 域）。 */
+  /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
     write(key: string | null): Promise<void>
+  }
+  /** Per-ID self-hosted relay access keys reader/writer (for `service:own-relay-key:<id>`). */
+  ownRelayKeys?: {
+    read(): Promise<Record<string, string>>
+    set(id: string, key: string): Promise<void>
+    delete(id: string): Promise<void>
   }
   /** 可选：读写 Cloudflare 分享 API Token（用于 `secrets` 域）。 */
   cloudflareToken?: {
@@ -112,12 +120,12 @@ export interface DesktopLocalSyncAdapterDeps {
     list(): Array<{
       hostId: string
       displayName?: string | null
-      relayRoute?: 'auto' | 'official' | 'own'
+      relayRoute?: HostRelayRoute
     }> | null
     apply(alias: {
       hostId: string
       displayName?: string | null
-      relayRoute?: 'auto' | 'official' | 'own'
+      relayRoute?: HostRelayRoute
     }): Promise<void> | void
     remove?(hostId: string): Promise<void> | void
   }
@@ -415,6 +423,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     if (
       this.deps.marketKeys ||
       this.deps.sshSecrets ||
+      this.deps.ownRelayKeys ||
       this.deps.ownRelayKey ||
       this.deps.cloudflareToken
     ) {
@@ -440,7 +449,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           unavailableScopes.push('secrets.ssh')
         }
       }
-      if (this.deps.ownRelayKey) {
+      if (this.deps.ownRelayKeys) {
+        vault.ownRelayKeys = await this.deps.ownRelayKeys.read().catch(() => ({}))
+      } else if (this.deps.ownRelayKey) {
         vault.ownRelayKey = await this.deps.ownRelayKey.read().catch(() => null)
       }
       if (this.deps.cloudflareToken) {
@@ -474,6 +485,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         ownRelayEnabled: file.remote.ownRelayEnabled,
         ownRelayUrl: file.remote.ownRelay?.url ?? null,
         ownRelayPin: file.remote.ownRelay?.pin ?? null,
+        ownRelays: file.remote.ownRelays.map((entry) => ({ ...entry })),
+        relayMode: file.remote.relayMode,
+        officialRelay: file.remote.officialRelay,
+        communityRelay: file.remote.communityRelay,
+        relayOrder: [...file.remote.relayOrder],
+        webhookRelayId: file.remote.webhookRelayId,
         allowUserForwards: file.remote.allowUserForwards,
         allowLanForwards: file.remote.allowLanForwards,
         inboxRequireConfirm: file.remote.inbox.requireConfirm,
@@ -541,7 +558,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const hostAliasUpserts: Array<{
       hostId: string
       displayName?: string | null
-      relayRoute?: 'auto' | 'official' | 'own'
+      relayRoute?: HostRelayRoute
     }> = []
     const hostAliasDeletes: string[] = []
     const hasWorkflowBatchOps =
@@ -595,7 +612,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const sshSecretsDeletes: string[] = []
     let nextOwnRelay: { url: string; pin: string | null } | undefined = undefined
     let desiredOwnRelayEnabled: boolean | undefined = undefined
+    let nextOwnRelays: OwnRelayConfig[] | undefined = undefined
     let nextOwnRelayKey: string | null | undefined = undefined
+    const ownRelayKeyUpserts = new Map<string, string>()
+    const ownRelayKeyDeletes = new Set<string>()
     let nextCloudflareToken: string | null | undefined = undefined
 
     const ensureMcpServers = (): MarketServer[] => {
@@ -797,7 +817,19 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else if (sec.kind === 'ssh_secret') {
           sshSecretsUpserts.push({ id: sec.credentialId, secret: { ...sec.secret } })
         } else if (sec.kind === 'own_relay_key') {
-          nextOwnRelayKey = sec.accessKey
+          const itemId = decodeSyncItemId(upsert.itemId) ?? upsert.itemId
+          const relayId =
+            sec.relayId ??
+            (itemId.startsWith('service:own-relay-key:')
+              ? itemId.slice('service:own-relay-key:'.length)
+              : 'default')
+          if (relayId) {
+            ownRelayKeyUpserts.set(relayId, sec.accessKey)
+            ownRelayKeyDeletes.delete(relayId)
+          }
+          if (relayId === 'default' || !sec.relayId) {
+            nextOwnRelayKey = sec.accessKey
+          }
         } else if (sec.kind === 'cloudflare_token') {
           nextCloudflareToken = sec.apiToken
         }
@@ -830,10 +862,34 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (Array.isArray(item.relayRegions) || item.relayRegions === null) {
             remotePatch.relayRegions = item.relayRegions ? [...item.relayRegions] : null
           }
-          if (typeof item.ownRelayEnabled === 'boolean') {
+          if (Array.isArray(item.ownRelays)) {
+            nextOwnRelays = item.ownRelays.map((entry) => ({ ...entry }))
+          }
+          if (isRelayRoutingMode(item.relayMode)) {
+            remotePatch.relayMode = item.relayMode
+          }
+          if (typeof item.officialRelay === 'boolean') {
+            remotePatch.officialRelay = item.officialRelay
+          }
+          if (typeof item.communityRelay === 'boolean') {
+            remotePatch.communityRelay = item.communityRelay
+          }
+          if (Array.isArray(item.relayOrder)) {
+            remotePatch.relayOrder = item.relayOrder.filter(
+              (slot): slot is string => typeof slot === 'string',
+            )
+          }
+          if (item.webhookRelayId === null || typeof item.webhookRelayId === 'string') {
+            remotePatch.webhookRelayId = item.webhookRelayId
+          }
+          if (typeof item.ownRelayEnabled === 'boolean' && nextOwnRelays === undefined) {
             desiredOwnRelayEnabled = item.ownRelayEnabled
           }
-          if (typeof item.ownRelayUrl === 'string' && item.ownRelayUrl.trim().length > 0) {
+          if (
+            nextOwnRelays === undefined &&
+            typeof item.ownRelayUrl === 'string' &&
+            item.ownRelayUrl.trim().length > 0
+          ) {
             nextOwnRelay = {
               url: item.ownRelayUrl.trim(),
               pin: typeof item.ownRelayPin === 'string' ? item.ownRelayPin : null,
@@ -1003,6 +1059,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           sshSecretsDeletes.push(itemId.slice('ssh-secret:'.length))
         } else if (itemId === 'service:own-relay-key') {
           nextOwnRelayKey = null
+          ownRelayKeyDeletes.add('default')
+          ownRelayKeyUpserts.delete('default')
+        } else if (itemId.startsWith('service:own-relay-key:')) {
+          const relayId = itemId.slice('service:own-relay-key:'.length)
+          if (relayId) {
+            ownRelayKeyDeletes.add(relayId)
+            ownRelayKeyUpserts.delete(relayId)
+            if (relayId === 'default') nextOwnRelayKey = null
+          }
         } else if (itemId === 'service:cloudflare-token') {
           nextCloudflareToken = null
         }
@@ -1069,7 +1134,70 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
-    if (nextOwnRelay) {
+    if (nextOwnRelays !== undefined) {
+      const targetById = new Map(nextOwnRelays.map((entry) => [entry.id, entry]))
+      const targetUrlsById = new Map(nextOwnRelays.map((entry) => [entry.url, entry.id]))
+      // Remove obsolete entries or entries whose URL now belongs to another synced ID first.
+      for (const existing of [...this.deps.settings.get().remote.ownRelays]) {
+        const mappedId = targetUrlsById.get(existing.url)
+        if (!targetById.has(existing.id) || (mappedId !== undefined && mappedId !== existing.id)) {
+          try {
+            this.deps.settings.removeOwnRelay(existing.id)
+          } catch (error: unknown) {
+            this.deps.log?.warn(
+              `Failed to remove synced own relay "${existing.id}": ${errorMessage(error)}`,
+            )
+          }
+        }
+      }
+      // Disable entries that are being turned off before enabling new ones (respects 5-enabled cap).
+      for (const entry of nextOwnRelays) {
+        if (!entry.enabled) {
+          const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === entry.id)
+          if (existing) {
+            try {
+              this.deps.settings.updateOwnRelay({
+                id: entry.id,
+                name: entry.name,
+                url: entry.url,
+                pin: entry.pin,
+                enabled: false,
+              })
+            } catch (error: unknown) {
+              this.deps.log?.warn(
+                `Failed to update synced own relay "${entry.id}": ${errorMessage(error)}`,
+              )
+            }
+          }
+        }
+      }
+      for (const entry of nextOwnRelays) {
+        const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === entry.id)
+        try {
+          if (existing) {
+            this.deps.settings.updateOwnRelay({
+              id: entry.id,
+              name: entry.name,
+              url: entry.url,
+              pin: entry.pin,
+              enabled: entry.enabled,
+            })
+          } else {
+            this.deps.settings.addOwnRelay({
+              id: entry.id,
+              name: entry.name,
+              url: entry.url,
+              pin: entry.pin,
+              enabled: entry.enabled,
+            })
+          }
+        } catch (error: unknown) {
+          this.deps.log?.warn(
+            `Failed to apply synced own relay "${entry.id}": ${errorMessage(error)}`,
+          )
+        }
+      }
+    } else if (nextOwnRelay) {
       try {
         this.deps.settings.useOwnRelay(nextOwnRelay)
       } catch (error: unknown) {
@@ -1185,7 +1313,22 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         })
       }
     }
-    if (nextOwnRelayKey !== undefined && this.deps.ownRelayKey) {
+    if (this.deps.ownRelayKeys) {
+      for (const [relayId, key] of ownRelayKeyUpserts) {
+        await this.deps.ownRelayKeys.set(relayId, key).catch((error: unknown) => {
+          this.deps.log?.warn(
+            `Failed to apply synced own-relay key "${relayId}": ${errorMessage(error)}`,
+          )
+        })
+      }
+      for (const relayId of ownRelayKeyDeletes) {
+        await this.deps.ownRelayKeys.delete(relayId).catch((error: unknown) => {
+          this.deps.log?.warn(
+            `Failed to delete synced own-relay key "${relayId}": ${errorMessage(error)}`,
+          )
+        })
+      }
+    } else if (nextOwnRelayKey !== undefined && this.deps.ownRelayKey) {
       await this.deps.ownRelayKey.write(nextOwnRelayKey).catch((error: unknown) => {
         this.deps.log?.warn(`Failed to apply synced own-relay key: ${errorMessage(error)}`)
       })

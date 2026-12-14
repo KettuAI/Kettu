@@ -7,14 +7,24 @@
 
 import { effectiveRtt, failurePenalty } from './paths'
 import {
+  MAX_ENABLED_OWN_RELAYS,
   MAX_REGIONS,
   RELAY_URL,
   decodeRelayBytes,
+  isOwnRelayId,
+  isRelayGroup,
+  parseRelayGroups,
+  parseRelayPolicy,
   relayOrigin,
   trustedRelay,
   verifyRelaySignature,
+  type RelayGroup,
+  type RelayPolicy,
   type RelayRegion,
+  type RelayRoutingMode,
 } from './relay'
+
+export type { RelayGroup, RelayPolicy, RelayRoutingMode }
 
 /** The text the list's signature covers starts with this line, followed by the payload. */
 export const REGION_LIST_CONTEXT = 'kettu-regions/1\n'
@@ -29,7 +39,7 @@ export const REGION_KEYS: Readonly<Record<string, string>> = {
 export const REGION_KEYS_ENV = 'KETTU_REGION_KEYS'
 
 /** The most regions and STUN servers taken from one list. */
-export const MAX_LISTED_REGIONS = 16
+export const MAX_LISTED_REGIONS = 48
 export const MAX_STUN = 8
 
 /** How often a client asks for a new list, and how soon after the last read a failure may. */
@@ -80,10 +90,25 @@ export interface ListedRegion {
   /** The pin of a region at an IP address; null for a region under the main relay's domain. */
   pin: string | null
   state: RegionState
-  /** 是否为可承载大流量数据面（Data Lane）的节点；未标记或为 false 时省略以保持向后兼容。 */
+  /** Whether this region carries high-bandwidth Data Lane traffic; omitted when false. */
   bulk?: boolean
+  /** Cloud relay tier (`'official'` or `'community'`); omitted on main or legacy lists. */
+  group?: RelayGroup
   /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
   penaltyMs: number
+}
+
+/**
+ * Resolves the effective relay pool tier for a listed or active region:
+ * - `id === 'main'` is always the fallback `'main'` relay (never `'official'`).
+ * - Explicit `'official'` or `'community'` is preserved.
+ * - Non-main regions omitting `group` (legacy signed lists) default to `'community'`.
+ */
+export function regionGroupOf(
+  region: Pick<ListedRegion, 'id' | 'group'> | Pick<RelayRegion, 'id' | 'group'>,
+): RelayGroup | 'main' {
+  if (region.id === 'main') return 'main'
+  return isRelayGroup(region.group) ? region.group : 'community'
 }
 
 /** A list that verified. */
@@ -232,8 +257,8 @@ export function localizedRegionName(
   return name
 }
 
-/** The longest payload taken: 16 regions and their names fit well within it. */
-const MAX_PAYLOAD = 16 * 1024
+/** The longest payload taken: up to 48 regions and their localized names fit comfortably. */
+const MAX_PAYLOAD = 64 * 1024
 const SHA256_BYTES = 32
 const ED25519_KEY_BYTES = 32
 
@@ -300,7 +325,7 @@ export function regionOrigin(url: string, pin: string | null, main: string): str
 function parseRegion(value: unknown, main: string): ListedRegion | null {
   const fields = record(value)
   if (!fields) return null
-  const { id, name, names, country, url, pin, state, bulk, penaltyMs } = fields
+  const { id, name, names, country, url, pin, state, bulk, group, penaltyMs } = fields
   if (typeof id !== 'string' || !REGION_ID.test(id)) return null
   if (!isRegionName(name)) return null
   const parsedNames = parseRegionNames(names)
@@ -309,6 +334,8 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
   if (state !== 'active' && state !== 'probe') return null
   if (pin !== undefined && !isPin(pin)) return null
   if (bulk !== undefined && typeof bulk !== 'boolean') return null
+  if (group !== undefined && typeof group !== 'string') return null
+  const parsedGroup = isRelayGroup(group) ? group : undefined
   if (penaltyMs !== undefined && !isRtt(penaltyMs)) return null
   if (typeof url !== 'string') return null
   const origin = regionOrigin(url, pin ?? null, main)
@@ -322,6 +349,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     pin: pin ?? null,
     state,
     ...(bulk === true ? { bulk: true } : {}),
+    ...(parsedGroup ? { group: parsedGroup } : {}),
     penaltyMs: penaltyMs ?? 0,
   }
 }
@@ -413,7 +441,7 @@ export class RegionSerial {
   }
 }
 
-/** 将签名清单中的区域转换为中继连接项，保留展示名称、多语言名称、证书指纹及大流量标记。 */
+/** Converts a listed region into a relay connection entry, preserving display metadata, pin, bulk, and group. */
 export const asRelay = (region: ListedRegion): RelayRegion => ({
   id: region.id,
   url: region.url,
@@ -421,6 +449,7 @@ export const asRelay = (region: ListedRegion): RelayRegion => ({
   ...(region.names ? { names: region.names } : {}),
   ...(region.pin ? { pin: region.pin } : {}),
   ...(region.bulk ? { bulk: true } : {}),
+  ...(region.group ? { group: region.group } : {}),
 })
 
 export interface HostRegionsInput {
@@ -436,6 +465,10 @@ export interface HostRegionsInput {
   hostRtt?: (region: ListedRegion) => number | null
   /** Optional stable host identifier used to spread equal-score hosts across peer regions. */
   hostId?: string
+  /** Optional pool filter (`'official'` or `'community'`). When `'official'`, `includeMain` defaults to false. */
+  group?: RelayGroup
+  /** Whether to prepend the fallback main relay; defaults to `group !== 'official'`. */
+  includeMain?: boolean
   /**
    * Legacy manual host-selected region ids; ignored so host region planning stays purely automatic
    * and never fights with device preferences.
@@ -466,11 +499,18 @@ export function hostRegionSpreadMs(hostId: string, regionId: string): number {
  * MAX_REGIONS in all.
  */
 export function hostRegions(input: HostRegionsInput): RelayRegion[] {
-  const { main, own, preferred, draining, hostRtt, hostId = '' } = input
+  const { main, own, preferred, draining, hostRtt, hostId = '', group } = input
+  const includeMain = input.includeMain ?? group !== 'official'
   const listedMain = own.regions.find((region) => region.url === main)
-  const picked: RelayRegion[] = [{ id: listedMain?.id ?? 'main', url: main }]
+  const picked: RelayRegion[] = includeMain ? [{ id: listedMain?.id ?? 'main', url: main }] : []
+  const matchesGroup = (region: ListedRegion): boolean => {
+    if (!group) return true
+    if (region.url === main || region.id === 'main') return false
+    return regionGroupOf(region) === group
+  }
   const usable = (region: ListedRegion): boolean =>
     region.state === 'active' &&
+    matchesGroup(region) &&
     !draining?.has(region.url) &&
     !picked.some((kept) => kept.url === region.url || kept.id === region.id)
 
@@ -582,6 +622,7 @@ export function rankRegions(
     const entry: RankedRegion = { id: region.id, url: region.url, rtt, penaltyMs }
     if (region.pin) entry.pin = region.pin
     if (region.bulk) entry.bulk = true
+    if (region.group) entry.group = region.group
     return { entry, order, score, unknownPenalty: penaltyMs + failPenalty }
   })
   ranked.sort((a, b) => {
@@ -745,10 +786,23 @@ export interface RelayRegionsMessage {
   regions: { id: string; rtt: number | null }[]
 }
 
-/** Host to device: the host's enabled own relay endpoint and measured host-to-relay RTT. */
+/** Single self-hosted relay snapshot carried inside `relay.own`. */
+export interface RelayOwnEntry {
+  id?: string
+  name?: string
+  url: string
+  pin?: string
+  rtt: number | null
+  connected?: boolean
+}
+
+/** Host to device: the host's enabled own relay endpoints, active cloud groups, and routing policy. */
 export interface RelayOwnMessage {
   type: 'relay.own'
   own: { url: string; pin?: string; rtt: number | null } | null
+  owns?: RelayOwnEntry[]
+  groups?: RelayGroup[]
+  policy?: RelayPolicy
 }
 
 /** Device to host: its fastest regions, and the list they are from. */
@@ -760,12 +814,8 @@ export interface RelayPreferMessage {
 
 const isRtt = (value: unknown): value is number => isCount(value) && value <= 60_000
 
-/** Parses a `relay.own` message from the host, or null when malformed. */
-export function parseRelayOwn(value: unknown, main: string): RelayOwnMessage | null {
-  const fields = record(value)
-  if (fields?.type !== 'relay.own') return null
-  if (fields.own === null) return { type: 'relay.own', own: null }
-  const entry = record(fields.own)
+function parseRelayOwnEntry(value: unknown, main: string): RelayOwnEntry | null {
+  const entry = record(value)
   if (!entry || typeof entry.url !== 'string') return null
   const url = relayOrigin(entry.url)
   if (url !== entry.url || trustedRelay(url, main)) return null
@@ -777,13 +827,55 @@ export function parseRelayOwn(value: unknown, main: string): RelayOwnMessage | n
         ? entry.pin
         : null
   if (pin === null) return null
+  if (entry.connected !== undefined && typeof entry.connected !== 'boolean') return null
+  const id = isOwnRelayId(entry.id) ? entry.id : undefined
+  const name = isRegionName(entry.name) ? entry.name : undefined
+  return {
+    ...(id ? { id } : {}),
+    ...(name ? { name } : {}),
+    url,
+    ...(pin !== undefined ? { pin } : {}),
+    rtt: entry.rtt,
+    ...(entry.connected !== undefined ? { connected: entry.connected } : {}),
+  }
+}
+
+/** Parses a `relay.own` message from the host, or null when malformed. */
+export function parseRelayOwn(value: unknown, main: string): RelayOwnMessage | null {
+  const fields = record(value)
+  if (fields?.type !== 'relay.own') return null
+  let own: { url: string; pin?: string; rtt: number | null } | null
+  if (fields.own === null) {
+    own = null
+  } else {
+    const parsedOwn = parseRelayOwnEntry(fields.own, main)
+    if (!parsedOwn) return null
+    own = {
+      url: parsedOwn.url,
+      ...(parsedOwn.pin !== undefined ? { pin: parsedOwn.pin } : {}),
+      rtt: parsedOwn.rtt,
+    }
+  }
+  let owns: RelayOwnEntry[] | undefined
+  if (fields.owns !== undefined) {
+    if (!Array.isArray(fields.owns)) return null
+    owns = []
+    for (const raw of fields.owns.slice(0, MAX_ENABLED_OWN_RELAYS)) {
+      const parsed = parseRelayOwnEntry(raw, main)
+      if (!parsed) return null
+      if (!owns.some((item) => item.url === parsed.url)) owns.push(parsed)
+    }
+  }
+  const groups = fields.groups !== undefined ? parseRelayGroups(fields.groups) : undefined
+  if (fields.groups !== undefined && groups === undefined) return null
+  const policy = fields.policy !== undefined ? parseRelayPolicy(fields.policy) : undefined
+  if (fields.policy !== undefined && !policy) return null
   return {
     type: 'relay.own',
-    own: {
-      url,
-      ...(pin !== undefined ? { pin } : {}),
-      rtt: entry.rtt,
-    },
+    own,
+    ...(owns !== undefined ? { owns } : {}),
+    ...(groups !== undefined ? { groups } : {}),
+    ...(policy ? { policy } : {}),
   }
 }
 

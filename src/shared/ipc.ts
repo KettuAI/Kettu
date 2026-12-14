@@ -82,8 +82,13 @@ import type {
   RemoteTransferItem,
   UploadRemoteFileInput,
 } from './remote/transfers'
-import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
-import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from './remote/own-relay'
+import type { AgentColor, RelayRoutingMode, SettingsFile, SettingsPatch } from './settings'
 import type {
   BroughtSite,
   SignInChoice,
@@ -718,6 +723,11 @@ export interface IpcInvokeContract {
   // Measures latency to every official relay region and refreshes host region status.
   'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
+  'remote:add-own-relay': { args: [input: AddOwnRelayInput]; result: OwnRelayCheck }
+  'remote:update-own-relay': { args: [input: UpdateOwnRelayInput]; result: OwnRelayCheck }
+  'remote:remove-own-relay': { args: [id: string]; result: void }
+  'remote:reorder-relays': { args: [order: string[]]; result: void }
+  'remote:set-relay-mode': { args: [mode: RelayRoutingMode]; result: void }
   /** 查询本机受控回环端口转发实时状态与活跃隧道列表。 */
   'remote:user-forwards-status': { args: []; result: UserForwardsStatus }
   /** 一键断开本机当前所有活跃的受控回环端口转发隧道。 */
@@ -1437,6 +1447,16 @@ export interface KettuApi {
      * key is written to the host alone and never read back.
      */
     useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+    /** Validates and adds a new self-hosted relay entry, storing its access key under its own ID. */
+    addOwnRelay(input: AddOwnRelayInput): Promise<OwnRelayCheck>
+    /** Updates an existing self-hosted relay entry (name, URL, pin, key, or enabled toggle). */
+    updateOwnRelay(input: UpdateOwnRelayInput): Promise<OwnRelayCheck>
+    /** Removes a saved self-hosted relay entry and immediately purges its access key. */
+    removeOwnRelay(id: string): Promise<void>
+    /** Updates the host's priority order across `'official'`, `'community'`, and `'own:<id>'` slots. */
+    reorderRelays(order: string[]): Promise<void>
+    /** Switches the host's relay routing mode between `'priority'` and `'auto'`. */
+    setRelayMode(mode: RelayRoutingMode): Promise<void>
     /** 读取本机端口隧道开关与当前活跃隧道列表。 */
     userForwardsStatus(): Promise<UserForwardsStatus>
     /** 一键断开本机全部活跃端口隧道。 */

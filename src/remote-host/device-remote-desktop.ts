@@ -77,9 +77,15 @@ export interface DeviceRemoteDesktopOptions {
   device: PortDevice
   /** Current network path of the paired device's session (`direct`, `p2p`, or `relay`). */
   via(): 'direct' | 'p2p' | 'relay'
-  /** True when the paired device's active connection runs over any official relay (primary or regional). */
+  /**
+   * Authoritative 7-way Remote Desktop gate: true when the active connection runs over a blocked
+   * relay tier (`community-relay` or `main-relay`). Paid `official-relay`, `own-relay`, `p2p`,
+   * `ssh`, `direct`, and `lan-direct` are permitted.
+   */
+  viaBlockedRelay?: () => boolean
+  /** Legacy fallback used only when `viaBlockedRelay` is omitted. */
   viaOfficialRelay?: () => boolean
-  /** Legacy alias for `viaOfficialRelay`; kept for callers that only report the primary relay. */
+  /** Legacy alias for `viaBlockedRelay`; kept for callers that only report the primary relay. */
   viaMainRelay?: () => boolean
   open(device: PortDevice, via: 'direct' | 'p2p' | 'relay'): Promise<PortChannel | null>
   send(value: unknown): void
@@ -95,7 +101,8 @@ export class DeviceRemoteDesktop {
 
   constructor(private readonly options: DeviceRemoteDesktopOptions) {}
 
-  private isOfficialRelay(): boolean {
+  private isBlockedRelay(): boolean {
+    if (this.options.viaBlockedRelay) return this.options.viaBlockedRelay() === true
     return this.options.viaOfficialRelay?.() === true || this.options.viaMainRelay?.() === true
   }
 
@@ -105,7 +112,7 @@ export class DeviceRemoteDesktop {
       this.refuse(request.id, forbiddenLocalOnly(request.method))
       return
     }
-    if (request.method === 'remoteDesktop.open' && this.isOfficialRelay()) {
+    if (request.method === 'remoteDesktop.open' && this.isBlockedRelay()) {
       this.refuse(request.id, officialRelayRestricted())
       return
     }
@@ -123,17 +130,22 @@ export class DeviceRemoteDesktop {
 
   /**
    * Stops any active or opening Remote Desktop session immediately when the paired device
-   * moves onto any official relay (primary or regional).
+   * moves onto a blocked relay tier (`community-relay` or `main-relay`).
    */
-  movedToOfficialRelay(): void {
+  movedToBlockedRelay(): void {
     if (this.state === 'open' || this.state === 'opening') {
       this.close(officialRelayRestricted())
     }
   }
 
-  /** Legacy alias for `movedToOfficialRelay()`. */
+  /** Legacy alias for `movedToBlockedRelay()`. */
+  movedToOfficialRelay(): void {
+    this.movedToBlockedRelay()
+  }
+
+  /** Legacy alias for `movedToBlockedRelay()`. */
   movedToMainRelay(): void {
-    this.movedToOfficialRelay()
+    this.movedToBlockedRelay()
   }
 
   close(error: PortError | null): void {
@@ -168,7 +180,7 @@ export class DeviceRemoteDesktop {
       if ((type === 'response' || type === 'error') && typeof id === 'number') {
         this.waiting.delete(id)
       }
-      if (this.isOfficialRelay() && isRemoteDesktopFrameEvent(data)) {
+      if (this.isBlockedRelay() && isRemoteDesktopFrameEvent(data)) {
         return
       }
       this.options.send(forRemoteDesktopChannel(data))
@@ -216,6 +228,22 @@ export type OpenRemoteDesktopLanePort = (params: {
 }) => Promise<PortChannel<RemoteDesktopLanePortMessage> | null>
 
 /**
+ * Authoritative 7-way Data Lane gate for Remote Desktop streams:
+ * blocks `community-relay` and `main-relay`, allows `official-relay`, `own-relay`, `p2p`,
+ * `ssh`, `direct`, and `lan-direct`.
+ */
+export function isBlockedRemoteDesktopLane(request: IncomingLaneRequest): boolean {
+  if (request.acceptVia !== undefined) {
+    return request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+  }
+  return (
+    request.viaCommunityRelay === true ||
+    request.viaMainRelay === true ||
+    request.viaOfficialRelay === true
+  )
+}
+
+/**
  * Registers `sh.kettu.remote-desktop` (`rd/control` and `rd/video`) on `DataLaneRouter`,
  * forwarding raw binary frames to main's `RemoteDesktopHostService` over MessagePort with zero base64.
  */
@@ -225,7 +253,7 @@ export function bridgeRemoteDesktopDataLane(
   log: LogFn,
 ): () => void {
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
-    if (request.viaOfficialRelay === true || request.viaMainRelay === true) {
+    if (isBlockedRemoteDesktopLane(request)) {
       request.reject(officialRelayRestricted())
       return
     }

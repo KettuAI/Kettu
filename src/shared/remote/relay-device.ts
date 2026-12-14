@@ -14,8 +14,11 @@ import {
   type RelayRefusal,
 } from './relay'
 
-/** How long a relay has to join before the next one is asked too. */
+/** How long a relay has to join before the next one is asked too (auto mode). */
 export const RELAY_STAGGER_MS = 2000
+
+/** How long a priority tier waits on blackhole silence before advancing to the next tier. */
+export const PRIORITY_TIER_STAGGER_MS = 1800
 
 export type RelayDialResult =
   | { kind: 'joined'; socket: WebSocket; relay: string }
@@ -35,6 +38,12 @@ export interface RelayEndpoint {
   pin?: string
   /** Overrides `options.token` for this endpoint (e.g. `null` for an own relay). */
   token?: string | null
+  /** Explicit self-hosted relay flag: guarantees `token: null` is always sent. */
+  own?: boolean
+  /** Priority tier index (0 = highest) used when `mode === 'priority'`. */
+  tier?: number
+  /** True when this endpoint is currently cooling down after recent failures. */
+  coolingDown?: boolean
 }
 
 /** How one relay's try ended, for the day's report. */
@@ -55,21 +64,30 @@ export interface RelayDialOptions {
   attempted?(relay: string, outcome: RelayAttempt): void
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
+  /** Dialing strategy: `'priority'` dials tier-by-tier; `'auto'` (default) staggers across all relays. */
+  mode?: 'priority' | 'auto'
+  /** Optional predicate identifying endpoints currently cooling down (deferred in `'priority'` mode). */
+  isCoolingDown?(url: string): boolean
   /** How long the whole try has. */
   timeoutMs: number
   staggerMs?: number
+  /** Blackhole stagger delay between priority tiers (defaults to `staggerMs` or 1800ms). */
+  tierStaggerMs?: number
   signal?: AbortSignal
 }
 
 /** Joins the host through the first relay that can, or says why none did. */
 export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
   const { id, token, openSocket, timeoutMs, signal } = options
-  const relays = options.relays.map((relay) => (typeof relay === 'string' ? { url: relay } : relay))
+  const relays: RelayEndpoint[] = options.relays.map((relay) =>
+    typeof relay === 'string' ? { url: relay } : relay,
+  )
+  const mode = options.mode ?? 'auto'
   const stagger = options.staggerMs ?? RELAY_STAGGER_MS
+  const tierStagger = options.tierStaggerMs ?? options.staggerMs ?? PRIORITY_TIER_STAGGER_MS
   return new Promise((resolve) => {
     const sockets = new Set<WebSocket>()
     const refusals: RelayRefusal[] = []
-    let next = 0
     let unsettled = relays.length
     let done = false
     let staggerTimer: ReturnType<typeof setTimeout> | null = null
@@ -92,24 +110,26 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       if (refusals.every((reason) => reason === 'offline')) return { kind: 'offline' }
       return { kind: 'refused', reason: refusals.find((reason) => reason !== 'offline')! }
     }
-    const settled = (): void => {
-      unsettled--
-      if (done) return
-      if (unsettled === 0) return finish(verdict())
-      // One that failed makes way for the next at once.
-      startNext()
-    }
     const abort = (): void => finish({ kind: 'aborted' })
     const timer = setTimeout(() => finish(verdict()), timeoutMs)
 
-    const attempt = (endpoint: RelayEndpoint): void => {
+    if (signal?.aborted) return finish({ kind: 'aborted' })
+    signal?.addEventListener('abort', abort, { once: true })
+    if (relays.length === 0) return finish({ kind: 'unreachable' })
+
+    const attempt = (endpoint: RelayEndpoint, onSettled: () => void): void => {
       const relay = endpoint.url
       let socket: WebSocket
       try {
         socket = openSocket(relaySocketUrl(relay, connectSocketPath(id)), endpoint.pin)
       } catch {
         options.attempted?.(relay, 'unreachable')
-        return settled()
+        unsettled--
+        if (!done) {
+          if (unsettled === 0) return finish(verdict())
+          onSettled()
+        }
+        return
       }
       sockets.add(socket)
       let opened = false
@@ -131,7 +151,9 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       }
       const onOpen = (): void => {
         opened = true
-        const endpointToken = endpoint.token !== undefined ? endpoint.token : token
+        // Enforce zero token leakage: self-hosted endpoints NEVER receive Kettu tokens.
+        const endpointToken =
+          endpoint.own === true ? null : endpoint.token !== undefined ? endpoint.token : token
         socket.send(JSON.stringify(connectMessage(endpointToken)))
       }
       const onClose = (event: CloseEvent): void => {
@@ -143,7 +165,10 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
           refusals.push(reason ?? 'offline')
         }
         if (!done) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
-        settled()
+        unsettled--
+        if (done) return
+        if (unsettled === 0) return finish(verdict())
+        onSettled()
       }
       const cleanup = (): void => {
         clearTimeout(connectTimer)
@@ -155,17 +180,63 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       socket.addEventListener('message', onMessage)
       socket.addEventListener('close', onClose)
     }
+
+    if (mode === 'priority') {
+      // Group endpoints by tier; defer any cooling-down endpoint behind all healthy tiers
+      // so healthy lower-priority tiers advance at 0ms without blocking on a known-broken node.
+      const healthyByTier = new Map<number, RelayEndpoint[]>()
+      const coolingByTier = new Map<number, RelayEndpoint[]>()
+      relays.forEach((endpoint, index) => {
+        const tierKey = endpoint.tier ?? index
+        const cooling =
+          endpoint.coolingDown === true || options.isCoolingDown?.(endpoint.url) === true
+        const bucket = cooling ? coolingByTier : healthyByTier
+        const list = bucket.get(tierKey)
+        if (list) list.push(endpoint)
+        else bucket.set(tierKey, [endpoint])
+      })
+      const tiers: RelayEndpoint[][] = [
+        ...[...healthyByTier.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list),
+        ...[...coolingByTier.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list),
+      ]
+      const tierPending = tiers.map((list) => list.length)
+      let currentTier = -1
+
+      const startTier = (index: number): void => {
+        if (staggerTimer) clearTimeout(staggerTimer)
+        staggerTimer = null
+        if (done || index >= tiers.length || index <= currentTier) return
+        currentTier = index
+        const group = tiers[index]!
+        // Arm blackhole stagger timer before launching attempts so synchronous failures can clear it.
+        if (index + 1 < tiers.length) {
+          staggerTimer = setTimeout(() => startTier(index + 1), tierStagger)
+        }
+        for (const endpoint of group) {
+          if (done) return
+          attempt(endpoint, () => {
+            tierPending[index] = (tierPending[index] ?? 1) - 1
+            // When every endpoint in the current frontier tier explicitly fails/refuses,
+            // advance immediately (0ms) to the next tier!
+            if (tierPending[index] === 0 && index === currentTier && index + 1 < tiers.length) {
+              startTier(index + 1)
+            }
+          })
+        }
+      }
+
+      startTier(0)
+      return
+    }
+
+    let next = 0
     const startNext = (): void => {
       if (staggerTimer) clearTimeout(staggerTimer)
       staggerTimer = null
       if (done || next >= relays.length) return
-      attempt(relays[next++]!)
+      attempt(relays[next++]!, () => startNext())
       if (next < relays.length) staggerTimer = setTimeout(startNext, stagger)
     }
-
-    if (signal?.aborted) return finish({ kind: 'aborted' })
-    signal?.addEventListener('abort', abort, { once: true })
-    if (relays.length === 0) return finish({ kind: 'unreachable' })
     startNext()
   })
 }

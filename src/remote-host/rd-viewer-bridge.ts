@@ -25,7 +25,9 @@ import type { HostClient } from './client'
 import type { DataLaneRouteKind } from './data-lane'
 
 function toViewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
-  if (route === 'official-relay' || route === 'main-relay') return 'relay'
+  if (route === 'official-relay' || route === 'community-relay' || route === 'main-relay') {
+    return 'relay'
+  }
   return route
 }
 
@@ -136,8 +138,9 @@ export function attachRemoteDesktopViewerPort(
 
   void (async () => {
     const info = client.hostRouteInfo(hostId)
-    // Legacy host without Data Lane support: ONLY allow RPC fallback on non-official-relay paths!
-    if (info.online && !info.supportsDataLane && !info.onOfficialRelay) {
+    const blockedRdRelay = info.onBlockedRdRelay ?? info.onOfficialRelay
+    // Legacy host without Data Lane support: ONLY allow RPC fallback on RD-permitted paths!
+    if (info.online && !info.supportsDataLane && !blockedRdRelay) {
       sendToRenderer({ type: 'fallback-rpc', routeKind: 'direct' })
       cleanup()
       return
@@ -145,7 +148,7 @@ export function attachRemoteDesktopViewerPort(
 
     sendToRenderer({
       type: 'phase',
-      phase: info.onOfficialRelay ? 'p2p' : 'connecting',
+      phase: blockedRdRelay ? 'p2p' : 'connecting',
     })
 
     const viewerId = `rd_${randomUUID().replaceAll('-', '').slice(0, 16)}`
@@ -173,7 +176,7 @@ export function attachRemoteDesktopViewerPort(
         },
         controlMeta,
         {
-          relayPolicy: 'no-official',
+          relayPolicy: 'no-community',
           signal: aborting.signal,
           initWindow: 262_144,
           ...(params?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
@@ -181,11 +184,12 @@ export function attachRemoteDesktopViewerPort(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      // Fallback to RPC ONLY if host lacks Data Lane on a non-official-relay route.
+      // Fallback to RPC ONLY if host lacks Data Lane on an RD-permitted route.
+      const latestInfo = client.hostRouteInfo(hostId)
       if (
         error instanceof PortRequestError &&
         error.code === 'unavailable' &&
-        !client.hostRouteInfo(hostId).onOfficialRelay
+        !(latestInfo.onBlockedRdRelay ?? latestInfo.onOfficialRelay)
       ) {
         sendToRenderer({ type: 'fallback-rpc', routeKind: 'direct' })
         cleanup()

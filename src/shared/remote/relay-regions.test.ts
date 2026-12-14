@@ -2,6 +2,7 @@ import { createPrivateKey, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
+  MAX_LISTED_REGIONS,
   OVERSEAS_BACKUP_REGIONS,
   REGION_KEYS,
   RegionSerial,
@@ -12,10 +13,12 @@ import {
   localizedRegionName,
   parseRegionNames,
   parseRegionPayload,
+  parseRelayOwn,
   parseRelayPrefer,
   parseRelayPreference,
   parseRelayRegions,
   rankRegions,
+  regionGroupOf,
   regionKeys,
   regionOrigin,
   resolveOfficialRelaySelection,
@@ -1447,5 +1450,124 @@ describe('official relay node sorting and unavailable preference fallback', () =
     expect(secondSettled).toBe(true)
     expect(pingCount).toBe(2)
     expect(times.rtt({ url: SH })).toBe(24)
+  })
+})
+
+describe('relay region groups, 48-region list capacity, and multi-relay relay.own (#5930)', () => {
+  it('supports up to 48 regions with official/community group parsing and legacy defaults', () => {
+    expect(MAX_LISTED_REGIONS).toBe(48)
+    const rawRegions = Array.from({ length: 48 }, (_, i) => ({
+      id: i === 0 ? 'main' : `r-${i}`,
+      name: `Region ${i}`,
+      url: i === 0 ? MAIN : `https://r-${i}.relay.kettu.sh`,
+      state: 'active',
+      ...(i > 0 && i <= 20
+        ? { group: 'official' }
+        : i > 20 && i <= 40
+          ? { group: 'community' }
+          : {}),
+    }))
+    const parsed = parseRegionPayload(
+      {
+        v: 1,
+        serial: 100,
+        issuedAt: 1_700_000_000,
+        place: { country: 'SG', asn: null },
+        regions: rawRegions,
+        stun: [],
+      },
+      MAIN,
+    )!
+    expect(parsed.regions).toHaveLength(48)
+    expect(parsed.regions[0]!.group).toBeUndefined()
+    expect(regionGroupOf(parsed.regions[0]!)).toBe('main')
+    expect(parsed.regions[1]!.group).toBe('official')
+    expect(regionGroupOf(parsed.regions[1]!)).toBe('official')
+    expect(parsed.regions[25]!.group).toBe('community')
+    expect(regionGroupOf(parsed.regions[25]!)).toBe('community')
+    // Ungrouped legacy non-main region defaults to 'community' via regionGroupOf.
+    expect(parsed.regions[45]!.group).toBeUndefined()
+    expect(regionGroupOf(parsed.regions[45]!)).toBe('community')
+  })
+
+  it('filters hostRegions cleanly by official vs community group and includeMain', () => {
+    const mk = (id: string, extra: Partial<ListedRegion> = {}): ListedRegion => ({
+      id,
+      name: id,
+      country: 'SG',
+      url: `https://${id}.relay.kettu.sh`,
+      pin: null,
+      state: 'active',
+      penaltyMs: 0,
+      ...extra,
+    })
+    const own: RegionList = {
+      serial: 10,
+      issuedAt: 1000,
+      place: { country: 'SG', asn: null },
+      regions: [
+        mk('main', { url: MAIN }),
+        mk('off-1', { group: 'official' }),
+        mk('off-2', { group: 'official' }),
+        mk('comm-1', { group: 'community' }),
+        mk('legacy-comm'),
+      ],
+      stun: [],
+    }
+    const officialPlan = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [mk('comm-1', { group: 'community' })],
+      group: 'official',
+      includeMain: false,
+    })
+    expect(officialPlan.map((r) => r.id)).toEqual(['off-1', 'off-2'])
+    expect(officialPlan.every((r) => r.group === 'official')).toBe(true)
+
+    const communityPlan = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [mk('off-1', { group: 'official' })],
+      group: 'community',
+      includeMain: true,
+    })
+    expect(communityPlan.map((r) => r.id)).toEqual(['main', 'comm-1', 'legacy-comm'])
+  })
+
+  it('parses extended relay.own messages with owns[], groups[], and policy', () => {
+    const parsed = parseRelayOwn(
+      {
+        type: 'relay.own',
+        own: { url: 'https://a.example.com', rtt: 12 },
+        owns: [
+          { id: 'home', name: 'Home', url: 'https://a.example.com', rtt: 12, connected: true },
+          { id: 'lab', url: 'https://b.example.com', rtt: null, connected: false },
+        ],
+        groups: ['official', 'community'],
+        policy: {
+          mode: 'priority',
+          order: [
+            'own:https://a.example.com',
+            'official',
+            'own:https://b.example.com',
+            'community',
+          ],
+        },
+      },
+      MAIN,
+    )
+    expect(parsed).toEqual({
+      type: 'relay.own',
+      own: { url: 'https://a.example.com', rtt: 12 },
+      owns: [
+        { id: 'home', name: 'Home', url: 'https://a.example.com', rtt: 12, connected: true },
+        { id: 'lab', url: 'https://b.example.com', rtt: null, connected: false },
+      ],
+      groups: ['official', 'community'],
+      policy: {
+        mode: 'priority',
+        order: ['own:https://a.example.com', 'official', 'own:https://b.example.com', 'community'],
+      },
+    })
   })
 })

@@ -21,7 +21,7 @@ import {
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
-import { isRelayHostId } from '@shared/remote/relay'
+import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
@@ -65,7 +65,13 @@ export type Command =
   | { kind: 'terminal' }
   | { kind: 'terminal-set'; allowed: boolean }
   | { kind: 'relay' }
+  | { kind: 'relay-list' }
   | { kind: 'relay-use'; link: string }
+  | { kind: 'relay-add'; link: string; name?: string }
+  | { kind: 'relay-remove'; target: string }
+  | { kind: 'relay-toggle'; target: string; enabled: boolean }
+  | { kind: 'relay-order'; targets: string[] }
+  | { kind: 'relay-mode'; mode: RelayRoutingMode }
   | { kind: 'relay-set'; official?: boolean; own?: boolean }
   | { kind: 'proxy-help' }
   | { kind: 'proxy-status' }
@@ -161,10 +167,17 @@ Commands:
   terminal on                  Let devices use the terminal, which runs any command
   terminal off                 Stop it; devices' terminals close but keep running here
   relay status                 Say which relays devices reach this computer through
+  relay list                   List routing mode, slot order, cloud pools and saved self-hosted relays
+  relay add <link> [--name <n>] Check and add a self-hosted relay (up to 8 saved, 5 enabled)
+  relay remove <id|url>        Remove a saved self-hosted relay and purge its access key
+  relay enable <target>        Enable official, community, or a saved self-hosted relay (by id or url)
+  relay disable <target>       Disable official, community, or a saved self-hosted relay (by id or url)
+  relay order <targets...>     Set relay priority slot order (e.g. own:home official community)
+  relay mode <priority|auto>   Set host relay routing mode (priority failover or auto latency)
   relay use <link>             Check your own relay from the link it printed, then enable it
-  relay kettu [on|off]         Enable or disable the official Kettu relay
+  relay kettu [on|off]         Enable or disable the Kettu relay
   relay own [on|off]           Enable or disable your own saved relay
-  relay off                    Turn off both the Kettu relay and your own relay
+  relay off                    Turn off all cloud and self-hosted relays
   proxy [status]               Show the daemon's proxy mode, redacted URL and effective NO_PROXY
   proxy set <url>              Configure a custom proxy URL (supports --no-proxy and --mode)
   proxy clear                  Reset proxy mode to environment and clear any custom proxy URL
@@ -229,6 +242,7 @@ Options:
   --since <time>               kettu logs: from a time, or a span ago such as 30m, 2h or 1d
   --until <time>               kettu logs: up to a time, or a span ago
   -f, --follow                 kettu logs: keep showing new records
+  --name <name>                kettu relay add: optional label for the self-hosted relay
   --no-proxy <list>            kettu proxy set: comma-separated hosts/CIDRs that bypass the proxy
   --mode <mode>                kettu proxy set: proxy mode (custom, environment or off)
   -h, --help                   Show this help
@@ -240,6 +254,8 @@ Environment:
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
+  KETTU_RELAY_LINKS            Comma- or newline-separated self-hosted relay links applied at start
+  KETTU_RELAY_MODE             Host relay routing mode (priority or auto), applied at start
   KETTU_WEB_REMOTE_ADMIN       Allow paired web clients to manage relays, discovery and device
                                pairing (on/off or 1/0, applied at every start)
 
@@ -303,6 +319,7 @@ const OPTIONS = {
   follow: { type: 'boolean', short: 'f' },
   'no-proxy': { type: 'string' },
   mode: { type: 'string' },
+  name: { type: 'string' },
 } as const
 
 type OptionName = keyof typeof OPTIONS
@@ -327,6 +344,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   follow: 'logs',
   'no-proxy': 'proxy-set',
   mode: 'proxy-set',
+  name: 'relay-add',
 }
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
@@ -417,6 +435,10 @@ export function parseCommand(argv: readonly string[]): Command {
   if (command.kind === 'report') return reportCommand(given)
   if (command.kind === 'logs') return logsCommand(given)
   if (command.kind === 'proxy-set') return proxySetCommand(words[2] ?? null, given)
+  if (command.kind === 'relay-add') {
+    const label = given.get('name')?.value
+    return label !== undefined ? { ...command, name: label } : command
+  }
   return command
 }
 
@@ -425,6 +447,7 @@ function commandName(kind: Command['kind']): string {
   if (kind === 'hosts-pair') return 'hosts pair'
   if (kind === 'hosts-ssh') return 'hosts ssh'
   if (kind === 'proxy-set') return 'proxy set'
+  if (kind === 'relay-add') return 'relay add'
   return kind
 }
 
@@ -611,10 +634,53 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'relay':
       if (rest[0] === undefined) return { kind: 'relay' }
       if (rest[0] === 'status') return extra(1) ?? { kind: 'relay' }
+      if (rest[0] === 'list') return extra(1) ?? { kind: 'relay-list' }
       if (rest[0] === 'use') {
         if (rest[1] === undefined)
           return { kind: 'usage', message: 'Name the link the relay printed' }
         return extra(2) ?? { kind: 'relay-use', link: rest[1] }
+      }
+      if (rest[0] === 'add') {
+        if (rest[1] === undefined)
+          return { kind: 'usage', message: 'Name the link the relay printed' }
+        return extra(2) ?? { kind: 'relay-add', link: rest[1] }
+      }
+      if (rest[0] === 'remove') {
+        if (rest[1] === undefined)
+          return { kind: 'usage', message: 'Name the relay id or URL to remove' }
+        return extra(2) ?? { kind: 'relay-remove', target: rest[1] }
+      }
+      if (rest[0] === 'enable' || rest[0] === 'disable') {
+        if (rest[1] === undefined) {
+          return {
+            kind: 'usage',
+            message: `Name the relay to ${rest[0]} (official, community, or a self-hosted id/URL)`,
+          }
+        }
+        return extra(2) ?? { kind: 'relay-toggle', target: rest[1], enabled: rest[0] === 'enable' }
+      }
+      if (rest[0] === 'order') {
+        const targets = rest.slice(1)
+        if (targets.length === 0) {
+          return {
+            kind: 'usage',
+            message:
+              'Name one or more relay slots in priority order (e.g. own:home official community)',
+          }
+        }
+        return { kind: 'relay-order', targets }
+      }
+      if (rest[0] === 'mode') {
+        if (rest[1] === undefined) {
+          return { kind: 'usage', message: 'Name the routing mode: priority or auto' }
+        }
+        if (!isRelayRoutingMode(rest[1])) {
+          return {
+            kind: 'usage',
+            message: `The relay mode is priority or auto, not ${quote(rest[1])}`,
+          }
+        }
+        return extra(2) ?? { kind: 'relay-mode', mode: rest[1] }
       }
       if (rest[0] === 'kettu') {
         if (rest[1] === undefined || rest[1] === 'on') {

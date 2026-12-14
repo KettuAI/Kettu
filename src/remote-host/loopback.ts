@@ -38,7 +38,7 @@ export class LoopbackListener {
     const take = (socket: Socket): void => {
       socket.setNoDelay(true)
       socket.on('error', () => {})
-      server.accept(streamTransport(socket))
+      server.accept(streamTransport(socket), 'ssh')
     }
     for (const tried of port === null ? [0] : [port, 0]) {
       const listener = createServer(take)

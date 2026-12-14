@@ -292,17 +292,39 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
-/** How a device connection reached the host. */
-export type AcceptVia = 'direct' | 'p2p' | 'own-relay' | 'official-relay' | 'main-relay'
+/** Authoritative 7-way inbound transport classification for a device connection. */
+export type AcceptVia =
+  | 'lan-direct'
+  | 'direct'
+  | 'ssh'
+  | 'p2p'
+  | 'own-relay'
+  | 'official-relay'
+  | 'community-relay'
+  | 'main-relay'
 
-/** True when a connection arrived through any relay (self-hosted or official). */
+/** True when a connection arrived through any relay (self-hosted or cloud). */
 export function isViaRelay(via: AcceptVia): boolean {
-  return via === 'own-relay' || via === 'official-relay' || via === 'main-relay'
+  return (
+    via === 'own-relay' ||
+    via === 'official-relay' ||
+    via === 'community-relay' ||
+    via === 'main-relay'
+  )
 }
 
-/** True when a connection arrived through any official relay (regional or primary fallback). */
+/** True when a connection arrived through any Kettu cloud relay (official, community, or main). */
 export function isViaOfficialRelay(via: AcceptVia): boolean {
-  return via === 'official-relay' || via === 'main-relay'
+  return via === 'official-relay' || via === 'community-relay' || via === 'main-relay'
+}
+
+/**
+ * True when Remote Desktop streaming is blocked on `via`.
+ * Paid `official-relay`, `own-relay`, `p2p`, `ssh`, `direct`, and `lan-direct` are allowed;
+ * `community-relay` and `main-relay` are blocked.
+ */
+export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
+  return via === 'community-relay' || via === 'main-relay'
 }
 
 /** The host's side of every device connection. */
@@ -816,7 +838,9 @@ class DeviceConnection {
   readonly acceptVia: AcceptVia
   readonly viaRelay: boolean
   readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
   readonly viaMainRelay: boolean
+  readonly viaBlockedRdRelay: boolean
 
   constructor(
     readonly transport: Transport,
@@ -826,7 +850,9 @@ class DeviceConnection {
     this.acceptVia = via
     this.viaRelay = isViaRelay(via)
     this.viaOfficialRelay = isViaOfficialRelay(via)
+    this.viaCommunityRelay = via === 'community-relay'
     this.viaMainRelay = via === 'main-relay'
+    this.viaBlockedRdRelay = isRemoteDesktopBlockedVia(via)
     const { options } = server
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
     transport.onClose(() => this.end())
@@ -1138,6 +1164,7 @@ class DeviceConnection {
         via: this.viaRelay ? 'relay' : 'direct',
         acceptVia: this.acceptVia,
         viaOfficialRelay: this.viaOfficialRelay,
+        viaCommunityRelay: this.viaCommunityRelay,
         viaMainRelay: this.viaMainRelay,
         version,
         channel: this.channel!,
@@ -1418,8 +1445,8 @@ class DeviceSession {
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
   private regionsSent: { shape: string; rtts: string; at: number } | null = null
   private regionsTimer: ReturnType<typeof setTimeout> | null = null
-  /** What the device last heard of the host's own relay, and any deferred RTT update timer. */
-  private ownRelaySent: { key: string; rtt: number | null; at: number } | null = null
+  /** What the device last heard of the host's own relays and routing policy, plus deferred RTT timer. */
+  private ownRelaySent: { key: string; rtts: string; at: number } | null = null
   private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether the latest welcome advertised P2P signaling, and this session's responder state. */
   private offersP2p = false
@@ -1540,7 +1567,7 @@ class DeviceSession {
           : this.connection?.viaRelay
             ? 'relay'
             : 'direct',
-      viaOfficialRelay: () => this.connection?.viaOfficialRelay === true,
+      viaBlockedRelay: () => this.connection?.viaBlockedRdRelay === true,
       open: (portDevice, via) =>
         server.options.openRemoteDesktopPort?.(portDevice, via) ?? Promise.resolve(null),
       send: (value) => this.send(value),
@@ -1569,8 +1596,8 @@ class DeviceSession {
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
-    if (connection.viaOfficialRelay) {
-      this.remoteDesktop?.movedToOfficialRelay()
+    if (connection.viaBlockedRdRelay) {
+      this.remoteDesktop?.movedToBlockedRelay()
     }
     if (connection.viaMainRelay) {
       this.devices?.movedToMainRelay()
@@ -1612,14 +1639,31 @@ class DeviceSession {
     if (this.state !== 'open') return
     const message = this.server.options.regions?.ownMessage?.() ?? null
     if (!message) return
-    if (initial && message.own === null) return
-    if (!message.own && !this.ownRelaySent) return
-    const key = message.own ? `${message.own.url} ${message.own.pin ?? ''}` : 'none'
-    const rtt = message.own?.rtt ?? null
+    const hasContent = Boolean(
+      message.own ||
+      (message.owns && message.owns.length > 0) ||
+      message.groups !== undefined ||
+      message.policy !== undefined,
+    )
+    if (initial && !hasContent) return
+    if (!hasContent && !this.ownRelaySent) return
+    const key = JSON.stringify({
+      own: message.own ? [message.own.url, message.own.pin ?? ''] : null,
+      owns: (message.owns ?? []).map((entry) => [
+        entry.id ?? '',
+        entry.name ?? '',
+        entry.url,
+        entry.pin ?? '',
+        entry.connected ?? null,
+      ]),
+      groups: message.groups ?? null,
+      policy: message.policy ?? null,
+    })
+    const rtts = `${message.own?.rtt ?? ''}|${(message.owns ?? []).map((entry) => entry.rtt ?? '').join(',')}`
     const now = (this.server.options.now ?? Date.now)()
     const sent = this.ownRelaySent
     if (sent?.key === key) {
-      if (sent.rtt === rtt || this.ownRelayTimer) return
+      if (sent.rtts === rtts || this.ownRelayTimer) return
       const wait = sent.at + REGIONS_RTT_MS - now
       if (wait > 0) {
         this.ownRelayTimer = setTimeout(() => {
@@ -1631,7 +1675,7 @@ class DeviceSession {
     }
     if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
     this.ownRelayTimer = null
-    this.ownRelaySent = message.own ? { key, rtt, at: now } : null
+    this.ownRelaySent = hasContent ? { key, rtts, at: now } : null
     this.send(message)
   }
 

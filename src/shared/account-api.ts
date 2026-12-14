@@ -3,6 +3,7 @@
 // Node.js, since the hosted web client speaks it too.
 
 import type { AccountPlan, AccountUsage, SignedOutReason, SignInFailure } from '@shared/account'
+import { parseRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import { REPORT_ID, type ReportSubmitFailure } from '@shared/report'
 
 export const ACCOUNT_URL = 'https://www.kettu.sh'
@@ -133,6 +134,8 @@ export interface Me {
   usage: AccountUsage | null
   /** The points balance; null from a service that does not report it. */
   points: number | null
+  /** Cloud relay groups entitled for this account when reported by the account service. */
+  relayGroups?: RelayGroup[]
 }
 
 /** A client signed in to the account, as the account service lists them. */
@@ -389,6 +392,7 @@ export class AccountApi {
     ) {
       throw this.unexpected('/api/v1/me')
     }
+    const relayGroups = parseRelayGroups(body?.relayGroups ?? body?.relay_groups)
     return {
       account: {
         id: account.id,
@@ -400,6 +404,7 @@ export class AccountApi {
       plan: planOf(body?.plan),
       usage: usageOf(body?.usage),
       points: pointsOf(body?.points),
+      ...(relayGroups ? { relayGroups } : {}),
     }
   }
 
@@ -521,7 +526,9 @@ export class AccountApi {
    * A relay token for the access token: only the relays take it, and only for about an hour, so
    * the relays never hold anything that can act on the account.
    */
-  async relayToken(accessToken: string): Promise<{ token: string; expiresAt: number }> {
+  async relayToken(
+    accessToken: string,
+  ): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
     const body = await this.request('/api/v1/relay/token', {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}` },
@@ -531,7 +538,15 @@ export class AccountApi {
     if (!isText(token) || token.length > MAX_RELAY_TOKEN || !isCount(expiresAt)) {
       throw this.unexpected('/api/v1/relay/token')
     }
-    return { token, expiresAt }
+    const relayGroups =
+      parseRelayGroups(body?.relayGroups ?? body?.relay_groups) ??
+      relayTokenGroups(token) ??
+      undefined
+    return {
+      token,
+      expiresAt,
+      ...(relayGroups ? { relayGroups } : {}),
+    }
   }
 
   private async token(fields: Record<string, string>, timeoutMs?: number): Promise<TokenSet> {

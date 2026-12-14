@@ -172,4 +172,120 @@ describe('resolveBotWebhookRoute', () => {
     )
     expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'sync'])
   })
+
+  it('caches multi-relay OwnRelayCapabilities independently per (url, pin) without overwriting', async () => {
+    const fetchInfo = vi.fn(async (url: string) => {
+      if (url.startsWith('https://relay-a.example.com')) {
+        return { relay: 'kettu', protocol: 1, version: '0.2.0', features: ['access-key', 'sync'] }
+      }
+      return {
+        relay: 'kettu',
+        protocol: 1,
+        version: '0.2.1',
+        features: ['access-key', 'webhooks', 'sync'],
+      }
+    })
+    const caps = new OwnRelayCapabilities(fetchInfo, () => 1_000)
+    await Promise.all([
+      caps.ensure('https://relay-a.example.com', null),
+      caps.ensure('https://relay-b.example.com', null),
+    ])
+    expect(caps.peek('https://relay-a.example.com', null)).toEqual(['access-key', 'sync'])
+    expect(caps.peek('https://relay-b.example.com', null)).toEqual([
+      'access-key',
+      'webhooks',
+      'sync',
+    ])
+  })
+
+  it('selects explicit webhookRelayId or auto-selects first enabled own relay with webhooks feature', () => {
+    const candidates = [
+      {
+        id: 'home',
+        url: 'https://home.example.com',
+        pin: null,
+        enabled: true,
+        key: 'krk_home_key_1234567890',
+        features: ['access-key', 'sync'],
+      },
+      {
+        id: 'office',
+        url: 'https://office.example.com',
+        pin: null,
+        enabled: true,
+        key: 'krk_office_key_1234567890',
+        features: ['access-key', 'webhooks', 'sync'],
+      },
+      {
+        id: 'lab',
+        url: 'https://lab.example.com',
+        pin: 'pinLab',
+        enabled: true,
+        key: 'krk_lab_key_1234567890',
+        features: ['access-key', 'webhooks'],
+      },
+    ]
+
+    // Auto mode picks the first enabled own relay supporting `webhooks` ('office') with its own key.
+    const auto = resolveBotWebhookRoute({
+      cloudEnabled: false,
+      signedIn: false,
+      officialRelayEnabled: false,
+      officialAccessToken: null,
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://home.example.com', pin: null },
+      ownRelayKey: 'krk_home_key_1234567890',
+      ownRelayFeatures: ['access-key', 'sync'],
+      ownRelays: candidates,
+      webhookRelayId: null,
+    })
+    expect(auto.info).toEqual({
+      mode: 'own-relay',
+      baseUrl: 'https://office.example.com/hooks/',
+      unavailable: null,
+    })
+    expect(auto.route).toEqual({
+      kind: 'own-relay',
+      url: 'https://office.example.com',
+      token: 'krk_office_key_1234567890',
+      pin: null,
+    })
+
+    // Explicit webhookRelayId binds directly to 'lab' with ONLY 'lab's key and pin.
+    const explicit = resolveBotWebhookRoute({
+      cloudEnabled: true,
+      signedIn: true,
+      officialRelayEnabled: true,
+      officialAccessToken: 'kettu-oauth',
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://home.example.com', pin: null },
+      ownRelayKey: 'krk_home_key_1234567890',
+      ownRelayFeatures: ['access-key', 'sync'],
+      ownRelays: candidates,
+      webhookRelayId: 'lab',
+    })
+    expect(explicit.route).toEqual({
+      kind: 'own-relay',
+      url: 'https://lab.example.com',
+      token: 'krk_lab_key_1234567890',
+      pin: 'pinLab',
+    })
+
+    // Explicit webhookRelayId pointing to a relay without webhooks falls back to cloud if active.
+    const fallbackCloud = resolveBotWebhookRoute({
+      officialUrl: 'https://connectors.kettu.sh',
+      cloudEnabled: true,
+      signedIn: true,
+      officialRelayEnabled: true,
+      officialAccessToken: 'kettu-oauth',
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://home.example.com', pin: null },
+      ownRelayKey: 'krk_home_key_1234567890',
+      ownRelayFeatures: ['access-key', 'sync'],
+      ownRelays: candidates,
+      webhookRelayId: 'home',
+    })
+    expect(fallbackCloud.info.mode).toBe('official')
+    expect(fallbackCloud.route?.token).toBe('kettu-oauth')
+  })
 })

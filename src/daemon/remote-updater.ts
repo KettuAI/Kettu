@@ -159,8 +159,9 @@ export interface DaemonInstallEnvInput {
   checksums: string
   sources: readonly string[]
   packageFile?: string
-  /** Active self-hosted relay URL to automatically add to NO_PROXY when a proxy is active. */
+  /** Active self-hosted relay URL(s) to automatically add to NO_PROXY when a proxy is active. */
   ownRelayUrl?: string | null
+  ownRelayUrls?: readonly string[]
 }
 
 export interface DaemonInstallEnvResult {
@@ -180,8 +181,8 @@ export interface DaemonUpdaterDeps {
   arch?: string
   /** 读取当前代理配置（settings.json 中的 proxy），用于注入 install.sh 环境。 */
   proxy?: () => ProxySettings
-  /** 读取当前启用的自建中继 URL，用于自动合并进 install.sh 环境的 NO_PROXY。 */
-  ownRelayUrl?: () => string | null
+  /** Reads active self-hosted relay URL(s) to merge into install.sh NO_PROXY. */
+  ownRelayUrl?: () => string | readonly string[] | null
   /** Returns whether cloud/download mirror services are enabled and whether GitHub-only is chosen. */
   releaseOptions: () => ReleaseSourceOptions
   fetch: typeof fetch
@@ -240,11 +241,12 @@ function toSharedPlatform(platform: NodeJS.Platform): Platform {
  * - 当下载源受限于单一源（如用户选择 GitHub-only、`cloud.enabled=false` 或 `KETTU_RELEASES_URL`）时显式透传 `KETTU_RELEASES_URL` 兜底。
  */
 export function buildDaemonInstallEnv(input: DaemonInstallEnvInput): DaemonInstallEnvResult {
+  const ownUrls = [...(input.ownRelayUrl ? [input.ownRelayUrl] : []), ...(input.ownRelayUrls ?? [])]
   const effective = applyProxy(
     input.baseEnv,
     input.proxy,
     toSharedPlatform(input.platform),
-    input.ownRelayUrl ? { ownRelayUrl: input.ownRelayUrl } : undefined,
+    ownUrls.length > 0 ? { ownRelayUrl: ownUrls[0], ownRelayUrls: ownUrls } : undefined,
   )
   const fullEnv: NodeJS.ProcessEnv = { ...effective }
   const overrides: Record<string, string> = {}
@@ -1363,6 +1365,12 @@ export class DaemonUpdater implements AdminUpdates {
       const handedStageDir = this.deps.runInstall ? null : (verified.staged?.stageDir ?? null)
       try {
         const packageFile = verified.staged?.filePath
+        const ownRelayInput = this.deps.ownRelayUrl?.() ?? null
+        const ownRelayUrls = Array.isArray(ownRelayInput)
+          ? ownRelayInput
+          : typeof ownRelayInput === 'string' && ownRelayInput
+            ? [ownRelayInput]
+            : []
         const { fullEnv, overrides } = buildDaemonInstallEnv({
           baseEnv: this.deps.env,
           proxy: this.proxySettings(),
@@ -1370,7 +1378,8 @@ export class DaemonUpdater implements AdminUpdates {
           checksums: verified.release.checksums,
           sources: this.sources(),
           packageFile,
-          ownRelayUrl: this.deps.ownRelayUrl?.() ?? null,
+          ownRelayUrl: ownRelayUrls[0] ?? null,
+          ...(ownRelayUrls.length > 0 ? { ownRelayUrls } : {}),
         })
 
         let handle: InstallExecutionHandle | void
