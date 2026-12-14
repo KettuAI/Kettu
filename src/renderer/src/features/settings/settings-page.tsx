@@ -55,6 +55,7 @@ import {
 } from './model'
 import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
+import { useSettingsNavGlide } from './settings-glide'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
 
@@ -170,7 +171,9 @@ function SettingsLayout({
   const page = sections.find((s) => s.id === active) ?? sections[0]!
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
+  const navList = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  useSettingsNavGlide(navList, !phone)
   const [jump, setJump] = useState<string | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
   const lastItem = useRef(item)
@@ -285,25 +288,27 @@ function SettingsLayout({
           )}
         </div>
         <SettingsSearch value={query} onChange={setQuery} inputRef={search} />
-        <div className="kettu-settings__list">
-          {groups.map((group, i) => (
-            <div key={i} className="kettu-settings__group">
-              {picker && i === 1 && <HostPicker hostId={scope.hostId} />}
-              {group.map((section) => {
-                const count = hits.find((h) => h.id === section.id)?.rows.length ?? 0
-                return (
-                  <NavRow
-                    key={section.id}
-                    section={section}
-                    selected={!searching && section.id === page.id}
-                    dim={searching && count === 0}
-                    count={searching && count > 0 ? count : null}
-                    onChoose={() => choose(section.id)}
-                  />
-                )
-              })}
-            </div>
-          ))}
+        <div ref={navList} className="kettu-settings__list">
+          <div className="kettu-settings__groups">
+            {groups.map((group, i) => (
+              <div key={i} className="kettu-settings__group">
+                {picker && i === 1 && <HostPicker hostId={scope.hostId} />}
+                {group.map((section) => {
+                  const count = hits.find((h) => h.id === section.id)?.rows.length ?? 0
+                  return (
+                    <NavRow
+                      key={section.id}
+                      section={section}
+                      selected={!searching && section.id === page.id}
+                      dim={searching && count === 0}
+                      count={searching && count > 0 ? count : null}
+                      onChoose={() => choose(section.id)}
+                    />
+                  )
+                })}
+              </div>
+            ))}
+          </div>
         </div>
       </nav>
       <div
